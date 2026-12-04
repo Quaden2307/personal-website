@@ -57,11 +57,11 @@ function Ball({ className }: { className: string }) {
 }
 
 /*
-  A cat lying on the desk on the right of the notebook, batting at a ball of yarn that hangs
+  A cat lying on the desk on the right of the paper, batting at a ball of yarn that hangs
   from the top of the screen. It is Caden's cat, a seal bicolour ragdoll: white, with a fawn
   saddle, a brown mask, dark ears and tail, blue eyes. The yarn can be picked up and thrown,
   and the cat goes after it (lib/yarn.ts); the ball in play and its thread are drawn over
-  the whole desk. data-no-turn keeps a click here from turning the page.
+  the whole desk. keeps a click here from turning the page.
 */
 export default function Cat() {
   // GingerInk has letters only, so a closing "!" is drawn in the same marker, kept on the last word's line.
@@ -71,7 +71,7 @@ export default function Cat() {
 
   return (
     <>
-      <div className={styles.zone} data-cat data-no-turn>
+      <div className={styles.zone} data-cat>
         <div className={styles.scene} data-scene>
           <div className={styles.cat} data-cat-body>
             <svg className={styles.lying} viewBox="0 0 190 106" aria-hidden="true" focusable="false">
@@ -172,7 +172,7 @@ export default function Cat() {
         </div>
       </div>
 
-      <div className={styles.play} data-play data-no-turn hidden aria-hidden="true">
+      <div className={styles.play} data-play hidden aria-hidden="true">
         <svg className={styles.thread} focusable="false">
           <path className={styles.threadLine} data-thread />
         </svg>

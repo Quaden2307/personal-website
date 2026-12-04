@@ -3,30 +3,15 @@
 @tailwind utilities;
 
 /*
-  Fonts. scripts/fetch-fonts.mjs downloads these into public/fonts before every dev
-  run and build; their licences bar redistribution through a public repository, so
-  they are not committed. Patrick Hand comes from next/font (app/layout.tsx).
+  Fonts. scripts/fetch-fonts.mjs downloads this into public/fonts before every dev
+  run and build; its licence bars redistribution through a public repository, so
+  it is not committed. Patrick Hand comes from next/font (app/layout.tsx).
   - GingerInk by yebhutype (free for personal, non-commercial use): the marker.
-  - General Sans (Fontshare, ITF Free Font License): the notebook's printed type.
 */
 @font-face {
   font-family: "GingerInk";
   src: url("/fonts/GingerInk.woff2") format("woff2");
   font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-@font-face {
-  font-family: "General Sans";
-  src: url("/fonts/GeneralSans-Regular.woff2") format("woff2");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-@font-face {
-  font-family: "General Sans";
-  src: url("/fonts/GeneralSans-Medium.woff2") format("woff2");
-  font-weight: 500;
   font-style: normal;
   font-display: swap;
 }
@@ -60,10 +45,9 @@
   --sky-deep: #7fa3c8;
   --yarn-deep: #b97a78;
 
-  /* Three hands: the marker, the pen, and the notebook's own printing. */
+  /* Two hands: the marker and the pen. */
   --marker: "GingerInk", var(--font-hand, "Patrick Hand"), cursive;
   --hand: var(--font-hand, "Patrick Hand"), "Segoe Print", "Bradley Hand", cursive;
-  --print: "General Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
 
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
@@ -88,14 +72,6 @@ body {
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-}
-
-/* With script the notebook is the whole screen: nothing scrolls, pages turn instead. */
-.js,
-.js body {
-  height: 100%;
-  overflow: hidden;
-  overscroll-behavior: none;
 }
 
 h1,
@@ -130,10 +106,6 @@ video {
   height: auto;
 }
 
-.notebook:focus {
-  outline: none;
-}
-
 .visually-hidden {
   position: absolute !important;
   inline-size: 1px;
@@ -145,22 +117,4 @@ video {
   clip-path: inset(50%);
   white-space: nowrap;
   border: 0;
-}
-
-.skip-link {
-  position: absolute;
-  z-index: 10;
-  left: 16px;
-  top: 12px;
-  padding: 12px 16px;
-  background-color: var(--accent);
-  color: var(--accent-ink);
-  font-family: var(--print);
-  font-weight: 500;
-  text-decoration: none;
-  transform: translateY(-200%);
-}
-
-.skip-link:focus-visible {
-  transform: none;
 }

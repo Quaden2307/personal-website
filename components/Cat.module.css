@@ -1,8 +1,8 @@
 /*
-  The other side of the book: a cat lying on the desk, batting at a ball of yarn that hangs
-  from the top of the screen; the yarn can be picked up and thrown. Like the desk on the
-  left, this side runs from the book's right edge (--book-w and --shift come from the
-  stage) to the edge of the screen and from top to bottom. The cat only shows when it is
+  Beside the paper: a cat lying on the desk, batting at a ball of yarn that hangs
+  from the top of the screen; the yarn can be picked up and thrown. This side runs from
+  the paper's right edge (--book-w and --shift come from the stage, app/page.module.css)
+  to the edge of the screen and from top to bottom. The cat only shows when it is
   at least 180px across.
 */
 .zone {
@@ -31,20 +31,6 @@
   }
 }
 
-/* A phone held sideways scrolls: the cat lies at the foot of the page, not of the screen. */
-@media (min-width: 600px) and (max-height: 479px) {
-  .zone {
-    bottom: auto;
-    height: calc(var(--page-h) + 88px);
-    overflow: clip;
-  }
-}
-
-/* Without script the pages are stacked and scroll, and the cat stays out of the way. */
-:global(html:not(.js)) .zone {
-  display: none;
-}
-
 /* ---------- The scene (the zone above is placed by the stage) ---------- */
 
 /*
@@ -53,10 +39,10 @@
   above the top edge, so the string's length takes up whatever height the screen has.
   Everything is placed from the cat's width --cw and its drawing unit --u (1/190 of it):
   --cl is the cat's left edge, --cx and --by the ball's centre (from the left, and up from
-  the bottom). The cat fills the zone, 165px to 230px wide, 15px off the book (its whiskers
+  the bottom). The cat fills the zone, 165px to 230px wide, 15px off the paper (its whiskers
   come 3px closer as it nods). The ball rests on the cat's raised paw, so --reach is the
   paw's tip in the drawing plus the ball's radius, and the ball stays 12px clear of the
-  book even mid-swing.
+  paper even mid-swing.
 */
 .scene {
   --cw: clamp(165px, 100cqw - 17px, 230px);

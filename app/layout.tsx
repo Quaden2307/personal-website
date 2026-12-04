@@ -30,39 +30,23 @@ export const viewport: Viewport = {
   colorScheme: "light",
 };
 
-/*
-  Runs before first paint: marks the page as scripted, which turns the stacked pages
-  into the one-screen notebook. If the client bundle has not mounted within four
-  seconds, the page falls back to the stacked pages, which work without script.
-*/
-const bootScript = `(function(){var d=document.documentElement;d.classList.add("js");setTimeout(function(){if(!window.__notebookReady){d.classList.remove("js");}},4000);})();`;
-
 const person = {
   "@context": "https://schema.org",
   "@type": "Person",
   name: site.name,
   url: site.url,
-  email: `mailto:${site.email}`,
-  sameAs: [site.github.href, site.linkedin.href],
+  sameAs: [site.github, site.linkedin],
   affiliation: { "@type": "CollegeOrUniversity", name: "University of Waterloo" },
-  knowsAbout: ["Machine learning", "Information retrieval", "Mathematics"],
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={hand.variable} suppressHydrationWarning>
+    <html lang="en" className={hand.variable}>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: bootScript }} />
         <link rel="preload" href="/fonts/GingerInk.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
-        <link rel="preload" href="/fonts/GeneralSans-Medium.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
         <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(person) }} />
       </head>
-      <body>
-        <a className="skip-link" href="#notebook">
-          Skip to the notebook
-        </a>
-        {children}
-      </body>
+      <body>{children}</body>
     </html>
   );
 }

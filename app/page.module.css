@@ -1,0 +1,146 @@
+/*
+  The desk: one sheet of paper in the middle, with room on its right for the cat
+  (components/Cat.module.css reads --book-w and --shift to find the paper's edge).
+*/
+.stage {
+  --side: clamp(200px, 16vw, 280px);
+  --book-w: min(920px, 100vw - 2 * var(--side));
+  --shift: 0px;
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: 48px 16px;
+}
+
+/* Too narrow for the cat: the paper takes the width. */
+@media (max-width: 899px) {
+  .stage {
+    --book-w: calc(100vw - 32px);
+    padding: 16px;
+  }
+}
+
+/* The contact links, in a row under the bio. */
+/* Pushed to the foot of the bio column, level with the bottom of the photo. */
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin: auto 0 0;
+  padding: 16px 0 0;
+  list-style: none;
+  font-size: 0.8em;
+}
+
+.links a {
+  text-underline-offset: 3px;
+}
+
+/* The paper is the size container; the sheet inside it lays out the writing. */
+.paper {
+  width: var(--book-w);
+  padding: 28px 24px 36px;
+  background-color: var(--paper);
+  container-type: inline-size;
+}
+
+.sheet {
+  display: grid;
+  gap: 24px;
+}
+
+.name {
+  font-family: var(--marker);
+  font-size: clamp(3.25rem, 16cqi, 7rem);
+  line-height: 0.95;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.photo {
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  object-fit: cover;
+}
+
+.bio {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  font-size: 1.375rem;
+  line-height: 1.5;
+  color: var(--ink);
+}
+
+/* Wide enough for two columns: the photo on the left, the name and bio beside it. */
+@container (min-width: 600px) {
+  .sheet {
+    grid-template-columns: 5fr 6fr;
+    grid-template-rows: auto 1fr;
+    column-gap: clamp(32px, 6cqi, 56px);
+    row-gap: 28px;
+  }
+
+  .photo {
+    grid-column: 1;
+    grid-row: 1 / 3;
+  }
+
+  .name {
+    grid-column: 2;
+    font-size: clamp(3.5rem, 10cqi, 6rem);
+    align-self: end;
+  }
+
+  .bio {
+    grid-column: 2;
+    font-size: clamp(1.375rem, 2.6cqi, 1.625rem);
+  }
+}
+
+/* Wide paper gets wider margins (the paper can't query its own width, so the stage's width decides). */
+@media (min-width: 680px) {
+  .paper {
+    padding: 48px;
+  }
+}
+
+/* The paper slides onto the desk, then the name, the photo and the bio are written in turn. */
+.paper,
+.name,
+.photo,
+.bio {
+  animation: arrive 700ms var(--ease-out) both;
+}
+.paper {
+  --rise: 32px;
+}
+.name {
+  --rise: 16px;
+  animation-delay: 160ms;
+}
+.photo {
+  --rise: 16px;
+  animation-delay: 240ms;
+}
+.bio {
+  --rise: 16px;
+  animation-delay: 320ms;
+}
+
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(var(--rise));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .paper,
+  .name,
+  .photo,
+  .bio {
+    animation: none;
+  }
+}

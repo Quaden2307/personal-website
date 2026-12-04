@@ -131,7 +131,7 @@ export function attachYarn(stage: HTMLElement): () => void {
     const sceneBox = scene.getBoundingClientRect();
     const corner = local(sceneBox.left, sceneBox.top);
     const catBox = body.getBoundingClientRect();
-    const book = stage.querySelector("[data-book]")?.parentElement?.getBoundingClientRect();
+    const book = stage.querySelector("[data-paper]")?.getBoundingClientRect();
     const ballNow = centre(yarn.querySelector("svg") ?? yarn);
 
     width = stage.clientWidth;

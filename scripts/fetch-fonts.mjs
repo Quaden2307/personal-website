@@ -1,9 +1,8 @@
-// Downloads the notebook's fonts into public/fonts before `npm run dev` and `npm run build`.
-// Neither may be redistributed through a public repository, so they are fetched here and
-// kept out of git (see .gitignore). If a download fails, the site falls back to Patrick Hand
-// (loaded by next/font) and the system sans.
+// Downloads the marker font into public/fonts before `npm run dev` and `npm run build`.
+// It may not be redistributed through a public repository, so it is fetched here and
+// kept out of git (see .gitignore). If the download fails, the site falls back to Patrick Hand
+// (loaded by next/font).
 //
-// - General Sans (Fontshare, ITF Free Font License): the "printed" type on the notebook.
 // - GingerInk by yebhutype (FontSpace, free for personal, non-commercial use only; a
 //   commercial licence is sold at https://yebhutype.gumroad.com/l/GingerInk): the titles.
 import { access, mkdir, writeFile } from "node:fs/promises";
@@ -14,24 +13,6 @@ import { fileURLToPath } from "node:url";
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const dir = path.join(root, "public", "fonts");
 const exists = (file) => access(file).then(() => true, () => false);
-
-async function generalSans() {
-  const files = { 400: "GeneralSans-Regular.woff2", 500: "GeneralSans-Medium.woff2" };
-  const wanted = Object.values(files).map((name) => path.join(dir, name));
-  if ((await Promise.all(wanted.map(exists))).every(Boolean)) return;
-  const css = await (await fetch("https://api.fontshare.com/v2/css?f[]=general-sans@400,500&display=swap")).text();
-  let saved = 0;
-  for (const block of css.split("@font-face").slice(1)) {
-    const weight = block.match(/font-weight:\s*(\d+)/)?.[1];
-    const url = block.match(/url\('([^']+\.woff2)'\)/)?.[1];
-    if (!weight || !url || !files[weight]) continue;
-    const response = await fetch(url.startsWith("//") ? `https:${url}` : url);
-    if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
-    await writeFile(path.join(dir, files[weight]), Buffer.from(await response.arrayBuffer()));
-    saved++;
-  }
-  if (saved < Object.keys(files).length) throw new Error(`found ${saved} General Sans weights`);
-}
 
 /** Pulls one file out of a zip archive held in memory. */
 function unzip(zip, test) {
@@ -66,7 +47,7 @@ async function gingerInk() {
 }
 
 await mkdir(dir, { recursive: true });
-for (const [name, task] of [["General Sans", generalSans], ["GingerInk", gingerInk]]) {
+for (const [name, task] of [["GingerInk", gingerInk]]) {
   try {
     await task();
   } catch (error) {
