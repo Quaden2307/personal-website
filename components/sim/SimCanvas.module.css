@@ -1,0 +1,78 @@
+/* The simulator fills the window; the page behind it never scrolls. */
+.host {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background-color: #0c1014;
+  color: #e8eef2;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.veil {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 0.9rem;
+  padding: 1.5rem;
+  background-color: #0c1014;
+  text-align: center;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  transition: opacity 400ms ease-out;
+}
+
+.veil[data-phase="ready"] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.label {
+  font-size: 0.95rem;
+  letter-spacing: 0.02em;
+  color: #c3ced6;
+}
+
+.track {
+  inline-size: min(16rem, 60vw);
+  block-size: 3px;
+  border-radius: 2px;
+  background-color: rgba(232, 238, 242, 0.16);
+  overflow: hidden;
+}
+
+.bar {
+  block-size: 100%;
+  background-color: #e8eef2;
+  transform-origin: left center;
+  transition: transform 200ms ease-out;
+}
+
+.problem {
+  max-inline-size: 34rem;
+  font-size: 1rem;
+  line-height: 1.5;
+  color: #e8eef2;
+}
+
+.detail {
+  max-inline-size: 34rem;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  color: #97a5af;
+  overflow-wrap: anywhere;
+}
+
+.veil a {
+  color: #e8eef2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .veil,
+  .bar {
+    transition: none;
+  }
+}

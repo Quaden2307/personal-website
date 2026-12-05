@@ -142,6 +142,7 @@ export interface WorldModule {
   createPipeline?(ctx: SimContext): FramePipeline;
   /** Extra values to show in window.__sim.info(). */
   debugInfo?(): Record<string, unknown>;
+  /** Frees everything init() made. It may be called after init() has failed part-way. */
   dispose(): void;
 }
 

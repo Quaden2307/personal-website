@@ -1,0 +1,31 @@
+import { defaultWorld } from "../worlds";
+import type { QualityTier, SimParams } from "./types";
+
+const tiers: readonly string[] = ["low", "medium", "high", "ultra"];
+
+/** Reads the simulator's options from a query string such as "?world=greybox&seed=7". */
+export function readParams(search: string, isDevelopment: boolean): SimParams {
+  const query = new URLSearchParams(search);
+
+  const number = (name: string): number | null => {
+    const raw = query.get(name);
+    if (raw === null || raw.trim() === "") return null;
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : null;
+  };
+  const flag = (name: string): boolean => {
+    const raw = query.get(name);
+    return raw !== null && raw !== "0" && raw !== "false";
+  };
+
+  const quality = query.get("q");
+  return {
+    world: query.get("world") || defaultWorld,
+    seed: Math.trunc(number("seed") ?? 1),
+    fixedTime: number("t"),
+    bookmark: query.get("bm") || null,
+    quality: quality !== null && tiers.includes(quality) ? (quality as QualityTier) : null,
+    debug: isDevelopment || flag("debug"),
+    forceWebGL: flag("gl"),
+  };
+}

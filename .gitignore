@@ -46,3 +46,6 @@ github-profile/
 
 # design-skill inspector screenshots
 .taste-skill/
+
+# still frames written by tools/sim-verify
+.sim-verify/

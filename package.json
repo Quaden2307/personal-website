@@ -8,7 +8,8 @@
     "prebuild": "node scripts/fetch-fonts.mjs",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "sim:verify": "node tools/sim-verify/verify.mjs"
   },
   "dependencies": {
     "next": "^15.1.6",
