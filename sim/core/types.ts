@@ -97,6 +97,10 @@ export interface SpawnPoint {
 /** The flyable volume: a vertical cylinder. The flight model turns the vehicle back near its edge. */
 export interface WorldBounds {
   center: readonly [x: number, z: number];
+  /**
+   * Metres. The turning back starts some way inside this (EDGE_START in
+   * sim/flight/model.ts), so the spawn point belongs nearer the centre than that.
+   */
   radius: number;
   /** Highest altitude the vehicle may reach, in metres above the datum. */
   ceiling: number;

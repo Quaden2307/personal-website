@@ -9,6 +9,7 @@ import type { Pilot, Sim } from "../core/sim";
 import { Controls, type ControlAction, type ControlOptions, type PointerStick } from "../input/controls";
 import {
   CRASH_FADE,
+  EDGE_START,
   createFlightState,
   resetFlight,
   stepFlight,
@@ -149,6 +150,16 @@ export class FlightSession implements Pilot {
     const [x, y, z] = world.spawn.position;
     this.start = { x, y, z, yaw: world.spawn.heading };
     this.env = { collision: world.collision, bounds: world.bounds, start: this.start };
+
+    // A start beyond the turn-back line would have the vehicle steered against the pilot from the first second.
+    const fromCentre = Math.hypot(x - world.bounds.center[0], z - world.bounds.center[1]);
+    const turnBack = world.bounds.radius * EDGE_START;
+    if (fromCentre > turnBack) {
+      console.warn(
+        `The world "${world.id}" starts the vehicle ${Math.round(fromCentre)} m from its centre, but the flight turns ` +
+          `it back from ${Math.round(turnBack)} m. Move the spawn point in or give the world a larger radius.`,
+      );
+    }
 
     this.currentOptions = loadOptions();
     for (const [id, defaults] of Object.entries(vehicles)) this.profiles[id] = loadProfile(defaults);
