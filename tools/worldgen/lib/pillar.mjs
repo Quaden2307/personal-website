@@ -36,6 +36,12 @@ import { createNoise, clamp, lerp, smoothstep, smin } from "./noise.mjs";
  * @property {number} [fingers]     Chance that an outer column is a detached tall spire.
  * @property {number} [rough]       Scale of the weathering displacement (1 = default).
  * @property {number} [skirt]       Height of the vegetated talus skirt as a fraction of the height.
+ * @property {number} [clefts]      How many of the joints between columns are open clefts (1 = default). At 0 the
+ *                                  joints are welded shut: the columns make one block with a stepped top.
+ * @property {number} [ribs]        Depth of the grooves along the bedding planes (1 = default).
+ * @property {number} [beds]        Thickness of the beds between those grooves (1 = default).
+ * @property {number} [treeScale]   Size of the trees that grow on the rock (1 = default): small shapes carry small trees.
+ * @property {number} [voxelScale]  Grid spacing for this shape, as a multiple of the usual one.
  */
 
 const DEPTH_BELOW_FOOT = 40;
@@ -114,7 +120,7 @@ export function createPillar(spec, seed) {
     const out = [-radius];
     let x = -radius;
     while (x < radius) {
-      x += spec.cell * rng.range(0.62, 1.42);
+      x += spec.cell * rng.range(0.78, 1.3);
       out.push(x);
     }
     // Centre the grid on the axis.
@@ -136,8 +142,12 @@ export function createPillar(spec, seed) {
   const colTiltU = new Float32Array(nu * nv);
   const colTiltV = new Float32Array(nu * nv);
   const colInset = new Float32Array(nu * nv * nBeds); // per package, includes the crack inset
+  // Weathered crowns: toward its top a column narrows, over `colCrown` metres by `colShrink` metres a side.
+  const colCrown = new Float32Array(nu * nv);
+  const colShrink = new Float32Array(nu * nv);
 
   const nOff = rng.range(0, 100);
+  const jointScale = clamp(spec.cell / 10, 0.5, 1.3);
   let tallest = 0;
   for (let j = 0; j < nv; j++) {
     for (let i = 0; i < nu; i++) {
@@ -158,8 +168,10 @@ export function createPillar(spec, seed) {
       let frac;
       if (standing) {
         // Neighbouring columns share a height trend, so blocks of two or three stand together.
-        frac = 1 - 0.2 * t - 0.1 * rng() + 0.07 * trend;
-        if (t < 0.25 && rng.chance(0.12)) frac *= rng.range(0.78, 0.92); // a notch in the crown
+        // The spread is wide: weathering takes columns down one at a time, which leaves a
+        // ragged crown and not a flat roof.
+        frac = 1 - 0.26 * t - 0.2 * Math.pow(rng(), 1.6) + 0.08 * trend;
+        if (t < 0.25 && rng.chance(0.18)) frac *= rng.range(0.72, 0.9); // a notch in the crown
       } else {
         frac = shoulder * rng.range(0.55, 1.25) * (1 + 0.25 * trend);
         if (rng.chance(fingers)) frac = rng.range(0.66, 0.93); // a detached finger beside the tower
@@ -176,16 +188,21 @@ export function createPillar(spec, seed) {
       colRound[c] = rng.range(0.9, 2.2);
       colTiltU[c] = rng.range(-0.05, 0.05);
       colTiltV[c] = rng.range(-0.05, 0.05);
+      colCrown[c] = Math.min(top * 0.4, rng.range(9, 30));
+      colShrink[c] = spec.clefts === 0 ? 0 : Math.max(0, Math.min(hu, hv) - 1.6) * rng.range(0.3, 0.72);
       tallest = Math.max(tallest, top);
 
-      // Joints: most are tight, some are open clefts.
-      const crack = rng.chance(0.18) ? rng.range(0.9, 1.7) : rng.range(0.15, 0.55);
+      // Joints: most are tight, a good many are open clefts. Narrow columns have narrower clefts.
+      // Welded: most joints are closed up, the rest show as hairline cracks.
+      const welded = spec.clefts === 0;
+      const crack = welded ? (rng.chance(0.4) ? rng.range(0.1, 0.3) : -0.6) : (rng.chance(0.24 * (spec.clefts ?? 1)) ? rng.range(0.9, 1.7) : rng.range(0.2, 0.6)) * jointScale;
       for (let k = 0; k < nBeds; k++) {
-        let inset = crack + rng.range(-0.18, 0.22);
+        let inset = crack + (welded ? 0 : rng.range(-0.18, 0.22));
         const yMid = (beds[k] + beds[k + 1]) / 2;
         // Blocks that have fallen out: alcoves in the wall, more of them high up.
         if (yMid > skirtTop && rng.chance(0.03 + 0.07 * clamp(yMid / top, 0, 1))) inset += rng.range(1.2, 3.0);
-        colInset[c * nBeds + k] = Math.min(inset, Math.min(hu, hv) * 0.6);
+        // A cleft never eats more than a third of the column: no column is left as a pole.
+        colInset[c * nBeds + k] = Math.min(inset, Math.min(hu, hv) * 0.3);
       }
     }
   }
@@ -197,7 +214,7 @@ export function createPillar(spec, seed) {
   const skirtAspectV = rv / Math.max(ru, rv);
 
   const SMOOTH = 0.9;
-  const maxDisp = 2.6 * rough;
+  const maxDisp = 3.0 * rough + 0.5 * Math.max(0, (spec.ribs ?? 1) - 1);
 
   /** The columns alone, without weathering. */
   function macro(x, y, z) {
@@ -235,8 +252,11 @@ export function createPillar(spec, seed) {
         const r = colRound[c];
         const du = u - colCu[c];
         const dv = v - colCv[c];
-        const qx = Math.abs(du) - (colHu[c] - inset) + r;
-        const qy = Math.abs(dv) - (colHv[c] - inset) + r;
+        // The crown: the column draws in toward its top, as weathering rounds it off.
+        const into = clamp((y - (colTop[c] - colCrown[c])) / colCrown[c], 0, 1);
+        const shrink = into * into * colShrink[c];
+        const qx = Math.abs(du) - (colHu[c] - inset - shrink) + r;
+        const qy = Math.abs(dv) - (colHv[c] - inset - shrink) + r;
         const d2 = (Math.min(Math.max(qx, qy), 0) + Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) - r) * s;
         const dTop = y - (colTop[c] + colTiltU[c] * du + colTiltV[c] * dv);
         // Extrusion of the rounded box up to its top, with a rounded upper edge.
@@ -265,15 +285,28 @@ export function createPillar(spec, seed) {
   const o1 = rng.range(0, 50);
   const o2 = rng.range(0, 50);
   const o3 = rng.range(0, 50);
-  const ribA = rng.range(3.1, 4.2);
-  const ribB = rng.range(5.3, 7.1);
+  // Thin beds, a couple of metres each, give the walls their knobbly outline. Only a shape
+  // that is meshed finely can show them; the others get thicker beds.
+  const fine = (spec.voxelScale ?? 1) < 0.9;
+  const bedScale = spec.beds ?? 1;
+  const ribA = (fine ? rng.range(1.7, 2.4) : rng.range(3.1, 4.2)) * bedScale;
+  const ribB = (fine ? rng.range(3.6, 5.2) : rng.range(5.3, 7.1)) * bedScale;
+  const ribDepth = spec.ribs ?? 1;
+
+  /** How far a bedding plane has opened, 0 (welded shut) to about 1.4, by the plane's number. */
+  const planeOpen = (plane, salt) => {
+    const h = Math.sin(plane * 127.1 + salt + o3) * 43758.5453;
+    const f = h - Math.floor(h);
+    return f < 0.28 ? 0 : 0.35 + 1.05 * f;
+  };
 
   /** Weathering: how far the surface is pushed in (positive) or out (negative). */
   function weathering(x, y, z) {
     // Large lumps and hollows.
     let w = 1.15 * noise.fbm3(x / 17 + o1, y / 23, z / 17, 3);
-    // Vertical fluting: runnels that water has cut down the walls.
-    w += 0.55 * noise.noise3(x / 4.6 + o2, y / 46, z / 4.6);
+    // Vertical fluting: runnels that water has cut down the walls, in two widths. This is
+    // the grain of these pillars: they read as bundles of upright ribs, not as stacked beds.
+    w += 0.72 * noise.noise3(x / 4.6 + o2, y / 52, z / 4.6) + 0.26 * noise.noise3(x / 2.1, y / 30 + o2, z / 2.1);
     // Medium roughness.
     w += 0.42 * noise.fbm3(x / 3.4, y / 3.4 + o3, z / 3.4, 2);
     // Bedding: shallow grooves along the bedding planes, slightly wavy.
@@ -282,7 +315,11 @@ export function createPillar(spec, seed) {
     const fb = wy / ribB + 0.37;
     const ga = Math.abs(fa - Math.round(fa)) * ribA; // metres to the nearest plane
     const gb = Math.abs(fb - Math.round(fb)) * ribB;
-    w += 0.34 * (1 - smoothstep(0, 0.75, ga)) + 0.5 * (1 - smoothstep(0, 0.95, gb));
+    // Not every bedding plane has opened: some are deep grooves, some hairlines, some
+    // welded shut, and a groove comes and goes along the wall.
+    const openA = planeOpen(Math.round(fa), 17.3) * smoothstep(-0.35, 0.25, noise.noise3(x / 9 + o1, y / 6, z / 9));
+    const openB = planeOpen(Math.round(fb), 71.9) * smoothstep(-0.45, 0.15, noise.noise3(x / 13, y / 8 + o2, z / 13));
+    w += ribDepth * (fine ? 0.34 * openA * (1 - smoothstep(0, 0.5, ga)) + 0.5 * openB * (1 - smoothstep(0, 0.75, gb)) : 0.22 * openA * (1 - smoothstep(0, 0.75, ga)) + 0.36 * openB * (1 - smoothstep(0, 0.95, gb)));
     return w * rough;
   }
 

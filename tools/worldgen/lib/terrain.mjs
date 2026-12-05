@@ -36,28 +36,34 @@ export const WORLD = {
  * `flat` is the half-width of the crest, `steep` the slope of the sides (rise over run).
  */
 const MOUNDS = [
-  // The two shoulders of the ravine below the viewpoint: left, then right. Their skylines
-  // frame the bottom corners of the main view.
-  { a: [-46, 205, 292], b: [-36, 196, 284], flat: 10, steep: 1.1 },
-  { a: [-36, 196, 284], b: [-28, 214, 269], flat: 10, steep: 1.1 },
-  { a: [-28, 214, 269], b: [-22, 214, 240], flat: 10, steep: 1.1 },
-  { a: [-22, 214, 240], b: [-17.5, 200, 198], flat: 9, steep: 1.1 },
-  { a: [46, 205, 290], b: [36, 198, 278], flat: 10, steep: 1.1 },
-  { a: [36, 198, 278], b: [27, 210, 248], flat: 10, steep: 1.1 },
-  { a: [27, 210, 248], b: [16, 206, 224], flat: 12, steep: 1.1 },
-  { a: [16, 206, 224], b: [5.5, 200, 190], flat: 9, steep: 1.1 },
-  // The hill under the central group.
+  // The left shoulder of the ravine below the viewpoint: a forested spur whose skyline
+  // crosses the bottom left corner of the main view and then drops into the ravine.
+  { a: [-50, 205, 283], b: [-36, 198, 277], flat: 9, steep: 1.2 },
+  { a: [-36, 198, 277], b: [-28.5, 197, 272], flat: 8, steep: 1.25 },
+  { a: [-28.5, 197, 272], b: [-25, 190, 250], flat: 6, steep: 1.35 },
+  { a: [-25, 190, 250], b: [-22, 176, 222], flat: 5, steep: 1.4 },
+  { a: [-22, 176, 222], b: [-19.5, 162, 190], flat: 5, steep: 1.4 },
+  // The right shoulder: a nearer, lower hill along the bottom of the view, climbing to the right.
+  { a: [-4.5, 143, 246], b: [0, 140, 260], flat: 6, steep: 1.35 },
+  { a: [0, 140, 260], b: [7, 136, 263], flat: 7, steep: 1.3 },
+  { a: [7, 136, 263], b: [13.8, 129, 259], flat: 8, steep: 1.25 },
+  { a: [13.8, 129, 256], b: [22, 129, 264], flat: 8, steep: 1.25 },
+  { a: [22, 129, 264], b: [27, 129, 279], flat: 8, steep: 1.25 },
+  { a: [27, 129, 279], b: [34.6, 128, 293], flat: 9, steep: 1.2 },
+  { a: [34.6, 128, 293], b: [50, 150, 306], flat: 10, steep: 1.2 },
+  // The hill under the central group, and the tree-covered knob that stands on its left end.
   { a: [-6.2, 405, 181], b: [6.6, 414, 172], flat: 14, steep: 1.05 },
+  { a: [-6.2, 424, 238], flat: 6, steep: 2.2 },
   // The cone left of centre, the mass behind the central group, the spire behind right.
   { a: [-12.8, 560, 188], flat: 14, steep: 1.3 },
   { a: [-0.9, 560, 190], flat: 22, steep: 1.2 },
   { a: [4.8, 525, 185], flat: 10, steep: 1.3 },
   // The promontory on the right.
-  { a: [16, 600, 196], b: [24, 720, 212], flat: 26, steep: 1.1 },
-  { a: [24, 720, 212], b: [31, 1000, 226], flat: 40, steep: 1.0 },
+  { a: [16, 600, 196], b: [24, 720, 216], flat: 30, steep: 1.1 },
+  { a: [24, 720, 216], b: [31, 1000, 230], flat: 46, steep: 1.0 },
   // Further left.
-  { a: [-17, 720, 182], b: [-22, 800, 190], flat: 16, steep: 1.15 },
-  { a: [-22, 800, 190], b: [-29, 930, 200], flat: 20, steep: 1.1 },
+  { a: [-17, 720, 150], b: [-22, 800, 156], flat: 16, steep: 1.15 },
+  { a: [-22, 800, 156], b: [-29, 930, 164], flat: 20, steep: 1.1 },
 ];
 
 /**
@@ -66,7 +72,7 @@ const MOUNDS = [
  */
 const PITS = [
   // The ravine that drops away below the viewpoint, between the two shoulders.
-  { a: [-6, 135], b: [-5, 330], depth: 78, width: 62 },
+  { a: [-14, 120], b: [-9, 330], depth: 112, width: 28 },
 ];
 
 export function createTerrain(seed) {
@@ -128,8 +134,8 @@ export function createTerrain(seed) {
     const plateau = WORLD.plateauHeight + 14 * noise.fbm2(x / 520, z / 520 + 2.2, 3);
     const out = -d;
     const upland =
-      smoothstep(600, 9000, out) * (130 + 330 * Math.max(0, noise.fbm2(x / 3100 + 5, z / 3100, 4) + 0.25)) +
-      smoothstep(300, 2500, out) * 45 * noise.fbm2(x / 900, z / 900 + 4, 3);
+      smoothstep(500, 7000, out) * (110 + 440 * Math.max(0, noise.fbm2(x / 2600 + 5, z / 2600, 4) + 0.3)) +
+      smoothstep(300, 2500, out) * 60 * noise.fbm2(x / 900, z / 900 + 4, 3);
     return lerp(WORLD.talusTop, plateau, smoothstep(0, 46, out)) + upland;
   }
 

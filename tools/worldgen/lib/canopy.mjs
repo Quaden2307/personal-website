@@ -4,10 +4,11 @@
  * Trees and shrubs grow wherever the rock is flat enough to hold soil: the
  * tops, the ledges between beds, the talus skirt, and here and there a crack
  * in a wall. `findSites` picks those places from the rock mesh. `createCanopy`
- * turns the broadleaf ones into one lumpy solid, a crown-shaped blob per tree,
- * which is meshed like the rock and drawn with a foliage material. Pines are
- * left out of the solid: they are drawn as separate trees so that their
- * outlines break the skyline.
+ * turns them into one lumpy solid, which is meshed like the rock and drawn
+ * with a foliage material. A broadleaf tree is one crown-shaped blob. A conifer
+ * is a stack of blobs that narrows to a tip, so that its outline breaks the
+ * skyline, and it is given a dark `hue` so that the material paints it darker
+ * than the broadleaves around it.
  */
 import { createNoise, clamp, lerp, smin, smoothstep } from "./noise.mjs";
 
@@ -17,17 +18,18 @@ import { createNoise, clamp, lerp, smin, smoothstep } from "./noise.mjs";
  * @property {number} y
  * @property {number} z
  * @property {number} r      Crown radius in metres.
- * @property {number} ry     Crown half-height.
- * @property {0|1} kind      0 = broadleaf, 1 = pine.
+ * @property {number} ry     Crown half-height. For a conifer, the full height of the crown.
+ * @property {0|1} kind      0 = broadleaf, 1 = conifer.
  * @property {number} hue    0..1, colour variation between trees.
  * @property {number} flat   How flat and well supported the spot is, 0..1.
+ * @property {number} [lift] How far the crown is raised above its usual height, for trees that stand taller than their neighbours.
  */
 
 const RING = Array.from({ length: 8 }, (_, i) => [Math.cos((i / 8) * Math.PI * 2), Math.sin((i / 8) * Math.PI * 2)]);
 
 /**
  * @param {{positions: Float32Array, indices: Uint32Array}} mesh  The full-detail rock mesh.
- * @param {{sdf: Function, skirtTop: number, height: number}} pillar
+ * @param {{sdf: Function, skirtTop: number, height: number, spec?: {treeScale?: number}}} pillar
  * @param {ReturnType<import("./rng.mjs").createRng>} rng
  * @param {number} noiseSeed
  * @returns {Site[]}
@@ -35,6 +37,7 @@ const RING = Array.from({ length: 8 }, (_, i) => [Math.cos((i / 8) * Math.PI * 2
 export function findSites(mesh, pillar, rng, noiseSeed) {
   const { positions, indices } = mesh;
   const noise = createNoise(noiseSeed);
+  const treeScale = pillar.spec?.treeScale ?? 1;
   /** @type {Site[]} */
   const candidates = [];
 
@@ -62,10 +65,12 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
     // forest all over, however steep.
     const skirt = yMid < pillar.skirtTop + 8;
     const ground = up > 0.6 || (skirt && up > 0.3);
+    // Off the flat ground the densities are upper limits: each candidate is then kept or
+    // dropped by how well its spot suits a shrub (see below).
     let density;
     if (ground) density = 0.2;
-    else if (up > 0.25) density = 0.09;
-    else if (up > -0.1) density = 0.014;
+    else if (up > 0.25) density = 0.2;
+    else if (up > -0.1) density = 0.14;
     else continue;
     let count = area * density;
     count = Math.floor(count) + (rng() < count - Math.floor(count) ? 1 : 0);
@@ -80,6 +85,16 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
       const y = positions[a + 1] + uy * s + vy * w;
       const z = positions[a + 2] + uz * s + vz * w;
 
+      if (!ground) {
+        // Shrubs on the walls gather where water does: in the clefts between columns, and
+        // in patches that run down the wall. Between the patches the rock is bare.
+        const out = 2.2 / len;
+        const cleft = 1 - smoothstep(0.7, 1.9, pillar.sdf(x + nx * out, y + ny * out, z + nz * out));
+        const patch = smoothstep(-0.1, 0.5, noise.noise3(x / 14 + 5.1, y / 26, z / 14));
+        const suits = Math.min(1, 0.1 + 0.5 * cleft + 0.55 * patch) * (up > 0.25 ? 1 : 0.6);
+        if (rng() > suits) continue;
+      }
+
       // Support: how much ground there is around the spot, one stride out and a little down.
       let support = 0;
       for (const [dx, dz] of RING) if (pillar.sdf(x + dx * 3.4, y - 1.6 - (skirt ? 3 : 0), z + dz * 3.4) < 0) support++;
@@ -90,15 +105,28 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
       const patch = noise.noise3(x / 21, y / 30, z / 21);
       if (ground && patch < -0.5 && !skirt) continue;
 
+      // Sizes: a forest is a mix of many middling crowns and a few big ones. On the rock the
+      // trees are small: a summit carries a tuft of many little crowns, a ledge a shrub.
       let r;
-      if (ground) r = lerp(2.0, skirt ? 6.4 : 5.2, Math.pow(support, 1.3)) * rng.range(0.78, 1.25);
-      else if (up > 0.25) r = rng.range(1.4, 3.0);
-      else r = rng.range(0.9, 2.1);
+      if (ground && skirt) r = lerp(1.6, 3.6, Math.pow(support, 1.3)) * lerp(0.6, 1.15, Math.pow(rng(), 0.7));
+      else if (ground) r = lerp(1.5, 3.6, Math.pow(support, 1.3)) * rng.range(0.75, 1.25) * treeScale;
+      else if (up > 0.25) r = rng.range(1.2, 2.5) * treeScale;
+      else r = rng.range(0.8, 1.8) * treeScale;
 
-      // Pines take the exposed rims of the tops, where they stand against the sky.
+      // Conifers: dark, pointed trees. They take the exposed rims of the tops, where they
+      // stand against the sky, and grow in stands here and there through the forest.
       const exposed = ground && support > 0.3 && support < 0.85 && !skirt;
-      const kind = exposed && rng.chance(0.3) ? 1 : ground && !skirt && rng.chance(0.06) ? 1 : 0;
-      candidates.push({ x, y, z, r, ry: r * rng.range(0.85, 1.2), kind, hue: rng(), flat });
+      const stand = ground && noise.noise3(x / 34 + 9.3, 4.4, z / 34) > 0.18;
+      const kind = exposed && rng.chance(0.35) ? 1 : ground && rng.chance(stand ? 0.45 : 0.05) ? 1 : 0;
+      if (kind === 1) {
+        // The radius is that of the lowest branches; the crown is three to four times as tall.
+        r *= rng.range(0.7, 1.0);
+        candidates.push({ x, y, z, r, ry: r * rng.range(2.8, 3.8), lift: 0, kind, hue: rng() * 0.22, flat });
+      } else {
+        // One tree in five stands clear above its neighbours.
+        const lift = ground ? r * (rng.chance(0.2) ? rng.range(0.5, 0.9) : rng.range(0, 0.3)) : 0;
+        candidates.push({ x, y, z, r, ry: r * (ground ? rng.range(0.9, 1.25) : rng.range(0.85, 1.2)), lift, kind, hue: 0.28 + rng() * 0.72, flat });
+      }
     }
   }
 
@@ -127,7 +155,7 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
           const list = cells.get(`${ix + dx},${iy + dy},${iz + dz}`);
           if (!list) continue;
           for (const other of list) {
-            const min = (site.r + other.r) * 0.5;
+            const min = (site.r + other.r) * 0.56;
             const d2 = (site.x - other.x) ** 2 + (site.y - other.y) ** 2 + (site.z - other.z) ** 2;
             if (d2 < min * min) {
               crowded = true;
@@ -160,8 +188,21 @@ export function createCanopy(sites, noiseSeed, rng) {
   /** Blobs as flat arrays: centre, inverse radii, and the tree they belong to. */
   const blobs = [];
   sites.forEach((site, treeIndex) => {
-    if (site.kind !== 0) return;
-    const cy = site.y + site.ry * 0.9;
+    if (site.kind === 1) {
+      // A conifer: a stack of blobs that shrink toward the tip, a little off the plumb line.
+      const tiers = 4;
+      const leanX = rng.range(-0.06, 0.06);
+      const leanZ = rng.range(-0.06, 0.06);
+      for (let i = 0; i < tiers; i++) {
+        const t = i / (tiers - 1);
+        const rr = site.r * lerp(1, 0.3, Math.pow(t, 0.8));
+        const up = site.ry * (0.16 + 0.76 * t);
+        blobs.push({ x: site.x + leanX * up, y: site.y + up, z: site.z + leanZ * up, rx: rr, ry: Math.max(rr, site.ry * 0.2), tree: treeIndex });
+      }
+      return;
+    }
+    // Some crowns stand a little higher than their neighbours, on a longer trunk.
+    const cy = site.y + site.ry * 0.9 + (site.lift ?? 0);
     blobs.push({ x: site.x, y: cy, z: site.z, rx: site.r, ry: site.ry, tree: treeIndex });
     if (site.r > 2.6) {
       // Boughs: sub-crowns that give a big tree its cauliflower outline.
@@ -257,7 +298,7 @@ export function createCanopy(sites, noiseSeed, rng) {
         best = di;
         nearestTree = btree[i];
       }
-      d = smin(d, di, 1.1);
+      d = smin(d, di, 0.7);
     }
     if (d > 2.4) return d;
     // Leafy lumps.

@@ -11,6 +11,10 @@
 //                      shapes share one file, so this limits the whole bake
 //                      to the named shapes (for experiments)
 //   --out <folder>     Where to write (public/sim/zhangjiajie)
+//   --sites            Also write trees.bin, the list of every tree on every shape
+//                      (eight floats a tree). Nothing reads it yet: the trees are
+//                      part of the canopy meshes. It is for a later tree renderer
+//                      and is not committed.
 //   --jobs <n>         Worker threads (one per CPU core)
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -31,6 +35,7 @@ const { values: args } = parseArgs({
   options: {
     draft: { type: "boolean", default: false },
     layout: { type: "boolean", default: false },
+    sites: { type: "boolean", default: false },
     seed: { type: "string", default: "1" },
     only: { type: "string" },
     out: { type: "string", default: path.resolve(here, "../../public/sim/zhangjiajie") },
@@ -106,56 +111,56 @@ if (args.layout) {
 }
 
 async function bakeShapes() {
-console.log(`Baking ${specs.length} shapes (${args.draft ? "draft" : "full"} quality, seed ${seed}) with ${args.jobs} workers`);
-const shapes = await pool(specs, Number(args.jobs), async (spec) => {
-  const shape = await runShape(spec);
-  const tri = (levels) => levels.map((mesh) => mesh.indices.length / 3).join("/");
-  console.log(`  ${shape.id.padEnd(10)} rock ${tri(shape.rock)}  canopy ${tri(shape.canopy)}  trees ${shape.sites.length / 8}  ${JSON.stringify(shape.timings)}`);
-  return shape;
-});
+  console.log(`Baking ${specs.length} shapes (${args.draft ? "draft" : "full"} quality, seed ${seed}) with ${args.jobs} workers`);
+  const shapes = await pool(specs, Number(args.jobs), async (spec) => {
+    const shape = await runShape(spec);
+    const tri = (levels) => levels.map((mesh) => mesh.indices.length / 3).join("/");
+    console.log(`  ${shape.id.padEnd(10)} rock ${tri(shape.rock)}  canopy ${tri(shape.canopy)}  trees ${shape.sites.length / 8}  ${JSON.stringify(shape.timings)}`);
+    return shape;
+  });
 
-// --- Meshes ----------------------------------------------------------------------------------
-const meshes = [];
-for (const shape of shapes) {
-  shape.rock.forEach((mesh, level) => meshes.push({ name: `rock_${shape.id}_lod${level}`, ...mesh }));
-  shape.canopy.forEach((mesh, level) => meshes.push({ name: `canopy_${shape.id}_lod${level}`, ...mesh }));
-}
-const glb = await writeGlb(meshes);
-await writeFile(path.join(outDir, "pillars.glb"), glb);
+  // --- Meshes ----------------------------------------------------------------------------------
+  const meshes = [];
+  for (const shape of shapes) {
+    shape.rock.forEach((mesh, level) => meshes.push({ name: `rock_${shape.id}_lod${level}`, ...mesh }));
+    shape.canopy.forEach((mesh, level) => meshes.push({ name: `canopy_${shape.id}_lod${level}`, ...mesh }));
+  }
+  const glb = await writeGlb(meshes);
+  await writeFile(path.join(outDir, "pillars.glb"), glb);
 
-// --- Tree sites: one block of floats per shape -----------------------------------------------
-const siteBlocks = [];
-let siteOffset = 0;
-const table = shapes.map((shape) => {
-  const entry = {
-    id: shape.id,
-    kind: shape.kind,
-    height: round(shape.height),
-    radius: round(shape.radius),
-    skirtTop: round(shape.skirtTop),
-    rockLods: shape.rock.length,
-    canopyLods: shape.canopy.length,
-    sites: { offset: siteOffset, count: shape.sites.length / 8 },
-  };
-  // Ground chunks are built where they stand: the runtime finds them by their box.
-  if (shape.kind === "chunk") {
-    entry.box = shape.box.map(round);
-    entry.lodScale = chunks.find((chunk) => chunk.id === shape.id)?.lodScale ?? 1;
+  // --- Tree sites: one block of floats per shape -----------------------------------------------
+  const siteBlocks = [];
+  let siteOffset = 0;
+  const table = shapes.map((shape) => {
+    const entry = {
+      id: shape.id,
+      kind: shape.kind,
+      height: round(shape.height),
+      radius: round(shape.radius),
+      skirtTop: round(shape.skirtTop),
+      rockLods: shape.rock.length,
+      canopyLods: shape.canopy.length,
+      sites: { offset: siteOffset, count: shape.sites.length / 8 },
+    };
+    // Ground chunks are built where they stand: the runtime finds them by their box.
+    if (shape.kind === "chunk") {
+      entry.box = shape.box.map(round);
+      entry.lodScale = chunks.find((chunk) => chunk.id === shape.id)?.lodScale ?? 1;
+    }
+    siteBlocks.push(shape.sites);
+    siteOffset += shape.sites.length / 8;
+    return entry;
+  });
+  const sites = new Float32Array(siteOffset * 8);
+  {
+    let o = 0;
+    for (const block of siteBlocks) {
+      sites.set(block, o);
+      o += block.length;
+    }
   }
-  siteBlocks.push(shape.sites);
-  siteOffset += shape.sites.length / 8;
-  return entry;
-});
-const sites = new Float32Array(siteOffset * 8);
-{
-  let o = 0;
-  for (const block of siteBlocks) {
-    sites.set(block, o);
-    o += block.length;
-  }
-}
-await writeFile(path.join(outDir, "trees.bin"), new Uint8Array(sites.buffer));
-  console.log(`pillars.glb ${(glb.byteLength / 1024).toFixed(0)} KB, trees.bin ${(sites.byteLength / 1024).toFixed(0)} KB`);
+  if (args.sites) await writeFile(path.join(outDir, "trees.bin"), new Uint8Array(sites.buffer));
+  console.log(`pillars.glb ${(glb.byteLength / 1024).toFixed(0)} KB, ${siteOffset} trees${args.sites ? `, trees.bin ${(sites.byteLength / 1024).toFixed(0)} KB` : ""}`);
 
   return table;
 }

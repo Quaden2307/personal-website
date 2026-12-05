@@ -147,7 +147,7 @@ export async function buildSolid(pillar, spec, seed, options) {
     lap("canopyLods");
   }
 
-  // --- Tree sites, for the trees that are drawn one by one ---------------------------------
+  // --- Tree sites: where each tree stands, kept for `--sites` and for the tree counts ------
   const siteData = new Float32Array(sites.length * 8);
   sites.forEach((site, i) => {
     siteData.set([site.x, site.y, site.z, site.r, site.ry, site.kind, site.hue, site.flat], i * 8);

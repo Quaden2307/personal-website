@@ -21,19 +21,24 @@ import { WORLD } from "./terrain.mjs";
  * The hero group. `az` is degrees to the right of the view axis, `dist` metres
  * from the viewpoint, `top` the altitude of the summit, `turn` in degrees.
  */
-const HEROES = [
-  // The central group: rock tops on one forested hill.
-  { shape: "spire-e", az: -6.8, dist: 402, top: 248, scale: 0.85, turn: 140 },
-  { shape: "spire-d", az: -1.2, dist: 393, top: 229, scale: 0.6, turn: 300 },
-  { shape: "spire-e", az: 5.6, dist: 399, top: 236, scale: 0.75, turn: 20 },
-  { shape: "spire-b", az: 8.0, dist: 407, top: 206, scale: 0.5, turn: 110 },
-  { shape: "spire-a", az: -4.2, dist: 412, top: 222, scale: 0.5, turn: 215 },
-  // The forested cone left of centre, the rock mass behind the central group and the spire behind right.
+export const HEROES = [
+  // The central group: needles on one forested hill.
+  { shape: "needle-b", az: -8.0, dist: 402, top: 242, scale: 0.95, turn: 8 },
+  { shape: "needle-c", az: -1.65, dist: 393, top: 235, scale: 0.95, turn: 300 },
+  { shape: "needle-a", az: 6.1, dist: 384, top: 232, scale: 0.72, turn: 20 },
+  { shape: "needle-a", az: 7.9, dist: 409, top: 206, scale: 0.55, turn: 110 },
+  { shape: "needle-a", az: 9.4, dist: 412, top: 198, scale: 0.5, turn: 250 },
+  // The forested cone left of centre, the rock mass behind the central group, and the spire
+  // behind right with a needle beside it.
   { shape: "cluster-a", az: -12.8, dist: 560, top: 262, scale: 0.62, turn: 200 },
   { shape: "cluster-b", az: -0.9, dist: 560, top: 266, scale: 0.75, turn: 40 },
   { shape: "spire-c", az: 4.8, dist: 525, top: 264, scale: 0.78, turn: 75 },
+  { shape: "needle-a", az: 7.4, dist: 522, top: 250, scale: 0.62, turn: 190 },
   // The promontory on the right: cliffs with fins standing off them.
-  { shape: "massif-b", az: 24, dist: 720, top: 318, scale: 0.72, turn: 62 },
+  { shape: "cluster-b", az: 22.2, dist: 690, top: 314, scale: 0.9, turn: 62 },
+  { shape: "cluster-a", az: 26.2, dist: 742, top: 330, scale: 0.95, turn: 140 },
+  { shape: "wall-a", az: 29.5, dist: 800, top: 338, scale: 0.95, turn: 100 },
+  { shape: "spire-d", az: 24.6, dist: 655, top: 292, scale: 0.8, turn: 250 },
   { shape: "wall-a", az: 18.5, dist: 640, top: 298, scale: 0.8, turn: 118 },
   { shape: "massif-a", az: 30.5, dist: 960, top: 346, scale: 0.9, turn: 30 },
   { shape: "spire-c", az: 15, dist: 700, top: 270, scale: 0.8, turn: 330 },
@@ -42,10 +47,11 @@ const HEROES = [
   { shape: "spire-d", az: -17, dist: 720, top: 242, scale: 0.8, turn: 80 },
   { shape: "spire-a", az: -21.7, dist: 800, top: 262, scale: 0.9, turn: 290 },
   { shape: "cluster-a", az: -27.5, dist: 905, top: 280, scale: 0.9, turn: 10 },
-  // Rock tops that rise out of the trees close to the viewpoint.
-  { shape: "spire-b", az: -31, dist: 206, top: 311, scale: 0.55, turn: 160 },
-  { shape: "spire-e", az: 15.8, dist: 193, top: 265, scale: 1.1, turn: 60 },
-  { shape: "spire-b", az: 24.2, dist: 214, top: 274, scale: 0.72, turn: 215 },
+  // Rock heads that rise out of the trees close to the viewpoint: one on the left shoulder,
+  // two on the right.
+  { shape: "head-b", az: -27.4, dist: 200, top: 297, scale: 1.25, turn: 160 },
+  { shape: "head-a", az: 16.7, dist: 115, top: 296, scale: 0.95, turn: 60 },
+  { shape: "head-b", az: 23.8, dist: 125, top: 303, scale: 1.0, turn: 215 },
 ];
 
 /**
