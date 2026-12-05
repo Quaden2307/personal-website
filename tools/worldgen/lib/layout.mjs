@@ -65,14 +65,8 @@ export function createLayout(shapes, terrain, seed) {
   /** @type {{x: number, z: number, r: number}[]} */
   const taken = [];
 
-  // The viewpoint: on the plateau just behind the tip of the spur, looking at the world centre.
-  const tip = terrain.spurTip();
-  const back = 46; // metres behind the rim line
-  const view = {
-    x: Math.cos(WORLD.spurAngle) * (tip.r + back),
-    z: Math.sin(WORLD.spurAngle) * (tip.r + back),
-  };
-  view.ground = terrain.height(view.x, view.z);
+  // The viewpoint: on the plateau just behind the tip of the spur.
+  const view = terrain.viewpoint;
   // View axis: due north. The photo's composition is laid out around it.
   const place = (azDegrees, dist) => {
     const az = (azDegrees * Math.PI) / 180;
@@ -82,25 +76,34 @@ export function createLayout(shapes, terrain, seed) {
   const add = (shapeId, x, z, top, scale, turn, tint, sink = 0) => {
     const shape = shapes[index.get(shapeId)];
     if (!shape) return false;
-    const ground = terrain.height(x, z);
-    let scaleY = scale;
-    let y = top - shape.height * scaleY;
-    // A pillar must reach the ground: stretch it a little, or sink it, to fit.
-    if (y > ground - 4 - sink) {
-      scaleY = Math.min((top - (ground - 4 - sink)) / shape.height, scale * 1.3);
-      y = top - shape.height * scaleY;
+    // The foot stands on the ground and the summit reaches `top`: the pillar is stretched
+    // or squashed a little to fit. Where it would be squashed too far it is sunk into the
+    // ground instead (a stub on a slope); where it cannot reach, the summit comes down.
+    const foot = terrain.height(x, z) - 5 - sink;
+    let scaleY = (top - foot) / shape.height;
+    if (scaleY < scale * 0.62) scaleY = scale * 0.62;
+    if (scaleY > scale * 1.3) {
+      scaleY = scale * 1.3;
+      top = foot + shape.height * scaleY;
     }
+    const y = top - shape.height * scaleY;
     instances.push([index.get(shapeId), round(x), round(y), round(z), round(turn, 4), round(scale, 3), round(scaleY, 3), round(tint, 3)]);
     taken.push({ x, z, r: shape.radius * scale });
     return true;
   };
+
+  // --- 0. Ground chunks: one instance each, where they were built -------------------------
+  shapes.forEach((shape, i) => {
+    if (shape.kind === "chunk") instances.push([i, 0, 0, 0, 0, 1, 1, 0.5]);
+  });
+  const chunkCount = instances.length;
 
   // --- 1. Heroes ---------------------------------------------------------------------------
   for (const hero of HEROES) {
     const p = place(hero.az, hero.dist);
     add(hero.shape, p.x, p.z, hero.top, hero.scale, (hero.turn * Math.PI) / 180, rng());
   }
-  const heroCount = instances.length;
+  const heroCount = instances.length - chunkCount;
 
   // --- 2. Scatter --------------------------------------------------------------------------
   const scatterShapes = [
@@ -111,7 +114,9 @@ export function createLayout(shapes, terrain, seed) {
     ["spire-e", 3],
     ["cluster-a", 1.4],
     ["cluster-b", 1.4],
-    ["wall-a", 0.8],
+    ["wall-a", 1.2],
+    ["massif-a", 0.35],
+    ["massif-b", 0.35],
   ].filter(([id]) => index.has(id));
   const weightSum = scatterShapes.reduce((sum, [, w]) => sum + w, 0);
   const pickShape = () => {
@@ -123,7 +128,8 @@ export function createLayout(shapes, terrain, seed) {
     return scatterShapes[0][0];
   };
 
-  const tries = 26000;
+  // With `--only`, a bake can hold no scatter shapes at all.
+  const tries = scatterShapes.length > 0 ? 9000 : 0;
   for (let n = 0; n < tries; n++) {
     const a = rng() * Math.PI * 2;
     const rr = Math.sqrt(rng()) * (WORLD.rimRadius + 100);
@@ -144,14 +150,14 @@ export function createLayout(shapes, terrain, seed) {
     const forest = noise.fbm2(x / 520 + 9.3, z / 520, 3) + 0.25 * noise.noise2(x / 140, z / 140 + 5.5);
     // The far side of the valley, behind the heroes, is the dense wall of pillars in the photo.
     const backdrop = Math.abs(az) < 48 && dist > 1010 ? 0.42 : 0;
-    const density = clamp((forest + 0.12 + backdrop) * 2.4, 0, 1);
+    const density = clamp((forest + 0.02 + backdrop) * 2.2, 0, 1);
     if (rng() > density) continue;
 
     const id = pickShape();
     const shape = shapes[index.get(id)];
-    const scale = rng.range(0.74, 1.18);
+    const scale = shapes[index.get(id)].kind === "massif" ? rng.range(0.5, 0.8) : rng.range(0.66, 1.22);
     const radius = shape.radius * scale;
-    const gap = 16 + (1 - density) * 60;
+    const gap = 24 + (1 - density) * 80;
     let free = true;
     for (const other of taken) {
       const min = radius * 0.55 + other.r * 0.55 + gap;
@@ -167,7 +173,7 @@ export function createLayout(shapes, terrain, seed) {
     const top = 236 + 62 * rng() + 22 * noise.noise2(x / 700, z / 700);
     add(id, x, z, top, scale, rng() * Math.PI * 2, rng(), rng.range(0, 30));
   }
-  const scatterCount = instances.length - heroCount;
+  const scatterCount = instances.length - heroCount - chunkCount;
 
   // --- 3. Rim cliffs -----------------------------------------------------------------------
   const massifs = ["massif-a", "massif-b"].filter((id) => index.has(id));
@@ -195,8 +201,7 @@ export function createLayout(shapes, terrain, seed) {
 
   return {
     instances,
-    counts: { heroes: heroCount, scatter: scatterCount, rim: rimCount },
-    viewpoint: { x: round(view.x), z: round(view.z), ground: round(view.ground) },
+    counts: { chunks: chunkCount, heroes: heroCount, scatter: scatterCount, rim: rimCount },
   };
 }
 

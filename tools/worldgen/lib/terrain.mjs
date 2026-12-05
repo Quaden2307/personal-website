@@ -11,7 +11,7 @@
  *
  * World frame: +X east, +Y up, +Z south, y = 0 at the valley datum.
  */
-import { createNoise, clamp, lerp, smoothstep } from "./noise.mjs";
+import { createNoise, lerp, smoothstep } from "./noise.mjs";
 
 export const WORLD = {
   /** Mean radius of the rim line, metres from the world centre. */
@@ -32,6 +32,9 @@ export const WORLD = {
 
 export function createTerrain(seed) {
   const noise = createNoise(seed ^ 0x5bd1e995);
+
+  /** Centre of the hero group's stage: in front of the viewpoint spur. Set below, once the rim is known. */
+  const stage = { x: 0, z: 0 };
 
   /** Radius of the rim line in direction `theta`. */
   function rimAt(theta) {
@@ -54,7 +57,13 @@ export function createTerrain(seed) {
 
   function height(x, z) {
     const d = insideRim(x, z);
-    const floor = 30 + 24 * noise.fbm2(x / 430 + 3.1, z / 430, 3) + 9 * noise.fbm2(x / 95, z / 95 + 7.7, 2);
+    // The valley floor is hill country: forested ridges that the pillars stand on, with
+    // hollows between them where the mist pools.
+    let floor = 76 + 30 * noise.fbm2(x / 430 + 3.1, z / 430, 3) + 13 * noise.fbm2(x / 95, z / 95 + 7.7, 2);
+    // A broad rise under the hero group in front of the viewpoint.
+    const hx = x - stage.x;
+    const hz = z - stage.z;
+    floor += 22 * Math.exp(-(hx * hx + hz * hz) / (340 * 340));
     if (d >= 0) {
       const t = 1 - smoothstep(0, WORLD.talusWidth, d);
       // Spurs and gullies run down the slope.
@@ -71,11 +80,27 @@ export function createTerrain(seed) {
     return lerp(WORLD.talusTop, plateau, smoothstep(0, 46, out)) + upland;
   }
 
+  /** The ground with the viewpoint's foreground shoulders added. */
+  function heightWithForeground(x, z) {
+    let h = height(x, z);
+    for (const mound of foreground) {
+      const dist = Math.hypot(x - mound.x, z - mound.z);
+      if (dist > mound.reach) continue;
+      const lumpy = 1 + 0.18 * noise.noise2(x / 13 + mound.x, z / 13);
+      const m = mound.top - mound.steep * Math.max(0, dist - mound.flat) * lumpy;
+      // Smooth maximum, so the mound grows out of the slope without a crease.
+      const k = 8;
+      const t = Math.max(k - Math.abs(h - m), 0) / k;
+      h = Math.max(h, m) + t * t * k * 0.25;
+    }
+    return h;
+  }
+
   /** Unit normal of the ground. */
   function normal(x, z, out = [0, 1, 0]) {
     const e = 2;
-    const dx = (height(x + e, z) - height(x - e, z)) / (2 * e);
-    const dz = (height(x, z + e) - height(x, z - e)) / (2 * e);
+    const dx = (heightWithForeground(x + e, z) - heightWithForeground(x - e, z)) / (2 * e);
+    const dz = (heightWithForeground(x, z + e) - heightWithForeground(x, z - e)) / (2 * e);
     const len = Math.hypot(dx, 1, dz);
     out[0] = -dx / len;
     out[1] = 1 / len;
@@ -89,5 +114,27 @@ export function createTerrain(seed) {
     return { x: Math.cos(WORLD.spurAngle) * r, z: Math.sin(WORLD.spurAngle) * r, r };
   }
 
-  return { height, normal, insideRim, rimAt, spurTip, clamp };
+  /** Where the camera of the main reference view stands: on the plateau just behind the tip of the spur. */
+  const viewpoint = { x: 0, z: 0, ground: 0 };
+  /** Tree-covered shoulders just below the viewpoint, which frame the bottom corners of the view. */
+  const foreground = [];
+  {
+    const tip = spurTip();
+    stage.x = tip.x;
+    stage.z = tip.z - 440;
+    const back = 46;
+    viewpoint.x = Math.cos(WORLD.spurAngle) * (tip.r + back);
+    viewpoint.z = Math.sin(WORLD.spurAngle) * (tip.r + back);
+    viewpoint.ground = height(viewpoint.x, viewpoint.z);
+    const eye = viewpoint.ground + 11;
+    // Offsets are metres east and metres north of the viewpoint; tops are relative to eye level.
+    foreground.push(
+      { x: viewpoint.x - 31, z: viewpoint.z - 64, top: eye - 47, flat: 13, steep: 1.25, reach: 190 },
+      { x: viewpoint.x + 23, z: viewpoint.z - 44, top: eye - 31, flat: 9, steep: 1.35, reach: 170 },
+      { x: viewpoint.x + 78, z: viewpoint.z - 96, top: eye - 62, flat: 12, steep: 1.2, reach: 170 },
+      { x: viewpoint.x - 96, z: viewpoint.z - 122, top: eye - 84, flat: 16, steep: 1.1, reach: 190 },
+    );
+  }
+
+  return { height: heightWithForeground, normal, insideRim, rimAt, spurTip, viewpoint };
 }

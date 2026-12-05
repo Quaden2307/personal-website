@@ -64,8 +64,8 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
     const ground = up > 0.6 || (skirt && up > 0.3);
     let density;
     if (ground) density = 0.2;
-    else if (up > 0.25) density = 0.03;
-    else if (up > -0.1) density = 0.004;
+    else if (up > 0.25) density = 0.09;
+    else if (up > -0.1) density = 0.014;
     else continue;
     let count = area * density;
     count = Math.floor(count) + (rng() < count - Math.floor(count) ? 1 : 0);
@@ -92,8 +92,8 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
 
       let r;
       if (ground) r = lerp(2.0, skirt ? 6.4 : 5.2, Math.pow(support, 1.3)) * rng.range(0.78, 1.25);
-      else if (up > 0.25) r = rng.range(1.3, 2.6);
-      else r = rng.range(0.8, 1.7);
+      else if (up > 0.25) r = rng.range(1.4, 3.0);
+      else r = rng.range(0.9, 2.1);
 
       // Pines take the exposed rims of the tops, where they stand against the sky.
       const exposed = ground && support > 0.3 && support < 0.85 && !skirt;

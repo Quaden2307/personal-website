@@ -5,6 +5,7 @@
 //   node tools/worldgen/build.mjs --draft    coarser meshes, for quick looks
 //
 // Options
+//   --layout           Keep the baked meshes; redo only the layout and the ground
 //   --seed <integer>   Seed for everything random (1)
 //   --only <a,b>       Rebuild only these shapes' meshes is not supported: all
 //                      shapes share one file, so this limits the whole bake
@@ -12,7 +13,7 @@
 //   --out <folder>     Where to write (public/sim/zhangjiajie)
 //   --jobs <n>         Worker threads (one per CPU core)
 
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,6 +30,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const { values: args } = parseArgs({
   options: {
     draft: { type: "boolean", default: false },
+    layout: { type: "boolean", default: false },
     seed: { type: "string", default: "1" },
     only: { type: "string" },
     out: { type: "string", default: path.resolve(here, "../../public/sim/zhangjiajie") },
@@ -38,7 +40,18 @@ const { values: args } = parseArgs({
 const seed = Number(args.seed) >>> 0;
 const quality = args.draft ? QUALITY.draft : QUALITY.full;
 const only = args.only ? new Set(args.only.split(",")) : null;
-const specs = SHAPES.filter((spec) => !only || only.has(spec.id));
+const terrain = createTerrain(seed);
+// The slope below the viewpoint, in full detail.
+const view = terrain.viewpoint;
+const viewChunk = {
+  id: "chunk-view",
+  kind: "chunk",
+  region: { x0: view.x - 330, x1: view.x + 330, z0: view.z - 520, z1: view.z + 34 },
+  voxelScale: 2.4,
+  canopyVoxelScale: 1.25,
+  budget: 5,
+};
+const specs = [...SHAPES, viewChunk].filter((spec) => !only || only.has(spec.id));
 const outDir = path.resolve(args.out);
 await mkdir(outDir, { recursive: true });
 
@@ -65,6 +78,18 @@ async function pool(items, jobs, run) {
 }
 
 const started = Date.now();
+let shapeTable;
+let bakedQuality = args.draft ? "draft" : "full";
+if (args.layout) {
+  const previous = JSON.parse(await readFile(path.join(outDir, "world.json"), "utf8"));
+  shapeTable = previous.shapes;
+  bakedQuality = previous.quality;
+  console.log(`Keeping the ${shapeTable.length} baked shapes; redoing the layout`);
+} else {
+  shapeTable = await bakeShapes();
+}
+
+async function bakeShapes() {
 console.log(`Baking ${specs.length} shapes (${args.draft ? "draft" : "full"} quality, seed ${seed}) with ${args.jobs} workers`);
 const shapes = await pool(specs, Number(args.jobs), async (spec) => {
   const shape = await runShape(spec);
@@ -85,7 +110,7 @@ await writeFile(path.join(outDir, "pillars.glb"), glb);
 // --- Tree sites: one block of floats per shape -----------------------------------------------
 const siteBlocks = [];
 let siteOffset = 0;
-const shapeTable = shapes.map((shape) => {
+const table = shapes.map((shape) => {
   const entry = {
     id: shape.id,
     kind: shape.kind,
@@ -96,6 +121,8 @@ const shapeTable = shapes.map((shape) => {
     canopyLods: shape.canopy.length,
     sites: { offset: siteOffset, count: shape.sites.length / 8 },
   };
+  // Ground chunks are built where they stand: the runtime finds them by their box.
+  if (shape.kind === "chunk") entry.box = shape.box.map(round);
   siteBlocks.push(shape.sites);
   siteOffset += shape.sites.length / 8;
   return entry;
@@ -109,11 +136,14 @@ const sites = new Float32Array(siteOffset * 8);
   }
 }
 await writeFile(path.join(outDir, "trees.bin"), new Uint8Array(sites.buffer));
+  console.log(`pillars.glb ${(glb.byteLength / 1024).toFixed(0)} KB, trees.bin ${(sites.byteLength / 1024).toFixed(0)} KB`);
+
+  return table;
+}
 
 // --- Layout and ground ---------------------------------------------------------------------------
-const terrain = createTerrain(seed);
 const layout = createLayout(shapeTable, terrain, seed);
-const ground = buildGround(terrain, seed);
+const ground = buildGround(terrain, seed, [{ ...viewChunk.region, drop: 16 }]);
 orientOutward(ground.positions, ground.indices, ground.normals);
 const groundGlb = await writeGlb([{ name: "ground", ...ground }]);
 await writeFile(path.join(outDir, "ground.glb"), groundGlb);
@@ -123,9 +153,9 @@ await writeFile(
   JSON.stringify({
     generator: "tools/worldgen",
     seed,
-    quality: args.draft ? "draft" : "full",
+    quality: bakedQuality,
     world: WORLD,
-    viewpoint: layout.viewpoint,
+    viewpoint: { x: round(view.x), z: round(view.z), ground: round(view.ground) },
     siteStride: 8,
     shapes: shapeTable,
     counts: layout.counts,
@@ -133,10 +163,10 @@ await writeFile(
     instances: layout.instances,
   }),
 );
-console.log(`layout: ${JSON.stringify(layout.counts)}, viewpoint ${JSON.stringify(layout.viewpoint)}; ground ${ground.indices.length / 3} triangles, ${(groundGlb.byteLength / 1024).toFixed(0)} KB`);
+console.log(`layout: ${JSON.stringify(layout.counts)}, viewpoint ${JSON.stringify(view)}; ground ${ground.indices.length / 3} triangles, ${(groundGlb.byteLength / 1024).toFixed(0)} KB`);
 
 function round(value) {
   return Math.round(value * 100) / 100;
 }
 
-console.log(`pillars.glb ${(glb.byteLength / 1024).toFixed(0)} KB, trees.bin ${(sites.byteLength / 1024).toFixed(0)} KB, ${((Date.now() - started) / 1000).toFixed(1)} s`);
+console.log(`done in ${((Date.now() - started) / 1000).toFixed(1)} s`);

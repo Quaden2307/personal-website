@@ -28,6 +28,14 @@ import { createRng, hashString, mix32 } from "./rng.mjs";
  * @param {ShapeOptions} options
  */
 export async function buildShape(spec, seed, options) {
+  return buildSolid(createPillar(spec, seed), spec, seed, options);
+}
+
+/**
+ * The same, for any solid: `solid` needs sdf(), bounds, height and skirtTop.
+ * @param {{sdf: Function, bounds: {min: number[], max: number[]}, height: number, skirtTop: number}} pillar
+ */
+export async function buildSolid(pillar, spec, seed, options) {
   const timings = {};
   let clock = Date.now();
   const lap = (name) => {
@@ -35,7 +43,6 @@ export async function buildShape(spec, seed, options) {
     clock = Date.now();
   };
 
-  const pillar = createPillar(spec, seed);
   const rng = createRng(mix32(seed, hashString("shape:" + spec.id)));
   const budgetScale = spec.budget ?? 1;
 
@@ -131,12 +138,26 @@ export async function buildShape(spec, seed, options) {
     top = Math.max(top, p0[i + 1]);
   }
 
+  // The box around rock and trees together: ground chunks are found by it, not by an axis.
+  const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  for (const mesh of [rockLevels[0], canopyLevels[0]]) {
+    if (!mesh) continue;
+    for (let i = 0; i < mesh.positions.length; i += 3) {
+      for (let a = 0; a < 3; a++) {
+        const v = mesh.positions[i + a];
+        if (v < box[a]) box[a] = v;
+        if (v > box[a + 3]) box[a + 3] = v;
+      }
+    }
+  }
+
   return {
     id: spec.id,
     kind: spec.kind,
     height: top,
     radius,
-    skirtTop: pillar.skirtTop,
+    box,
+    skirtTop: Number.isFinite(pillar.skirtTop) ? pillar.skirtTop : 0,
     rock: rockLevels,
     canopy: canopyLevels,
     sites: siteData,
