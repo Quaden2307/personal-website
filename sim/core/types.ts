@@ -1,0 +1,149 @@
+/**
+ * Shared contract for the flight simulator. Every world and every part of the
+ * simulator talks to the others through the types in this file.
+ *
+ * Conventions
+ * - Units: metres, seconds, radians.
+ * - Axes: +X east, +Y up, +Z south. A heading of 0 flies north (toward -Z) and
+ *   a positive heading turns left (counter-clockwise seen from above).
+ * - y = 0 is the valley-floor datum of a world.
+ * - Import three.js classes from 'three/webgpu' and shader nodes from
+ *   'three/tsl' everywhere under sim/. Never import plain 'three' there, so the
+ *   renderer and the scene share one copy of every class.
+ */
+import type { PerspectiveCamera, Scene, WebGPURenderer } from "three/webgpu";
+
+export type QualityTier = "low" | "medium" | "high" | "ultra";
+
+/** Which graphics API the renderer ended up on. */
+export type BackendKind = "webgpu" | "webgl2";
+
+export type Vec3Tuple = readonly [x: number, y: number, z: number];
+
+export interface Vec3Like {
+  x: number;
+  y: number;
+  z: number;
+}
+
+/** Options read from the page URL. See sim/README.md for the query names. */
+export interface SimParams {
+  /** Id of the world to load. */
+  world: string;
+  /** Seed for everything random. The same seed gives the same world. */
+  seed: number;
+  /** World time in seconds to freeze the clock at, or null for a running clock. */
+  fixedTime: number | null;
+  /** Name of a camera bookmark to start at (flight is paused there), or null. */
+  bookmark: string | null;
+  /** Quality tier to force, or null to let the simulator choose. */
+  quality: QualityTier | null;
+  /** Show the debug overlay and expose window.__sim. Always on in development. */
+  debug: boolean;
+  /** Use the WebGL 2 backend even where WebGPU is available. */
+  forceWebGL: boolean;
+}
+
+/** What the simulator hands to a world. */
+export interface SimContext {
+  readonly renderer: WebGPURenderer;
+  readonly scene: Scene;
+  /** The one camera. A world may set near, far and fov in init(). */
+  readonly camera: PerspectiveCamera;
+  readonly params: Readonly<SimParams>;
+  readonly backend: BackendKind;
+  readonly quality: QualityTier;
+  readonly debug: boolean;
+  /**
+   * A random stream for `label`, derived from the seed. The same seed and label
+   * always give the same numbers, in [0, 1). Use this instead of Math.random()
+   * so that frames can be reproduced.
+   */
+  rng(label: string): () => number;
+  /** URL of a file under public/sim/, for example assetUrl("zhangjiajie/pillars.glb"). */
+  assetUrl(path: string): string;
+  /** Loading progress from 0 to 1, with a short label for the loading screen. */
+  reportProgress(fraction: number, label?: string): void;
+}
+
+/** A named camera pose, used for still-frame checks and for debugging. */
+export interface CameraBookmark {
+  name: string;
+  position: Vec3Tuple;
+  target: Vec3Tuple;
+  /** Vertical field of view in degrees. Defaults to the camera's own. */
+  fov?: number;
+  /** What this frame is for. */
+  note?: string;
+  /**
+   * File name of the reference photo this frame is compared with. The photos
+   * are stock images and are never committed; the check script is pointed at
+   * a folder that holds them.
+   */
+  reference?: string;
+}
+
+/** Where and how the vehicle starts. */
+export interface SpawnPoint {
+  position: Vec3Tuple;
+  /** Radians. 0 flies north (toward -Z); positive turns left. */
+  heading: number;
+  /** Starting airspeed in m/s. Defaults to the vehicle's cruise speed. */
+  speed?: number;
+}
+
+/** The flyable volume: a vertical cylinder. The flight model turns the vehicle back near its edge. */
+export interface WorldBounds {
+  center: readonly [x: number, z: number];
+  radius: number;
+  /** Highest altitude the vehicle may reach, in metres above the datum. */
+  ceiling: number;
+}
+
+/** Solid geometry as a distance field, for collisions, wall avoidance and the altitude readout. */
+export interface CollisionField {
+  /**
+   * Signed distance in metres from the point to the nearest solid (rock or
+   * ground): positive in open air, negative inside. Far from any surface it
+   * may under-estimate, but it must never over-estimate.
+   */
+  distance(x: number, y: number, z: number): number;
+  /** Unit vector pointing away from the nearest solid. Writes into `out` and returns it. */
+  normal<T extends Vec3Like>(x: number, y: number, z: number, out: T): T;
+  /** Height of the ground under (x, z), ignoring pillars. */
+  groundHeight?(x: number, z: number): number;
+}
+
+/** A world that draws frames its own way, for example through a post-processing chain. */
+export interface FramePipeline {
+  /** Draw one frame of ctx.scene from ctx.camera to the canvas. */
+  render(): void;
+  dispose?(): void;
+}
+
+export interface WorldModule {
+  readonly id: string;
+  /** Name shown in menus. */
+  readonly name: string;
+  readonly spawn: SpawnPoint;
+  readonly bounds: WorldBounds;
+  readonly bookmarks: readonly CameraBookmark[];
+  /** Build or load everything and add it to ctx.scene, lights and sky included. */
+  init(ctx: SimContext): Promise<void>;
+  /**
+   * Called once per drawn frame. `dt` is the world time since the last drawn
+   * frame and `time` is the world time now. With a frozen clock, `dt` is 0 and
+   * `time` never changes, so the frame must depend on `time` alone.
+   */
+  update(dt: number, time: number): void;
+  /** Leave undefined for a world that is only looked at. */
+  readonly collision?: CollisionField;
+  /** Leave undefined to have the simulator call renderer.render(scene, camera). */
+  createPipeline?(ctx: SimContext): FramePipeline;
+  /** Extra values to show in window.__sim.info(). */
+  debugInfo?(): Record<string, unknown>;
+  dispose(): void;
+}
+
+/** The default export of sim/worlds/<id>/index.ts. */
+export type WorldFactory = () => WorldModule;

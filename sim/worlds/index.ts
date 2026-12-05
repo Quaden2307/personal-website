@@ -1,0 +1,13 @@
+import type { WorldFactory } from "../core/types";
+
+/**
+ * Every world the simulator can load, by id. Each world lives in its own
+ * folder and is loaded on demand, so a visitor only downloads the world they
+ * fly in.
+ */
+export const worlds: Record<string, () => Promise<{ default: WorldFactory }>> = {
+  greybox: () => import("./greybox"),
+  zhangjiajie: () => import("./zhangjiajie"),
+};
+
+export const defaultWorld = "greybox";
