@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { SimApp } from "@/sim";
+import FlightHud from "./FlightHud";
 import styles from "./SimCanvas.module.css";
 
 type Status =
@@ -10,12 +12,14 @@ type Status =
 
 /**
  * The page side of the simulator: it makes room for the canvas, loads the
- * simulator code only in the browser, and shows progress or a way out if the
- * browser cannot run it. Everything that flies lives under sim/.
+ * simulator code only in the browser, shows progress or a way out if the
+ * browser cannot run it, and puts the flight's panels over the view.
+ * Everything that flies lives under sim/.
  */
 export default function SimCanvas() {
   const hostRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<Status>({ phase: "loading", progress: 0, label: "Starting" });
+  const [app, setApp] = useState<SimApp | null>(null);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -25,10 +29,9 @@ export default function SimCanvas() {
 
     (async () => {
       try {
-        const [{ Sim }, { readParams }] = await Promise.all([import("@/sim/core/sim"), import("@/sim/core/params")]);
+        const { startSim } = await import("@/sim");
         if (cancelled) return;
-        const params = readParams(window.location.search, process.env.NODE_ENV === "development");
-        const sim = await Sim.create(host, params, {
+        const started = await startSim(host, {
           onProgress: (progress, label) => {
             if (!cancelled) setStatus({ phase: "loading", progress, label });
           },
@@ -37,12 +40,14 @@ export default function SimCanvas() {
           },
         });
         if (cancelled) {
-          sim.dispose();
+          started.dispose();
           return;
         }
-        stop = () => sim.dispose();
-        await sim.ready;
-        if (!cancelled) setStatus((current) => (current.phase === "failed" ? current : { phase: "ready" }));
+        stop = () => started.dispose();
+        await started.sim.ready;
+        if (cancelled) return;
+        setApp(started);
+        setStatus((current) => (current.phase === "failed" ? current : { phase: "ready" }));
       } catch (error) {
         console.error(error);
         if (!cancelled) setStatus({ phase: "failed", message: error instanceof Error ? error.message : String(error) });
@@ -51,12 +56,16 @@ export default function SimCanvas() {
 
     return () => {
       cancelled = true;
+      setApp(null);
       stop?.();
     };
   }, []);
 
+  const host = hostRef.current;
+
   return (
     <div ref={hostRef} className={styles.host}>
+      {status.phase === "ready" && app?.flight && host && <FlightHud sim={app.sim} flight={app.flight} host={host} />}
       <div className={styles.veil} data-phase={status.phase} data-sim-veil aria-live="polite">
         {status.phase === "loading" && (
           <>

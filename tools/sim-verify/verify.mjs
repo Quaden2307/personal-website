@@ -74,7 +74,8 @@ const settle = Math.max(0, Number(options.settle) || 0);
 const timeout = (Number(options.timeout) || 120) * 1000;
 const outDir = path.resolve(options.out);
 
-const query = new URLSearchParams({ seed: options.seed, t: options.time, debug: "1" });
+// fly=0: the frames are of the world alone, with no vehicle in the air and no panels over the view.
+const query = new URLSearchParams({ seed: options.seed, t: options.time, debug: "1", fly: "0" });
 if (options.world) query.set("world", options.world);
 if (options.quality) query.set("q", options.quality);
 if (options.gl) query.set("gl", "1");

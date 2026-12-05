@@ -1,0 +1,29 @@
+# Notes for Claude Code
+
+Caden Sun's personal site (cadensun.com): Next.js App Router, React, TypeScript, deployed by Vercel from `main`.
+
+## The site
+
+- `app/page.tsx` is the home page, a sheet of paper on a desk with a cat. All of its text lives in `lib/content.ts`.
+- `scripts/fetch-fonts.mjs` runs before `dev` and `build` and downloads a font whose licence does not allow it to be committed. If the download fails the build still works.
+
+## The flight simulator
+
+- `/fly` is a 3D flight simulator in progress: plain TypeScript on three.js under `sim/`, with the page around the canvas in `components/sim/`.
+- Read `sim/README.md` before touching it. It has the layout, the conventions (units, axes, imports, random numbers), the URL options, the controls, and the debug handle `window.__sim`.
+- `sim/core/types.ts` is the contract between the parts. Change it only together with everything that depends on it.
+- The work happens on the `flight-sim` branch and branches cut from it. `main` is the live site.
+
+## Checks
+
+- `npx tsc --noEmit` type-checks everything.
+- `npm run sim:flight-check` flies the flight model without a browser.
+- `npm run sim:verify -- --world greybox` captures a frame at each camera bookmark. It needs the site running and Playwright. A headless browser usually draws in software, so judge frame rate and the WebGPU path on a real GPU: add `--headed --channel chrome`.
+- `npm run build` must pass before a push.
+
+## Rules
+
+- Never push to `main`, and open a pull request only when asked.
+- Commit messages are one plain subject line, with a body only when it helps. No trailers of any kind.
+- Reference photos are stock images and are never committed. Neither is anything under `.claude/` or `.sim-verify/`.
+- Comments and documentation say what the code does and why, in plain English.

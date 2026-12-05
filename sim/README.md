@@ -6,10 +6,12 @@ The simulator behind `/fly`: a small plane flying through Zhangjiajie's sandston
 
 | Folder | What lives there |
 | --- | --- |
+| `sim/index.ts` | The front door: `startSim()` starts the simulator and, unless the page was opened with `bm=` or `fly=0`, a flight |
 | `sim/core/` | Start-up, the renderer, the frame loop, URL options, debug hooks, and `types.ts`, the contract every other part is written against |
-| `sim/flight/` | The flight model and the vehicles |
-| `sim/input/` | Keyboard, mouse and trackpad |
+| `sim/flight/` | The flight model (`model.ts`), the vehicles as sets of numbers (`profile.ts`), what they look like, and `session.ts`, which ties one flight together |
+| `sim/input/` | Keyboard, mouse, trackpad and touch |
 | `sim/camera/` | The chase camera |
+| `components/sim/` | The page around the canvas: loading, the start card, speed and height, the pause menu and the tuning panel |
 | `sim/worlds/<id>/` | One folder per world. `greybox` is a plain test valley; `zhangjiajie` is the real setting |
 | `sim/atmosphere/` | Sky, sun, haze, mist and the post-processing chain |
 | `tools/worldgen/` | Offline scripts that generate the scenery into `public/sim/` |
@@ -31,7 +33,8 @@ The simulator behind `/fly`: a small plane flying through Zhangjiajie's sandston
 | `world=<id>` | Which world to load |
 | `seed=<integer>` | Seed for everything random |
 | `t=<seconds>` | Freeze the world clock at this time |
-| `bm=<name>` | Start at a named camera bookmark, with flight paused |
+| `bm=<name>` | Start at a named camera bookmark, with no vehicle |
+| `fly=0` | No vehicle and no panels: the world alone, as the frame check captures it |
 | `q=low\|medium\|high\|ultra` | Force a quality tier |
 | `debug=1` | Show the debug overlay and expose `window.__sim` (always on in development) |
 | `gl=1` | Use the WebGL 2 backend even where WebGPU is available |
@@ -39,6 +42,35 @@ The simulator behind `/fly`: a small plane flying through Zhangjiajie's sandston
 ## Running it
 
 `npm run dev`, then open `http://localhost:3000/fly`. In development a read-out in the corner shows the frame rate, draw calls, triangles, and which graphics API and GPU are in use.
+
+## Flying
+
+| Control | What it does |
+| --- | --- |
+| `W` `A` `S` `D` or the arrow keys | Climb, turn left, dive, turn right |
+| The pointer | A stick: bring it to the ring in the middle of the window, then move it the way to go. The further from the ring, the harder the turn. A steering key takes over until the pointer is brought back to the ring |
+| A finger on a touch screen | A stick that rests wherever the finger first touched |
+| `Shift`, or the mouse button held | Faster |
+| `Space`, or the right mouse button | Slower |
+| `Q` `E` | Slide sideways (the carpet, while hovering) |
+| `Esc` or `P` | Pause and the menu: vehicle, pointer steering, inverted pitch |
+| `R` | Back to the starting point |
+| `V` | Switch between the plane and the carpet |
+| `T` | The tuning panel |
+
+The flight model is arcade with assists: the controls set where the nose should go and smoothing takes it there, the wings and the nose level themselves, there is no stall, the edge of the world turns the vehicle back, and a hidden instructor steers away from rock ahead. A scrape bounces; a head-on hit fades out and puts the vehicle back on a safe stretch of its own path.
+
+A vehicle is a set of numbers in `sim/flight/profile.ts`. The tuning panel changes them while flying and keeps the changes in the browser (`localStorage`, under `fly:tuning:<vehicle>`; the menu's choices are under `fly:options`). "Copy settings" puts the changed values on the clipboard, ready to become the defaults in `profile.ts`.
+
+## Checking the flight model
+
+The model is plain arithmetic with no three.js in it, so it can be flown without a browser:
+
+```
+npm run sim:flight-check
+```
+
+This flies scripted inputs for a few hundred simulated minutes in about a second and checks what the model promises: level flight stays level, a held turn is steady, the edge turns the plane back, crashes hands off are rare, a crash puts the plane back somewhere safe, the same inputs give the same flight. It needs Node 22.18 or newer, which runs TypeScript files directly.
 
 ## Checking frames
 
@@ -66,3 +98,16 @@ Available in development and with `?debug=1`, for scripts and for the browser co
 | `__sim.setTime(seconds)` | Freezes the world clock; `null` lets it run |
 | `__sim.step(seconds)` | Advances the simulation by an exact amount, in fixed steps |
 | `await __sim.renderOnce()` | Draws one frame now and waits until it is on screen |
+
+With a flight in progress there is also `__sim.flight`, for flying by script:
+
+| Call | What it does |
+| --- | --- |
+| `__sim.flight.state()` | Position, attitude (degrees), speed, height, and what the assists are doing |
+| `__sim.flight.setInput({ turn, pitch, throttle, strafe })` | Flies with these controls, each from -1 to 1, instead of the keys and the pointer; `null` hands control back |
+| `__sim.flight.place(x, y, z, yaw)` | Puts the vehicle somewhere, level, at cruise speed |
+| `__sim.flight.reset()` | Back to the starting point |
+| `__sim.flight.setVehicle(id)` | `"plane"` or `"carpet"` |
+| `__sim.flight.setTuning(key, value)` | Changes one value of the vehicle's profile |
+
+A flight starts paused behind its start card. For an exact, repeatable flight, keep it paused and step it: `__sim.pause()`, `__sim.flight.setInput({ turn: 1 })`, then `__sim.step(1 / 60)` as many times as needed and `await __sim.renderOnce()`.

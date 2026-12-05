@@ -1,3 +1,4 @@
+import type { FlightDebugHandle } from "../flight/session";
 import type { Sim, SimInfo } from "./sim";
 import type { CameraBookmark, Vec3Tuple } from "./types";
 
@@ -23,6 +24,8 @@ export interface SimDebugHandle {
   step(seconds: number): void;
   /** Draws one frame with the current state and waits until it is on screen. */
   renderOnce(): Promise<void>;
+  /** Scripted flying. Present while a vehicle is being flown: always, unless the page was opened with bm= or fly=0. */
+  flight?: FlightDebugHandle;
 }
 
 declare global {
