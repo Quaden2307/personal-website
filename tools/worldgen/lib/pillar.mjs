@@ -1,0 +1,306 @@
+/**
+ * The shape of one sandstone pillar, as a signed distance function.
+ *
+ * Zhangjiajie's pillars are what is left of a flat-bedded quartz sandstone
+ * plateau after water has opened its two sets of vertical joints. That history
+ * is what the model copies:
+ *
+ *  - a pillar is a bundle of vertical columns on a jittered grid that follows
+ *    the two joint directions, so cross-sections are blocky, not round;
+ *  - each column ends on a bedding plane, tallest near the axis and stepping
+ *    down toward the edge, which gives ragged crowns and tree-covered shoulders;
+ *  - horizontal beds of uneven thickness step the walls in and out, which
+ *    gives the stacked-block look and the ledges that plants grow on;
+ *  - weathering rounds everything a little and flutes the walls.
+ *
+ * Local frame: +Y up, y = 0 at the foot of the pillar (the shape continues
+ * below it so that it can be sunk into the ground), the axis at x = z = 0.
+ * Distances are in metres; negative is inside the rock.
+ */
+import { createRng, mix32, hashString } from "./rng.mjs";
+import { createNoise, clamp, lerp, smoothstep, smin } from "./noise.mjs";
+
+/**
+ * @typedef {object} PillarSpec
+ * @property {string} id
+ * @property {"spire"|"cluster"|"massif"|"stub"} kind
+ * @property {number} height        Height of the tallest column above the foot.
+ * @property {number} radiusU       Half-size of the footprint along the first joint direction.
+ * @property {number} radiusV       Half-size along the second joint direction.
+ * @property {number} cell          Typical column width.
+ * @property {number} [jointAngle]  Direction of the first joint set, radians.
+ * @property {number} [taper]       How much the cross-section shrinks from foot to top (0..1).
+ * @property {[number, number]} [lean] Sideways drift in metres per metre of height.
+ * @property {number} [core]        Fraction of the footprint radius that reaches full height.
+ * @property {number} [shoulder]    Height of the outermost columns as a fraction of the full height.
+ * @property {number} [fingers]     Chance that an outer column is a detached tall spire.
+ * @property {number} [rough]       Scale of the weathering displacement (1 = default).
+ * @property {number} [skirt]       Height of the vegetated talus skirt as a fraction of the height.
+ */
+
+const DEPTH_BELOW_FOOT = 40;
+
+/**
+ * @param {PillarSpec} spec
+ * @param {number} seed
+ */
+export function createPillar(spec, seed) {
+  const rng = createRng(mix32(seed, hashString("pillar:" + spec.id)));
+  const noise = createNoise(mix32(seed, hashString("pillar-noise:" + spec.id)));
+
+  const H = spec.height;
+  const ru = spec.radiusU;
+  const rv = spec.radiusV;
+  const jointAngle = spec.jointAngle ?? rng.range(0, Math.PI);
+  const cosJ = Math.cos(jointAngle);
+  const sinJ = Math.sin(jointAngle);
+  const taper = spec.taper ?? 0.12;
+  const leanX = spec.lean?.[0] ?? 0;
+  const leanZ = spec.lean?.[1] ?? 0;
+  const core = spec.core ?? 0.5;
+  const shoulder = spec.shoulder ?? 0.38;
+  const fingers = spec.fingers ?? 0.08;
+  const rough = spec.rough ?? 1;
+  const skirtTop = (spec.skirt ?? 0.12) * H;
+
+  // --- Bedding: packages of beds, from below the foot to above the top. -------------------
+  const beds = [-DEPTH_BELOW_FOOT];
+  {
+    let y = -DEPTH_BELOW_FOOT;
+    while (y < H + 30) {
+      // Mostly medium beds, now and then a thick massive one.
+      const thick = rng.chance(0.22) ? rng.range(14, 24) : rng.range(5, 12);
+      y += thick;
+      beds.push(y);
+    }
+  }
+  const nBeds = beds.length - 1; // package k spans beds[k]..beds[k + 1]
+  const BED_BLEND = 0.55; // half-width of the transition between two packages
+  const yStep = 0.25;
+  const bedLookup = new Int16Array(Math.ceil((H + 30 + DEPTH_BELOW_FOOT) / yStep) + 2);
+  {
+    let k = 0;
+    for (let i = 0; i < bedLookup.length; i++) {
+      const y = -DEPTH_BELOW_FOOT + i * yStep;
+      while (k < nBeds - 1 && y >= beds[k + 1]) k++;
+      bedLookup[i] = k;
+    }
+  }
+  const snapToBed = (y) => {
+    let best = beds[0];
+    for (const b of beds) if (Math.abs(b - y) < Math.abs(best - y)) best = b;
+    return best;
+  };
+
+  // Stepped taper: the whole cross-section shrinks a little at some bedding planes, so
+  // ledges run right around the pillar. scale[k] applies inside package k.
+  const scale = new Float32Array(nBeds);
+  {
+    let s = 1 + taper * 0.35;
+    for (let k = 0; k < nBeds; k++) {
+      const yMid = (beds[k] + beds[k + 1]) / 2;
+      if (yMid > 0) {
+        const r = rng();
+        // Small steps most of the time, a real ledge now and then, a slight overhang rarely.
+        const step = r < 0.14 ? rng.range(0.035, 0.075) : r < 0.24 ? -rng.range(0.01, 0.03) : rng.range(0.0, 0.016);
+        s -= step * (taper / 0.12);
+      }
+      scale[k] = clamp(s, 0.55, 1.25);
+    }
+  }
+
+  // --- Columns on a jittered grid aligned with the joints. ---------------------------------
+  const lines = (radius) => {
+    const out = [-radius];
+    let x = -radius;
+    while (x < radius) {
+      x += spec.cell * rng.range(0.62, 1.42);
+      out.push(x);
+    }
+    // Centre the grid on the axis.
+    const shift = (out[0] + out[out.length - 1]) / 2;
+    return out.map((v) => v - shift);
+  };
+  const U = lines(ru);
+  const V = lines(rv);
+  const nu = U.length - 1;
+  const nv = V.length - 1;
+
+  const present = new Uint8Array(nu * nv);
+  const colTop = new Float32Array(nu * nv);
+  const colCu = new Float32Array(nu * nv);
+  const colCv = new Float32Array(nu * nv);
+  const colHu = new Float32Array(nu * nv);
+  const colHv = new Float32Array(nu * nv);
+  const colRound = new Float32Array(nu * nv);
+  const colTiltU = new Float32Array(nu * nv);
+  const colTiltV = new Float32Array(nu * nv);
+  const colInset = new Float32Array(nu * nv * nBeds); // per package, includes the crack inset
+
+  const nOff = rng.range(0, 100);
+  let tallest = 0;
+  for (let j = 0; j < nv; j++) {
+    for (let i = 0; i < nu; i++) {
+      const c = j * nu + i;
+      const cu = (U[i] + U[i + 1]) / 2;
+      const cv = (V[j] + V[j + 1]) / 2;
+      const hu = (U[i + 1] - U[i]) / 2;
+      const hv = (V[j + 1] - V[j]) / 2;
+      const rho = Math.hypot(cu / ru, cv / rv) + 0.22 * noise.noise2(cu / (spec.cell * 1.7) + nOff, cv / (spec.cell * 1.7));
+      if (rho > 1.02) continue;
+
+      // Height. Walls here are close to vertical, so a column is either part of the
+      // standing tower (near full height) or part of the low shoulder around it; the
+      // chance of standing falls from the core outward.
+      const t = smoothstep(core, 1.0, rho);
+      const trend = noise.noise2(cu / (spec.cell * 2.3) + 31.7, cv / (spec.cell * 2.3) + nOff);
+      const standing = rng() + 0.35 * trend > Math.pow(t, 0.8) * 1.15;
+      let frac;
+      if (standing) {
+        // Neighbouring columns share a height trend, so blocks of two or three stand together.
+        frac = 1 - 0.2 * t - 0.1 * rng() + 0.07 * trend;
+        if (t < 0.25 && rng.chance(0.12)) frac *= rng.range(0.78, 0.92); // a notch in the crown
+      } else {
+        frac = shoulder * rng.range(0.55, 1.25) * (1 + 0.25 * trend);
+        if (rng.chance(fingers)) frac = rng.range(0.66, 0.93); // a detached finger beside the tower
+      }
+      if (spec.kind === "massif" && t < 0.05) frac = lerp(frac, 1, 0.8);
+      const top = snapToBed(clamp(frac, 0.08, 1.02) * H);
+
+      present[c] = 1;
+      colTop[c] = top;
+      colCu[c] = cu + rng.range(-0.25, 0.25);
+      colCv[c] = cv + rng.range(-0.25, 0.25);
+      colHu[c] = hu;
+      colHv[c] = hv;
+      colRound[c] = rng.range(0.9, 2.2);
+      colTiltU[c] = rng.range(-0.05, 0.05);
+      colTiltV[c] = rng.range(-0.05, 0.05);
+      tallest = Math.max(tallest, top);
+
+      // Joints: most are tight, some are open clefts.
+      const crack = rng.chance(0.18) ? rng.range(0.9, 1.7) : rng.range(0.15, 0.55);
+      for (let k = 0; k < nBeds; k++) {
+        let inset = crack + rng.range(-0.18, 0.22);
+        const yMid = (beds[k] + beds[k + 1]) / 2;
+        // Blocks that have fallen out: alcoves in the wall, more of them high up.
+        if (yMid > skirtTop && rng.chance(0.03 + 0.07 * clamp(yMid / top, 0, 1))) inset += rng.range(1.2, 3.0);
+        colInset[c * nBeds + k] = Math.min(inset, Math.min(hu, hv) * 0.6);
+      }
+    }
+  }
+
+  // The talus skirt: a cone of fallen rock around the foot, later covered in forest.
+  const skirtRadius = Math.max(ru, rv) * (spec.kind === "massif" ? 0.9 : 0.78);
+  const skirtSlope = 0.85; // metres out per metre down
+  const skirtAspectU = ru / Math.max(ru, rv);
+  const skirtAspectV = rv / Math.max(ru, rv);
+
+  const SMOOTH = 0.9;
+  const maxDisp = 2.6 * rough;
+
+  /** The columns alone, without weathering. */
+  function macro(x, y, z) {
+    // Undo the lean, then go to joint-aligned coordinates.
+    const yl = Math.max(y, 0);
+    const px = x - leanX * yl;
+    const pz = z - leanZ * yl;
+    const u0 = px * cosJ + pz * sinJ;
+    const v0 = -px * sinJ + pz * cosJ;
+
+    // Stepped taper around the axis.
+    const yi = clamp(Math.floor((y + DEPTH_BELOW_FOOT) / yStep), 0, bedLookup.length - 1);
+    const k = bedLookup[yi];
+    const kLo = Math.max(k - 1, 0);
+    const kHi = Math.min(k + 1, nBeds - 1);
+    const t0 = smoothstep(-BED_BLEND, BED_BLEND, y - beds[k]);
+    const t1 = smoothstep(-BED_BLEND, BED_BLEND, y - beds[k + 1]);
+    const s = scale[kLo] + (scale[k] - scale[kLo]) * t0 + (scale[kHi] - scale[k]) * t1;
+    const u = u0 / s;
+    const v = v0 / s;
+
+    // The cell under the point, and its eight neighbours.
+    let ci = 0;
+    while (ci < nu - 1 && u > U[ci + 1]) ci++;
+    let cj = 0;
+    while (cj < nv - 1 && v > V[cj + 1]) cj++;
+
+    let d = 1e9;
+    for (let j = Math.max(cj - 1, 0); j <= Math.min(cj + 1, nv - 1); j++) {
+      for (let i = Math.max(ci - 1, 0); i <= Math.min(ci + 1, nu - 1); i++) {
+        const c = j * nu + i;
+        if (!present[c]) continue;
+        const base = c * nBeds;
+        const inset = colInset[base + kLo] + (colInset[base + k] - colInset[base + kLo]) * t0 + (colInset[base + kHi] - colInset[base + k]) * t1;
+        const r = colRound[c];
+        const du = u - colCu[c];
+        const dv = v - colCv[c];
+        const qx = Math.abs(du) - (colHu[c] - inset) + r;
+        const qy = Math.abs(dv) - (colHv[c] - inset) + r;
+        const d2 = (Math.min(Math.max(qx, qy), 0) + Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) - r) * s;
+        const dTop = y - (colTop[c] + colTiltU[c] * du + colTiltV[c] * dv);
+        // Extrusion of the rounded box up to its top, with a rounded upper edge.
+        const er = 1.1;
+        const ex = d2 + er;
+        const ey = dTop + er;
+        const dc = Math.min(Math.max(ex, ey), 0) + Math.hypot(Math.max(ex, 0), Math.max(ey, 0)) - er;
+        d = smin(d, dc, SMOOTH);
+      }
+    }
+
+    // Talus skirt.
+    if (y < skirtTop + 12) {
+      const rr = Math.hypot(u0 / skirtAspectU, v0 / skirtAspectV);
+      // Lumpy rather than a clean cone: gullies and spurs run down it.
+      const lump = 1 + 0.28 * noise.noise2(u0 / 26 + nOff, v0 / 26) + 0.12 * noise.noise2(u0 / 9, v0 / 9 + nOff);
+      const cone = (rr - (skirtRadius + (skirtTop - y) * skirtSlope) * lump) * 0.62;
+      const cap = y - skirtTop - 4 * lump;
+      const dSkirt = Math.max(cone, cap);
+      d = smin(d, dSkirt, 9);
+    }
+    return d;
+  }
+
+  const o1 = rng.range(0, 50);
+  const o2 = rng.range(0, 50);
+  const o3 = rng.range(0, 50);
+  const ribA = rng.range(3.1, 4.2);
+  const ribB = rng.range(5.3, 7.1);
+
+  /** Weathering: how far the surface is pushed in (positive) or out (negative). */
+  function weathering(x, y, z) {
+    // Large lumps and hollows.
+    let w = 1.15 * noise.fbm3(x / 17 + o1, y / 23, z / 17, 3);
+    // Vertical fluting: runnels that water has cut down the walls.
+    w += 0.55 * noise.noise3(x / 4.6 + o2, y / 46, z / 4.6);
+    // Medium roughness.
+    w += 0.42 * noise.fbm3(x / 3.4, y / 3.4 + o3, z / 3.4, 2);
+    // Bedding: shallow grooves along the bedding planes, slightly wavy.
+    const wy = y + 1.3 * noise.noise3(x / 31 + o3, y / 19, z / 31);
+    const fa = wy / ribA;
+    const fb = wy / ribB + 0.37;
+    const ga = Math.abs(fa - Math.round(fa)) * ribA; // metres to the nearest plane
+    const gb = Math.abs(fb - Math.round(fb)) * ribB;
+    w += 0.34 * (1 - smoothstep(0, 0.75, ga)) + 0.5 * (1 - smoothstep(0, 0.95, gb));
+    return w * rough;
+  }
+
+  function sdf(x, y, z) {
+    const d = macro(x, y, z);
+    if (d > maxDisp + 1.5 || d < -(maxDisp + 1.5)) return d;
+    return d + weathering(x, y, z);
+  }
+
+  const reach = Math.max(ru, rv) * 1.3 + (skirtTop + DEPTH_BELOW_FOOT) * skirtSlope * 0.55 + Math.abs(leanX) * H + Math.abs(leanZ) * H + 6;
+  return {
+    spec,
+    sdf,
+    macro,
+    height: tallest,
+    skirtTop,
+    bounds: {
+      min: [-reach, -DEPTH_BELOW_FOOT + 4, -reach],
+      max: [reach, tallest + 8, reach],
+    },
+  };
+}

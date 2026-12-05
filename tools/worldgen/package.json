@@ -1,0 +1,14 @@
+{
+  "name": "zhangjiajie-worldgen",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Offline generator for the flight simulator's Zhangjiajie scenery. Run with: node build.mjs",
+  "scripts": {
+    "build": "node build.mjs",
+    "draft": "node build.mjs --draft"
+  },
+  "dependencies": {
+    "meshoptimizer": "^1.3.0"
+  }
+}

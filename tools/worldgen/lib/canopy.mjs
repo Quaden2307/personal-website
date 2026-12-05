@@ -1,0 +1,275 @@
+/**
+ * Vegetation on a pillar.
+ *
+ * Trees and shrubs grow wherever the rock is flat enough to hold soil: the
+ * tops, the ledges between beds, the talus skirt, and here and there a crack
+ * in a wall. `findSites` picks those places from the rock mesh. `createCanopy`
+ * turns the broadleaf ones into one lumpy solid, a crown-shaped blob per tree,
+ * which is meshed like the rock and drawn with a foliage material. Pines are
+ * left out of the solid: they are drawn as separate trees so that their
+ * outlines break the skyline.
+ */
+import { createNoise, clamp, lerp, smin, smoothstep } from "./noise.mjs";
+
+/**
+ * @typedef {object} Site
+ * @property {number} x
+ * @property {number} y
+ * @property {number} z
+ * @property {number} r      Crown radius in metres.
+ * @property {number} ry     Crown half-height.
+ * @property {0|1} kind      0 = broadleaf, 1 = pine.
+ * @property {number} hue    0..1, colour variation between trees.
+ * @property {number} flat   How flat and well supported the spot is, 0..1.
+ */
+
+const RING = Array.from({ length: 8 }, (_, i) => [Math.cos((i / 8) * Math.PI * 2), Math.sin((i / 8) * Math.PI * 2)]);
+
+/**
+ * @param {{positions: Float32Array, indices: Uint32Array}} mesh  The full-detail rock mesh.
+ * @param {{sdf: Function, skirtTop: number, height: number}} pillar
+ * @param {ReturnType<import("./rng.mjs").createRng>} rng
+ * @param {number} noiseSeed
+ * @returns {Site[]}
+ */
+export function findSites(mesh, pillar, rng, noiseSeed) {
+  const { positions, indices } = mesh;
+  const noise = createNoise(noiseSeed);
+  /** @type {Site[]} */
+  const candidates = [];
+
+  for (let t = 0; t < indices.length; t += 3) {
+    const a = indices[t] * 3;
+    const b = indices[t + 1] * 3;
+    const c = indices[t + 2] * 3;
+    const ux = positions[b] - positions[a];
+    const uy = positions[b + 1] - positions[a + 1];
+    const uz = positions[b + 2] - positions[a + 2];
+    const vx = positions[c] - positions[a];
+    const vy = positions[c + 1] - positions[a + 1];
+    const vz = positions[c + 2] - positions[a + 2];
+    const nx = uy * vz - uz * vy;
+    const ny = uz * vx - ux * vz;
+    const nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz);
+    if (len < 1e-9) continue;
+    const area = len / 2;
+    const up = ny / len;
+    const yMid = (positions[a + 1] + positions[b + 1] + positions[c + 1]) / 3;
+    if (yMid < -12) continue;
+
+    // Flat ground gets trees; walls get the odd shrub rooted in a crack. The talus skirt is
+    // forest all over, however steep.
+    const skirt = yMid < pillar.skirtTop + 8;
+    const ground = up > 0.6 || (skirt && up > 0.3);
+    let density;
+    if (ground) density = 0.2;
+    else if (up > 0.25) density = 0.03;
+    else if (up > -0.1) density = 0.004;
+    else continue;
+    let count = area * density;
+    count = Math.floor(count) + (rng() < count - Math.floor(count) ? 1 : 0);
+    for (let n = 0; n < count; n++) {
+      let s = rng();
+      let w = rng();
+      if (s + w > 1) {
+        s = 1 - s;
+        w = 1 - w;
+      }
+      const x = positions[a] + ux * s + vx * w;
+      const y = positions[a + 1] + uy * s + vy * w;
+      const z = positions[a + 2] + uz * s + vz * w;
+
+      // Support: how much ground there is around the spot, one stride out and a little down.
+      let support = 0;
+      for (const [dx, dz] of RING) if (pillar.sdf(x + dx * 3.4, y - 1.6 - (skirt ? 3 : 0), z + dz * 3.4) < 0) support++;
+      support /= 8;
+      const flat = clamp((up - 0.25) / 0.5, 0, 1) * support;
+
+      // Bare patches: tops are mostly covered, but not completely.
+      const patch = noise.noise3(x / 21, y / 30, z / 21);
+      if (ground && patch < -0.5 && !skirt) continue;
+
+      let r;
+      if (ground) r = lerp(2.0, skirt ? 6.4 : 5.2, Math.pow(support, 1.3)) * rng.range(0.78, 1.25);
+      else if (up > 0.25) r = rng.range(1.3, 2.6);
+      else r = rng.range(0.8, 1.7);
+
+      // Pines take the exposed rims of the tops, where they stand against the sky.
+      const exposed = ground && support > 0.3 && support < 0.85 && !skirt;
+      const kind = exposed && rng.chance(0.3) ? 1 : ground && !skirt && rng.chance(0.06) ? 1 : 0;
+      candidates.push({ x, y, z, r, ry: r * rng.range(0.85, 1.2), kind, hue: rng(), flat });
+    }
+  }
+
+  // Thin out: shuffle, then keep a tree only if it is not crowded by one already kept.
+  for (let i = candidates.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = candidates[i];
+    candidates[i] = candidates[j];
+    candidates[j] = tmp;
+  }
+  // Big trees first, so that small ones fill the gaps between them.
+  candidates.sort((p, q) => q.r - p.r);
+  const cellSize = 7;
+  /** @type {Map<string, Site[]>} */
+  const cells = new Map();
+  /** @type {Site[]} */
+  const kept = [];
+  for (const site of candidates) {
+    const ix = Math.floor(site.x / cellSize);
+    const iy = Math.floor(site.y / cellSize);
+    const iz = Math.floor(site.z / cellSize);
+    let crowded = false;
+    for (let dz = -1; dz <= 1 && !crowded; dz++) {
+      for (let dy = -1; dy <= 1 && !crowded; dy++) {
+        for (let dx = -1; dx <= 1 && !crowded; dx++) {
+          const list = cells.get(`${ix + dx},${iy + dy},${iz + dz}`);
+          if (!list) continue;
+          for (const other of list) {
+            const min = (site.r + other.r) * 0.5;
+            const d2 = (site.x - other.x) ** 2 + (site.y - other.y) ** 2 + (site.z - other.z) ** 2;
+            if (d2 < min * min) {
+              crowded = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (crowded) continue;
+    kept.push(site);
+    const key = `${ix},${iy},${iz}`;
+    const list = cells.get(key);
+    if (list) list.push(site);
+    else cells.set(key, [site]);
+  }
+  return kept;
+}
+
+/**
+ * The broadleaf canopy as one solid: a crown blob per tree, a few smaller
+ * blobs bulging out of the bigger crowns, all slightly melted together.
+ *
+ * @param {Site[]} sites
+ * @param {number} noiseSeed
+ * @param {ReturnType<import("./rng.mjs").createRng>} rng
+ */
+export function createCanopy(sites, noiseSeed, rng) {
+  const noise = createNoise(noiseSeed);
+  /** Blobs as flat arrays: centre, inverse radii, and the tree they belong to. */
+  const blobs = [];
+  sites.forEach((site, treeIndex) => {
+    if (site.kind !== 0) return;
+    const cy = site.y + site.ry * 0.9;
+    blobs.push({ x: site.x, y: cy, z: site.z, rx: site.r, ry: site.ry, tree: treeIndex });
+    if (site.r > 2.6) {
+      // Boughs: sub-crowns that give a big tree its cauliflower outline.
+      const n = Math.round(lerp(3, 7, clamp((site.r - 2.6) / 3, 0, 1)));
+      for (let i = 0; i < n; i++) {
+        const a = rng() * Math.PI * 2;
+        const e = rng.range(-0.25, 0.75);
+        const dist = site.r * rng.range(0.5, 0.78);
+        const rr = site.r * rng.range(0.42, 0.62);
+        blobs.push({
+          x: site.x + Math.cos(a) * Math.cos(e) * dist,
+          y: cy + Math.sin(e) * dist * (site.ry / site.r),
+          z: site.z + Math.sin(a) * Math.cos(e) * dist,
+          rx: rr,
+          ry: rr * 0.85,
+          tree: treeIndex,
+        });
+      }
+    }
+  });
+
+  const count = blobs.length;
+  const bx = new Float32Array(count);
+  const by = new Float32Array(count);
+  const bz = new Float32Array(count);
+  const brx = new Float32Array(count);
+  const bry = new Float32Array(count);
+  const btree = new Int32Array(count);
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  blobs.forEach((blob, i) => {
+    bx[i] = blob.x;
+    by[i] = blob.y;
+    bz[i] = blob.z;
+    brx[i] = blob.rx;
+    bry[i] = blob.ry;
+    btree[i] = blob.tree;
+    min[0] = Math.min(min[0], blob.x - blob.rx);
+    min[1] = Math.min(min[1], blob.y - blob.ry);
+    min[2] = Math.min(min[2], blob.z - blob.rx);
+    max[0] = Math.max(max[0], blob.x + blob.rx);
+    max[1] = Math.max(max[1], blob.y + blob.ry);
+    max[2] = Math.max(max[2], blob.z + blob.rx);
+  });
+  const MARGIN = 3;
+  for (let a = 0; a < 3; a++) {
+    min[a] -= MARGIN;
+    max[a] += MARGIN;
+  }
+
+  // A coarse grid of which blobs can matter where.
+  const cell = 6;
+  const gx = Math.max(1, Math.ceil((max[0] - min[0]) / cell));
+  const gy = Math.max(1, Math.ceil((max[1] - min[1]) / cell));
+  const gz = Math.max(1, Math.ceil((max[2] - min[2]) / cell));
+  const reach = 2.2; // smoothing plus displacement
+  const lists = Array.from({ length: gx * gy * gz }, () => /** @type {number[]} */ ([]));
+  for (let i = 0; i < count; i++) {
+    const x0 = clamp(Math.floor((bx[i] - brx[i] - reach - min[0]) / cell), 0, gx - 1);
+    const x1 = clamp(Math.floor((bx[i] + brx[i] + reach - min[0]) / cell), 0, gx - 1);
+    const y0 = clamp(Math.floor((by[i] - bry[i] - reach - min[1]) / cell), 0, gy - 1);
+    const y1 = clamp(Math.floor((by[i] + bry[i] + reach - min[1]) / cell), 0, gy - 1);
+    const z0 = clamp(Math.floor((bz[i] - brx[i] - reach - min[2]) / cell), 0, gz - 1);
+    const z1 = clamp(Math.floor((bz[i] + brx[i] + reach - min[2]) / cell), 0, gz - 1);
+    for (let z = z0; z <= z1; z++) for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) lists[(z * gy + y) * gx + x].push(i);
+  }
+
+  const FAR = 3;
+  /** Distance to the canopy, and (through `nearest`) which tree is closest. */
+  let nearestTree = -1;
+  function sdf(x, y, z) {
+    if (x < min[0] || y < min[1] || z < min[2] || x >= max[0] || y >= max[1] || z >= max[2]) {
+      nearestTree = -1;
+      return FAR;
+    }
+    const list = lists[(Math.floor((z - min[2]) / cell) * gy + Math.floor((y - min[1]) / cell)) * gx + Math.floor((x - min[0]) / cell)];
+    if (list.length === 0) {
+      nearestTree = -1;
+      return FAR;
+    }
+    let d = FAR;
+    let best = FAR;
+    nearestTree = -1;
+    for (let n = 0; n < list.length; n++) {
+      const i = list[n];
+      const dx = (x - bx[i]) / brx[i];
+      const dy = (y - by[i]) / bry[i];
+      const dz = (z - bz[i]) / brx[i];
+      const k0 = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      // Distance to an ellipsoid, exact enough near its surface.
+      const di = (k0 - 1) * Math.min(brx[i], bry[i]);
+      if (di < best) {
+        best = di;
+        nearestTree = btree[i];
+      }
+      d = smin(d, di, 1.1);
+    }
+    if (d > 2.4) return d;
+    // Leafy lumps.
+    d += 0.5 * noise.fbm3(x / 2.7, y / 2.7, z / 2.7, 2) + 0.22 * noise.noise3(x / 1.15 + 9.1, y / 1.15, z / 1.15);
+    return d;
+  }
+
+  return {
+    sdf,
+    /** The tree whose crown is closest to the last point passed to sdf(), or -1. */
+    lastNearestTree: () => nearestTree,
+    bounds: { min, max },
+    blobCount: count,
+  };
+}
