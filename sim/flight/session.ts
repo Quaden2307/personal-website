@@ -160,7 +160,7 @@ export class FlightSession implements Pilot {
     this.mesh = this.showVehicle(this.currentProfile.id);
     const calm = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
     this.chase = new ChaseCamera(sim.camera, world.collision, calm);
-    this.frame(1, 0);
+    this.refresh();
 
     if (sim.ctx.debug && window.__sim) window.__sim.flight = this.debugHandle();
   }
@@ -268,7 +268,7 @@ export class FlightSession implements Pilot {
     // Carry on from the same place and heading, at a speed the new vehicle can fly.
     const s = this.state;
     s.speed = clamp(s.speed, this.currentProfile.minSpeed, this.currentProfile.maxSpeed);
-    this.frame(1, 0);
+    this.refresh();
     this.listener.onEvent?.("vehicle");
   }
 
@@ -277,7 +277,7 @@ export class FlightSession implements Pilot {
     resetFlight(this.state, this.start, this.currentProfile);
     this.applySpawnSpeed();
     this.jumped = true;
-    this.frame(1, 0);
+    this.refresh();
     this.listener.onEvent?.("reset");
   }
 
@@ -286,12 +286,15 @@ export class FlightSession implements Pilot {
     if (!tunable || !Number.isFinite(value)) return;
     this.currentProfile[key] = clamp(value, tunable.min, tunable.max);
     save(tuningKey(this.currentProfile.id), this.tuningChanges());
+    // So that a change to the camera shows at once, even while paused.
+    this.refresh();
   }
 
   resetTuning(): void {
     const defaults = vehicles[this.currentProfile.id];
     for (const { key } of tunables) this.currentProfile[key] = defaults[key];
     save(tuningKey(this.currentProfile.id), {});
+    this.refresh();
   }
 
   /** The values that differ from the vehicle as shipped. */
@@ -320,6 +323,16 @@ export class FlightSession implements Pilot {
   }
 
   // ----- Inside -----------------------------------------------------------------
+
+  /**
+   * Puts the vehicle and the camera where the flight now says they are and has
+   * the view drawn again. For changes made outside the frame loop, which while
+   * paused would otherwise not show.
+   */
+  private refresh(): void {
+    this.frame(1, 0);
+    this.sim.requestFrame();
+  }
 
   private showVehicle(id: string): VehicleMesh {
     const mesh = createVehicleMesh(id);
@@ -406,7 +419,7 @@ export class FlightSession implements Pilot {
       place: (x, y, z, yaw) => {
         resetFlight(this.state, { x, y, z, yaw }, this.currentProfile);
         this.jumped = true;
-        this.frame(1, 0);
+        this.refresh();
       },
       reset: () => this.reset(),
       setVehicle: (id) => this.setVehicle(id),
