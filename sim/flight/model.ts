@@ -94,6 +94,9 @@ export interface StepEvents {
 /** How long the screen takes to fade after a crash, before the vehicle is put back (s). */
 export const CRASH_FADE = 0.7;
 
+/** The share of the world's radius beyond which the vehicle is turned back toward the middle. */
+export const EDGE_START = 0.82;
+
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 
 function smoothstep(edge0: number, edge1: number, value: number): number {
@@ -299,7 +302,7 @@ export function stepFlight(
   const fromCentreX = s.x - env.bounds.center[0];
   const fromCentreZ = s.z - env.bounds.center[1];
   const fromCentre = Math.hypot(fromCentreX, fromCentreZ);
-  const edgeStart = env.bounds.radius * 0.82;
+  const edgeStart = env.bounds.radius * EDGE_START;
   let edgeBank = 0;
   s.edge = 0;
   if (fromCentre > edgeStart) {

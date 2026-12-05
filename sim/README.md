@@ -24,6 +24,7 @@ The simulator behind `/fly`: a small plane flying through Zhangjiajie's sandston
 - Import three.js from `three/webgpu` and shader nodes from `three/tsl`. Do not import plain `three` under `sim/`.
 - Nothing calls `Math.random()`. Random numbers come from `ctx.rng(label)`, which is derived from the seed, so any frame can be reproduced.
 - A world adds everything it shows to the scene itself, lights and sky included, and exposes a distance field if the plane can collide with it. See `WorldModule` in `sim/core/types.ts`.
+- A paused view is not drawn over and over. It is drawn for half a second after something changes (the camera, the clock, the window's size, the vehicle), and about once a second after that, less often where a frame is expensive. Code that changes the picture while the simulation is paused calls `sim.requestFrame()`.
 - Reference photos are stock images. They are never committed.
 
 ## URL options
@@ -81,7 +82,7 @@ npm run sim:verify -- --world greybox
 npm run sim:verify -- --world zhangjiajie --refs ~/Pictures/zhangjiajie-refs
 ```
 
-It writes the frames, a sheet that shows each frame beside its reference photo, and a report to `.sim-verify/`. It needs Playwright (`npm install --no-save playwright`) and the site running. On a machine with a real GPU add `--headed --channel chrome`, since headless browsers usually draw in software. Every option is described at the top of `tools/sim-verify/verify.mjs`.
+It writes the frames, a sheet that shows each frame beside its reference photo, and a report to `.sim-verify/`. It needs the site running, and Playwright: where Playwright is not already installed, the script says how to install it. On a machine with a real GPU add `--headed --channel chrome`, since headless browsers usually draw in software. Every option is described at the top of `tools/sim-verify/verify.mjs`.
 
 ## window.__sim
 
@@ -97,7 +98,7 @@ Available in development and with `?debug=1`, for scripts and for the browser co
 | `__sim.pause()`, `__sim.resume()` | Stops and restarts the simulation |
 | `__sim.setTime(seconds)` | Freezes the world clock; `null` lets it run |
 | `__sim.step(seconds)` | Advances the simulation by an exact amount, in fixed steps |
-| `await __sim.renderOnce()` | Draws one frame now and waits until it is on screen |
+| `await __sim.renderOnce()` | Draws one frame now and waits until it is on screen. From then until `resume()`, a paused view is drawn only when asked or when something changes, so a script gets exactly the frames it asks for |
 
 With a flight in progress there is also `__sim.flight`, for flying by script:
 

@@ -26,7 +26,8 @@
 //   --gl                  Force the WebGL 2 backend
 //   --headed              Show the browser window (needed for a real GPU)
 //   --channel <name>      Use an installed browser, for example "chrome"
-//   --timeout <seconds>   How long to wait for the world to load (120)
+//   --timeout <seconds>   How long to wait for the world to load, and for
+//                         each frame to be captured (120)
 //
 // Exit code 0 when every frame was drawn and nothing went wrong in the page,
 // 1 when a frame is blank or the page reported an error, 2 when the check
@@ -136,7 +137,8 @@ try {
       { name, settle },
     );
     const info = await page.evaluate(() => window.__sim.info());
-    const png = await canvas.screenshot({ type: "png" });
+    // A heavy world drawn in software can take seconds per frame, so the capture gets the same patience as the load.
+    const png = await canvas.screenshot({ type: "png", timeout });
     const file = `${info.world}-${name}.png`;
     await writeFile(path.join(outDir, file), png);
 

@@ -59,6 +59,17 @@ export interface SimInfo {
 
 const pixelRatioCap: Record<QualityTier, number> = { low: 1, medium: 1, high: 1.5, ultra: 2 };
 
+// A paused view is not drawn over and over: an unchanged picture would cost a
+// full frame of work sixty times a second behind the start card and the pause
+// menu, and a script that asks for single frames would wait on frames it never
+// asked for.
+/** After anything changes, a paused view keeps being drawn for this long (ms): many frames on a fast machine, so effects that build up over frames can settle, and a single frame on a slow one. */
+const SETTLE_TIME = 500;
+/** After that it is drawn again this often (ms), in case something changed the picture without saying so, such as a texture that arrived late. */
+const REFRESH_TIME = 1000;
+/** But never so often that refreshing an unchanged view takes more than one part in this many of the machine's time. */
+const REFRESH_SHARE = 50;
+
 /** A name for the graphics chip, as far as the browser will tell. */
 function describeGpu(renderer: THREE.WebGPURenderer, backend: BackendKind): string {
   try {
@@ -117,6 +128,16 @@ export class Sim {
   private markReady: () => void = () => {};
   private lastFrameAt: number | null = null;
   private lastOverlayAt = 0;
+  /** The picture on screen is out of date. Only matters while paused: a running simulation draws every frame. */
+  private stale = true;
+  /** While paused, the view is drawn until this time (ms). */
+  private settleUntil = 0;
+  /** When the view was last drawn (ms), whether the frame before this one was drawn, and how long a drawn frame takes to come back (ms). */
+  private lastDrawAt = -Infinity;
+  private drewLastFrame = false;
+  private frameCost = 0;
+  /** A script is asking for single frames with renderOnce(), so the paused view is never refreshed on its own. */
+  private scripted = false;
   private worldTime: number;
   private fixedTime: number | null;
   private paused = false;
@@ -225,6 +246,16 @@ export class Sim {
   setPilot(pilot: Pilot | null): void {
     this.pilot?.dispose();
     this.pilot = pilot;
+    this.stale = true;
+  }
+
+  /**
+   * Says that the picture has changed and should be drawn again. A running
+   * simulation draws every frame anyway; this is for changes made while it is
+   * paused, such as a different vehicle chosen in the pause menu.
+   */
+  requestFrame(): void {
+    this.stale = true;
   }
 
   // ----- Camera -----------------------------------------------------------
@@ -263,16 +294,20 @@ export class Sim {
       this.camera.fov = fov;
       this.camera.updateProjectionMatrix();
     }
+    this.stale = true;
   }
 
   // ----- Clock ------------------------------------------------------------
 
   pause(): void {
     this.paused = true;
+    // Keep drawing for a moment, so that effects that build up over frames settle on the still view.
+    this.stale = true;
   }
 
   resume(): void {
     this.paused = false;
+    this.scripted = false;
     this.lastFrameAt = null;
   }
 
@@ -284,6 +319,7 @@ export class Sim {
   setTime(seconds: number | null): void {
     this.fixedTime = seconds;
     if (seconds !== null) this.worldTime = seconds;
+    this.stale = true;
   }
 
   /** Advances the simulation by exactly this much time in fixed steps, paused or not. */
@@ -291,6 +327,7 @@ export class Sim {
     this.clock.run(seconds, (dt) => this.pilot?.step(dt));
     this.pilot?.frame(1, seconds);
     if (this.fixedTime === null) this.worldTime += seconds;
+    this.stale = true;
   }
 
   // ----- Frames -----------------------------------------------------------
@@ -299,7 +336,11 @@ export class Sim {
     if (this.disposed) return;
     const frameSeconds = this.lastFrameAt === null ? 0 : Math.max(0, (now - this.lastFrameAt) / 1000);
     this.lastFrameAt = now;
-    this.stats.record(frameSeconds);
+    // Only the time a drawn frame took says anything about the frame rate.
+    if (this.drewLastFrame && frameSeconds > 0) {
+      this.stats.record(frameSeconds);
+      this.frameCost = frameSeconds * 1000;
+    }
 
     let worldDt = 0;
     if (!this.paused) {
@@ -310,14 +351,30 @@ export class Sim {
         this.worldTime += worldDt;
       }
     }
-    this.world.update(worldDt, this.fixedTime ?? this.worldTime);
-    this.draw();
+    this.drewLastFrame = this.shouldDraw(now);
+    if (this.drewLastFrame) {
+      this.world.update(worldDt, this.fixedTime ?? this.worldTime);
+      this.draw();
+      this.lastDrawAt = now;
+    }
 
     if (this.overlay && now - this.lastOverlayAt > 250) {
       this.lastOverlayAt = now;
       this.overlay.set(this.overlayLines());
     }
     this.markReady();
+  }
+
+  /** A running simulation draws every frame. A paused one draws while something has just changed, and now and then after that. */
+  private shouldDraw(now: number): boolean {
+    if (!this.paused) return true;
+    if (this.stale) {
+      this.stale = false;
+      this.settleUntil = now + SETTLE_TIME;
+    }
+    if (now <= this.settleUntil) return true;
+    if (this.scripted) return false;
+    return now - this.lastDrawAt >= Math.max(REFRESH_TIME, REFRESH_SHARE * this.frameCost);
   }
 
   private draw(): void {
@@ -327,11 +384,20 @@ export class Sim {
     this.triangles = this.renderer.info.render.triangles;
   }
 
-  /** Draws one frame with the current state and waits until the browser has shown it. */
+  /**
+   * Draws one frame with the current state and waits until the browser has
+   * shown it. Whoever calls this decides when the view is drawn: until the
+   * simulation is resumed, a paused view is then drawn only when asked, or
+   * when something changes.
+   */
   async renderOnce(): Promise<void> {
     if (this.disposed) return;
     this.world.update(0, this.fixedTime ?? this.worldTime);
     this.draw();
+    this.scripted = true;
+    this.stale = false;
+    this.settleUntil = 0;
+    this.lastDrawAt = performance.now();
     await nextFrame();
     await nextFrame();
   }
@@ -344,6 +410,8 @@ export class Sim {
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
+    // Changing the size clears the canvas.
+    this.stale = true;
   }
 
   // ----- Read-outs --------------------------------------------------------
@@ -383,7 +451,7 @@ export class Sim {
     const size = this.renderer.getSize(new THREE.Vector2());
     const ratio = this.renderer.getPixelRatio();
     return [
-      `${frame.fps.toFixed(0)} fps   ${frame.averageMs.toFixed(1)} ms avg   ${frame.p95Ms.toFixed(1)} ms p95`,
+      `${frame.fps.toFixed(0)} fps   ${frame.averageMs.toFixed(1)} ms avg   ${frame.p95Ms.toFixed(1)} ms p95${this.paused ? "   (paused)" : ""}`,
       `${this.drawCalls} draws   ${(this.triangles / 1000).toFixed(0)}k triangles`,
       `${this.backend}   ${this.gpu}`,
       `${this.world.id}   seed ${this.params.seed}   ${this.quality}   ${Math.round(size.x * ratio)}x${Math.round(size.y * ratio)}`,

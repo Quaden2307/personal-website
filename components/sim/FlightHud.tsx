@@ -302,8 +302,9 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
               Flight test
             </h1>
             <p className={styles.lead}>
-              This is a prototype for tuning how flying feels. The scenery is a plain test valley; the real one comes
-              later.
+              {sim.world.id === "greybox"
+                ? "This is a prototype for tuning how flying feels. The scenery is a plain test valley; the real one comes later."
+                : `This is a prototype of flying through ${sim.world.name}. The scenery and the flying are both still being worked on.`}
             </p>
             <ControlsList hovers={hovers} />
             <div className={styles.actions}>
