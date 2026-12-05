@@ -25,13 +25,19 @@ export function createSky(settings: AtmosphereSettings) {
     discCos: uniform(Math.cos((settings.sun.discRadius * Math.PI) / 180)),
   };
 
+  /**
+   * How far a direction faces the sun, 0 (away) to 1 (straight at it): a wide lobe that
+   * covers the sunward half of the sky. The haze glows by the same measure.
+   */
+  const sunward = (direction: Vec3Node) => pow(clamp(dot(direction, uniforms.sunDirection).mul(0.5).add(0.5), 0, 1), 3);
+
   /** Sky colour in a direction, without the sun's disc. Below the horizon it stays the horizon colour. */
   const color = Fn(([direction]: [Vec3Node]) => {
     const up = clamp(direction.y, 0, 1);
     const base = mix(uniforms.horizon, uniforms.zenith, pow(up, 0.55));
     const toSun = dot(direction, uniforms.sunDirection);
     // A wide wash across the sunward half of the sky and a tight core near the sun.
-    const wide = pow(clamp(toSun.mul(0.5).add(0.5), 0, 1), 3);
+    const wide = sunward(direction);
     const tight = pow(max(toSun, 0), 28);
     // The glow hugs the horizon, where there is most haze to light up.
     const low = mix(float(1), float(0.45), pow(up, 0.6));
@@ -48,7 +54,7 @@ export function createSky(settings: AtmosphereSettings) {
     return color(direction).add(vec3(uniforms.sunColor).mul(disc.mul(uniforms.discIntensity)));
   });
 
-  return { uniforms, color, background };
+  return { uniforms, color, sunward, background };
 }
 
 export type Sky = ReturnType<typeof createSky>;

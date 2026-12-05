@@ -59,8 +59,16 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
     mistLevel: uniform(settings.mist.level),
     mistTop: uniform(settings.mist.top),
     mistBillow: uniform(settings.mist.billow),
+    mistCover: uniform(settings.mist.cover),
     mistScaleLarge: uniform(settings.mist.scaleLarge),
     mistScaleSmall: uniform(settings.mist.scaleSmall),
+    mistScaleDetail: uniform(settings.mist.scaleDetail),
+    mistErosion: uniform(settings.mist.erosion),
+    hazeColor: uniform(new THREE.Vector3(...settings.haze.color)),
+    hazeSunColor: uniform(new THREE.Vector3(...settings.haze.sunColor)),
+    hazeBankStart: uniform(settings.haze.bank?.start ?? 0),
+    hazeBankEnd: uniform(settings.haze.bank?.end ?? 1),
+    hazeBankDepth: uniform(settings.haze.bank?.depth ?? 0),
     mistColor: uniform(new THREE.Vector3(...settings.mist.color)),
     mistSunColor: uniform(new THREE.Vector3(...settings.mist.sunColor)),
     mistMaxDistance: uniform(settings.mist.maxDistance),
@@ -74,9 +82,9 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
   const projectionInverse = uniform(camera.projectionMatrixInverse);
   const cameraPosition = uniform(camera.position);
 
-  // Banks of mist: up to four places where the surface stands higher.
-  const banks = (settings.mist.banks ?? []).slice(0, 4).map((bank) => uniform(new THREE.Vector4(bank[0], bank[1], bank[2], bank[3])));
-  const highestBank = Math.max(0, ...(settings.mist.banks ?? []).slice(0, 4).map((bank) => bank[3]));
+  // Banks of mist: up to six places where the surface stands higher.
+  const banks = (settings.mist.banks ?? []).slice(0, 6).map((bank) => uniform(new THREE.Vector4(bank[0], bank[1], bank[2], bank[3])));
+  const highestBank = Math.max(0, ...(settings.mist.banks ?? []).slice(0, 6).map((bank) => bank[3]));
 
   /** How far the banks lift the surface of the mist above a position. */
   const bankRise = (position: Vec3Node): FloatNode => {
@@ -88,21 +96,40 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
     return rise;
   };
 
-  /** Mist density at a world position, 0..1 (to be multiplied by the extinction). */
-  const mistAmount = Fn(([position]: [Vec3Node]) => {
+  /**
+   * The body of the mist at a world position, 0..1, without its ragged detail: a layer
+   * that is solid low down and breaks into billows toward its top.
+   */
+  const mistBody = (position: Vec3Node): FloatNode => {
     const p = position.add(uniforms.drift);
     // The level is given outright: inside the marching loop the GPU cannot work one out.
     const large = texture3D(noise, p.div(uniforms.mistScaleLarge).mul(vec3(1, 1.7, 1))).level(float(0)).r;
-    const small = texture3D(noise, p.div(uniforms.mistScaleSmall).add(large.mul(0.35))).level(float(0)).g;
+    // Billows, taller than they are wide, pushed around a little by the swells.
+    const billows = texture3D(noise, p.div(uniforms.mistScaleSmall).mul(vec3(1, 0.62, 1)).add(large.mul(0.4))).level(float(0)).r;
     // The surface of the solid mist rises and falls with the large noise.
     const swell = large.mul(2).sub(1).mul(uniforms.mistBillow);
     const rise = bankRise(position);
     const surface = uniforms.mistLevel.add(swell).add(rise);
     // Cover: 1 inside the solid layer, falling to 0 at the top of the wisps.
-    const cover = float(1).sub(smoothstep(surface.sub(30), uniforms.mistTop.add(swell.mul(0.6)).add(rise.mul(0.55)), position.y));
-    const shape = large.mul(0.55).add(small.mul(0.45));
-    // With full cover the mist is solid; as cover drops only the densest noise survives.
-    return clamp(shape.add(cover.mul(1.35)).sub(1).mul(2.2), 0, 1).mul(cover.greaterThan(0.001).select(float(1), float(0)));
+    // Inside a bank the layer is solid, whatever its cover elsewhere.
+    const solid = mix(uniforms.mistCover, float(1), clamp(rise.div(60), 0, 1));
+    const cover = float(1).sub(smoothstep(surface.sub(30), uniforms.mistTop.add(swell.mul(0.6)).add(rise.mul(0.55)), position.y)).mul(solid);
+    // The noise is stretched to the full range from empty to full, so that there are
+    // real gaps to see through as well as solid white.
+    const shape = clamp(large.mul(0.4).add(billows.mul(0.6)).sub(0.5).mul(2.3).add(0.5), 0, 1);
+    // With full cover the mist is solid; as cover drops it breaks up, first into a
+    // broken layer, then into separate puffs, then into the odd wisp.
+    return clamp(shape.add(cover).sub(0.75).mul(2.4), 0, 1).mul(cover.greaterThan(0.001).select(float(1), float(0)));
+  };
+
+  /** Mist density at a world position, 0..1 (to be multiplied by the extinction). */
+  const mistAmount = Fn(([position]: [Vec3Node]) => {
+    const body = mistBody(position);
+    // Fine, rounded detail eats into the thin parts and leaves the solid parts alone:
+    // that is what makes the edges ragged and lets wisps come away.
+    const p = position.add(uniforms.drift);
+    const detail = texture3D(noise, p.div(uniforms.mistScaleDetail).mul(vec3(1, 0.7, 1))).level(float(0)).g;
+    return clamp(body.sub(detail.mul(uniforms.mistErosion)).div(float(1).sub(uniforms.mistErosion)), 0, 1);
   });
 
   /** Light scattered toward the camera by a unit of mist at a position. */
@@ -110,11 +137,34 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
     // Sunlight reaches the top of the mist; deeper in it is lit by the mist around it.
     const depth = max(uniforms.mistLevel.add(uniforms.mistBillow.mul(0.5)).add(bankRise(position)).sub(position.y), 0);
     const reach = exp(depth.div(-75));
+    // A billow between here and the sun puts this spot in its shade, which is what gives
+    // the top of the mist its relief.
+    const towardSun = mistBody(position.add(vec3(sky.uniforms.sunDirection).mul(26)));
+    const shade = exp(towardSun.mul(-2.4));
     const toSun = dot(direction, sky.uniforms.sunDirection);
     // Mist scatters forward: it glows when the sun is behind it.
     const phase = float(0.4).add(pow(clamp(toSun.mul(0.5).add(0.5), 0, 1), 4).mul(1.9));
-    return vec3(uniforms.mistColor).mul(mix(float(0.78), float(1), reach)).add(vec3(uniforms.mistSunColor).mul(reach.mul(phase)));
+    return vec3(uniforms.mistColor)
+      .mul(mix(float(0.64), float(1), reach.mul(mix(float(0.45), float(1), shade))))
+      .add(vec3(uniforms.mistSunColor).mul(reach.mul(shade).mul(phase)));
   });
+
+  /** What the haze lets through over a distance along a ray from the camera. */
+  const hazeTransmittance = (direction: Vec3Node, distance: FloatNode): FloatNode => {
+    // Thin haze everywhere: exponential in height, integrated along the ray in closed form.
+    const k = direction.y.mul(distance).div(uniforms.hazeFalloff);
+    const integral = k.abs().lessThan(1e-3).select(float(1).sub(k.mul(0.5)), float(1).sub(exp(k.negate())).div(k));
+    const thin = uniforms.hazeDensity.mul(exp(cameraPosition.y.div(uniforms.hazeFalloff).negate())).mul(distance).mul(integral);
+    // The bank across the middle distance.
+    const bank = uniforms.hazeBankDepth.mul(smoothstep(uniforms.hazeBankStart, uniforms.hazeBankEnd, distance));
+    return exp(thin.add(bank).negate());
+  };
+
+  /** The colour things fade toward in a direction: the haze glows toward the sun. */
+  const hazeColorToward = (direction: Vec3Node): Vec3Node => {
+    const horizonward = normalize(vec3(direction.x, max(direction.y, 0.015), direction.z));
+    return vec3(uniforms.hazeColor).add(vec3(uniforms.hazeSunColor).mul(sky.sunward(horizonward)));
+  };
 
   const steps = options.steps;
 
@@ -138,7 +188,7 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
       // March the part of the ray that lies inside the mist layer.
       const dirY = direction.y.greaterThanEqual(0).select(max(direction.y, 1e-5), min(direction.y, -1e-5));
       const tBottom = float(-40).sub(cameraPosition.y).div(dirY);
-      const tTop = uniforms.mistTop.add(uniforms.mistBillow).add(highestBank).sub(cameraPosition.y).div(dirY);
+      const tTop = uniforms.mistTop.add(uniforms.mistBillow.mul(0.6)).add(highestBank * 0.55).sub(cameraPosition.y).div(dirY);
       const reachLimit = isSky.select(uniforms.mistMaxDistance, min(surfaceDistance, uniforms.mistMaxDistance));
       const tStart = max(min(tBottom, tTop), 0);
       const tEnd = min(max(tBottom, tTop), reachLimit);
@@ -147,20 +197,24 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
       const transmittance = float(1).toVar();
       const scattered = vec3(0).toVar();
       const jitter = interleavedGradientNoise(screenCoordinate.xy);
+      const hazeColor = hazeColorToward(direction);
 
       If(marchLength.greaterThan(0.5), () => {
         // Steps grow with distance: detail matters most close to the camera.
         Loop(steps, ({ i }) => {
           const u0 = float(i).div(steps);
           const u1 = float(i).add(1).div(steps);
-          const t0 = u0.mul(u0).mul(marchLength);
-          const t1 = u1.mul(u1).mul(marchLength);
+          const t0 = pow(u0, 1.6).mul(marchLength);
+          const t1 = pow(u1, 1.6).mul(marchLength);
           const stepLength = t1.sub(t0);
-          const position = cameraPosition.add(direction.mul(tStart.add(t0).add(stepLength.mul(jitter))));
+          const distance = tStart.add(t0).add(stepLength.mul(jitter));
+          const position = cameraPosition.add(direction.mul(distance));
           const amount = mistAmount(position);
           If(amount.greaterThan(0.002), () => {
             const stepTransmittance = exp(amount.mul(uniforms.mistDensity).mul(stepLength).negate());
-            scattered.addAssign(mistLight(position, direction).mul(transmittance.mul(float(1).sub(stepTransmittance))));
+            // The mist is seen through the haze in front of it, like anything else at its distance.
+            const light = mix(hazeColor, mistLight(position, direction), hazeTransmittance(direction, distance));
+            scattered.addAssign(light.mul(transmittance.mul(float(1).sub(stepTransmittance))));
             transmittance.mulAssign(stepTransmittance);
           });
         });
@@ -201,21 +255,14 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
     return Fn(() => {
       const { direction, surfaceDistance, isSky } = viewRay(sceneDepth);
 
-      // Haze: exponential in height, integrated along the ray in closed form.
+      // The scene behind the mist, faded by the haze over its own distance. The sky is left
+      // as it is: its colour already stands for the air in front of it.
       const hazeDistance = isSky.select(float(0), surfaceDistance);
-      const k = direction.y.mul(hazeDistance).div(uniforms.hazeFalloff);
-      const integral = k.abs().lessThan(1e-3).select(float(1).sub(k.mul(0.5)), float(1).sub(exp(k.negate())).div(k));
-      const opticalDepth = uniforms.hazeDensity.mul(exp(cameraPosition.y.div(uniforms.hazeFalloff).negate())).mul(hazeDistance).mul(integral);
-      const hazeTransmittance = exp(opticalDepth.negate());
-      // Distant things fade toward the sky at the horizon in the same direction.
-      const horizonward = normalize(vec3(direction.x, max(direction.y, 0.015), direction.z));
-      const hazeColor = sky.color(horizonward);
-
-      const throughMist = sceneColor.sample(screenUV).rgb.mul(mist.a).add(mist.rgb);
-      return throughMist.mul(hazeTransmittance).add(hazeColor.mul(float(1).sub(hazeTransmittance)));
+      const through = hazeTransmittance(direction, hazeDistance);
+      const hazed = mix(hazeColorToward(direction), sceneColor.sample(screenUV).rgb, through);
+      return hazed.mul(mist.a).add(mist.rgb);
     })();
   };
-
   return {
     uniforms,
     apply,

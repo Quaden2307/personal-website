@@ -2,10 +2,11 @@ import * as THREE from "three/webgpu";
 import { createFog, type Fog } from "../../atmosphere/fog";
 import { createNoiseVolume } from "../../atmosphere/noiseVolume";
 import { createAtmospherePipeline } from "../../atmosphere/pipeline";
-import { sunDirection } from "../../atmosphere/settings";
+import { lightDirection, sunDirection } from "../../atmosphere/settings";
 import { createSky } from "../../atmosphere/sky";
 import type { QualityTier, SimContext, WorldFactory } from "../../core/types";
 import { loadWorldAssets, type WorldAssets } from "./assets";
+import { LeafCards, type LeafSource } from "./leaves";
 import { atmosphere } from "./look";
 import { createCanopyMaterial, createRockMaterial } from "./materials";
 import { PillarField } from "./pillars";
@@ -14,10 +15,12 @@ import { PillarField } from "./pillars";
 const VIEWPOINT: readonly [number, number, number] = [37, 352, 1896];
 
 /** Steps along each ray through the mist. */
-const MIST_STEPS: Record<QualityTier, number> = { low: 12, medium: 24, high: 40, ultra: 64 };
+const MIST_STEPS: Record<QualityTier, number> = { low: 14, medium: 28, high: 48, ultra: 72 };
 /** The mist is traced on a smaller image and enlarged: the fraction of the frame's width and height. */
 const MIST_SCALE: Record<QualityTier, number> = { low: 0.34, medium: 0.5, high: 0.5, ultra: 0.75 };
 const SHADOW_MAP: Record<QualityTier, number> = { low: 0, medium: 2048, high: 4096, ultra: 4096 };
+/** Pillars within this distance of the viewpoint get sprays of leaves on their trees, metres. */
+const LEAF_RANGE = 680;
 /** Half-width of the area around the camera that gets sun shadows, metres. */
 const SHADOW_REACH = 950;
 
@@ -30,8 +33,11 @@ const createWorld: WorldFactory = () => {
   let context: SimContext | null = null;
   let assets: WorldAssets | null = null;
   let pillars: PillarField | null = null;
+  let leaves: LeafCards | null = null;
   let fog: Fog | null = null;
   let sun: THREE.DirectionalLight | null = null;
+  /** Toward the source of the direct light, and toward the sun's place in the sky (see the settings: they can differ). */
+  const lightVector = new THREE.Vector3(...lightDirection(atmosphere));
   const sunVector = new THREE.Vector3(...sunDirection(atmosphere));
   const forward = new THREE.Vector3();
   const frameSize = new THREE.Vector2();
@@ -43,7 +49,9 @@ const createWorld: WorldFactory = () => {
     id: "zhangjiajie",
     name: "Zhangjiajie",
     spawn: { position: [40, 380, 1700], heading: 0 },
-    bounds: { center: [0, 0], radius: 1900, ceiling: 900 },
+    // The flight turns a vehicle back at 82% of this radius, about 1,970 m out: just inside
+    // the rim (2,080 m) and well outside the spawn, which is 1,700 m from the centre.
+    bounds: { center: [0, 0], radius: 2400, ceiling: 900 },
     bookmarks: [
       {
         name: "photo",
@@ -135,6 +143,29 @@ const createWorld: WorldFactory = () => {
       pillars = new PillarField(assets, rock, canopy, shadowSize > 0);
       scene.add(pillars.group);
 
+      // Sprays of leaves on the crowns around the viewpoint: the ground there, and the
+      // pillars that stand in it. The cliff blocks of the rim are left out: they are mostly
+      // behind the viewpoint. Skipped on the lowest quality.
+      if (ctx.quality !== "low") {
+        const viewpoint = new THREE.Vector3(...VIEWPOINT);
+        const sources: LeafSource[] = [];
+        const up = new THREE.Vector3(0, 1, 0);
+        for (const [shapeIndex, x, y, z, turn, s, sy] of assets.data.instances) {
+          const shape = assets.data.shapes[shapeIndex];
+          if (shape.kind === "massif") continue;
+          const baked = assets.meshes.get(`canopy_${shape.id}_lod0`);
+          if (!baked) continue;
+          const matrix = new THREE.Matrix4();
+          if (!shape.box) {
+            if (Math.hypot(x - viewpoint.x, z - viewpoint.z) > LEAF_RANGE) continue;
+            matrix.compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromAxisAngle(up, turn), new THREE.Vector3(s, sy, s));
+          }
+          sources.push({ geometry: baked.geometry, matrix: matrix.multiply(baked.matrix) });
+        }
+        leaves = new LeafCards(sources, viewpoint, ctx.rng("zhangjiajie/leaves"));
+        scene.add(leaves.mesh);
+      }
+
       const groundBaked = assets.meshes.get("ground");
       if (!groundBaked) throw new Error("The baked scenery is missing the ground. Re-run tools/worldgen.");
       const ground = new THREE.Mesh(groundBaked.geometry, forest);
@@ -169,6 +200,7 @@ const createWorld: WorldFactory = () => {
       const camera = context.camera;
       fog?.update(time);
       pillars?.update(camera, context.renderer.getDrawingBufferSize(frameSize).y);
+      leaves?.update(camera);
 
       // Sun shadows follow the camera: the lit area sits a little ahead of it.
       if (sun?.castShadow) {
@@ -182,13 +214,13 @@ const createWorld: WorldFactory = () => {
         focus.x = Math.round(focus.x / step) * step;
         focus.z = Math.round(focus.z / step) * step;
         sun.target.position.copy(focus);
-        sun.position.copy(focus).addScaledVector(sunVector, 2600);
+        sun.position.copy(focus).addScaledVector(lightVector, 2600);
         sun.target.updateMatrixWorld();
       }
     },
 
     debugInfo() {
-      return { ...(pillars?.info() ?? {}), bake: assets?.data.quality ?? "none" };
+      return { ...(pillars?.info() ?? {}), leafCards: leaves?.count ?? 0, bake: assets?.data.quality ?? "none" };
     },
 
     dispose() {
@@ -196,6 +228,8 @@ const createWorld: WorldFactory = () => {
       added.length = 0;
       pillars?.dispose();
       pillars = null;
+      leaves?.dispose();
+      leaves = null;
       for (const item of owned) item.dispose();
       owned.length = 0;
       assets?.dispose();

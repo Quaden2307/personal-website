@@ -7,9 +7,20 @@
  */
 export interface AtmosphereSettings {
   sun: {
-    /** Direction toward the sun: degrees clockwise from north, and degrees above the horizon. */
+    /**
+     * Where the sun stands in the sky: degrees clockwise from north, and degrees above the
+     * horizon. Its disc, the glow around it and the light inside the mist follow this.
+     */
     azimuth: number;
     elevation: number;
+    /**
+     * Where the direct light on surfaces comes from, when that is not where the sun stands.
+     * A landscape photo taken toward a bright sky still shows the faces toward the camera well
+     * lit, because the photographer evens out the exposure. A second direction for the light
+     * gives the same picture: glow ahead, and rock that is not a silhouette.
+     */
+    lightAzimuth?: number;
+    lightElevation?: number;
     /** Colour and strength of the direct light on surfaces. */
     color: readonly [number, number, number];
     intensity: number;
@@ -35,8 +46,17 @@ export interface AtmosphereSettings {
     /** Extinction per metre at altitude 0, and the height over which it thins to 37%. */
     density: number;
     falloffHeight: number;
-    /** How much of the sun's glow the haze picks up when looking toward the sun. */
-    sunTint: number;
+    /** The colour distant things fade toward, looking away from the sun. */
+    color: readonly [number, number, number];
+    /** The light the haze adds to that looking toward the sun, where it glows. */
+    sunColor: readonly [number, number, number];
+    /**
+     * A bank of thicker haze across the middle distance: it starts `start` metres from the
+     * camera, is complete by `end`, and adds `depth` to the optical depth (1 hides 63%).
+     * It keeps what is near crisp and turns what is far into pale silhouettes, more sharply
+     * than even haze can.
+     */
+    bank?: { start: number; end: number; depth: number };
   };
   /** The thick mist that pools in the valley. */
   mist: {
@@ -45,11 +65,20 @@ export interface AtmosphereSettings {
     /** Below `level` the mist is solid; between `level` and `top` it breaks into wisps. */
     level: number;
     top: number;
+    /**
+     * How solid the layer is, 0 to 1. At 1 it is a sheet with no gaps below `level`; lower
+     * values open pockets in it, so the top reads as heaped cloud and the ground shows through
+     * here and there.
+     */
+    cover: number;
     /** How far the surface of the mist billows up and down, metres. */
     billow: number;
-    /** Size of the large and the small wisps, metres. */
+    /** Size of the swells, the billows and the ragged detail on them, metres per repeat of the noise. */
     scaleLarge: number;
     scaleSmall: number;
+    scaleDetail: number;
+    /** How strongly the detail eats into the edges of the mist, 0 to 1. */
+    erosion: number;
     /** Colour of the mist in shade and extra light where the sun reaches it. */
     color: readonly [number, number, number];
     sunColor: readonly [number, number, number];
@@ -58,7 +87,7 @@ export interface AtmosphereSettings {
     /** Farthest distance the mist is traced to. Beyond it only the haze applies. */
     maxDistance: number;
     /**
-     * Banks: places where the mist stands higher than elsewhere, up to four of them.
+     * Banks: places where the mist stands higher than elsewhere and has no gaps, up to six of them.
      * Each is [x, z, radius, rise]: centre and radius in metres, and how far the surface of
      * the mist is lifted at the centre.
      */
@@ -79,9 +108,19 @@ export interface AtmosphereSettings {
   };
 }
 
-/** Unit vector toward the sun, in the world frame (+X east, +Y up, +Z south). */
-export function sunDirection(settings: AtmosphereSettings): [number, number, number] {
-  const azimuth = (settings.sun.azimuth * Math.PI) / 180;
-  const elevation = (settings.sun.elevation * Math.PI) / 180;
+/** Unit vector for a compass direction and a height above the horizon, in the world frame (+X east, +Y up, +Z south). */
+function skyDirection(azimuthDegrees: number, elevationDegrees: number): [number, number, number] {
+  const azimuth = (azimuthDegrees * Math.PI) / 180;
+  const elevation = (elevationDegrees * Math.PI) / 180;
   return [Math.sin(azimuth) * Math.cos(elevation), Math.sin(elevation), -Math.cos(azimuth) * Math.cos(elevation)];
+}
+
+/** Unit vector toward the sun's place in the sky. */
+export function sunDirection(settings: AtmosphereSettings): [number, number, number] {
+  return skyDirection(settings.sun.azimuth, settings.sun.elevation);
+}
+
+/** Unit vector toward the source of the direct light on surfaces: the sun, unless the settings move it. */
+export function lightDirection(settings: AtmosphereSettings): [number, number, number] {
+  return skyDirection(settings.sun.lightAzimuth ?? settings.sun.azimuth, settings.sun.lightElevation ?? settings.sun.elevation);
 }

@@ -55,9 +55,16 @@ const pixelFootprint = () => max(dFdx(positionView).length(), dFdy(positionView)
 /** Baked vertex data. See tools/worldgen/lib/shape.mjs for what each channel holds. */
 const baked = attribute("color", "vec4");
 
+/** Thickness of the thin beds and of the thick packages of them, metres. */
+const BED_THIN = 2.1;
+const BED_THICK = 5.7;
+
 /**
- * Sandstone: pale, warm quartz sandstone in beds, with dark water stains down
- * the walls, rusty patches, and moss wherever plants grow close by.
+ * Sandstone: quartz sandstone that weathers from pale grey to warm tan. The beds
+ * are thin, a couple of metres each, and every one has rounded off a little, so a
+ * wall reads as a stack of blocks; joints run down the walls and step sideways
+ * from bed to bed, and water stains streak them. Moss grows wherever plants are
+ * close by.
  */
 export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.93, metalness: 0 });
@@ -67,49 +74,86 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   const cover = baked.b;
   const tint = attribute("tint", "float");
   const footprint = pixelFootprint();
+  const steep = float(1).sub(smoothstep(0.25, 0.7, normalWorld.y.abs()));
 
-  // Bedding: beds of uneven thickness, each a slightly different tone, with a dark
-  // line along the bedding planes. The planes undulate, and the lines come and go
+  // Bedding: beds of uneven thickness, each a slightly different tone, with a thin dark
+  // line along some of the bedding planes. The planes undulate, and the lines come and go
   // along the wall, as they do where a bed is welded to the next.
   const bedY = p.y.add(mx_noise_float(p.mul(0.021)).mul(2.6));
-  const bedA = bedY.div(4.3);
-  const bedB = bedY.div(11.7).add(0.31);
-  const bedTone = hash(floor(bedA).add(2000)).mul(0.14).add(hash(floor(bedB).add(5000)).mul(0.16)).add(0.86);
-  const toPlaneA = fract(bedA).sub(0.5).abs().oneMinus().sub(0.5).mul(4.3); // metres to the nearest plane
-  const toPlaneB = fract(bedB).sub(0.5).abs().oneMinus().sub(0.5).mul(11.7);
-  const broken = smoothstep(-0.25, 0.35, mx_noise_float(vec3(p.x.mul(0.07), p.y.mul(0.3), p.z.mul(0.07))));
-  const sharp = float(1).sub(smoothstep(0.2, 0.9, footprint));
-  const bedLine = max(float(1).sub(smoothstep(0.04, 0.3, toPlaneA)).mul(broken).mul(0.55), float(1).sub(smoothstep(0.06, 0.5, toPlaneB))).mul(sharp);
+  const bedA = bedY.div(BED_THIN);
+  const bedB = bedY.div(BED_THICK).add(0.31);
+  const bedTone = hash(floor(bedA).add(2000)).mul(0.08).add(hash(floor(bedB).add(5000)).mul(0.1)).add(0.91);
+  const toPlaneA = fract(bedA).sub(0.5).abs().oneMinus().sub(0.5).mul(BED_THIN); // metres to the nearest plane
+  const toPlaneB = fract(bedB).sub(0.5).abs().oneMinus().sub(0.5).mul(BED_THICK);
+  const broken = smoothstep(-0.2, 0.4, mx_noise_float(vec3(p.x.mul(0.07), p.y.mul(0.3), p.z.mul(0.07))));
+  const sharp = float(1).sub(smoothstep(0.25, 1.1, footprint));
+  const brokenToo = smoothstep(-0.35, 0.25, mx_noise_float(vec3(p.x.mul(0.05), p.y.mul(0.21), p.z.mul(0.05)).add(17.7)));
+  const bedLine = max(float(1).sub(smoothstep(0.03, 0.2, toPlaneA)).mul(broken).mul(0.55), float(1).sub(smoothstep(0.05, 0.35, toPlaneB)).mul(brokenToo).mul(0.85)).mul(sharp);
+  // Each thin bed bulges between its two planes: rounded, like a cushion.
+  const cushion = fract(bedA).mul(fract(bedA).oneMinus()).mul(4).mul(steep).mul(sharp);
   // Thinner laminations inside the beds.
   const lamina = mx_noise_float(vec3(p.x.mul(0.05), bedY.mul(2.4), p.z.mul(0.05))).mul(float(1).sub(smoothstep(0.1, 0.5, footprint)));
 
+  // Joints: seen from above the rock is split into cells a few metres across, and the
+  // edge of a cell runs straight down a wall as a crack. Every few beds the cells shift,
+  // so a crack runs for a dozen metres and then steps sideways. Not every joint is open.
+  const jointShift = hash(floor(bedB.div(3)).add(900)).mul(7.3);
+  const cells = mx_worley_noise_vec2(p.xz.div(5.6).add(jointShift), 1);
+  const toJoint = cells.y.sqrt().sub(cells.x.sqrt());
+  const open = smoothstep(0.05, 0.5, mx_noise_float(vec3(p.x.mul(0.11), p.y.mul(0.045), p.z.mul(0.11)).add(3.1)));
+  const joint = float(1).sub(smoothstep(0.012, 0.085, toJoint)).mul(steep).mul(open).mul(float(1).sub(smoothstep(0.3, 1.2, footprint)));
+
+  // Water stains: dark streaks that run down the steep faces, narrow ones and broad ones.
+  const streak = smoothstep(0.05, 0.6, mx_noise_float(vec3(p.x.mul(0.42), p.y.mul(0.03), p.z.mul(0.42))));
+  const wash = mx_noise_float(vec3(p.x.mul(0.13), p.y.mul(0.012), p.z.mul(0.13)).add(11.3)).mul(0.5).add(0.5);
+
+  // The weathered surface, seen close: lumps a metre across, pits the size of a hand's
+  // span, and grain. Each fades out where a pixel covers more than the feature.
+  const lumps = mx_noise_float(p.mul(0.9)).mul(float(1).sub(smoothstep(0.3, 1.6, footprint)));
+  const pits = mx_noise_float(p.mul(2.6).add(4.1)).mul(float(1).sub(smoothstep(0.12, 0.7, footprint)));
+  const grain = mx_noise_float(p.mul(7.5)).mul(float(1).sub(smoothstep(0.05, 0.3, footprint)));
+
+  // The colour of the stone: pale where it is freshly broken, tan where it has weathered,
+  // in big blotches, in washes down the wall and in patches a few metres across.
   const blotch = mx_noise_float(p.mul(0.033)).mul(0.5).add(0.5);
-  const grain = mx_noise_float(p.mul(1.9)).mul(float(1).sub(smoothstep(0.15, 0.6, footprint)));
-  let color: Vec3Node = mix(rgb(palette.rockDark), rgb(palette.rockLight), clamp(blotch.add(tint.sub(0.5).mul(0.5)), 0, 1));
-  color = color.mul(bedTone).mul(lamina.mul(0.07).add(1)).mul(grain.mul(0.06).add(1));
+  const patch = mx_noise_float(p.mul(0.3).add(9.7)).mul(0.5).add(0.5);
+  const fresh = clamp(blotch.mul(0.5).add(wash.mul(0.4)).add(patch.mul(0.4)).add(tint.sub(0.5).mul(0.5)).sub(0.15), 0, 1);
+  let color: Vec3Node = mix(rgb(palette.rockDark), rgb(palette.rockLight), fresh);
+  color = color.mul(bedTone).mul(lamina.mul(0.05).add(1)).mul(pits.mul(0.12).add(grain.mul(0.07)).add(1));
 
   // Rust-coloured patches where iron has leached out.
   const iron = smoothstep(0.15, 0.7, mx_noise_float(p.mul(vec3(0.045, 0.02, 0.045)).add(7.3)));
-  color = mix(color, rgb(palette.rockIron), iron.mul(0.3));
+  color = mix(color, rgb(palette.rockIron), iron.mul(0.35));
 
-  // Water stains: dark streaks that run down steep faces from the ledges above.
-  const steep = float(1).sub(smoothstep(0.25, 0.7, normalWorld.y.abs()));
-  const streak = smoothstep(0.05, 0.6, mx_noise_float(vec3(p.x.mul(0.42), p.y.mul(0.03), p.z.mul(0.42))));
-  const stain = streak.mul(steep).mul(0.55).add(bedLine.mul(0.45));
-  color = mix(color, rgb(palette.rockStain), clamp(stain, 0, 0.8));
-
-  // Moss and leaf litter near plants and on shaded upward-facing rock.
+  // Water seeps out of a bedding crack and darkens the top of the bed below it, and the
+  // flat tops, where rain sits, weather to a darker grey.
+  const seep = float(1).sub(smoothstep(0, 0.7, fract(bedA).oneMinus().mul(BED_THIN))).mul(broken).mul(steep).mul(sharp);
   const upward = smoothstep(0.35, 0.8, normalWorld.y);
-  const moss = clamp(cover.mul(0.85).add(upward.mul(float(1).sub(occlusion)).mul(0.8)), 0, 1);
+  const stain = streak.mul(steep).mul(0.4).add(bedLine.mul(0.5)).add(joint.mul(0.8)).add(seep.mul(streak.mul(0.45).add(0.08))).add(upward.mul(0.2));
+  color = mix(color, rgb(palette.rockStain), clamp(stain, 0, 0.88));
+
+  // Moss and leaf litter near plants, on shaded upward-facing rock, and here and there in the joints.
+  const moss = clamp(cover.mul(0.85).add(upward.mul(float(1).sub(occlusion)).mul(cover.mul(0.7).add(0.12))).add(joint.mul(blotch).mul(0.4)), 0, 1);
   color = mix(color, rgb(palette.rockMoss), moss.mul(0.85));
 
   // Dirt gathers in crevices.
-  material.colorNode = color.mul(mix(float(0.62), float(1), occlusion));
+  material.colorNode = color.mul(mix(float(0.45), float(1), occlusion));
   material.aoNode = mix(float(0.35), float(1), occlusion).mul(mix(float(0.5), float(1), sky));
   material.roughnessNode = float(0.93);
 
-  // Relief: the bedding planes are grooves, the laminations fine ribs, plus grain.
-  const relief = bedLine.mul(-0.2).add(lamina.mul(0.05)).add(grain.mul(0.03)).add(mx_noise_float(p.mul(0.45)).mul(0.12).mul(float(1).sub(smoothstep(0.5, 2, footprint))));
+  // Relief: joints and bedding planes are grooves and each bed a cushion between them;
+  // upright ribs between the runnels, fine ribs along the laminations, and grain.
+  const ribs = mx_noise_float(vec3(p.x.mul(0.85), p.y.mul(0.06), p.z.mul(0.85))).mul(steep).mul(float(1).sub(smoothstep(0.3, 1.4, footprint)));
+  const relief = joint
+    .mul(-0.4)
+    .add(bedLine.mul(-0.2))
+    .add(cushion.mul(0.14))
+    .add(ribs.mul(0.12))
+    .add(lamina.mul(0.03))
+    .add(lumps.mul(0.2))
+    .add(pits.mul(0.085))
+    .add(grain.mul(0.02))
+    .add(mx_noise_float(p.mul(0.45)).mul(0.12).mul(float(1).sub(smoothstep(0.5, 2, footprint))));
   material.normalNode = bumpNormal(relief);
   return material;
 }
@@ -148,7 +192,7 @@ export function createCanopyMaterial(sunDirection: THREE.Vector3, sunColor: THRE
     // Crowns smaller than a pixel melt into an even tone.
     const fade = float(1).sub(smoothstep(1.4, 6, footprint));
     height = crown.mul(4.2).mul(fade);
-    occlusion = mix(float(0.66), mix(float(0.36), float(1), smoothstep(0.08, 0.7, crown)), fade);
+    occlusion = mix(float(0.7), mix(float(0.5), float(1), smoothstep(0.08, 0.7, crown)), fade);
     // Each crown its own shade of green.
     const shade = mx_noise_float(vec3(p.x.div(CROWN_CELL * 1.6), p.z.div(CROWN_CELL * 1.6), 3.7)).mul(0.5).add(0.5);
     hue = mix(hue, shade, fade.mul(0.7));
@@ -165,10 +209,12 @@ export function createCanopyMaterial(sunDirection: THREE.Vector3, sunColor: THRE
   let color: Vec3Node = mix(rgb(palette.leafDark), rgb(palette.leafMid), smoothstep(0, 0.55, tone));
   color = mix(color, rgb(palette.leafLight), smoothstep(0.5, 1, tone).mul(0.8));
   // The gaps between crowns, and between clumps of leaves, are dark all the way down.
-  const depth = mix(float(0.16), float(1), smoothstep(0.05, 0.75, occlusion)).mul(mix(float(1), smoothstep(0.1, 0.6, clump), clumpFade.mul(0.55)));
+  const depth = mix(float(0.1), float(1), smoothstep(0.05, 0.75, occlusion)).mul(mix(float(1), smoothstep(0.1, 0.6, clump), clumpFade.mul(0.75)));
   material.colorNode = color.mul(depth);
   material.aoNode = mix(float(0.3), float(1), occlusion).mul(mix(float(0.5), float(1), sky));
-  material.roughnessNode = float(0.8);
+  // Leaves are waxy: where they face between the sun and the eye they shine, and those
+  // glints are the brightest, palest spots in a sunlit crown.
+  material.roughnessNode = float(0.55);
 
   // Leaves tilt every way: roughen the normal at crown, clump and leaf scale.
   material.normalNode = bumpNormal(height.add(clump.mul(0.55)).add(leaf.mul(0.14)));
