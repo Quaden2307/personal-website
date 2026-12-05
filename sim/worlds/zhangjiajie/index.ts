@@ -15,6 +15,8 @@ const VIEWPOINT: readonly [number, number, number] = [37, 352, 1896];
 
 /** Steps along each ray through the mist. */
 const MIST_STEPS: Record<QualityTier, number> = { low: 12, medium: 24, high: 40, ultra: 64 };
+/** The mist is traced on a smaller image and enlarged: the fraction of the frame's width and height. */
+const MIST_SCALE: Record<QualityTier, number> = { low: 0.34, medium: 0.5, high: 0.5, ultra: 0.75 };
 const SHADOW_MAP: Record<QualityTier, number> = { low: 0, medium: 2048, high: 4096, ultra: 4096 };
 /** Half-width of the area around the camera that gets sun shadows, metres. */
 const SHADOW_REACH = 950;
@@ -145,7 +147,7 @@ const createWorld: WorldFactory = () => {
       // Air.
       const noise = createNoiseVolume(ctx.rng("zhangjiajie/mist"));
       owned.push(noise);
-      fog = createFog(atmosphere, sky, noise, camera, { steps: MIST_STEPS[ctx.quality] });
+      fog = createFog(atmosphere, sky, noise, camera, { steps: MIST_STEPS[ctx.quality], resolutionScale: MIST_SCALE[ctx.quality] });
 
       if (ctx.debug) {
         const { x, z } = assets.data.viewpoint;

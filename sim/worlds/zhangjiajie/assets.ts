@@ -15,6 +15,8 @@ export interface ShapeInfo {
   sites: { offset: number; count: number };
   /** Ground chunks only (kind "chunk"): [minX, minY, minZ, maxX, maxY, maxZ] in world space. */
   box?: number[];
+  /** Ground chunks only: stretches the distances at which the chunk steps down in detail. */
+  lodScale?: number;
 }
 
 /** world.json, written by tools/worldgen. */

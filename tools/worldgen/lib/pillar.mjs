@@ -192,7 +192,7 @@ export function createPillar(spec, seed) {
 
   // The talus skirt: a cone of fallen rock around the foot, later covered in forest.
   const skirtRadius = Math.max(ru, rv) * (spec.kind === "massif" ? 0.9 : 0.78);
-  const skirtSlope = 0.85; // metres out per metre down
+  const skirtSlope = 0.6; // metres out per metre down
   const skirtAspectU = ru / Math.max(ru, rv);
   const skirtAspectV = rv / Math.max(ru, rv);
 
@@ -253,7 +253,8 @@ export function createPillar(spec, seed) {
       const rr = Math.hypot(u0 / skirtAspectU, v0 / skirtAspectV);
       // Lumpy rather than a clean cone: gullies and spurs run down it.
       const lump = 1 + 0.28 * noise.noise2(u0 / 26 + nOff, v0 / 26) + 0.12 * noise.noise2(u0 / 9, v0 / 9 + nOff);
-      const cone = (rr - (skirtRadius + (skirtTop - y) * skirtSlope) * lump) * 0.62;
+      // Below the foot the skirt stops widening: a pillar sunk into a hillside must not push a brim out of it.
+      const cone = (rr - (skirtRadius + (skirtTop - Math.max(y, 0)) * skirtSlope) * lump) * 0.62;
       const cap = y - skirtTop - 4 * lump;
       const dSkirt = Math.max(cone, cap);
       d = smin(d, dSkirt, 9);
@@ -291,7 +292,7 @@ export function createPillar(spec, seed) {
     return d + weathering(x, y, z);
   }
 
-  const reach = Math.max(ru, rv) * 1.3 + (skirtTop + DEPTH_BELOW_FOOT) * skirtSlope * 0.55 + Math.abs(leanX) * H + Math.abs(leanZ) * H + 6;
+  const reach = Math.max(ru, rv) * 1.3 + skirtTop * skirtSlope * 1.42 + Math.abs(leanX) * H + Math.abs(leanZ) * H + 6;
   return {
     spec,
     sdf,

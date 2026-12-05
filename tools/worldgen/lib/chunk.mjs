@@ -50,5 +50,8 @@ export function createChunkSolid(terrain, region) {
     /** Trees grow on every slope of a ground chunk, as on a pillar's talus skirt. */
     skirtTop: Infinity,
     bounds: { min: [region.x0, minY - 6, region.z0], max: [region.x1, maxY + 5, region.z1] },
+    clip: region,
+    /** The viewpoint is a clearing: a camera standing there must not be inside a tree. */
+    clearings: [{ x: terrain.viewpoint.x, z: terrain.viewpoint.z, r: 30 }],
   };
 }

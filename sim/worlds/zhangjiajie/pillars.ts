@@ -72,7 +72,7 @@ export class PillarField {
           sphere: box.getBoundingSphere(new THREE.Sphere()),
           box,
           tint,
-          size: 1,
+          size: shape.lodScale ?? 1,
         });
         continue;
       }
@@ -137,9 +137,12 @@ export class PillarField {
         this.axis.closestPointToPoint(camera.position, true, this.closest);
         distance = this.closest.distanceTo(camera.position);
       }
-      if (distance > SHADOW_RANGE + instance.sphere.radius && !this.frustum.intersectsSphere(instance.sphere)) continue;
+      const inView = this.frustum.intersectsSphere(instance.sphere);
+      if (!inView && distance > SHADOW_RANGE + instance.sphere.radius) continue;
       const scaled = distance / instance.size;
-      const lod = scaled < LOD_DISTANCES[0] ? 0 : scaled < LOD_DISTANCES[1] ? 1 : scaled < LOD_DISTANCES[2] ? 2 : 3;
+      let lod = scaled < LOD_DISTANCES[0] ? 0 : scaled < LOD_DISTANCES[1] ? 1 : scaled < LOD_DISTANCES[2] ? 2 : 3;
+      // Out of view, a pillar is only there for the shadow it may cast into view: a coarse shape will do.
+      if (!inView && lod < 2) lod = 2;
       this.drawn++;
       for (const list of this.levels[instance.shape]) {
         if (list.length === 0) continue;
@@ -168,7 +171,15 @@ export class PillarField {
   }
 
   info(): Record<string, unknown> {
-    return { pillars: this.instances.length, pillarsDrawn: this.drawn, pillarTriangles: Math.round(this.triangles) };
+    // Triangles drawn at each detail level, in thousands.
+    const byLevel = [0, 0, 0, 0];
+    for (const parts of this.levels) for (const list of parts) list.forEach((level, lod) => (byLevel[lod] += level.count * level.baked.triangles));
+    return {
+      pillars: this.instances.length,
+      pillarsDrawn: this.drawn,
+      pillarTriangles: Math.round(this.triangles),
+      trianglesByLevel: byLevel.map((count) => Math.round(count / 1000)),
+    };
   }
 
   dispose(): void {

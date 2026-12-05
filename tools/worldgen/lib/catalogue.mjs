@@ -10,19 +10,19 @@
  */
 export const SHAPES = [
   // Slender towers.
-  { id: "spire-a", kind: "spire", height: 255, radiusU: 25, radiusV: 20, cell: 10, core: 0.66, shoulder: 0.62, skirt: 0.32 },
-  { id: "spire-b", kind: "spire", height: 235, radiusU: 30, radiusV: 22, cell: 11, core: 0.6, shoulder: 0.56, lean: [0.012, -0.008], skirt: 0.32 },
-  { id: "spire-c", kind: "spire", height: 272, radiusU: 34, radiusV: 21, cell: 11, core: 0.55, shoulder: 0.65, fingers: 0.2, skirt: 0.32 },
-  { id: "spire-d", kind: "spire", height: 205, radiusU: 32, radiusV: 29, cell: 12, core: 0.62, shoulder: 0.53, skirt: 0.32 },
-  { id: "spire-e", kind: "spire", height: 228, radiusU: 16, radiusV: 14, cell: 9, core: 0.85, shoulder: 0.66, taper: 0.08, lean: [-0.02, 0.01], skirt: 0.32 },
+  { id: "spire-a", kind: "spire", height: 255, radiusU: 25, radiusV: 20, cell: 10, core: 0.66, shoulder: 0.62, skirt: 0.22 },
+  { id: "spire-b", kind: "spire", height: 235, radiusU: 30, radiusV: 22, cell: 11, core: 0.6, shoulder: 0.56, lean: [0.012, -0.008], skirt: 0.22 },
+  { id: "spire-c", kind: "spire", height: 272, radiusU: 34, radiusV: 21, cell: 11, core: 0.55, shoulder: 0.65, fingers: 0.2, skirt: 0.22 },
+  { id: "spire-d", kind: "spire", height: 205, radiusU: 32, radiusV: 29, cell: 12, core: 0.62, shoulder: 0.53, skirt: 0.22 },
+  { id: "spire-e", kind: "spire", height: 228, radiusU: 16, radiusV: 14, cell: 9, core: 0.85, shoulder: 0.66, taper: 0.08, lean: [-0.02, 0.01], skirt: 0.22 },
   // Groups of towers on one base.
-  { id: "cluster-a", kind: "cluster", height: 252, radiusU: 48, radiusV: 31, cell: 12, core: 0.4, shoulder: 0.65, fingers: 0.2, voxelScale: 1.25, budget: 1.5, skirt: 0.32 },
-  { id: "cluster-b", kind: "cluster", height: 226, radiusU: 40, radiusV: 36, cell: 13, core: 0.45, shoulder: 0.60, fingers: 0.14, voxelScale: 1.25, budget: 1.5, skirt: 0.32 },
+  { id: "cluster-a", kind: "cluster", height: 252, radiusU: 48, radiusV: 31, cell: 12, core: 0.4, shoulder: 0.65, fingers: 0.2, voxelScale: 1.25, budget: 1.5, skirt: 0.22 },
+  { id: "cluster-b", kind: "cluster", height: 226, radiusU: 40, radiusV: 36, cell: 13, core: 0.45, shoulder: 0.60, fingers: 0.14, voxelScale: 1.25, budget: 1.5, skirt: 0.22 },
   // A fin: what is left of a wall between two joints.
-  { id: "wall-a", kind: "cluster", jointAngle: 0, height: 240, radiusU: 68, radiusV: 15, cell: 12, core: 0.72, shoulder: 0.66, fingers: 0.1, voxelScale: 1.25, budget: 1.5, skirt: 0.32 },
+  { id: "wall-a", kind: "cluster", jointAngle: 0, height: 240, radiusU: 68, radiusV: 15, cell: 12, core: 0.72, shoulder: 0.66, fingers: 0.1, voxelScale: 1.25, budget: 1.5, skirt: 0.22 },
   // Pieces of the plateau rim.
-  { id: "massif-a", kind: "massif", jointAngle: 0, height: 300, radiusU: 120, radiusV: 82, cell: 18, core: 0.78, shoulder: 0.62, fingers: 0.22, taper: 0.06, skirt: 0.2, voxelScale: 1.8, budget: 1.7 },
-  { id: "massif-b", kind: "massif", jointAngle: 0, height: 292, radiusU: 88, radiusV: 104, cell: 17, core: 0.74, shoulder: 0.58, fingers: 0.25, taper: 0.06, skirt: 0.2, voxelScale: 1.8, budget: 1.7 },
+  { id: "massif-a", kind: "massif", jointAngle: 0, height: 300, radiusU: 120, radiusV: 82, cell: 18, core: 0.78, shoulder: 0.62, fingers: 0.22, taper: 0.06, skirt: 0.14, voxelScale: 1.8, budget: 1.7 },
+  { id: "massif-b", kind: "massif", jointAngle: 0, height: 292, radiusU: 88, radiusV: 104, cell: 17, core: 0.74, shoulder: 0.58, fingers: 0.25, taper: 0.06, skirt: 0.14, voxelScale: 1.8, budget: 1.7 },
 ];
 
 /** Grid spacing and triangle budgets. `draft` is for quick looks while tuning. */

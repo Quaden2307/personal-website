@@ -57,6 +57,12 @@ export interface AtmosphereSettings {
     wind: readonly [number, number];
     /** Farthest distance the mist is traced to. Beyond it only the haze applies. */
     maxDistance: number;
+    /**
+     * Banks: places where the mist stands higher than elsewhere, up to four of them.
+     * Each is [x, z, radius, rise]: centre and radius in metres, and how far the surface of
+     * the mist is lifted at the centre.
+     */
+    banks?: readonly (readonly [number, number, number, number])[];
   };
   grade: {
     /** The curve that squeezes bright light into what a screen can show. */

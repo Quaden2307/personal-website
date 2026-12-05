@@ -15,6 +15,8 @@ import {
   max,
   mix,
   mx_noise_float,
+  mx_worley_noise_float,
+  mx_worley_noise_vec2,
   normalView,
   normalWorld,
   normalize,
@@ -112,38 +114,64 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   return material;
 }
 
+/** Width of the cells that stand for single crowns where the forest is drawn by shading alone, metres. */
+const CROWN_CELL = 8.5;
+
 /**
- * Foliage, for the lumpy canopy meshes: greens that vary from tree to tree,
- * leaf-scale flecks of light and dark, deep shade in the gaps between crowns,
- * and a glow where the sun shines through from behind.
+ * Forest canopy. Used three ways: on the baked crowns of the trees that grow on the
+ * pillars, on the detailed ground near the viewpoint, and (with `ground`) on the plain
+ * ground mesh everywhere else, where there is no tree geometry and the crowns are drawn
+ * by shading alone.
  */
 export function createCanopyMaterial(sunDirection: THREE.Vector3, sunColor: THREE.Color, options: { ground?: boolean } = {}): THREE.MeshStandardNodeMaterial {
   const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.82, metalness: 0 });
   const p = positionWorld;
-  const occlusion = baked.r;
   const sky = baked.g;
-  const hue = baked.b;
   const footprint = pixelFootprint();
   const sun = uniform(sunDirection);
   const sunTint = uniform(sunColor);
 
-  // Leaf clumps (about a metre) and twigs of leaves (a few decimetres).
-  const clump = mx_noise_float(p.mul(0.75)).mul(float(1).sub(smoothstep(0.6, 2.4, footprint)));
-  const leaf = mx_noise_float(p.mul(2.6)).mul(float(1).sub(smoothstep(0.15, 0.7, footprint)));
+  let occlusion: FloatNode = baked.r;
+  let hue: FloatNode = baked.b;
+  let height: FloatNode = float(0);
+
+  if (options.ground) {
+    // One crown per cell of a jittered grid: a dome, with a dark gap where it meets its
+    // neighbours. The grid is bent by noise so that no rows show.
+    const bend = vec3(mx_noise_float(p.mul(0.085)), 0, mx_noise_float(p.mul(0.085).add(31.7))).mul(3.4);
+    const cells = mx_worley_noise_vec2(p.add(bend).xz.div(CROWN_CELL), 1);
+    const dome = clamp(float(1).sub(cells.x.mul(cells.x).mul(1.7)), 0, 1);
+    const gap = smoothstep(0, 0.85, cells.y.sub(cells.x));
+    // Lumps of foliage break the outline of each dome.
+    const lumps = mx_noise_float(p.mul(0.5)).mul(0.22);
+    const crown = clamp(dome.mul(mix(float(0.45), float(1), gap)).add(lumps), 0, 1);
+    // Crowns smaller than a pixel melt into an even tone.
+    const fade = float(1).sub(smoothstep(1.4, 6, footprint));
+    height = crown.mul(4.2).mul(fade);
+    occlusion = mix(float(0.62), mix(float(0.16), float(1), smoothstep(0.08, 0.7, crown)), fade);
+    // Each crown its own shade of green.
+    const shade = mx_noise_float(vec3(p.x.div(CROWN_CELL * 1.6), p.z.div(CROWN_CELL * 1.6), 3.7)).mul(0.5).add(0.5);
+    hue = mix(hue, shade, fade.mul(0.7));
+  }
+
+  // Clumps of leaves (a couple of metres across) and single sprays of leaves.
+  const clumpFade = float(1).sub(smoothstep(0.45, 2.0, footprint));
+  const clump = float(1).sub(mx_worley_noise_float(p.mul(0.43), 1)).mul(clumpFade);
+  const leaf = mx_noise_float(p.mul(2.6)).mul(float(1).sub(smoothstep(0.12, 0.6, footprint)));
   // Patches of different species or age across the forest.
   const stand = mx_noise_float(p.mul(0.018)).mul(0.5).add(0.5);
 
-  const tone = clamp(hue.mul(0.55).add(stand.mul(0.3)).add(clump.mul(0.22)).add(leaf.mul(0.16)), 0, 1);
-  let color: Vec3Node = mix(rgb(palette.leafDark), rgb(palette.leafMid), smoothstep(0, 0.6, tone));
-  color = mix(color, rgb(palette.leafLight), smoothstep(0.55, 1, tone).mul(0.7));
-  // The gaps between crowns are dark all the way down.
-  const depth = options.ground ? float(1) : mix(float(0.4), float(1), smoothstep(0.1, 0.7, occlusion));
+  const tone = clamp(hue.mul(0.62).add(stand.mul(0.26)).add(clump.sub(0.45).mul(0.42)).add(leaf.mul(0.14)), 0, 1);
+  let color: Vec3Node = mix(rgb(palette.leafDark), rgb(palette.leafMid), smoothstep(0, 0.55, tone));
+  color = mix(color, rgb(palette.leafLight), smoothstep(0.5, 1, tone).mul(0.8));
+  // The gaps between crowns, and between clumps of leaves, are dark all the way down.
+  const depth = mix(float(0.16), float(1), smoothstep(0.05, 0.75, occlusion)).mul(mix(float(1), smoothstep(0.1, 0.6, clump), clumpFade.mul(0.55)));
   material.colorNode = color.mul(depth);
-  material.aoNode = mix(float(0.45), float(1), occlusion).mul(mix(float(0.55), float(1), sky));
+  material.aoNode = mix(float(0.3), float(1), occlusion).mul(mix(float(0.5), float(1), sky));
   material.roughnessNode = float(0.8);
 
-  // Leaves tilt every way: roughen the normal at leaf scale.
-  material.normalNode = bumpNormal(clump.mul(0.5).add(leaf.mul(0.16)));
+  // Leaves tilt every way: roughen the normal at crown, clump and leaf scale.
+  material.normalNode = bumpNormal(height.add(clump.mul(0.55)).add(leaf.mul(0.14)));
 
   // Light through the leaves: bright yellow-green when the sun is behind the crown.
   const toCamera = normalize(cameraPosition.sub(p));

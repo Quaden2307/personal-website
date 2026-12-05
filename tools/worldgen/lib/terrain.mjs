@@ -30,11 +30,47 @@ export const WORLD = {
   farRadius: 16000,
 };
 
+/**
+ * Hand-placed hills and ridges, as seen from the viewpoint. Each end of a crest line is
+ * [degrees right of the view axis, metres from the viewpoint, altitude of the crest];
+ * `flat` is the half-width of the crest, `steep` the slope of the sides (rise over run).
+ */
+const MOUNDS = [
+  // The two shoulders of the ravine below the viewpoint: left, then right. Their skylines
+  // frame the bottom corners of the main view.
+  { a: [-46, 205, 292], b: [-36, 196, 284], flat: 10, steep: 1.1 },
+  { a: [-36, 196, 284], b: [-28, 214, 269], flat: 10, steep: 1.1 },
+  { a: [-28, 214, 269], b: [-22, 214, 240], flat: 10, steep: 1.1 },
+  { a: [-22, 214, 240], b: [-17.5, 200, 198], flat: 9, steep: 1.1 },
+  { a: [46, 205, 290], b: [36, 198, 278], flat: 10, steep: 1.1 },
+  { a: [36, 198, 278], b: [27, 210, 248], flat: 10, steep: 1.1 },
+  { a: [27, 210, 248], b: [16, 206, 224], flat: 12, steep: 1.1 },
+  { a: [16, 206, 224], b: [5.5, 200, 190], flat: 9, steep: 1.1 },
+  // The hill under the central group.
+  { a: [-6.2, 405, 181], b: [6.6, 414, 172], flat: 14, steep: 1.05 },
+  // The cone left of centre, the mass behind the central group, the spire behind right.
+  { a: [-12.8, 560, 188], flat: 14, steep: 1.3 },
+  { a: [-0.9, 560, 190], flat: 22, steep: 1.2 },
+  { a: [4.8, 525, 185], flat: 10, steep: 1.3 },
+  // The promontory on the right.
+  { a: [16, 600, 196], b: [24, 720, 212], flat: 26, steep: 1.1 },
+  { a: [24, 720, 212], b: [31, 1000, 226], flat: 40, steep: 1.0 },
+  // Further left.
+  { a: [-17, 720, 182], b: [-22, 800, 190], flat: 16, steep: 1.15 },
+  { a: [-22, 800, 190], b: [-29, 930, 200], flat: 20, steep: 1.1 },
+];
+
+/**
+ * Hand-cut ravines, in the same terms: the ground is lowered by up to `depth` along the
+ * line, over a half-width of `width`.
+ */
+const PITS = [
+  // The ravine that drops away below the viewpoint, between the two shoulders.
+  { a: [-6, 135], b: [-5, 330], depth: 78, width: 62 },
+];
+
 export function createTerrain(seed) {
   const noise = createNoise(seed ^ 0x5bd1e995);
-
-  /** Centre of the hero group's stage: in front of the viewpoint spur. Set below, once the rim is known. */
-  const stage = { x: 0, z: 0 };
 
   /** Radius of the rim line in direction `theta`. */
   function rimAt(theta) {
@@ -55,15 +91,32 @@ export function createTerrain(seed) {
     return rimAt(Math.atan2(z, x)) - Math.hypot(x, z);
   }
 
+  /**
+   * How much of a ridge crest this spot is, 0 (ravine) to 1 (crest line). The valley floor
+   * is cut into forested ridges by ravines; the pillars stand along the ridges, so that
+   * from above only their upper rock shows over the trees, as in the photos.
+   */
+  function ridge(x, z) {
+    const n = noise.fbm2(x / 640 + 3.1, z / 640, 2);
+    return Math.pow(1 - Math.min(1, Math.abs(n) * 3.0), 1.5);
+  }
+
+  /** 1 inside the hand-built stage in front of the viewpoint, 0 elsewhere. */
+  function stageMask(x, z) {
+    const dx = x - viewpoint.x;
+    const dz = z - viewpoint.z;
+    const dist = Math.hypot(dx, dz);
+    const az = (Math.abs(Math.atan2(dx, -dz)) * 180) / Math.PI;
+    return (1 - smoothstep(36, 46, az)) * (1 - smoothstep(1000, 1180, dist));
+  }
+
   function height(x, z) {
     const d = insideRim(x, z);
-    // The valley floor is hill country: forested ridges that the pillars stand on, with
-    // hollows between them where the mist pools.
-    let floor = 76 + 30 * noise.fbm2(x / 430 + 3.1, z / 430, 3) + 13 * noise.fbm2(x / 95, z / 95 + 7.7, 2);
-    // A broad rise under the hero group in front of the viewpoint.
-    const hx = x - stage.x;
-    const hz = z - stage.z;
-    floor += 22 * Math.exp(-(hx * hx + hz * hz) / (340 * 340));
+    const crest = ridge(x, z);
+    const spurs = 1 - Math.min(1, Math.abs(noise.fbm2(x / 190, z / 190 + 7.7, 2)) * 2.6);
+    let floor = 62 + 116 * crest + 30 * spurs * (0.3 + 0.7 * crest) + 8 * noise.fbm2(x / 55 + 1.3, z / 55, 2);
+    // On the stage the ground stays low: the hills there are placed by hand (see `mounds`).
+    floor = lerp(floor, 64 + 0.22 * (floor - 62), stageMask(x, z));
     if (d >= 0) {
       const t = 1 - smoothstep(0, WORLD.talusWidth, d);
       // Spurs and gullies run down the slope.
@@ -80,18 +133,37 @@ export function createTerrain(seed) {
     return lerp(WORLD.talusTop, plateau, smoothstep(0, 46, out)) + upland;
   }
 
-  /** The ground with the viewpoint's foreground shoulders added. */
-  function heightWithForeground(x, z) {
+  /** The ground with the hand-placed hills and ridges added. */
+  function heightWithMounds(x, z) {
     let h = height(x, z);
-    for (const mound of foreground) {
-      const dist = Math.hypot(x - mound.x, z - mound.z);
+    for (const pit of pits) {
+      let px = x - pit.ax;
+      let pz = z - pit.az;
+      const t = Math.min(1, Math.max(0, (px * pit.dx + pz * pit.dz) / pit.len2));
+      px -= pit.dx * t;
+      pz -= pit.dz * t;
+      const k = Math.hypot(px, pz) / pit.width;
+      if (k < 2.5) h -= pit.depth * Math.exp(-k * k);
+    }
+    for (const mound of mounds) {
+      // Distance to the mound's crest line (a point, or a segment for a ridge).
+      let px = x - mound.ax;
+      let pz = z - mound.az;
+      let t = 0;
+      if (mound.len2 > 0) {
+        t = Math.min(1, Math.max(0, (px * mound.dx + pz * mound.dz) / mound.len2));
+        px -= mound.dx * t;
+        pz -= mound.dz * t;
+      }
+      const dist = Math.hypot(px, pz);
       if (dist > mound.reach) continue;
-      const lumpy = 1 + 0.18 * noise.noise2(x / 13 + mound.x, z / 13);
-      const m = mound.top - mound.steep * Math.max(0, dist - mound.flat) * lumpy;
+      const top = mound.topA + (mound.topB - mound.topA) * t;
+      const lumpy = 1 + 0.2 * noise.noise2(x / 17 + mound.ax, z / 17) + 0.12 * noise.noise2(x / 47, z / 47 + mound.az);
+      const m = top - mound.steep * Math.max(0, dist - mound.flat) * lumpy;
       // Smooth maximum, so the mound grows out of the slope without a crease.
-      const k = 8;
-      const t = Math.max(k - Math.abs(h - m), 0) / k;
-      h = Math.max(h, m) + t * t * k * 0.25;
+      const k = 9;
+      const w = Math.max(k - Math.abs(h - m), 0) / k;
+      h = Math.max(h, m) + w * w * k * 0.25;
     }
     return h;
   }
@@ -99,8 +171,8 @@ export function createTerrain(seed) {
   /** Unit normal of the ground. */
   function normal(x, z, out = [0, 1, 0]) {
     const e = 2;
-    const dx = (heightWithForeground(x + e, z) - heightWithForeground(x - e, z)) / (2 * e);
-    const dz = (heightWithForeground(x, z + e) - heightWithForeground(x, z - e)) / (2 * e);
+    const dx = (heightWithMounds(x + e, z) - heightWithMounds(x - e, z)) / (2 * e);
+    const dz = (heightWithMounds(x, z + e) - heightWithMounds(x, z - e)) / (2 * e);
     const len = Math.hypot(dx, 1, dz);
     out[0] = -dx / len;
     out[1] = 1 / len;
@@ -116,25 +188,51 @@ export function createTerrain(seed) {
 
   /** Where the camera of the main reference view stands: on the plateau just behind the tip of the spur. */
   const viewpoint = { x: 0, z: 0, ground: 0 };
-  /** Tree-covered shoulders just below the viewpoint, which frame the bottom corners of the view. */
-  const foreground = [];
+  /**
+   * Hand-placed hills and ridges: the forested ground that the hero group stands on, and
+   * the two shoulders below the viewpoint that frame the bottom corners of the view.
+   * Filled in below from MOUNDS.
+   */
+  const mounds = [];
+  const pits = [];
   {
     const tip = spurTip();
-    stage.x = tip.x;
-    stage.z = tip.z - 440;
     const back = 46;
     viewpoint.x = Math.cos(WORLD.spurAngle) * (tip.r + back);
     viewpoint.z = Math.sin(WORLD.spurAngle) * (tip.r + back);
     viewpoint.ground = height(viewpoint.x, viewpoint.z);
-    const eye = viewpoint.ground + 11;
-    // Offsets are metres east and metres north of the viewpoint; tops are relative to eye level.
-    foreground.push(
-      { x: viewpoint.x - 31, z: viewpoint.z - 64, top: eye - 47, flat: 13, steep: 1.25, reach: 190 },
-      { x: viewpoint.x + 23, z: viewpoint.z - 44, top: eye - 31, flat: 9, steep: 1.35, reach: 170 },
-      { x: viewpoint.x + 78, z: viewpoint.z - 96, top: eye - 62, flat: 12, steep: 1.2, reach: 170 },
-      { x: viewpoint.x - 96, z: viewpoint.z - 122, top: eye - 84, flat: 16, steep: 1.1, reach: 190 },
-    );
+    const at = ([azDegrees, dist]) => {
+      const az = (azDegrees * Math.PI) / 180;
+      return [viewpoint.x + Math.sin(az) * dist, viewpoint.z - Math.cos(az) * dist];
+    };
+    for (const spec of PITS) {
+      const [ax, az] = at(spec.a);
+      const [bx, bz] = at(spec.b);
+      const dx = bx - ax;
+      const dz = bz - az;
+      pits.push({ ax, az, dx, dz, len2: dx * dx + dz * dz, depth: spec.depth, width: spec.width });
+    }
+    for (const spec of MOUNDS) {
+      const [ax, az] = at(spec.a);
+      const [bx, bz] = at(spec.b ?? spec.a);
+      const topA = spec.a[2];
+      const topB = (spec.b ?? spec.a)[2];
+      const dx = bx - ax;
+      const dz = bz - az;
+      mounds.push({
+        ax,
+        az,
+        dx,
+        dz,
+        len2: dx * dx + dz * dz,
+        topA,
+        topB,
+        flat: spec.flat,
+        steep: spec.steep,
+        reach: spec.flat + (Math.max(topA, topB) - 40) / (spec.steep * 0.68),
+      });
+    }
   }
 
-  return { height: heightWithForeground, normal, insideRim, rimAt, spurTip, viewpoint };
+  return { height: heightWithMounds, normal, insideRim, rimAt, ridge, stageMask, spurTip, viewpoint };
 }

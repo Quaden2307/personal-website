@@ -22,33 +22,30 @@ import { WORLD } from "./terrain.mjs";
  * from the viewpoint, `top` the altitude of the summit, `turn` in degrees.
  */
 const HEROES = [
-  // The tall pair right of centre.
-  { shape: "spire-a", az: 5.6, dist: 455, top: 291, scale: 1.0, turn: 20 },
-  { shape: "spire-e", az: 8.4, dist: 392, top: 257, scale: 0.95, turn: 140 },
-  // The twin behind them, on the view axis.
-  { shape: "spire-c", az: -1.2, dist: 585, top: 268, scale: 1.0, turn: 75 },
-  // The broad group left of centre and the bulky pillar beyond it.
-  { shape: "cluster-a", az: -8.2, dist: 440, top: 259, scale: 0.92, turn: 200 },
-  { shape: "cluster-b", az: -15.5, dist: 625, top: 270, scale: 0.95, turn: 40 },
-  // Low, tree-covered shoulders in front of the towers.
-  { shape: "spire-d", az: 1.8, dist: 352, top: 204, scale: 1.0, turn: 300 },
-  { shape: "spire-b", az: -3.8, dist: 330, top: 188, scale: 0.9, turn: 110 },
-  // Smaller towers further back on the right.
-  { shape: "spire-b", az: 11.2, dist: 770, top: 258, scale: 1.0, turn: 250 },
-  { shape: "spire-e", az: 13.4, dist: 835, top: 252, scale: 1.05, turn: 15 },
-  { shape: "spire-a", az: 3.2, dist: 905, top: 262, scale: 0.95, turn: 170 },
-  // The big cliffs on the right, with a fin standing off them.
-  { shape: "massif-a", az: 27.5, dist: 820, top: 342, scale: 1.0, turn: 62 },
-  { shape: "wall-a", az: 19.6, dist: 690, top: 303, scale: 1.0, turn: 118 },
-  { shape: "spire-c", az: 17.2, dist: 560, top: 276, scale: 0.9, turn: 330 },
-  // The left side.
-  { shape: "spire-d", az: -22.5, dist: 505, top: 243, scale: 1.0, turn: 80 },
-  { shape: "spire-a", az: -27.5, dist: 760, top: 262, scale: 1.0, turn: 290 },
-  { shape: "cluster-a", az: -33, dist: 880, top: 268, scale: 1.0, turn: 10 },
+  // The central group: rock tops on one forested hill.
+  { shape: "spire-e", az: -6.8, dist: 402, top: 248, scale: 0.85, turn: 140 },
+  { shape: "spire-d", az: -1.2, dist: 393, top: 229, scale: 0.6, turn: 300 },
+  { shape: "spire-e", az: 5.6, dist: 399, top: 236, scale: 0.75, turn: 20 },
+  { shape: "spire-b", az: 8.0, dist: 407, top: 206, scale: 0.5, turn: 110 },
+  { shape: "spire-a", az: -4.2, dist: 412, top: 222, scale: 0.5, turn: 215 },
+  // The forested cone left of centre, the rock mass behind the central group and the spire behind right.
+  { shape: "cluster-a", az: -12.8, dist: 560, top: 262, scale: 0.62, turn: 200 },
+  { shape: "cluster-b", az: -0.9, dist: 560, top: 266, scale: 0.75, turn: 40 },
+  { shape: "spire-c", az: 4.8, dist: 525, top: 264, scale: 0.78, turn: 75 },
+  // The promontory on the right: cliffs with fins standing off them.
+  { shape: "massif-b", az: 24, dist: 720, top: 318, scale: 0.72, turn: 62 },
+  { shape: "wall-a", az: 18.5, dist: 640, top: 298, scale: 0.8, turn: 118 },
+  { shape: "massif-a", az: 30.5, dist: 960, top: 346, scale: 0.9, turn: 30 },
+  { shape: "spire-c", az: 15, dist: 700, top: 270, scale: 0.8, turn: 330 },
+  { shape: "spire-a", az: 21, dist: 610, top: 286, scale: 0.7, turn: 170 },
+  // Further left, half lost in the haze.
+  { shape: "spire-d", az: -17, dist: 720, top: 242, scale: 0.8, turn: 80 },
+  { shape: "spire-a", az: -21.7, dist: 800, top: 262, scale: 0.9, turn: 290 },
+  { shape: "cluster-a", az: -27.5, dist: 905, top: 280, scale: 0.9, turn: 10 },
   // Rock tops that rise out of the trees close to the viewpoint.
-  { shape: "spire-e", az: 15.4, dist: 152, top: 291, scale: 0.9, turn: 60 },
-  { shape: "spire-a", az: 22.8, dist: 176, top: 299, scale: 0.82, turn: 215 },
-  { shape: "spire-b", az: -28, dist: 262, top: 281, scale: 0.8, turn: 160 },
+  { shape: "spire-b", az: -31, dist: 206, top: 311, scale: 0.55, turn: 160 },
+  { shape: "spire-e", az: 15.8, dist: 193, top: 265, scale: 1.1, turn: 60 },
+  { shape: "spire-b", az: 24.2, dist: 214, top: 274, scale: 0.72, turn: 215 },
 ];
 
 /**
@@ -107,16 +104,16 @@ export function createLayout(shapes, terrain, seed) {
 
   // --- 2. Scatter --------------------------------------------------------------------------
   const scatterShapes = [
-    ["spire-a", 3],
-    ["spire-b", 3],
-    ["spire-c", 3],
+    ["spire-a", 1.8],
+    ["spire-b", 1.8],
+    ["spire-c", 2],
     ["spire-d", 2],
-    ["spire-e", 3],
-    ["cluster-a", 1.4],
-    ["cluster-b", 1.4],
-    ["wall-a", 1.2],
-    ["massif-a", 0.35],
-    ["massif-b", 0.35],
+    ["spire-e", 1.4],
+    ["cluster-a", 2.2],
+    ["cluster-b", 2.2],
+    ["wall-a", 1.8],
+    ["massif-a", 0.5],
+    ["massif-b", 0.5],
   ].filter(([id]) => index.has(id));
   const weightSum = scatterShapes.reduce((sum, [, w]) => sum + w, 0);
   const pickShape = () => {
@@ -129,7 +126,7 @@ export function createLayout(shapes, terrain, seed) {
   };
 
   // With `--only`, a bake can hold no scatter shapes at all.
-  const tries = scatterShapes.length > 0 ? 9000 : 0;
+  const tries = scatterShapes.length > 0 ? 7200 : 0;
   for (let n = 0; n < tries; n++) {
     const a = rng() * Math.PI * 2;
     const rr = Math.sqrt(rng()) * (WORLD.rimRadius + 100);
@@ -149,8 +146,10 @@ export function createLayout(shapes, terrain, seed) {
     // Stone forests and clearings.
     const forest = noise.fbm2(x / 520 + 9.3, z / 520, 3) + 0.25 * noise.noise2(x / 140, z / 140 + 5.5);
     // The far side of the valley, behind the heroes, is the dense wall of pillars in the photo.
-    const backdrop = Math.abs(az) < 48 && dist > 1010 ? 0.42 : 0;
-    const density = clamp((forest + 0.02 + backdrop) * 2.2, 0, 1);
+    const backdrop = Math.abs(az) < 48 && dist > 1010 ? 0.3 : 0;
+    // Most pillars stand along the ridges, a few in the ravines as sheer towers.
+    const crest = terrain.ridge(x, z);
+    const density = clamp((forest + 0.02 + backdrop) * 2.2, 0, 1) * (0.22 + 0.78 * crest);
     if (rng() > density) continue;
 
     const id = pickShape();

@@ -45,17 +45,39 @@ export async function buildSolid(pillar, spec, seed, options) {
 
   const rng = createRng(mix32(seed, hashString("shape:" + spec.id)));
   const budgetScale = spec.budget ?? 1;
+  const rockBudget = spec.rockBudget ?? budgetScale;
 
   // --- Rock --------------------------------------------------------------------------------
   const grid = sampleGrid(pillar.sdf, pillar.bounds, options.voxel);
   lap("rockGrid");
   const full = surfaceNets(grid);
+  if (pillar.clip) {
+    // A ground chunk ends at the edge of its region: the grid's margin is cut away.
+    const { x0, x1, z0, z1 } = pillar.clip;
+    const kept = [];
+    const p = full.positions;
+    for (let i = 0; i < full.indices.length; i += 3) {
+      const a = full.indices[i] * 3;
+      const b = full.indices[i + 1] * 3;
+      const c = full.indices[i + 2] * 3;
+      const cx = (p[a] + p[b] + p[c]) / 3;
+      const cz = (p[a + 2] + p[b + 2] + p[c + 2]) / 3;
+      if (cx >= x0 && cx <= x1 && cz >= z0 && cz <= z1) kept.push(full.indices[i], full.indices[i + 1], full.indices[i + 2]);
+    }
+    full.indices = new Uint32Array(kept);
+  }
   const fullNormals = sdfNormals(pillar.sdf, full.positions, 0.3);
   orientOutward(full.positions, full.indices, fullNormals);
   lap("rockMesh");
 
   // --- Vegetation --------------------------------------------------------------------------
-  const sites = findSites(full, pillar, rng, mix32(seed, hashString("sites:" + spec.id)));
+  let sites = findSites(full, pillar, rng, mix32(seed, hashString("sites:" + spec.id)));
+  // Clearings: no trees there (the viewpoint itself, for one).
+  for (const c of pillar.clearings ?? []) sites = sites.filter((site) => Math.hypot(site.x - c.x, site.z - c.z) > c.r + site.r);
+  if (pillar.clip) {
+    const { x0, x1, z0, z1 } = pillar.clip;
+    sites = sites.filter((site) => site.x >= x0 && site.x <= x1 && site.z >= z0 && site.z <= z1);
+  }
   const canopy = createCanopy(sites, mix32(seed, hashString("canopy:" + spec.id)), rng);
   lap("sites");
 
@@ -66,7 +88,7 @@ export async function buildSolid(pillar, spec, seed, options) {
   const rockLevels = [];
   let rock = await simplifyMesh(
     { positions: full.positions, normals: fullNormals, colors: blank, indices: full.indices },
-    { error: options.rockLods[0].error, maxTriangles: options.rockLods[0].maxTriangles * budgetScale },
+    { error: options.rockLods[0].error, maxTriangles: options.rockLods[0].maxTriangles * rockBudget },
   );
   {
     const ao = sdfOcclusion(combined, rock.positions, rock.normals);
@@ -84,7 +106,7 @@ export async function buildSolid(pillar, spec, seed, options) {
   }
   rockLevels.push(rock);
   for (let l = 1; l < options.rockLods.length; l++) {
-    rock = await simplifyMesh(rock, { error: options.rockLods[l].error, maxTriangles: options.rockLods[l].maxTriangles * budgetScale });
+    rock = await simplifyMesh(rock, { error: options.rockLods[l].error, maxTriangles: options.rockLods[l].maxTriangles * rockBudget });
     rockLevels.push(rock);
   }
   lap("rockLods");

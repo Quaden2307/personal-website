@@ -41,17 +41,33 @@ const seed = Number(args.seed) >>> 0;
 const quality = args.draft ? QUALITY.draft : QUALITY.full;
 const only = args.only ? new Set(args.only.split(",")) : null;
 const terrain = createTerrain(seed);
-// The slope below the viewpoint, in full detail.
+// Ground built in full detail, with every tree: the slopes below the viewpoint and the
+// hills that the central group stands on. `lodScale` stretches the distances at which a
+// chunk steps down in detail.
 const view = terrain.viewpoint;
-const viewChunk = {
-  id: "chunk-view",
-  kind: "chunk",
-  region: { x0: view.x - 330, x1: view.x + 330, z0: view.z - 520, z1: view.z + 34 },
-  voxelScale: 2.4,
-  canopyVoxelScale: 1.25,
-  budget: 5,
-};
-const specs = [...SHAPES, viewChunk].filter((spec) => !only || only.has(spec.id));
+const chunks = [
+  {
+    id: "chunk-near",
+    kind: "chunk",
+    region: { x0: view.x - 210, x1: view.x + 210, z0: view.z - 292, z1: view.z + 30 },
+    voxelScale: 2.4,
+    canopyVoxelScale: 1.25,
+    rockBudget: 1,
+    budget: 5,
+    lodScale: 1,
+  },
+  {
+    id: "chunk-stage",
+    kind: "chunk",
+    region: { x0: view.x - 200, x1: view.x + 150, z0: view.z - 660, z1: view.z - 292 },
+    voxelScale: 2.4,
+    canopyVoxelScale: 1.6,
+    rockBudget: 1,
+    budget: 4,
+    lodScale: 2.4,
+  },
+];
+const specs = [...SHAPES, ...chunks].filter((spec) => !only || only.has(spec.id));
 const outDir = path.resolve(args.out);
 await mkdir(outDir, { recursive: true });
 
@@ -122,7 +138,10 @@ const table = shapes.map((shape) => {
     sites: { offset: siteOffset, count: shape.sites.length / 8 },
   };
   // Ground chunks are built where they stand: the runtime finds them by their box.
-  if (shape.kind === "chunk") entry.box = shape.box.map(round);
+  if (shape.kind === "chunk") {
+    entry.box = shape.box.map(round);
+    entry.lodScale = chunks.find((chunk) => chunk.id === shape.id)?.lodScale ?? 1;
+  }
   siteBlocks.push(shape.sites);
   siteOffset += shape.sites.length / 8;
   return entry;
@@ -143,7 +162,11 @@ await writeFile(path.join(outDir, "trees.bin"), new Uint8Array(sites.buffer));
 
 // --- Layout and ground ---------------------------------------------------------------------------
 const layout = createLayout(shapeTable, terrain, seed);
-const ground = buildGround(terrain, seed, [{ ...viewChunk.region, drop: 16 }]);
+const ground = buildGround(
+  terrain,
+  seed,
+  chunks.filter((chunk) => shapeTable.some((shape) => shape.id === chunk.id)).map((chunk) => ({ ...chunk.region, drop: 16 })),
+);
 orientOutward(ground.positions, ground.indices, ground.normals);
 const groundGlb = await writeGlb([{ name: "ground", ...ground }]);
 await writeFile(path.join(outDir, "ground.glb"), groundGlb);
