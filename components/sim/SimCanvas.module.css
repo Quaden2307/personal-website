@@ -10,6 +10,11 @@
   -webkit-user-select: none;
 }
 
+/* While the pointer steers, it shows as a crosshair. */
+.host[data-steering="true"] canvas {
+  cursor: crosshair;
+}
+
 .veil {
   position: absolute;
   inset: 0;

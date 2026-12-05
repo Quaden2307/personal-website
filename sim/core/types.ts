@@ -42,6 +42,8 @@ export interface SimParams {
   debug: boolean;
   /** Use the WebGL 2 backend even where WebGPU is available. */
   forceWebGL: boolean;
+  /** False shows the world with no vehicle and no panels, for looking at it and for capturing frames. */
+  flight: boolean;
 }
 
 /** What the simulator hands to a world. */

@@ -1,0 +1,579 @@
+/*
+  Everything drawn over the view. The layer itself lets the pointer through to
+  the canvas, where it steers; only the panels (marked data-sim-ui) take clicks.
+*/
+.hud {
+  --ink: #e8eef2;
+  --soft: #b4c0c8;
+  --line: rgba(232, 238, 242, 0.16);
+  --glass: rgba(13, 18, 23, 0.74);
+  --cream: #f3ede0;
+  --warm: #f0c36a;
+
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  color: var(--ink);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+.hud [data-sim-ui] {
+  pointer-events: auto;
+  cursor: auto;
+}
+
+/* The view fades to mist around a crash. */
+.flash {
+  position: absolute;
+  inset: 0;
+  background-color: #dde5ea;
+  opacity: 0;
+}
+
+/* ----- The pointer as a stick: a ring where it rests, a line to where the pointer is ----- */
+
+.stick {
+  --ring: 60px;
+
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  inline-size: 0;
+  block-size: 0;
+  opacity: 0;
+  transition: opacity 250ms ease-out;
+}
+
+/* Waiting to be picked up: there, but quiet. */
+.stick[data-state="idle"] {
+  opacity: 0.38;
+}
+
+.stick[data-state="seeking"],
+.stick[data-state="active"] {
+  opacity: 1;
+}
+
+.ring {
+  position: absolute;
+  inline-size: var(--ring);
+  block-size: var(--ring);
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 1px rgba(10, 14, 18, 0.26),
+    inset 0 0 0 1px rgba(10, 14, 18, 0.26);
+  transform: translate(-50%, -50%);
+}
+
+.line {
+  position: absolute;
+  left: 0;
+  top: -1px;
+  block-size: 2px;
+  inline-size: 0;
+  border-radius: 1px;
+  transform-origin: 0 50%;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.85));
+  box-shadow: 0 0 0 1px rgba(10, 14, 18, 0.14);
+  opacity: 0;
+}
+
+.stick[data-state="active"] .line {
+  opacity: 1;
+}
+
+.stickLabel {
+  position: absolute;
+  top: calc(var(--ring) / 2 + 0.6rem);
+  left: 0;
+  padding: 0.25rem 0.7rem;
+  border-radius: 999px;
+  background-color: var(--glass);
+  font-size: 0.8rem;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateX(-50%);
+  transition: opacity 250ms ease-out;
+}
+
+.stick[data-state="seeking"] .stickLabel {
+  opacity: 1;
+}
+
+/* A touch screen has no pointer to bring anywhere: the ring only shows under the finger. */
+@media (hover: none) {
+  .stick[data-state="idle"],
+  .stick[data-state="seeking"] {
+    opacity: 0;
+  }
+}
+
+/* ----- Small things around the edge -------------------------------------------- */
+
+.notice {
+  position: absolute;
+  top: 1rem;
+  left: 50%;
+  margin: 0;
+  padding: 0.4rem 0.85rem;
+  border-radius: 999px;
+  background-color: var(--glass);
+  font-size: 0.85rem;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translate(-50%, -0.4rem);
+  transition:
+    opacity 250ms ease-out,
+    transform 250ms ease-out;
+}
+
+.notice[data-on="true"] {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+.readout {
+  position: absolute;
+  left: 1rem;
+  bottom: 1rem;
+  display: flex;
+  gap: 1.15rem;
+  padding: 0.5rem 0.9rem;
+  border-radius: 12px;
+  background-color: rgba(13, 18, 23, 0.56);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  font-variant-numeric: tabular-nums;
+}
+
+.value {
+  display: inline-block;
+  min-inline-size: 2ch;
+  font-size: 1.4rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-align: right;
+}
+
+.unit {
+  margin-inline-start: 0.3rem;
+  font-size: 0.75rem;
+  color: var(--soft);
+}
+
+.corner {
+  position: absolute;
+  top: 0.8rem;
+  right: 0.8rem;
+  display: flex;
+  gap: 0.45rem;
+}
+
+.hints {
+  position: absolute;
+  left: 50%;
+  bottom: 1.05rem;
+  display: flex;
+  gap: 1.1rem;
+  margin: 0;
+  padding: 0.45rem 0.95rem;
+  border-radius: 999px;
+  background-color: rgba(13, 18, 23, 0.56);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  font-size: 0.82rem;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateX(-50%);
+  transition: opacity 600ms ease-out;
+}
+
+.hints[data-on="true"] {
+  opacity: 1;
+}
+
+.key {
+  display: inline-block;
+  min-inline-size: 1.65em;
+  padding: 0 0.4em;
+  border: 1px solid rgba(232, 238, 242, 0.34);
+  border-block-end-width: 2px;
+  border-radius: 5px;
+  background-color: rgba(232, 238, 242, 0.08);
+  font: 600 0.8em/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  text-align: center;
+}
+
+/* ----- Buttons and links ----------------------------------------------------------- */
+
+.button,
+.small,
+.segmented button {
+  appearance: none;
+  border: 1px solid rgba(232, 238, 242, 0.24);
+  border-radius: 9px;
+  background-color: rgba(232, 238, 242, 0.08);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease-out,
+    border-color 140ms ease-out,
+    color 140ms ease-out;
+}
+
+.button {
+  padding: 0.55rem 1rem;
+}
+
+.small {
+  padding: 0.32rem 0.7rem;
+  border-color: transparent;
+  background-color: rgba(13, 18, 23, 0.56);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  font-size: 0.82rem;
+}
+
+.button:hover,
+.segmented button:hover {
+  background-color: rgba(232, 238, 242, 0.17);
+}
+
+.small:hover,
+.small[aria-pressed="true"] {
+  background-color: rgba(13, 18, 23, 0.82);
+  border-color: rgba(232, 238, 242, 0.3);
+}
+
+.button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.button:disabled:hover {
+  background-color: rgba(232, 238, 242, 0.08);
+}
+
+.primary {
+  border-color: var(--cream);
+  background-color: var(--cream);
+  color: #14191e;
+  font-weight: 600;
+}
+
+.primary:hover {
+  border-color: #fff;
+  background-color: #fff;
+}
+
+.link {
+  appearance: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--soft);
+  font: inherit;
+  font-size: 0.85rem;
+  text-decoration: underline;
+  text-decoration-color: rgba(180, 192, 200, 0.5);
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+}
+
+.link:hover {
+  color: var(--ink);
+}
+
+.hud button:focus-visible,
+.hud a:focus-visible,
+.hud input:focus-visible {
+  outline: 2px solid var(--cream);
+  outline-offset: 2px;
+}
+
+/* ----- The start card and the pause menu ---------------------------------------------- */
+
+/* The cards sit in the upper part of the window, so the vehicle stays in sight below them. */
+.centre {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  justify-items: center;
+  align-items: start;
+  padding: clamp(1rem, 8vh, 6rem) 1rem 1rem;
+  overflow-y: auto;
+  background-color: rgba(8, 12, 16, 0.3);
+}
+
+.card {
+  inline-size: min(31rem, 100%);
+  padding: 1.6rem 1.7rem 1.5rem;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background-color: var(--glass);
+  -webkit-backdrop-filter: blur(16px) saturate(1.2);
+  backdrop-filter: blur(16px) saturate(1.2);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+}
+
+.title {
+  margin: 0 0 0.35rem;
+  font-size: 1.45rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.lead {
+  margin: 0 0 1.1rem;
+  color: var(--soft);
+}
+
+.controls {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.5rem 1rem;
+  margin: 0 0 1.25rem;
+}
+
+.controls dt {
+  color: var(--soft);
+}
+
+.controls dd {
+  margin: 0;
+}
+
+/* Shown only where a finger is the pointer. */
+.touchOnly {
+  display: none;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .touchOnly {
+    display: block;
+  }
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.aside {
+  color: var(--soft);
+  font-size: 0.85rem;
+}
+
+.card[data-sim-pause] .actions {
+  margin-block: 0.75rem 1.15rem;
+}
+
+.field {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  margin-block-end: 0.75rem;
+}
+
+.fieldLabel {
+  color: var(--soft);
+}
+
+.segmented {
+  display: inline-flex;
+}
+
+.segmented button {
+  padding: 0.38rem 0.85rem;
+  border-radius: 0;
+}
+
+.segmented button + button {
+  border-inline-start-width: 0;
+}
+
+.segmented button:first-child {
+  border-start-start-radius: 9px;
+  border-end-start-radius: 9px;
+}
+
+.segmented button:last-child {
+  border-start-end-radius: 9px;
+  border-end-end-radius: 9px;
+}
+
+.segmented button[aria-pressed="true"] {
+  border-color: var(--cream);
+  background-color: var(--cream);
+  color: #14191e;
+  font-weight: 600;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin-block-end: 0.5rem;
+  cursor: pointer;
+}
+
+.check input {
+  inline-size: 1rem;
+  block-size: 1rem;
+  accent-color: var(--cream);
+}
+
+.card[data-sim-pause] .controls {
+  margin-block-start: 1.1rem;
+  padding-block-start: 1.1rem;
+  border-block-start: 1px solid var(--line);
+}
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem 1.2rem;
+}
+
+/* ----- The tuning panel ----------------------------------------------------------------- */
+
+.tuning {
+  position: absolute;
+  top: 3.3rem;
+  right: 0.8rem;
+  bottom: 0.8rem;
+  display: flex;
+  flex-direction: column;
+  inline-size: min(19.5rem, calc(100% - 1.6rem));
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background-color: rgba(13, 18, 23, 0.8);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  overflow: hidden;
+}
+
+.tuningHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.8rem 1rem 0.5rem;
+}
+
+.tuningTitle {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.tuningBody {
+  flex: 1;
+  min-block-size: 0;
+  padding: 0 1rem 0.6rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(232, 238, 242, 0.3) transparent;
+}
+
+.group {
+  margin: 0.9rem 0 0.4rem;
+  color: #9fb0bb;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: baseline;
+  gap: 0.05rem 0.6rem;
+  margin-block-end: 0.5rem;
+}
+
+.row label {
+  font-size: 0.83rem;
+}
+
+.row output {
+  color: var(--soft);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.row[data-changed="true"] output {
+  color: var(--warm);
+}
+
+.row input {
+  grid-column: 1 / -1;
+  inline-size: 100%;
+  margin: 0;
+  accent-color: var(--cream);
+  cursor: pointer;
+}
+
+.tuningFoot {
+  padding: 0.75rem 1rem 0.85rem;
+  border-block-start: 1px solid var(--line);
+}
+
+.settings {
+  display: block;
+  inline-size: 100%;
+  margin-block-start: 0.6rem;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background-color: rgba(8, 12, 16, 0.6);
+  color: var(--ink);
+  font: 0.75rem/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  resize: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.note {
+  margin: 0.55rem 0 0;
+  color: var(--soft);
+  font-size: 0.78rem;
+}
+
+/* ----- Small windows and quiet motion ------------------------------------------------------ */
+
+@media (max-width: 46rem) {
+  .hints {
+    display: none;
+  }
+}
+
+@media (max-width: 30rem) {
+  .card {
+    padding: 1.2rem 1.15rem 1.1rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stick,
+  .stickLabel,
+  .notice,
+  .hints,
+  .button,
+  .small,
+  .segmented button {
+    transition: none;
+  }
+}

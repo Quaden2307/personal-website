@@ -27,5 +27,6 @@ export function readParams(search: string, isDevelopment: boolean): SimParams {
     quality: quality !== null && tiers.includes(quality) ? (quality as QualityTier) : null,
     debug: isDevelopment || flag("debug"),
     forceWebGL: flag("gl"),
+    flight: query.get("fly") !== "0" && query.get("fly") !== "false",
   };
 }
