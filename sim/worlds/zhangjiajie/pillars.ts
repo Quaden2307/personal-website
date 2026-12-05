@@ -1,8 +1,13 @@
 import * as THREE from "three/webgpu";
 import type { BakedMesh, ShapeInfo, WorldAssets } from "./assets";
 
-/** Distance at which a pillar of ordinary size steps down to the next detail level, metres. */
-const LOD_DISTANCES = [360, 820, 1700];
+/**
+ * Distance at which a pillar of ordinary size steps down to the next detail level, in
+ * metres, for a camera with a 60 degree field of view drawing a frame 900 pixels high.
+ * The distances stretch with magnification and with the height of the frame, so that the
+ * triangles drawn stay about the same size in pixels.
+ */
+const LOD_DISTANCES = [240, 450, 880];
 /** Pillars closer than this always stay in, so that they can cast shadows into view. */
 const SHADOW_RANGE = 900;
 
@@ -120,14 +125,18 @@ export class PillarField {
     });
   }
 
-  /** Sorts the pillars into detail levels for this camera. Call once per frame. */
-  update(camera: THREE.PerspectiveCamera): void {
+  /**
+   * Sorts the pillars into detail levels for this camera. Call once per frame.
+   * `frameHeight` is the height of the drawn frame in pixels.
+   */
+  update(camera: THREE.PerspectiveCamera, frameHeight: number): void {
     camera.updateMatrixWorld();
     this.projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     this.frustum.setFromProjectionMatrix(this.projection);
     for (const parts of this.levels) for (const list of parts) for (const level of list) level.count = 0;
 
     this.drawn = 0;
+    const zoom = (Math.tan((camera.fov * Math.PI) / 360) / Math.tan(Math.PI / 6)) * (900 / Math.max(480, frameHeight));
     for (const instance of this.instances) {
       let distance: number;
       if (instance.box) {
@@ -139,7 +148,7 @@ export class PillarField {
       }
       const inView = this.frustum.intersectsSphere(instance.sphere);
       if (!inView && distance > SHADOW_RANGE + instance.sphere.radius) continue;
-      const scaled = distance / instance.size;
+      const scaled = (distance * zoom) / instance.size;
       let lod = scaled < LOD_DISTANCES[0] ? 0 : scaled < LOD_DISTANCES[1] ? 1 : scaled < LOD_DISTANCES[2] ? 2 : 3;
       // Out of view, a pillar is only there for the shadow it may cast into view: a coarse shape will do.
       if (!inView && lod < 2) lod = 2;

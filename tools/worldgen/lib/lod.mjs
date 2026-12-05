@@ -74,3 +74,63 @@ export function compact(mesh, indices) {
   }
   return { positions, normals, colors, indices };
 }
+
+/**
+ * Removes the separate parts of a mesh that are smaller than `minSize` metres across
+ * (shrubs on a wall, say), so that a coarse detail level does not spend its few triangles
+ * on slivers. The largest part always stays.
+ * @param {Mesh} mesh
+ * @param {number} minSize
+ * @returns {Mesh}
+ */
+export function dropSmallParts(mesh, minSize) {
+  const vertexCount = mesh.positions.length / 3;
+  const parent = new Int32Array(vertexCount);
+  for (let i = 0; i < vertexCount; i++) parent[i] = i;
+  const find = (i) => {
+    while (parent[i] !== i) {
+      parent[i] = parent[parent[i]];
+      i = parent[i];
+    }
+    return i;
+  };
+  const { indices, positions } = mesh;
+  for (let i = 0; i < indices.length; i += 3) {
+    const a = find(indices[i]);
+    const b = find(indices[i + 1]);
+    const c = find(indices[i + 2]);
+    parent[b] = a;
+    parent[c] = a;
+  }
+  // Bounding box of each part.
+  const boxes = new Map();
+  for (let i = 0; i < indices.length; i++) {
+    const v = indices[i];
+    const root = find(v);
+    let box = boxes.get(root);
+    if (!box) boxes.set(root, (box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]));
+    for (let a = 0; a < 3; a++) {
+      const value = positions[v * 3 + a];
+      if (value < box[a]) box[a] = value;
+      if (value > box[a + 3]) box[a + 3] = value;
+    }
+  }
+  let largest = -1;
+  let largestSize = -1;
+  const keep = new Set();
+  for (const [root, box] of boxes) {
+    const size = Math.hypot(box[3] - box[0], box[4] - box[1], box[5] - box[2]);
+    if (size >= minSize) keep.add(root);
+    if (size > largestSize) {
+      largestSize = size;
+      largest = root;
+    }
+  }
+  if (largest >= 0) keep.add(largest);
+  const kept = [];
+  for (let i = 0; i < indices.length; i += 3) {
+    if (keep.has(find(indices[i]))) kept.push(indices[i], indices[i + 1], indices[i + 2]);
+  }
+  if (kept.length === indices.length) return mesh;
+  return compact(mesh, new Uint32Array(kept));
+}

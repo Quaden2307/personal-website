@@ -34,6 +34,7 @@ const createWorld: WorldFactory = () => {
   let sun: THREE.DirectionalLight | null = null;
   const sunVector = new THREE.Vector3(...sunDirection(atmosphere));
   const forward = new THREE.Vector3();
+  const frameSize = new THREE.Vector2();
   const focus = new THREE.Vector3();
   const owned: { dispose(): void }[] = [];
   const added: THREE.Object3D[] = [];
@@ -55,7 +56,7 @@ const createWorld: WorldFactory = () => {
       {
         name: "hazy-sun",
         position: VIEWPOINT,
-        target: [VIEWPOINT[0] - 690, VIEWPOINT[1] - 70, VIEWPOINT[2] - 579],
+        target: [VIEWPOINT[0] - 690, VIEWPOINT[1] + 20, VIEWPOINT[2] - 579],
         fov: 52,
         note: "Toward the sun: layers of pillars fading into the haze",
         reference: "zhangjiajie-reference-3-hazy-sun.webp",
@@ -167,7 +168,7 @@ const createWorld: WorldFactory = () => {
       if (!context) return;
       const camera = context.camera;
       fog?.update(time);
-      pillars?.update(camera);
+      pillars?.update(camera, context.renderer.getDrawingBufferSize(frameSize).y);
 
       // Sun shadows follow the camera: the lit area sits a little ahead of it.
       if (sun?.castShadow) {

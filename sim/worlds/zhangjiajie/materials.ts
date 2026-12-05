@@ -148,7 +148,7 @@ export function createCanopyMaterial(sunDirection: THREE.Vector3, sunColor: THRE
     // Crowns smaller than a pixel melt into an even tone.
     const fade = float(1).sub(smoothstep(1.4, 6, footprint));
     height = crown.mul(4.2).mul(fade);
-    occlusion = mix(float(0.62), mix(float(0.16), float(1), smoothstep(0.08, 0.7, crown)), fade);
+    occlusion = mix(float(0.66), mix(float(0.36), float(1), smoothstep(0.08, 0.7, crown)), fade);
     // Each crown its own shade of green.
     const shade = mx_noise_float(vec3(p.x.div(CROWN_CELL * 1.6), p.z.div(CROWN_CELL * 1.6), 3.7)).mul(0.5).add(0.5);
     hue = mix(hue, shade, fade.mul(0.7));

@@ -91,8 +91,9 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
   /** Mist density at a world position, 0..1 (to be multiplied by the extinction). */
   const mistAmount = Fn(([position]: [Vec3Node]) => {
     const p = position.add(uniforms.drift);
-    const large = texture3D(noise, p.div(uniforms.mistScaleLarge).mul(vec3(1, 1.7, 1))).r;
-    const small = texture3D(noise, p.div(uniforms.mistScaleSmall).add(large.mul(0.35))).g;
+    // The level is given outright: inside the marching loop the GPU cannot work one out.
+    const large = texture3D(noise, p.div(uniforms.mistScaleLarge).mul(vec3(1, 1.7, 1))).level(float(0)).r;
+    const small = texture3D(noise, p.div(uniforms.mistScaleSmall).add(large.mul(0.35))).level(float(0)).g;
     // The surface of the solid mist rises and falls with the large noise.
     const swell = large.mul(2).sub(1).mul(uniforms.mistBillow);
     const rise = bankRise(position);

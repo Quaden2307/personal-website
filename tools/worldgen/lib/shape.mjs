@@ -8,7 +8,7 @@
  *   canopy  R ambient occlusion   G sky visibility   B per-tree hue       A unused (255)
  */
 import { createCanopy, findSites } from "./canopy.mjs";
-import { simplifyMesh } from "./lod.mjs";
+import { dropSmallParts, simplifyMesh } from "./lod.mjs";
 import { orientOutward, sampleGrid, sdfNormals, sdfOcclusion, skyVisibility, surfaceNets } from "./mesher.mjs";
 import { smoothstep } from "./noise.mjs";
 import { createPillar } from "./pillar.mjs";
@@ -139,6 +139,8 @@ export async function buildSolid(pillar, spec, seed, options) {
     }
     canopyLevels.push(mesh);
     for (let l = 1; l < options.canopyLods.length; l++) {
+      // From a distance the shrubs on the walls are specks: the coarse levels leave them out.
+      if (l >= 2) mesh = dropSmallParts(mesh, l === 2 ? 7 : 14);
       mesh = await simplifyMesh(mesh, { error: options.canopyLods[l].error, maxTriangles: options.canopyLods[l].maxTriangles * budgetScale });
       canopyLevels.push(mesh);
     }
