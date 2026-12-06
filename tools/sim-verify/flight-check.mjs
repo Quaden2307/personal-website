@@ -4,7 +4,8 @@
 // The model is plain arithmetic, so a few minutes of flight run in well under
 // a second here. Each check flies a scripted input and compares what happened
 // with what the plan promises: level flight stays level, a held turn is steady,
-// the world's edge turns the plane back, a crash puts it back somewhere safe.
+// nothing but the pilot steers, the world's edge holds the plane in without
+// turning it, a crash puts it back somewhere safe.
 //
 //   npm run sim:flight-check
 //
@@ -17,7 +18,7 @@ import path from "node:path";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const load = (file) => import(path.join(root, file));
-const { createFlightState, stepFlight, resetFlight, NEUTRAL, CRASH_FADE } = await load("sim/flight/model.ts");
+const { createFlightState, stepFlight, resetFlight, wrapAngle, NEUTRAL, CRASH_FADE, EDGE_WARN } = await load("sim/flight/model.ts");
 const { plane, carpet, dragon } = await load("sim/flight/profile.ts");
 const { FlightPath, pullShare, upVector } = await load("sim/flight/path.ts");
 const { BodyLine, PATH_LENGTH, RINGS, BODY_START, BODY_END } = await load("sim/flight/dragon/body.ts");
@@ -193,74 +194,79 @@ check("The ceiling cannot be flown through", () => {
   return `held full climb for 4 minutes: highest point ${fmt(highest, 0)} m of ${valley.bounds.ceiling} m`;
 });
 
-check("The edge of the world turns the plane back, even against the controls", () => {
-  const edge = { ...valley, collision: undefined };
+check("The edge of the world holds each vehicle in like a wall, warns first, and never turns it", () => {
+  const open = { ...valley, collision: undefined };
+  const radius = valley.bounds.radius;
+  const notes = [];
+  for (const profile of [plane, carpet, dragon]) {
+    // Straight out to the east at full boost, never turning.
+    const s = createFlightState({ x: 0, y: 400, z: 0, yaw: -Math.PI / 2 }, profile);
+    const yaw = s.yaw;
+    let farthest = 0;
+    let warned = null;
+    fly(s, profile, open, 150, (time, state) => {
+      const out = Math.hypot(state.x, state.z);
+      farthest = Math.max(farthest, out);
+      if (warned === null && state.edge > 0.2) warned = out;
+      return { ...NEUTRAL, throttle: 1 };
+    });
+    expect(farthest <= radius + 0.01, `the ${profile.id} got ${fmt(farthest, 2)} m out with the edge at ${radius} m`);
+    expect(s.yaw === yaw && Math.abs(s.roll) < 1e-12, `the edge turned the ${profile.id} by ${fmt(wrapAngle(s.yaw - yaw) * DEG, 2)}°`);
+    expect(warned !== null && warned < radius - 150, `the ${profile.id} was told to turn back only ${warned} m out`);
+    // Turned round by the pilot, it leaves the wall and the notice goes.
+    fly(s, profile, open, 20, (time, state) => {
+      const facing = (-Math.sin(state.yaw) * state.x - Math.cos(state.yaw) * state.z) / Math.hypot(state.x, state.z);
+      return facing > -0.95 ? { ...NEUTRAL, turn: 1 } : NEUTRAL;
+    });
+    fly(s, profile, open, 6);
+    expect(s.edge < 0.2 && Math.hypot(s.x, s.z) < radius - 50, `turned back, the ${profile.id} is still at the edge (${fmt(Math.hypot(s.x, s.z), 0)} m)`);
+    notes.push(`${profile.id} warned at ${fmt(warned, 0)} m, held at ${fmt(farthest, 1)} m`);
+  }
+  // Met at an angle, the wall lets the plane slide along it. (It is round, so further on the plane faces into it.)
+  const slide = createFlightState({ x: radius - 300, y: 400, z: 0, yaw: -Math.PI / 4 }, plane);
   let farthest = 0;
-  const track = (state) => (farthest = Math.max(farthest, Math.hypot(state.x, state.z)));
-  // Hands off, straight out to the east.
-  const s = createFlightState({ x: 0, y: 400, z: 0, yaw: -Math.PI / 2 }, plane);
-  fly(s, plane, edge, 240, (time, state) => (track(state), NEUTRAL));
-  const handsOff = farthest;
-  // A pilot who keeps steering outward: always turn so as to face away from the middle.
-  farthest = 0;
-  const stubborn = createFlightState({ x: 0, y: 400, z: 0, yaw: -Math.PI / 2 }, plane);
-  fly(stubborn, plane, edge, 240, (time, state) => {
-    track(state);
-    const rightX = Math.cos(state.yaw);
-    const rightZ = -Math.sin(state.yaw);
-    const outwardOnRight = state.x * rightX + state.z * rightZ;
-    return { ...NEUTRAL, turn: outwardOnRight > 0 ? 1 : -1, throttle: 1 };
+  let along = null;
+  fly(slide, plane, open, 25, (time, state) => {
+    const out = Math.hypot(state.x, state.z);
+    farthest = Math.max(farthest, out);
+    if (along === null && out > radius - 5) along = Math.abs(state.vx * state.z - state.vz * state.x) / out;
+    return NEUTRAL;
   });
-  expect(handsOff < valley.bounds.radius * 1.02, `hands off, the plane got ${handsOff} m out`);
-  expect(farthest < valley.bounds.radius * 1.12, `steering outward at full boost, the plane got ${farthest} m out`);
-  return `edge at ${valley.bounds.radius} m: hands off it turns at ${fmt(handsOff, 0)} m, forced outward at boost it reaches ${fmt(farthest, 0)} m`;
+  expect(farthest <= radius + 0.01, `sliding, the plane got ${fmt(farthest, 2)} m out`);
+  expect(along !== null && along > plane.cruiseSpeed * 0.5, `met at about 40°, the wall slowed the plane along it to ${along} m/s`);
+  return `edge at ${radius} m, notice from ${fmt(radius * EDGE_WARN, 0)} m: ${notes.join("; ")}; met at about 40° the plane slides along it at ${fmt(along)} m/s`;
 });
 
-check("Flown straight at a pillar hands off, the instructor steers around it", () => {
+check("Hands off, nothing steers: flown at a pillar the plane holds its line until it hits", () => {
   const target = [...layout.pillars].sort((a, b) => Math.hypot(a.x, a.z) - Math.hypot(b.x, b.z))[0];
-  let avoided = 0;
-  let grazed = 0;
-  let crashed = 0;
+  let hit = 0;
+  let approaches = 0;
   const trials = 24;
   for (let i = 0; i < trials; i++) {
     const bearing = (i / trials) * Math.PI * 2;
     const from = { x: target.x + Math.sin(bearing) * 600, y: target.height * 0.5, z: target.z + Math.cos(bearing) * 600, yaw: bearing };
     // Only use approaches that start in the clear.
     if (valley.collision.distance(from.x, from.y, from.z) < 60) continue;
+    approaches++;
     const s = createFlightState(from, plane);
-    const tally = fly(s, plane, valley, 16);
-    if (tally.crashes > 0) crashed++;
-    else if (tally.grazes > 0) grazed++;
-    else avoided++;
+    const line = { yaw: s.yaw, x: s.x, y: s.y, z: s.z };
+    let touched = false;
+    const tally = fly(s, plane, valley, 16, (time, state) => {
+      if (state.shake > 0 || state.crash > 0) touched = true;
+      if (!touched) {
+        // Still on the line it started on: same heading, wings and nose level, exactly.
+        expect(state.yaw === line.yaw && state.roll === 0 && state.pitch === 0, `the plane turned at ${fmt(time, 2)} s with no input`);
+        expect(Math.abs(state.y - line.y) < 1e-9, `the plane climbed or sank at ${fmt(time, 2)} s with no input`);
+      }
+      return NEUTRAL;
+    });
+    if (tally.crashes + tally.grazes > 0) hit++;
   }
-  // Aimed dead centre there is no better side to pass on, so now and then the instructor chooses too late.
-  expect(crashed <= (avoided + grazed + crashed) / 10, `${crashed} of ${avoided + grazed + crashed} dead-centre approaches ended in a crash`);
-  return `${avoided + grazed + crashed} dead-centre approaches from all sides: ${avoided} clean, ${grazed} grazed, ${crashed} crashed`;
+  expect(hit === approaches, `${approaches - hit} of ${approaches} dead-centre approaches missed the pillar`);
+  return `${approaches} dead-centre approaches from all sides: each held its heading, height and level wings to the pillar and hit it`;
 });
 
-check("Hands off through the whole valley, crashes are rare", () => {
-  const random = createRng(7, "flight-check/starts");
-  let minutes = 0;
-  let grazes = 0;
-  let crashes = 0;
-  for (let trial = 0; trial < 200; trial++) {
-    let from;
-    do {
-      const distance = 1500 * Math.sqrt(random());
-      const angle = random() * Math.PI * 2;
-      from = { x: Math.cos(angle) * distance, y: 70 + 200 * random(), z: Math.sin(angle) * distance, yaw: random() * Math.PI * 2 };
-    } while (valley.collision.distance(from.x, from.y, from.z) < 90);
-    const s = createFlightState(from, plane);
-    const tally = fly(s, plane, valley, 60);
-    minutes += 1;
-    grazes += tally.grazes > 0 ? 1 : 0;
-    crashes += tally.crashes;
-  }
-  expect(crashes / minutes < 0.1, `${crashes} crashes in ${minutes} minutes of hands-off flight`);
-  return `${minutes} one-minute flights from random places: ${crashes} crashes, ${grazes} flights with a graze`;
-});
-
-check("Hands off low among Zhangjiajie's pillars, the instructor finds a way round them", () => {
+check("Hands off low among Zhangjiajie's pillars, nothing steers the vehicles and rock never holds them", () => {
   const field = zhangjiajie.collision;
   const random = createRng(5, "flight-check/zhangjiajie");
   const starts = [];
@@ -273,36 +279,36 @@ check("Hands off low among Zhangjiajie's pillars, the instructor finds a way rou
     const yaw = random() * Math.PI * 2;
     if (field.distance(x, y, z) >= 60) starts.push({ x, y, z, yaw });
   }
-  // Some pillars here stand closer together than the plane can turn, so a few crashes cannot be
-  // helped. Before the instructor weighed its ways out and learned to slow down, these same flights
-  // crashed 39 times with the plane, 13 with the carpet and 30 with the dragon.
-  const limits = { plane: 12, carpet: 3, dragon: 8 };
   const counts = [];
   for (const profile of [plane, carpet, dragon]) {
     let crashes = 0;
     let inside = 0;
+    let steered = 0;
     for (const start of starts) {
       const s = createFlightState(start, profile);
+      const yaw = s.yaw;
+      let touched = false;
       crashes += fly(s, profile, zhangjiajie, 60, (time, state) => {
         if (state.crash <= 0 && field.distance(state.x, state.y, state.z) < -1) inside++;
+        if (state.shake > 0 || state.crash > 0) touched = true;
+        if (!touched && (state.yaw !== yaw || state.roll !== 0 || state.pitch !== 0)) steered++;
         return NEUTRAL;
       }).crashes;
     }
+    expect(steered === 0, `the ${profile.id} was turned or pitched with no input on ${steered} steps before touching rock`);
     expect(inside === 0, `the ${profile.id} was inside rock on ${inside} steps`);
-    expect(crashes <= limits[profile.id], `the ${profile.id} crashed ${crashes} times in ${starts.length} minutes (at most ${limits[profile.id]})`);
     counts.push(`${profile.id} ${crashes}`);
   }
-  return `${starts.length} one-minute flights each, 40 to 200 m above the ground or the treetops: crashes ${counts.join(", ")}; never inside rock`;
+  return `${starts.length} one-minute flights each, 40 to 200 m above the ground or the treetops: none turned before touching rock, never inside rock; crashes ${counts.join(", ")}`;
 });
 
 check("A wing scraped along a pillar bounces off and flies on", () => {
   const target = layout.pillars[0];
-  const noAssist = { ...plane, avoidStrength: 0 };
   // Aim to pass with the centre of the plane just inside the pillar's surface.
   const mid = target.height * 0.5;
   const surface = target.baseRadius * (1 - (1 - 0.8) * 0.5);
-  const s = createFlightState({ x: target.x + surface - 1, y: mid, z: target.z + 300, yaw: 0 }, noAssist);
-  const tally = fly(s, noAssist, valley, 9);
+  const s = createFlightState({ x: target.x + surface - 1, y: mid, z: target.z + 300, yaw: 0 }, plane);
+  const tally = fly(s, plane, valley, 9);
   expect(tally.grazes > 0, "the plane never touched the pillar");
   expect(tally.crashes === 0, "a glancing touch counted as a crash");
   expect(valley.collision.distance(s.x, s.y, s.z) > plane.radius, "the plane ended up inside rock");
@@ -311,14 +317,13 @@ check("A wing scraped along a pillar bounces off and flies on", () => {
 
 check("A head-on hit fades out and puts the plane back on a safe stretch of its path", () => {
   const target = [...layout.pillars].sort((a, b) => Math.hypot(a.x, a.z - 600) - Math.hypot(b.x, b.z - 600))[0];
-  const noAssist = { ...plane, avoidStrength: 0 };
-  const s = createFlightState({ x: target.x, y: target.height * 0.5, z: target.z + 500, yaw: 0 }, noAssist);
+  const s = createFlightState({ x: target.x, y: target.height * 0.5, z: target.z + 500, yaw: 0 }, plane);
   let crashAt = null;
   let crashPoint = null;
   let backAt = null;
   const steps = Math.round(20 / STEP);
   for (let i = 0; i < steps; i++) {
-    const events = stepFlight(s, NEUTRAL, backAt === null ? noAssist : plane, valley, STEP);
+    const events = stepFlight(s, NEUTRAL, plane, valley, STEP);
     if (events.crashed && crashAt === null) {
       crashAt = i * STEP;
       crashPoint = { x: s.x, y: s.y, z: s.z };
@@ -329,34 +334,35 @@ check("A head-on hit fades out and puts the plane back on a safe stretch of its 
       expect(back > 60, `put back only ${back} m from the crash`);
       expect(valley.collision.distance(s.x, s.y, s.z) > 20, "put back too close to rock");
       expect(Math.abs(s.roll) < 1e-9 && Math.abs(s.pitch) < 1e-9, "not put back level");
-    } else if (backAt !== null) {
-      expect(!events.crashed, `crashed again ${fmt(i * STEP - backAt)} s after being put back`);
+    } else if (backAt !== null && i * STEP - backAt < 3) {
+      // Put back where the way ahead is clear for a few seconds: time for the pilot to turn.
+      expect(!events.crashed && !events.grazed, `hit rock ${fmt(i * STEP - backAt)} s after being put back`);
     }
   }
   expect(crashAt !== null, "the plane never crashed");
   expect(backAt !== null, "the plane was never put back");
   expect(Math.abs(backAt - crashAt - CRASH_FADE) < 0.02, `the fade took ${backAt - crashAt} s`);
-  return `crash at ${fmt(crashAt)} s, flying again ${fmt(backAt - crashAt, 2)} s later, no second crash in the ${fmt(20 - backAt, 0)} s after`;
+  return `crash at ${fmt(crashAt)} s, flying again ${fmt(backAt - crashAt, 2)} s later, clear of rock for the next 3 s`;
 });
 
 check("The ground: a shallow touch skims, a steep dive crashes", () => {
   const flat = { ...valley, collision: { distance: (x, y) => y, normal: (x, y, z, out) => ((out.x = 0), (out.y = 1), (out.z = 0), out) } };
-  const noAssist = { ...plane, avoidStrength: 0 };
-  const shallow = createFlightState({ x: 0, y: 30, z: 0, yaw: 0 }, noAssist);
-  const skim = fly(shallow, noAssist, flat, 8, (time) => ({ ...NEUTRAL, pitch: time < 3 ? -0.25 : 0 }));
-  const steep = createFlightState({ x: 0, y: 300, z: 0, yaw: 0 }, noAssist);
-  const dive = fly(steep, noAssist, flat, 12, hold({ pitch: -1 }));
+  const shallow = createFlightState({ x: 0, y: 30, z: 0, yaw: 0 }, plane);
+  const skim = fly(shallow, plane, flat, 8, (time) => ({ ...NEUTRAL, pitch: time < 3 ? -0.25 : 0 }));
+  const steep = createFlightState({ x: 0, y: 300, z: 0, yaw: 0 }, plane);
+  const dive = fly(steep, plane, flat, 12, hold({ pitch: -1 }));
   expect(skim.grazes > 0 && skim.crashes === 0, `shallow touch: ${skim.grazes} grazes, ${skim.crashes} crashes`);
   expect(dive.crashes === 1, `steep dive: ${dive.crashes} crashes`);
-  // With the instructor on, a hands-off descent levels out above the ground.
-  const assisted = createFlightState({ x: 0, y: 200, z: 0, yaw: 0 }, plane);
+  // A dive let go: the nose levels by itself and the plane flies on level, nothing more.
+  const released = createFlightState({ x: 0, y: 200, z: 0, yaw: 0 }, plane);
   let lowest = Infinity;
-  const glide = fly(assisted, plane, flat, 30, (time, state) => {
+  const glide = fly(released, plane, flat, 30, (time, state) => {
     lowest = Math.min(lowest, state.y);
     return { ...NEUTRAL, pitch: time < 4 ? -0.6 : 0 };
   });
-  expect(glide.crashes === 0 && glide.grazes === 0, "the instructor let a released dive reach the ground");
-  return `skim bounces, 40° dive crashes; a dive let go at ${fmt(200 - 0, 0)} m levels out ${fmt(lowest, 0)} m above the ground`;
+  expect(glide.crashes === 0 && glide.grazes === 0, "a dive let go at 200 m reached the ground");
+  expect(Math.abs(released.pitch) < 1e-3 && Math.abs(released.vy) < 0.05, `let go, the nose is still at ${fmt(released.pitch * DEG, 2)}°`);
+  return `skim bounces, 40° dive crashes; a dive let go at 200 m levels out ${fmt(lowest, 0)} m above the ground`;
 });
 
 check("The same inputs give exactly the same flight", () => {
