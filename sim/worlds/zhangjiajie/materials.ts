@@ -237,8 +237,11 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   // (see tools/worldgen), and the rock where they grew would show bare. There the plants'
   // cover is painted on as dark foliage instead, so a far tower keeps its streaks of green.
   // Only where the cover is thick: the coarse levels' large triangles spread the thin cover at
-  // the edge of the plants far down the walls, which would paint whole cliffs dark.
-  const farPlants = smoothstep(0.45, 0.85, cover).mul(smoothstep(0.4, 0.9, footprint));
+  // the edge of the plants far down the walls, which would paint whole cliffs dark. And on the
+  // walls only in strips that run down them: across the valley the photos show pale towers
+  // with a cap of trees and streaks of green, not dark green towers.
+  const strips = smoothstep(0.05, 0.55, mx_noise_float(vec3(p.x.mul(0.06), p.y.mul(0.007), p.z.mul(0.06)).add(41.3)));
+  const farPlants = smoothstep(0.55, 0.9, cover).mul(mix(strips, float(1), upward)).mul(smoothstep(0.4, 0.9, footprint));
   color = mix(color, mix(rgb(palette.leafDark), rgb(palette.leafMid), 0.6), farPlants.mul(0.9));
 
   // The cliffs along the rim face into the valley, most of them away from the light, and are

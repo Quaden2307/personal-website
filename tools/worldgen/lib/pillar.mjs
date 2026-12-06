@@ -51,6 +51,7 @@ import { createNoise, clamp, lerp, smoothstep, smin } from "./noise.mjs";
  *                                  rock wants little of it, or its faces turn to pillows.
  * @property {number} [wallPlants]  How many shrubs grow on the walls, as a fraction of the usual number (1 = default).
  * @property {number} [treeScale]   Size of the trees that grow on the rock (1 = default): small shapes carry small trees.
+ * @property {number} [topTrees]    Size of the trees on the summit, on top of treeScale (1 = default): towers wear a cap of larger crowns.
  * @property {number} [forestScale] Size of the forest trees on the talus skirt or on a ground chunk (1 = default).
  * @property {number} [voxelScale]  Grid spacing for this shape, as a multiple of the usual one.
  * @property {number} [crownEdge]   Radius in metres of the rounded edge along the top of each column (1.1). A
