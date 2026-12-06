@@ -943,13 +943,17 @@ export function createPlane(): VehicleMesh {
   belly.rotation.z = Math.PI;
   belly.position.set(0, -0.55, 0.75);
   object.add(belly);
-  // The pitot tube under the left wing: a short mast and a tube pointing into the airflow.
-  const mast = new THREE.Mesh(keep(new THREE.CylinderGeometry(0.008, 0.012, 0.11, 8)), steel);
-  mast.position.set(-2.45, WING_ROOT_Y + 2.45 * DIHEDRAL - 0.12, -1.02);
+  // The pitot tube under the left wing, well out past the strut: a short mast and a tube pointing into the airflow
+  // just ahead of the leading edge.
+  const pitotOut = 4.0;
+  const pitotWing = wingPlan(pitotOut);
+  const pitotHeight = WING_ROOT_Y + pitotOut * DIHEDRAL;
+  const mast = new THREE.Mesh(keep(new THREE.CylinderGeometry(0.008, 0.012, 0.12, 8)), steel);
+  mast.position.set(-pitotOut, pitotHeight - 0.11, pitotWing.leading + 0.14);
   object.add(mast);
   const pitot = new THREE.Mesh(keep(new THREE.CylinderGeometry(0.011, 0.013, 0.36, 10)), steel);
   pitot.rotation.x = Math.PI / 2;
-  pitot.position.set(-2.45, WING_ROOT_Y + 2.45 * DIHEDRAL - 0.17, -1.14);
+  pitot.position.set(-pitotOut, pitotHeight - 0.16, pitotWing.leading - 0.02);
   object.add(pitot);
   // Cooling inlets either side of the spinner.
   const inletMaterial = keep(new THREE.MeshStandardNodeMaterial({ color: 0x050505, roughness: 0.9, metalness: 0 }));
