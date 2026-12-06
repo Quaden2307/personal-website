@@ -10,8 +10,8 @@
  * so the towers and groups have more wall plants than the default
  * (`wallPlants` above 1), and the needles of the central group, whose walls
  * are half hidden by trees in the main photo, have the most. Seen from across
- * the valley the towers wear a cap of crowns, so their summit trees are grown
- * larger (`topTrees`).
+ * the valley the towers wear a cap of crowns, so the trees on their summits and
+ * ledges are grown larger (`topTrees`).
  *
  * @type {import("./pillar.mjs").PillarSpec[]}
  */

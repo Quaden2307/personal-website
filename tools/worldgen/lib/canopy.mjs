@@ -40,8 +40,9 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
   const treeScale = pillar.spec?.treeScale ?? 1;
   const wallPlants = pillar.spec?.wallPlants ?? 1;
   const forestScale = pillar.spec?.forestScale ?? 1;
-  // The trees on a summit can be grown larger than those elsewhere on the rock: seen from
-  // across the valley, a tower in the photos wears a cap of crowns, not a fringe of shrubs.
+  // The trees on the rock's flat ground (its summit and the broader ledges) can be grown
+  // larger than the shrubs on its walls: seen from across the valley, a tower in the photos
+  // wears a cap of crowns and tiers of them down its sides, not a fringe of shrubs.
   const topTrees = pillar.spec?.topTrees ?? 1;
   /** @type {Site[]} */
   const candidates = [];
