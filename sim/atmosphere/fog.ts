@@ -8,6 +8,7 @@ import {
   dot,
   exp,
   float,
+  floor,
   fwidth,
   getViewPosition,
   interleavedGradientNoise,
@@ -22,6 +23,7 @@ import {
   smoothstep,
   texture,
   texture3D,
+  textureSize,
   uniform,
   vec2,
   vec3,
@@ -357,8 +359,8 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
    * How far the scene is from the camera at a point of the screen, along the view, metres:
    * from the depth buffer's value alone, as a perspective camera's depth depends on nothing
    * else (with the ordinary depth buffer the sim draws with, near at 0 and far at 1). The
-   * same as the z of getViewPosition, without its matrix product, which enlarge() worked
-   * out 26 times a pixel.
+   * same as the z of getViewPosition, without its matrix product, which smooth() works out
+   * 26 times a small pixel.
    */
   const nearTimesFar = uniform(0).onRenderUpdate(() => camera.near * camera.far);
   const farLessNear = uniform(0).onRenderUpdate(() => camera.far - camera.near);
@@ -367,38 +369,85 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
     nearTimesFar.div(far.sub(farLessNear.mul(sceneDepth.sample(uv).r))).max(0.001);
 
   /**
-   * Enlarges the small mist image to the full frame. Each pixel takes its mist from the
-   * small image's pixels around it, but only from those at a similar depth, so that the
-   * mist behind a pillar does not bleed over the pillar's edge (joint bilateral upsampling).
-   * The same averaging smooths away the grain of the jittered ray steps.
+   * The joint bilateral filter the mist is enlarged with (see enlarge): the mist of the 5 by 5
+   * pixels of `small` around a point, `texel` apart (in UV), by how near they are and only from
+   * those at a similar depth to `centreDepth`, so that the mist behind a pillar does not bleed
+   * over the pillar's edge. The averaging also smooths away the grain of the jittered ray steps.
    */
-  const enlarge = (small: THREE.TextureNode, sceneDepth: THREE.TextureNode): Vec4Node =>
-    Fn(() => {
-      const depthAt = (uv: THREE.Node<"vec2">) => viewDepth(sceneDepth, uv);
-      const centreDepth = depthAt(screenUV);
-      // Far off the mist is all soft shapes, while the grain of its jittered steps is at its
-      // worst there (long steps, rays grazing the top of the layer): the taps spread further
-      // apart, which blurs the grain away and costs nothing.
-      const spread = mix(float(1), float(1.6), smoothstep(700, 2200, centreDepth));
-      const texel = fwidth(screenUV).div(resolutionScale).mul(spread);
-      const sum = vec4(0).toVar();
-      const weight = float(0).toVar();
-      for (let y = -2; y <= 2; y++) {
-        for (let x = -2; x <= 2; x++) {
-          const spatial = Math.exp(-(x * x + y * y) / (2 * 1.5 * 1.5));
-          const uv = screenUV.add(vec2(x, y).mul(texel));
-          const difference = depthAt(uv).sub(centreDepth).div(centreDepth);
-          const w = exp(difference.mul(difference).mul(-160)).mul(spatial);
-          sum.addAssign(small.sample(uv).mul(w));
-          weight.addAssign(w);
-        }
+  const bilateral = (small: THREE.TextureNode, sceneDepth: THREE.TextureNode, centreDepth: FloatNode, texel: THREE.Node<"vec2">): Vec4Node => {
+    const sum = vec4(0).toVar();
+    const weight = float(0).toVar();
+    for (let y = -2; y <= 2; y++) {
+      for (let x = -2; x <= 2; x++) {
+        const spatial = Math.exp(-(x * x + y * y) / (2 * 1.5 * 1.5));
+        const uv = screenUV.add(vec2(x, y).mul(texel));
+        const difference = viewDepth(sceneDepth, uv).sub(centreDepth).div(centreDepth);
+        const w = exp(difference.mul(difference).mul(-160)).mul(spatial);
+        sum.addAssign(small.sample(uv).mul(w));
+        weight.addAssign(w);
       }
-      return sum.div(weight.max(1e-4));
+    }
+    return sum.div(weight.max(1e-4));
+  };
+
+  /**
+   * Far off the mist is all soft shapes, while the grain of its jittered steps is at its worst
+   * there (long steps, rays grazing the top of the layer): the filter's taps spread further
+   * apart, which blurs the grain away and costs nothing.
+   */
+  const tapSpread = (depth: FloatNode): FloatNode => mix(float(1), float(1.6), smoothstep(700, 2200, depth));
+
+  /** The small mist image put through the filter at its own size, for enlarge. */
+  const smooth = (small: THREE.TextureNode, sceneDepth: THREE.TextureNode): Vec4Node =>
+    Fn(() => {
+      // Read where traceMist read it, at the middle of the small pixel.
+      const centreDepth = viewDepth(sceneDepth, screenUV);
+      return bilateral(small, sceneDepth, centreDepth, fwidth(screenUV).mul(tapSpread(centreDepth)));
+    })();
+
+  /**
+   * Enlarges the small mist image to the full frame, through the filter (see bilateral). Run
+   * at the full size, its 25 taps read 51 textures a pixel. So it is run at the small size first
+   * (smooth), and where the pixel and the four small pixels around it are all at about the same
+   * depth, the frame takes a plain enlargement of that: the same mist to within a level or two.
+   * Only at the edges of things, where the depth jumps, does a pixel run the filter itself at the
+   * full size, as it always did: there it is what keeps the mist of the sky off a pillar's edge,
+   * and softens that edge as the frame's antialiasing does.
+   */
+  const enlarge = (small: THREE.TextureNode, smoothed: THREE.TextureNode, sceneDepth: THREE.TextureNode): Vec4Node =>
+    Fn(() => {
+      const centreDepth = viewDepth(sceneDepth, screenUV);
+      // The middles of the four small pixels around this one, where their mist was traced.
+      const size = vec2(textureSize(smoothed) as unknown as THREE.Node<"ivec2">);
+      const corner = floor(screenUV.mul(size).sub(0.5)).add(0.5);
+      let nearest: FloatNode = centreDepth;
+      let furthest: FloatNode = centreDepth;
+      for (const [x, y] of [
+        [0, 0],
+        [1, 0],
+        [0, 1],
+        [1, 1],
+      ]) {
+        const depth = viewDepth(sceneDepth, corner.add(vec2(x, y)).div(size));
+        nearest = min(nearest, depth);
+        furthest = max(furthest, depth);
+      }
+      const mist = vec4(0).toVar();
+      If(furthest.sub(nearest).lessThan(centreDepth.mul(SMOOTH_DEPTHS)), () => {
+        mist.assign(smoothed.sample(screenUV));
+      }).Else(() => {
+        mist.assign(bilateral(small, sceneDepth, centreDepth, fwidth(screenUV).div(resolutionScale).mul(tapSpread(centreDepth))));
+      });
+      return mist;
     })();
 
   /** The mist traced into a small image, once a frame, for apply() and glowSource() both. */
   let small: THREE.TextureNode | null = null;
   const smallMist = (sceneDepth: THREE.TextureNode) => (small ??= rtt(traceMist(sceneDepth), null, null, { type: THREE.HalfFloatType, resolutionScale }));
+  /** The small mist image smoothed, once a frame, for apply(). */
+  let smoothed: THREE.TextureNode | null = null;
+  const smoothedMist = (sceneDepth: THREE.TextureNode) =>
+    (smoothed ??= rtt(smooth(smallMist(sceneDepth), sceneDepth), null, null, { type: THREE.HalfFloatType, resolutionScale }));
 
   /** The scene behind the mist, faded by the haze over its own distance. The sky is left as it is: its colour already stands for the air in front of it. */
   const hazedScene = (sceneColor: THREE.TextureNode, sceneDepth: THREE.TextureNode): Vec3Node => {
@@ -410,14 +459,14 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
 
   /** Scene colour seen through the mist and the haze. */
   const apply = (sceneColor: THREE.TextureNode, sceneDepth: THREE.TextureNode): Vec3Node => {
-    const enlarged = enlarge(smallMist(sceneDepth), sceneDepth);
+    const enlarged = enlarge(smallMist(sceneDepth), smoothedMist(sceneDepth), sceneDepth);
     return Fn(() => hazedScene(sceneColor, sceneDepth).mul(enlarged.a).add(enlarged.rgb))();
   };
 
   /**
-   * The same as apply(), but with the small mist image as it is rather than enlarged with care
-   * at the edges of things: for the bloom, which works at the small image's size and blurs what
-   * it takes. Enlarged again for it, the mist's 25 taps would be read a second time.
+   * The same as apply(), but with the small mist image as it is rather than smoothed and
+   * enlarged with care at the edges of things: for the bloom, which works at the small image's
+   * size and blurs what it takes.
    */
   const glowSource = (sceneColor: THREE.TextureNode, sceneDepth: THREE.TextureNode): Vec3Node =>
     Fn(() => {
@@ -442,6 +491,12 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
 
 export type Fog = ReturnType<typeof createFog>;
 
+/**
+ * Where the depths of a pixel and of the four small mist pixels around it differ by less than
+ * this share of its own, the mist is a plain enlargement of the smoothed small image (see
+ * enlarge in createFog).
+ */
+const SMOOTH_DEPTHS = 0.05;
 /** A bank lifts the mist by less than a hundredth of a metre past this many of its radii: the bank map stops there. */
 const BANK_REACH = 3;
 /** The bank map's spacing, as a share of the smallest bank's radius: fine enough that the lifts read from it are within about a fifth of a metre of the sums. */
