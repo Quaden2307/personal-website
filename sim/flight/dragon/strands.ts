@@ -79,14 +79,22 @@ export class StrandSet {
     this.position.setUsage(THREE.DynamicDrawUsage);
     this.normal.setUsage(THREE.DynamicDrawUsage);
     const colours = new Float32Array(vertices * 3);
+    // Where each point sits on its strand, for the shading of the hair: across the strand's width (-1 to 1, the
+    // same on both faces of a blade, so it runs on without a seam), along it from root to tip (0 to 1), and a
+    // number of the strand's own, so no two strands show the same fibres.
+    const hair = new Float32Array(vertices * 3);
     const index: number[] = [];
     let base = 0;
-    for (const spec of this.specs) {
+    this.specs.forEach((spec, n) => {
       const { rings, sides, colours: [root, middle, tip] } = spec;
+      const seed = (n * 7.31) % 61;
       for (let r = 0; r <= rings; r++) {
         const t = r / rings;
         const colour = t < 0.5 ? mixRgb(root, middle, t * 2) : mixRgb(middle, tip, (t - 0.5) * 2);
-        for (let a = 0; a < sides; a++) colours.set(colour, (base + r * sides + a) * 3);
+        for (let a = 0; a < sides; a++) {
+          colours.set(colour, (base + r * sides + a) * 3);
+          hair.set([Math.cos((a / sides) * Math.PI * 2), t, seed], (base + r * sides + a) * 3);
+        }
         if (r === rings) break;
         for (let a = 0; a < sides; a++) {
           const next = (a + 1) % sides;
@@ -96,10 +104,11 @@ export class StrandSet {
         }
       }
       base += (rings + 1) * sides;
-    }
+    });
     this.geometry.setAttribute("position", this.position);
     this.geometry.setAttribute("normal", this.normal);
     this.geometry.setAttribute("color", new THREE.BufferAttribute(colours, 3));
+    this.geometry.setAttribute("hair", new THREE.BufferAttribute(hair, 3));
     this.geometry.setIndex(index);
     this.mesh = new THREE.Mesh(this.geometry, material);
     // Rebuilt in world space every frame, so its bounds are never worth working out.

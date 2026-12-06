@@ -7,6 +7,7 @@
  * a hide of small domed scales drawn over the red and orange parts.
  */
 import * as THREE from "three/webgpu";
+import { EYE } from "./head";
 import {
   abs,
   attribute,
@@ -24,6 +25,7 @@ import {
   max,
   mix,
   mod,
+  mx_noise_float,
   mx_worley_noise_float,
   normalView,
   positionLocal,
@@ -169,14 +171,43 @@ export function createSkinMaterial(): THREE.MeshPhysicalNodeMaterial {
   return material;
 }
 
+/** How deep the grooves between the fibres of a lock of hair are (m). */
+const FIBRE_RELIEF = 0.004;
+
 /**
  * The mane, the whiskers, the beard and the tufts of hair: colours from the
  * vertices, glowing faintly like flame so they read against shadowed rock.
+ * Each strand is drawn as a lock of finer hair: light and dark fibres run
+ * along it (from the "hair" attribute, sim/flight/dragon/strands.ts) with
+ * shallow grooves between them, it darkens where it grows from the hide, and
+ * a soft sheen lies over it as over fur.
  */
-export function createHairMaterial(): THREE.MeshStandardNodeMaterial {
-  const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.62, metalness: 0, side: THREE.DoubleSide });
-  material.colorNode = vertexColor();
-  material.emissiveNode = vertexColor().mul(0.16);
+export function createHairMaterial(): THREE.MeshPhysicalNodeMaterial {
+  const material = new THREE.MeshPhysicalNodeMaterial({
+    roughness: 0.6,
+    metalness: 0,
+    side: THREE.DoubleSide,
+    sheen: 1,
+    sheenRoughness: 0.45,
+  });
+  const hair = attribute<"vec3">("hair", "vec3");
+  const across = hair.x;
+  const along = hair.y;
+  const seed = hair.z;
+  // Fibres: lines by where they sit across the strand, wandering a little along it. The fine ones fade out
+  // once they are smaller than a pixel or two, so a far mane does not shimmer.
+  const coarse = mx_noise_float(vec3(across.mul(6), along.mul(1.6), seed));
+  const fine = mx_noise_float(vec3(across.mul(17), along.mul(4.2), seed.add(13.7)));
+  const detail = smoothstep(0.05, 0.25, fwidth(across).mul(17)).oneMinus();
+  const fibres = coarse.mul(0.6).add(fine.mul(0.4).mul(detail));
+  const root = smoothstep(0, 0.22, along);
+  material.normalNode = bumped(fibres.mul(FIBRE_RELIEF));
+  // vertexColors is not set on this material, so the vertex colour is multiplied in here.
+  const shade = fibres.mul(0.36).add(0.84).mul(mix(float(0.58), float(1), root));
+  material.colorNode = vertexColor().mul(shade);
+  material.roughnessNode = float(0.6).sub(fibres.mul(0.12));
+  material.sheenNode = vertexColor().mul(0.45).add(0.06);
+  material.emissiveNode = vertexColor().mul(0.14).mul(root.mul(0.5).add(0.5));
   return material;
 }
 
@@ -190,9 +221,61 @@ export function createCrestMaterial(): THREE.MeshStandardNodeMaterial {
   return material;
 }
 
-/** The eyes: gold, with a glow of their own. */
-export function createEyeMaterial(): THREE.MeshStandardNodeMaterial {
-  const material = new THREE.MeshStandardNodeMaterial({ color: 0xffc23d, roughness: 0.18, metalness: 0 });
-  material.emissiveNode = color(0xff9a1a).mul(0.55);
+/** How far round the eye the iris reaches from the middle of the gaze, as the sine of that angle. */
+const IRIS = Math.sin((62 * Math.PI) / 180);
+/** Half the width and half the height of the slit of the pupil, as shares of the iris's radius. */
+const PUPIL_HALF_WIDTH = 0.12;
+const PUPIL_HALF_HEIGHT = 0.82;
+
+/**
+ * The eyes, as a reptile's: almost all iris, gold by the pupil deepening to
+ * amber and a dark ring at its rim, with fine streaks running out from the
+ * middle, a tall slit of a pupil, and a wet, glassy surface over it all. The
+ * iris glows a little, as a dragon's eye should. Everything is worked out from
+ * where each point sits on the eyeball (EYE in sim/flight/dragon/head.ts), so
+ * the eye needs no texture.
+ */
+export function createEyeMaterial(): THREE.MeshPhysicalNodeMaterial {
+  const material = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.3, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.03 });
+  const [cx, cy, cz] = EYE.centre;
+  const [rx, ry, rz] = EYE.radii;
+  const gazeLength = Math.hypot(...EYE.gaze);
+  const [gx, gy, gz] = EYE.gaze.map((v) => v / gazeLength);
+  // Which eye this point is on, and the direction from that eye's centre to it, on a round eyeball.
+  const side = sign(positionLocal.x);
+  const centre = vec3(side.mul(cx), cy, cz);
+  const outward = positionLocal.sub(centre).div(vec3(rx, ry, rz)).normalize();
+  const gaze = vec3(side.mul(gx), gy, gz);
+  // A flat frame across the iris: one way level, the other as near to up as it can be.
+  const across = cross(vec3(0, 1, 0), gaze).normalize();
+  const up = cross(gaze, across);
+  const facing = dot(outward, gaze);
+  const a = dot(outward, across).div(IRIS);
+  const b = dot(outward, up).div(IRIS);
+  // 0 at the middle of the iris, 1 at its rim; only on the half of the eye that looks out.
+  const r = length(vec2(a, b));
+  const front = smoothstep(0.0, 0.05, facing);
+  const rimWidth = fwidth(r).add(0.004);
+  const iris = smoothstep(float(1).sub(rimWidth), float(1).add(rimWidth), r).oneMinus().mul(front);
+  // The slit, soft by about a pixel.
+  const slit = length(vec2(a.div(PUPIL_HALF_WIDTH), b.div(PUPIL_HALF_HEIGHT)));
+  const slitWidth = fwidth(slit).add(0.02);
+  const pupil = smoothstep(float(1).sub(slitWidth), float(1).add(slitWidth), slit).oneMinus().mul(iris);
+  // Streaks running out from the middle: noise that changes quickly round the iris and slowly out from it,
+  // read on a circle so it has no seam.
+  const round = vec2(a, b).div(max(r, 0.001));
+  const streaks = mx_noise_float(vec3(round.x.mul(9), round.y.mul(9), r.mul(2.2)))
+    .mul(0.65)
+    .add(mx_noise_float(vec3(round.x.mul(23), round.y.mul(23), r.mul(4.5).add(5.1))).mul(0.35));
+  const gold = mix(color(0xffd860), color(0xf2a22e), smoothstep(0.12, 0.5, r));
+  const amber = mix(gold, color(0xb0501a), smoothstep(0.5, 0.92, r));
+  const streaked = amber.mul(streaks.mul(0.34).add(0.92));
+  const ringed = mix(streaked, color(0x2a1408), smoothstep(0.84, 1, r));
+  // A thin pale halo round the pupil, as in a cat's or a gecko's eye.
+  const halo = smoothstep(1, 1.6, slit).mul(smoothstep(1.6, 2.4, slit).oneMinus()).mul(0.25);
+  const irisColour = ringed.add(color(0xffe7a0).mul(halo));
+  const socket = color(0x3a1810);
+  material.colorNode = mix(mix(socket, irisColour, iris), color(0x050303), pupil);
+  material.emissiveNode = irisColour.mul(iris.mul(pupil.oneMinus()).mul(0.3));
   return material;
 }

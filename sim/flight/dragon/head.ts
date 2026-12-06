@@ -265,20 +265,22 @@ function buildJaw(builder: MeshBuilder): void {
 }
 
 /** The eyes: golden balls under the brows. Built separately because they glow. */
+/**
+ * The right eye, in the head's own coordinates (the left one is its mirror
+ * image): its centre, its radii, and the way it looks, out and a little
+ * forward. The iris and the slit of the pupil are drawn on it by its material
+ * (createEyeMaterial in sim/flight/dragon/materials.ts), centred on that line.
+ */
+export const EYE = {
+  centre: [0.53, 0.43, -0.5] as Vec,
+  radii: [0.17, 0.17, 0.19] as Vec,
+  gaze: [0.82, 0.12, -0.56] as Vec,
+};
+
 function buildEyes(builder: MeshBuilder): void {
   for (const side of [-1, 1]) {
-    ellipsoid(builder, [side * 0.53, 0.43, -0.5], [0.17, 0.17, 0.19], () => [1, 1, 1], { rings: 12, sides: 16 });
-  }
-}
-
-/** The pupils, which sit on the eyes but do not glow. */
-function buildPupils(builder: MeshBuilder): void {
-  for (const side of [-1, 1]) {
-    // Looking out and a little forward.
-    const direction: Vec = [side * 0.82, 0.12, -0.56];
-    const reach = 0.158;
-    const centre: Vec = [side * 0.53 + direction[0] * reach, 0.43 + direction[1] * reach, -0.5 + direction[2] * reach];
-    ellipsoid(builder, centre, [0.065, 0.085, 0.022], () => DARK, { forward: direction, rings: 6, sides: 12 });
+    const [x, y, z] = EYE.centre;
+    ellipsoid(builder, [side * x, y, z], EYE.radii, () => [1, 1, 1], { rings: 20, sides: 28 });
   }
 }
 
@@ -291,7 +293,6 @@ export interface HeadGeometry {
 export function buildHead(): HeadGeometry {
   const skin = new MeshBuilder();
   buildSkull(skin);
-  buildPupils(skin);
   const jaw = new MeshBuilder();
   buildJaw(jaw);
   const eyes = new MeshBuilder();
@@ -342,25 +343,29 @@ function flame(anchor: number, root: Vec, direction: Vec, length: number, curl: 
 export function headStrands(): StrandSpec[] {
   const strands: StrandSpec[] = [];
 
-  // The mane: three layers of locks rooted in arcs around the back of the head, flowing back over the
-  // neck and flicking out at the tips, longest over the top and shorter toward the throat.
+  // The mane: four layers of locks rooted in arcs over the back of the head and down its sides, lying back
+  // along the neck and lifting at the tips like flames, longest over the top and shorter down the sides. They
+  // spread outward only a little, so from behind the mane reads as hair streaming back, not a ring of spikes.
   const layers = [
-    { count: 15, spread: 2.35, z: 0.3, reach: 0.64, length: 2.6, radius: 0.15, out: 0.32 },
-    { count: 12, spread: 2.0, z: 0.62, reach: 0.56, length: 2.1, radius: 0.13, out: 0.22 },
-    { count: 7, spread: 1.0, z: 1.0, reach: 0.5, length: 1.7, radius: 0.12, out: 0.12 },
+    { count: 17, spread: 2.0, z: 0.28, reach: 0.62, length: 2.7, radius: 0.12, out: 0.13 },
+    { count: 15, spread: 1.8, z: 0.55, reach: 0.57, length: 2.3, radius: 0.115, out: 0.1 },
+    { count: 11, spread: 1.4, z: 0.82, reach: 0.52, length: 2.0, radius: 0.105, out: 0.08 },
+    { count: 7, spread: 0.9, z: 1.08, reach: 0.48, length: 1.7, radius: 0.1, out: 0.05 },
   ];
   layers.forEach((layer, l) => {
     for (let i = 0; i < layer.count; i++) {
-      const angle = -layer.spread + (2 * layer.spread * i) / (layer.count - 1);
+      // Alternate layers sit half a lock apart, so each layer fills the gaps in the one in front.
+      const share = l % 2 === 1 ? (i + 0.5) / layer.count : i / (layer.count - 1);
+      const angle = -layer.spread + 2 * layer.spread * share;
       const outX = Math.sin(angle);
       const outY = Math.cos(angle);
       const root: Vec = [outX * layer.reach, 0.14 + outY * layer.reach, layer.z];
-      const direction: Vec = [outX * layer.out, outY * layer.out * 0.8 + 0.06, 1];
-      const length = layer.length * (0.7 + 0.3 * Math.cos(angle * 0.9)) * (1 + 0.1 * Math.sin(i * 2.7 + l * 1.3));
+      const direction: Vec = [outX * layer.out, outY * layer.out * 0.6 + 0.07, 1];
+      const length = layer.length * (0.68 + 0.32 * Math.cos(angle * 0.9)) * (1 + 0.12 * Math.sin(i * 2.7 + l * 1.3));
       strands.push(
-        flame(HEAD_FRAME, root, direction, length, [outX * 0.42, outY * 0.36 + 0.22, -0.12], layer.radius, i * 1.37 + l * 0.5, {
+        flame(HEAD_FRAME, root, direction, length, [outX * 0.14, 0.24 + outY * 0.1, -0.06], layer.radius, i * 1.37 + l * 0.5, {
           thin: [outX, outY, 0],
-          flatten: 0.36,
+          flatten: 0.34,
         }),
       );
     }
@@ -377,7 +382,7 @@ export function headStrands(): StrandSpec[] {
     }
     for (let i = 0; i < 4; i++) {
       strands.push(
-        flame(HEAD_FRAME, [side * 0.6, -0.1 - i * 0.07, -0.1 + i * 0.12], [side * (0.42 - i * 0.05), -0.12 - i * 0.08, 1], 1.5 - i * 0.16, [side * 0.3, 0.18, 0], 0.095, side * 1.9 + i * 0.8, {
+        flame(HEAD_FRAME, [side * 0.6, -0.1 - i * 0.07, -0.1 + i * 0.12], [side * (0.26 - i * 0.04), -0.1 - i * 0.07, 1], 1.5 - i * 0.16, [side * 0.14, 0.2, 0], 0.09, side * 1.9 + i * 0.8, {
           thin: [0, 1, 0],
         }),
       );
