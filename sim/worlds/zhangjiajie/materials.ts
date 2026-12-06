@@ -76,10 +76,22 @@ type DirectInput = Parameters<THREE.PhysicalLightingModel["direct"]>[0];
 type Builder = Parameters<THREE.PhysicalLightingModel["direct"]>[1];
 
 /**
+ * Down among the mist the sun's direct light on leaves is weaker than up on the rim, where the
+ * viewpoint is: the mist in the air above takes some of it. Leaves below VALLEY_LOW metres get
+ * VALLEY_SHADE of it, rising to all of it at VALLEY_HIGH, a little above the top of the mist.
+ * So the forest round the central group is the deep, shaded green of the photo, while the
+ * crowns up by the viewpoint stand in full sun.
+ */
+const VALLEY_SHADE = 0.45;
+const VALLEY_LOW = 120;
+const VALLEY_HIGH = 280;
+
+/**
  * Lighting for leaves. The sun's direct light falls from `key` (a view-space direction, see
- * foliageKey) instead of from where the light on rock comes from, and `through`, if given, is
- * the share of the arriving sunlight that the leaves send on toward the eye. The arriving
- * light already carries the shadow, so shade dims both.
+ * foliageKey) instead of from where the light on rock comes from, dimmed down in the valley
+ * (see VALLEY_SHADE), and `through`, if given, is the share of the arriving sunlight that the
+ * leaves send on toward the eye. The arriving light already carries the shadow, so shade dims
+ * both.
  */
 export class FoliageLighting extends THREE.PhysicalLightingModel {
   private readonly key: Vec3Node | null;
@@ -92,8 +104,10 @@ export class FoliageLighting extends THREE.PhysicalLightingModel {
   }
 
   direct(input: DirectInput, builder: Builder) {
-    super.direct(this.key ? { ...input, lightDirection: this.key } : input, builder);
-    if (this.through) (input.reflectedLight.directDiffuse as Vec3Node).addAssign((input.lightColor as Vec3Node).mul(this.through));
+    const shade = mix(float(VALLEY_SHADE), float(1), smoothstep(VALLEY_LOW, VALLEY_HIGH, positionWorld.y));
+    const lightColor = (input.lightColor as Vec3Node).mul(shade);
+    super.direct({ ...input, lightColor, ...(this.key ? { lightDirection: this.key } : {}) }, builder);
+    if (this.through) (input.reflectedLight.directDiffuse as Vec3Node).addAssign(lightColor.mul(this.through));
   }
 }
 

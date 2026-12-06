@@ -108,11 +108,13 @@ export const palette = {
   rockIron: [0.5, 0.33, 0.2],
   rockMoss: [0.08, 0.1, 0.04],
   leafDark: [0.03, 0.05, 0.03],
-  leafMid: [0.12, 0.18, 0.08],
+  // Leaves in shade are a deep green with little yellow in it, as the forest round the central
+  // group is in the photo.
+  leafMid: [0.09, 0.17, 0.075],
   // Lit leaves are a fresh yellow green, as the photo's forest is in the low sun.
   leafLight: [0.54, 0.62, 0.3],
   // The outer leaves, which the leaf cards draw. They also glow where the sun shines through
   // them, so they read a little brighter than the crown behind them.
-  sprayShade: [0.06, 0.095, 0.045],
+  sprayShade: [0.045, 0.09, 0.045],
   sprayLit: [0.5, 0.6, 0.28],
 } as const satisfies Record<string, readonly [number, number, number]>;

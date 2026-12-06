@@ -180,8 +180,13 @@ export function createCardMaterial(card: CardNodes, view: { right: Vec3Node; up:
   material.positionNode = card.centre.add(view.right.mul(turned.x).add(view.up.mul(turned.y)).mul(card.width));
 
   const seed = card.seed ?? instanceIndex;
+  // Each card leans a little its own way: enough to break up the light, not so much that
+  // neighbouring cards turn lit and dark at random, which reads as a carpet of bright dots
+  // instead of a crown with a lit side and a shaded side.
   const tilt = vec3(hash(seed), hash(seed.add(7919)), hash(seed.add(104729))).sub(0.5);
-  const leaning = varying(normalize(card.normal.add(tilt.mul(0.24)).add(vec3(0, 0.08, 0))));
+  const leaning = varying(normalize(card.normal.add(tilt.mul(0.12)).add(vec3(0, 0.08, 0))));
+  // The crown's own surface under the card, for what depends on the crown as a whole.
+  const skin = varying(normalize(card.normal));
   material.normalNode = transformDirection(leaning, cameraViewMatrix);
 
   const tone = varying(card.tone);
@@ -190,8 +195,8 @@ export function createCardMaterial(card: CardNodes, view: { right: Vec3Node; up:
   const occlusion = varying(card.occlusion);
   const leaf = texture(leafTexture, uv());
   const color = mix(rgb(palette.sprayShade), rgb(palette.sprayLit), smoothstep(0.15, 0.9, tone)).mul(leaf.r);
-  material.colorNode = color.mul(mix(float(0.4), float(1), occlusion));
-  material.aoNode = mix(float(0.4), float(1), occlusion);
+  material.colorNode = color.mul(mix(float(0.25), float(1), occlusion));
+  material.aoNode = mix(float(0.25), float(1), occlusion);
   material.emissiveNode = leafTransmission(color, leaning, light, occlusion);
   if (light.sun) {
     // Toward the low sun the leaves glow yellow-green with the light through them, as the
@@ -205,7 +210,7 @@ export function createCardMaterial(card: CardNodes, view: { right: Vec3Node; up:
     // shade, barely. So each crown shows a glowing rim on its sunward side, as in the photo,
     // instead of every leaf glowing alike. Leaves on a pillar wall have rock behind them: only
     // those on a wall that faces the sun get any sun at all.
-    const sunward = smoothstep(-0.25, 0.55, dot(leaning, sun));
+    const sunward = smoothstep(-0.25, 0.55, dot(skin, sun));
     toward = toward.mul(mix(float(GLOW_IN_SHADE), float(1), sunward));
     if (card.onRock) toward = toward.mul(mix(float(1), smoothstep(-0.2, 0.5, dot(leaning, sun)), varying(card.onRock)));
     const through = rgb(palette.sprayLit).mul(toward.mul(occlusion).mul(occlusion).mul(CARD_GLOW / light.intensity)).mul(leaf.r);
