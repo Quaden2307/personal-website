@@ -5,7 +5,7 @@ import { tunables, vehicles, type TunableKey } from "@/sim/flight/profile";
 import type { FlightSession } from "@/sim/flight/session";
 import styles from "./FlightHud.module.css";
 
-const groups = ["Speed", "Turning", "Pitch", "Assists", "Camera"] as const;
+const groups = ["Speed", "Turning", "Pitch", "Camera"] as const;
 
 const places = (step: number) => (step >= 1 ? 0 : step >= 0.1 ? 1 : 2);
 

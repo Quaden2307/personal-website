@@ -47,11 +47,7 @@ export interface VehicleProfile {
   /** Straight up or down speed at full input while hovering (m/s). */
   hoverClimb: number;
 
-  // Assists
-  /** Rock closer than this starts to steer the vehicle away (m). */
-  avoidRadius: number;
-  /** Share of full steering the avoidance may use, 0 to 1. */
-  avoidStrength: number;
+  // Handling
   /** Time for the flight path to catch up with the nose (s). 0 flies on rails. */
   grip: number;
 
@@ -95,8 +91,6 @@ export const plane: VehicleProfile = {
   pitchReturnTime: 1.1,
   hoverClimb: 0,
 
-  avoidRadius: 60,
-  avoidStrength: 0.45,
   grip: 0.1,
 
   cameraDistance: 21,
@@ -134,8 +128,6 @@ export const carpet: VehicleProfile = {
   pitchReturnTime: 0.9,
   hoverClimb: 11,
 
-  avoidRadius: 40,
-  avoidStrength: 0.45,
   grip: 0.18,
 
   cameraDistance: 11,
@@ -180,8 +172,6 @@ export const dragon: VehicleProfile = {
   pitchReturnTime: 1.0,
   hoverClimb: 10,
 
-  avoidRadius: 55,
-  avoidStrength: 0.45,
   grip: 0.16,
 
   cameraDistance: 18,
@@ -203,7 +193,7 @@ export type TunableKey = Exclude<keyof VehicleProfile, "id" | "name">;
 export interface Tunable {
   key: TunableKey;
   label: string;
-  group: "Speed" | "Turning" | "Pitch" | "Assists" | "Camera";
+  group: "Speed" | "Turning" | "Pitch" | "Camera";
   min: number;
   max: number;
   step: number;
@@ -221,15 +211,13 @@ export const tunables: readonly Tunable[] = [
   { key: "turnGain", label: "Turn sharpness", group: "Turning", min: 0.8, max: 4, step: 0.05, unit: "×" },
   { key: "rollTime", label: "Time to lean in", group: "Turning", min: 0.08, max: 1, step: 0.02, unit: "s" },
   { key: "rollReturnTime", label: "Time to level out", group: "Turning", min: 0.1, max: 2.5, step: 0.02, unit: "s" },
+  { key: "grip", label: "Drift", group: "Turning", min: 0, max: 0.6, step: 0.01, unit: "s" },
 
   { key: "maxClimb", label: "Steepest climb", group: "Pitch", min: 10, max: 70, step: 1, unit: "°" },
   { key: "maxDive", label: "Steepest dive", group: "Pitch", min: 10, max: 70, step: 1, unit: "°" },
   { key: "pitchTime", label: "Time to pitch", group: "Pitch", min: 0.1, max: 1.5, step: 0.02, unit: "s" },
   { key: "pitchReturnTime", label: "Time to level the nose", group: "Pitch", min: 0.2, max: 4, step: 0.05, unit: "s" },
 
-  { key: "avoidRadius", label: "Rock avoidance distance", group: "Assists", min: 0, max: 150, step: 5, unit: "m" },
-  { key: "avoidStrength", label: "Rock avoidance strength", group: "Assists", min: 0, max: 1, step: 0.05, unit: "" },
-  { key: "grip", label: "Drift", group: "Assists", min: 0, max: 0.6, step: 0.01, unit: "s" },
 
   { key: "cameraDistance", label: "Distance", group: "Camera", min: 8, max: 50, step: 0.5, unit: "m" },
   { key: "cameraHeight", label: "Height", group: "Camera", min: 0, max: 15, step: 0.5, unit: "m" },

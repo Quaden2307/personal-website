@@ -264,7 +264,7 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
       </div>
 
       <p ref={noticeRef} className={styles.notice} aria-hidden="true">
-        Turning back toward the valley
+        Edge of the valley: turn back
       </p>
 
       {phase !== "start" && (

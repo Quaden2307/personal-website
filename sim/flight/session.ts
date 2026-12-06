@@ -11,7 +11,7 @@ import { Controls, type ControlAction, type ControlOptions, type LookInput, type
 import { PATH_LENGTH } from "./dragon/body";
 import {
   CRASH_FADE,
-  EDGE_START,
+  EDGE_WARN,
   createFlightState,
   resetFlight,
   stepFlight,
@@ -54,13 +54,13 @@ export interface FlightReadout {
   throttle: number;
   /** 0 to 1: how far the view should be faded out around a crash. */
   fade: number;
-  /** 0 to 1 and beyond: how hard the edge of the world is turning the vehicle back. */
+  /** 0 to 1: how near the edge of the world the vehicle is while it heads outward (the notice shows above 0.2). */
   edge: number;
 }
 
 /** Scripted flying, for checks and for the browser console: window.__sim.flight. */
 export interface FlightDebugHandle {
-  /** Position, attitude, speed, what the assists are doing and where the view is turned. Angles in degrees. */
+  /** Position, attitude, speed, how close rock and the edge are, and where the view is turned. Angles in degrees. */
   state(): Record<string, number>;
   /** Flies with these controls instead of the keys and the finger. Null hands control back. */
   setInput(input: Partial<ControlInput> | null): void;
@@ -199,13 +199,13 @@ export class FlightSession implements Pilot {
     this.start = { x, y, z, yaw: world.spawn.heading };
     this.env = { collision: world.collision, bounds: world.bounds, start: this.start };
 
-    // A start beyond the turn-back line would have the vehicle steered against the pilot from the first second.
+    // A start this near the edge would greet the pilot with the notice to turn back.
     const fromCentre = Math.hypot(x - world.bounds.center[0], z - world.bounds.center[1]);
-    const turnBack = world.bounds.radius * EDGE_START;
-    if (fromCentre > turnBack) {
+    const warn = world.bounds.radius * EDGE_WARN;
+    if (fromCentre > warn) {
       console.warn(
-        `The world "${world.id}" starts the vehicle ${Math.round(fromCentre)} m from its centre, but the flight turns ` +
-          `it back from ${Math.round(turnBack)} m. Move the spawn point in or give the world a larger radius.`,
+        `The world "${world.id}" starts the vehicle ${Math.round(fromCentre)} m from its centre, but the pilot is told ` +
+          `to turn back from ${Math.round(warn)} m. Move the spawn point in or give the world a larger radius.`,
       );
     }
 

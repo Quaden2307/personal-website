@@ -94,19 +94,20 @@ export interface SpawnPoint {
   speed?: number;
 }
 
-/** The flyable volume: a vertical cylinder. The flight model turns the vehicle back near its edge. */
+/** The flyable volume: a vertical cylinder. The flight model holds the vehicle inside it like a wall, without turning it. */
 export interface WorldBounds {
   center: readonly [x: number, z: number];
   /**
-   * Metres. The turning back starts some way inside this (EDGE_START in
-   * sim/flight/model.ts), so the spawn point belongs nearer the centre than that.
+   * Metres. The pilot is told to turn back from some way inside this
+   * (EDGE_WARN in sim/flight/model.ts), so the spawn point belongs nearer the
+   * centre than that.
    */
   radius: number;
   /** Highest altitude the vehicle may reach, in metres above the datum. */
   ceiling: number;
 }
 
-/** Solid geometry as a distance field, for collisions, wall avoidance and the altitude readout. */
+/** Solid geometry as a distance field, for collisions, the camera's clearance and the altitude readout. */
 export interface CollisionField {
   /**
    * Signed distance in metres from the point to the nearest solid (rock or
