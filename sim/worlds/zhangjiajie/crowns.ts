@@ -458,31 +458,33 @@ export class CrownField {
     // stay put on the crown and no two crowns share theirs.
     const frame = shaped.mul(stretch);
     const seed = hash(crown.key.add(uint(3_221_225_472)));
+    // Where the cards of leaves are thickest the crown's skin is drawn in under them (see
+    // HOLLOW), so that the leaves make its outline.
+    const hollow = sprays ? float(1).sub(smoothstep(HOLLOW_NEAR, HOLLOW_FAR, this.rangeOf(crown))).mul(HOLLOW) : float(0);
+    // A broadleaf crown's outline is a run of rounded heads of leaves, not a smooth dome:
+    // above its rim it is notched in by up to LUMPS_DEEP between them. Only ever in, so the
+    // crown stays inside what the plane collides with (see crownLayout.ts).
+    const notch = smoothstep(0.1, 0.6, mx_noise_float(frame.add(seed.mul(97)).div(LUMPS_SIZE)));
+    const drawnIn = conifer.select(float(0), notch.mul(LUMPS_DEEP).mul(smoothstep(-0.15, 0.15, unit.y)));
+    const local = frame.mul(float(1).sub(drawnIn)).mul(keep).mul(float(1).sub(hollow));
+    const flat = foot.add(vec3(local.x.mul(c).add(local.z.mul(s)), local.y, local.z.mul(c).sub(local.x.mul(s))));
+    // The skirt reaches down to the ground beneath it, so that on a slope no crown hangs
+    // over the ground on its downhill side.
+    const below = texture(this.map, flat.xz.add(MAP_HALF).div(2 * MAP_HALF)).level(float(0)).r.add(MAP_BASE - SINK - 0.5);
+    const skirt = unit.y.lessThan(-0.2).and(keep.greaterThan(0));
+    const drop = skirt.select(min(flat.y, below).sub(flat.y), float(0));
     const position = Fn(() => {
-      // Where the cards of leaves are thickest the crown's skin is drawn in under them (see
-      // HOLLOW), so that the leaves make its outline.
-      const hollow = sprays ? float(1).sub(smoothstep(HOLLOW_NEAR, HOLLOW_FAR, this.rangeOf(crown))).mul(HOLLOW) : float(0);
-      // A broadleaf crown's outline is a run of rounded heads of leaves, not a smooth dome:
-      // above its rim it is notched in by up to LUMPS_DEEP between them. Only ever in, so the
-      // crown stays inside what the plane collides with (see crownLayout.ts).
-      const notch = smoothstep(0.1, 0.6, mx_noise_float(frame.add(seed.mul(97)).div(LUMPS_SIZE)));
-      const drawnIn = conifer.select(float(0), notch.mul(LUMPS_DEEP).mul(smoothstep(-0.15, 0.15, unit.y)));
-      const local = frame.mul(float(1).sub(drawnIn)).mul(keep).mul(float(1).sub(hollow));
       // Normals: the dome's take the inverse of the stretch; the cone's lean out by its slope.
       const domeNormal = normalGeometry.div(stretch);
       const coneNormal = vec3(out.x.mul(stretch.y), stretch.x, out.y.mul(stretch.y));
       const n = normalize(conifer.select(coneNormal, domeNormal));
       normalLocal.assign(vec3(n.x.mul(c).add(n.z.mul(s)), n.y, n.z.mul(c).sub(n.x.mul(s))));
-      const placed = foot.add(vec3(local.x.mul(c).add(local.z.mul(s)), local.y, local.z.mul(c).sub(local.x.mul(s)))).toVar();
-      // The skirt reaches down to the ground beneath it, so that on a slope no crown hangs
-      // over the ground on its downhill side.
-      const below = texture(this.map, placed.xz.add(MAP_HALF).div(2 * MAP_HALF)).level(float(0)).r.add(MAP_BASE - SINK - 0.5);
-      If(unit.y.lessThan(-0.2).and(keep.greaterThan(0)), () => {
-        placed.y.assign(min(placed.y, below));
-      });
-      return placed;
+      return flat.add(vec3(0, drop, 0));
     })();
-    return { position, hue: varying(crown.hue), skin: { frame: varying(frame), seed: varying(seed), conifer: varying(conifer.select(float(1), float(0))) } };
+    // The skin is laid out on the skirt where it hangs, not where it would be without the drop,
+    // or its clumps are drawn out into streaks down the skirt.
+    const skin = frame.add(vec3(0, drop.div(max(keep, 0.05)), 0));
+    return { position, hue: varying(crown.hue), skin: { frame: varying(skin), seed: varying(seed), conifer: varying(conifer.select(float(1), float(0))) } };
   }
 
   /**

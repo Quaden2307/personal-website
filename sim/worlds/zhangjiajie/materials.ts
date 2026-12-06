@@ -113,6 +113,16 @@ const TIER_STEP = 0.7;
 const TIER_SEEN = [0.25, 0.7] as const;
 /** How dark the clefts between a crown's clumps, and the shade under each tier of a conifer, are against the clumps themselves. */
 const CLEFT_SHADE = 0.35;
+/**
+ * The clusters of leaves on the skin of a crown near the camera: the size of the noise that
+ * lays them out, metres (the clusters come out about half that across); how dark the gaps
+ * between them are; how far they stand out, metres; and from what to what size of a pixel
+ * they fade out, metres, before they are too small to draw without shimmering.
+ */
+const LEAF_CLUSTER = 0.9;
+const LEAF_CLUSTER_SHADE = 0.42;
+const LEAF_CLUSTER_BULGE = 0.35;
+const LEAF_CLUSTER_SEEN = [0.1, 0.32] as const;
 
 /** Baked vertex data. See tools/worldgen/lib/shape.mjs for what each channel holds. */
 const baked = attribute("color", "vec4");
@@ -510,6 +520,8 @@ export function createCanopyMaterial(
   // clumps (or under a tier of branches) a point lies, 0 to 1.
   let relief: FloatNode;
   let cleft: FloatNode = float(0);
+  let clusterShade: FloatNode = float(1);
+  let clusterRelief: FloatNode = float(0);
   if (options.crown) {
     // A crown near the camera (see CrownSkin): its clumps or tiers are laid out in its own
     // frame, so they stay put on it and keep its size.
@@ -533,6 +545,14 @@ export function createCanopyMaterial(
     clump = mix(head, float(1).sub(tier), conifer).mul(clumpFade);
     relief = mix(head.mul(HEAD_BULGE).mul(headSeen), float(1).sub(tier).mul(TIER_STEP).mul(tierSeen), conifer);
     cleft = mix(float(1).sub(apart).mul(headSeen), smoothstep(0.6, 1, tier).mul(tierSeen), conifer);
+    // Over both, the clusters of leaves that the clumps and tiers are made of: lit, with shade in
+    // the gaps between them, so that a crown seen from a hundred metres or so shows leaves
+    // rather than a smooth skin. Two sizes of noise, so they are not all one size.
+    const leafAt = at.div(LEAF_CLUSTER);
+    const clusters = smoothstep(-0.25, 0.35, mx_noise_float(leafAt).mul(0.65).add(mx_noise_float(leafAt.mul(2.1).add(7.7)).mul(0.35)));
+    const clustersSeen = float(1).sub(smoothstep(LEAF_CLUSTER_SEEN[0], LEAF_CLUSTER_SEEN[1], footprint));
+    clusterShade = mix(float(1), mix(float(LEAF_CLUSTER_SHADE), float(1.12), clusters), clustersSeen);
+    clusterRelief = clusters.mul(LEAF_CLUSTER_BULGE).mul(clustersSeen);
   } else {
     clump = float(1).sub(mx_worley_noise_float(p.mul(0.43), 1)).mul(clumpFade);
     relief = clump.mul(0.5);
@@ -549,7 +569,8 @@ export function createCanopyMaterial(
   const shadeDepth = mix(float(0.18), float(1), smoothstep(0.05, 0.7, occlusion));
   const depth = (paintedDepth ? mix(shadeDepth, paintedDepth, paintedShare) : shadeDepth)
     .mul(mix(float(1), smoothstep(0.1, 0.6, clump), clumpFade.mul(0.6)))
-    .mul(float(1).sub(cleft.mul(CLEFT_SHADE)));
+    .mul(float(1).sub(cleft.mul(CLEFT_SHADE)))
+    .mul(clusterShade);
   color = color.mul(depth);
   // Where crowns stand on the ground around the camera (see crowns.ts), what shows of the
   // ground between them is the deep shade beneath a closed canopy, dark and smooth: lit as
@@ -578,7 +599,7 @@ export function createCanopyMaterial(
   // Leaves tilt every way: roughen the normal at crown, clump and leaf scale. The baked
   // normals follow each crown as a whole, so the clumps here are what break up its light.
   const detail = float(1).sub(under.mul(0.7)).sub(inner.mul(0.5));
-  const shading = bumpNormal(height.add(relief.add(lumps.mul(0.28)).add(leaf.mul(0.12)).mul(detail)));
+  const shading = bumpNormal(height.add(relief.add(lumps.mul(0.28)).add(leaf.mul(0.12)).add(clusterRelief).mul(detail)));
   if (options.ground) {
     // They stand against the light, seen through miles of air. The light that brightens the
     // faces toward the camera in the valley (see lightAzimuth in the look) would show them as
