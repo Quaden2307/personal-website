@@ -46,6 +46,12 @@ const ROUND_TIME = 0.02;
  * spins on the spot. Comfortably more than the dragon's thickest radius.
  */
 const TIGHTEST_BEND = 1.8;
+/**
+ * A vehicle that is hardly moving forward carries its path along when it rises, sinks or slides (see carry): the
+ * stretch nearest it fully, the far end of a path this long (m) this much less, so a dragon's tail trails a little.
+ */
+const CARRY_LENGTH = 27;
+const CARRY_LAG = 0.25;
 
 /** The vehicle's up direction for an attitude, with yaw, pitch and roll applied in that order as on the vehicle's mesh. */
 export function upVector(yaw: number, pitch: number, roll: number, out: { x: number; y: number; z: number }) {
@@ -150,6 +156,26 @@ export class FlightPath {
       this.push(px, py, pz, up.x, up.y, up.z);
       at = this.newest * FIELDS;
       distance = Math.hypot(x - px, y - py, z - pz);
+    }
+  }
+
+  /**
+   * Moves the path with a vehicle that is hardly moving forward, by `share` of how far it went this step (see
+   * pullShare). Without this a dragon that rises, sinks or slides while stopped would leave a trail straight up,
+   * down or sideways for its body to follow, which crumples and whips the tail about; carried, the body goes with
+   * the head and the tail trails a little. Call it before `record`, with the vehicle's move since the last step.
+   */
+  carry(dx: number, dy: number, dz: number, share: number): void {
+    if (share <= 0 || this.size === 0) return;
+    const data = this.data;
+    const capacity = this.capacity;
+    for (let i = 0; i < this.size; i++) {
+      const along = Math.min(1, (i * this.spacing) / CARRY_LENGTH);
+      const k = share * (1 - CARRY_LAG * along * along * (3 - 2 * along));
+      const at = ((((this.newest - i) % capacity) + capacity) % capacity) * FIELDS;
+      data[at] += dx * k;
+      data[at + 1] += dy * k;
+      data[at + 2] += dz * k;
     }
   }
 
