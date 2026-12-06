@@ -1,0 +1,480 @@
+import * as THREE from "three/webgpu";
+import {
+  Fn,
+  If,
+  clamp,
+  cos,
+  float,
+  floor,
+  hash,
+  instanceIndex,
+  max,
+  min,
+  mix,
+  mx_noise_float,
+  normalGeometry,
+  normalLocal,
+  normalize,
+  positionGeometry,
+  positionWorld,
+  pow,
+  sin,
+  smoothstep,
+  texture,
+  uint,
+  uniform,
+  varying,
+  vec2,
+  vec3,
+} from "three/tsl";
+import type { SceneLight } from "./materials";
+import { createCardMaterial, createLeafTexture } from "./leaves";
+import { createCanopyMaterial } from "./materials";
+import {
+  CELL,
+  CELL_OFFSET,
+  CELL_ROW,
+  CONE_TAPER,
+  CONIFER,
+  CONIFER_HEIGHT,
+  EDGE_END,
+  EDGE_START,
+  EMERGENT,
+  MAP_BASE,
+  MAP_HALF,
+  MAP_SIZE,
+  R,
+  SINK,
+  SKIRT_POLAR,
+  STAND,
+  STAND_EDGE,
+  STREAM,
+  domeLumps,
+  type CrownMap,
+} from "./crownLayout";
+
+type FloatNode = THREE.Node<"float">;
+type UintNode = THREE.Node<"uint">;
+
+/**
+ * Tree crowns over the valley floor around the camera.
+ *
+ * Away from the two ground chunks by the viewpoint, the forest is painted onto the
+ * ground mesh: right from high up, but from a low-flying plane it reads as a mossy
+ * lawn, with no crowns standing up from it. So within FAR metres of the camera a crown
+ * stands in every cell of a grid: most of them round broadleaf crowns, each its own
+ * size, shape, height and shade, with stands of dark pointed conifers here and there, as
+ * the bake grows them on the chunks (see tools/worldgen/lib/canopy.mjs).
+ *
+ * Nothing is downloaded or stored per crown. The grid follows the camera in whole cells
+ * and each crown is worked out on the GPU from its cell's number, so a crown keeps its
+ * place as the camera moves. Where the crowns stand and how big they are is set out in
+ * crownLayout.ts, which works out the same numbers in JavaScript for the collision field,
+ * so the plane meets the crowns where they are drawn: a change to the numbers here must be
+ * made there too.
+ */
+
+/** Crowns are drawn finest out to CLOSE metres from the camera, in full detail out to NEAR and simpler out to FAR; over the last FADE metres they sink away. */
+const CLOSE = 60;
+const NEAR = 230;
+const FAR = 660;
+const FADE = 140;
+
+/**
+ * Cards of leaves on the crowns near the camera (see sprayNodes): small and many on the
+ * crowns closest, fewer and larger further out. Distances and sizes in metres.
+ */
+interface SprayTier {
+  inner: number;
+  outer: number;
+  fade: number;
+  perCrown: number;
+  size: number;
+}
+const SPRAYS: readonly SprayTier[] = [
+  { inner: 0, outer: 70, fade: 0, perCrown: 260, size: 1.15 },
+  { inner: 70, outer: 170, fade: 50, perCrown: 40, size: 2.4 },
+];
+
+/**
+ * How brightly the crowns glow where the sun shines through them toward the camera: less than
+ * the trees on the pillars (which stand against the sky) and a little more than the painted
+ * forest they stand on (see createCanopyMaterial).
+ */
+const CROWN_GLOW = 0.8;
+
+/**
+ * A crown: a dome a little taller than half a sphere, with a few broad lumps so that no two
+ * turned copies look alike from above, and a skirt below its rim that hides its foot in the
+ * ground and, on a slope, reaches down to it. Unit radius and height; conifers are the same
+ * dome drawn out into a cone on the GPU. Vertex colours carry what the canopy material
+ * expects (ambient occlusion in red, how much sky it sees in green).
+ */
+function crownGeometry(segments: number, rings: number): THREE.InstancedBufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  const point = (ring: number, segment: number): [number, number, number] => {
+    // Ring 0 is the top; the last ring is the skirt, just under the rim.
+    const skirt = ring === rings + 1;
+    const polar = skirt ? SKIRT_POLAR : (ring / rings) * (Math.PI / 2 + 0.1);
+    const around = (segment / segments) * Math.PI * 2 + (ring % 2) * (Math.PI / segments);
+    const x = Math.sin(polar) * Math.cos(around);
+    const y = Math.cos(polar);
+    const z = Math.sin(polar) * Math.sin(around);
+    const k = domeLumps(x, y, z);
+    return [x * k, y * k, z * k];
+  };
+  // The top, then rings down to the skirt.
+  const top = point(0, 0);
+  positions.push(...top);
+  for (let ring = 1; ring <= rings + 1; ring++) {
+    for (let s = 0; s < segments; s++) positions.push(...point(ring, s));
+  }
+  const at = (ring: number, s: number) => (ring === 0 ? 0 : 1 + (ring - 1) * segments + (((s % segments) + segments) % segments));
+  for (let s = 0; s < segments; s++) indices.push(0, at(1, s + 1), at(1, s));
+  for (let ring = 1; ring <= rings; ring++) {
+    for (let s = 0; s < segments; s++) {
+      // Odd rings are turned half a step, so each band between two rings is a zigzag strip.
+      if (ring % 2 === 1) {
+        indices.push(at(ring, s), at(ring + 1, s + 1), at(ring + 1, s));
+        indices.push(at(ring, s), at(ring, s + 1), at(ring + 1, s + 1));
+      } else {
+        indices.push(at(ring, s), at(ring, s + 1), at(ring + 1, s));
+        indices.push(at(ring, s + 1), at(ring + 1, s + 1), at(ring + 1, s));
+      }
+    }
+  }
+  // Every triangle turned to face outward (away from a point a little below the centre),
+  // and smooth normals from the faces around each vertex.
+  const count = positions.length / 3;
+  const sums = new Float64Array(count * 3);
+  for (let t = 0; t < indices.length; t += 3) {
+    const a = indices[t] * 3;
+    const b = indices[t + 1] * 3;
+    const c = indices[t + 2] * 3;
+    const ux = positions[b] - positions[a], uy = positions[b + 1] - positions[a + 1], uz = positions[b + 2] - positions[a + 2];
+    const vx = positions[c] - positions[a], vy = positions[c + 1] - positions[a + 1], vz = positions[c + 2] - positions[a + 2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const mx = (positions[a] + positions[b] + positions[c]) / 3;
+    const my = (positions[a + 1] + positions[b + 1] + positions[c + 1]) / 3 + 0.3;
+    const mz = (positions[a + 2] + positions[b + 2] + positions[c + 2]) / 3;
+    if (nx * mx + ny * my + nz * mz < 0) {
+      const swap = indices[t + 1];
+      indices[t + 1] = indices[t + 2];
+      indices[t + 2] = swap;
+      nx = -nx;
+      ny = -ny;
+      nz = -nz;
+    }
+    for (const v of [a, b, c]) {
+      sums[v] += nx;
+      sums[v + 1] += ny;
+      sums[v + 2] += nz;
+    }
+  }
+  for (let v = 0; v < count; v++) {
+    const length = Math.hypot(sums[v * 3], sums[v * 3 + 1], sums[v * 3 + 2]) || 1;
+    const ny = sums[v * 3 + 1] / length;
+    normals.push(sums[v * 3] / length, ny, sums[v * 3 + 2] / length);
+    const y = positions[v * 3 + 1];
+    // Dark low down where the crowns crowd together, and darkest on the skirt, which is the
+    // shade under the crowns; open to the sky on top.
+    const occlusion = y < -0.2 ? 0.1 : Math.min(1, Math.max(0.35, 0.35 + 0.65 * y));
+    const sky = y < -0.2 ? 0.15 : Math.min(1, Math.max(0, 0.4 + 0.6 * ny));
+    colors.push(occlusion, sky, 0.5, 1);
+  }
+  const geometry = new THREE.InstancedBufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+  geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 4));
+  geometry.setIndex(indices);
+  return geometry;
+}
+
+export class CrownField {
+  readonly group = new THREE.Group();
+  /** The crown map (see CrownMap) as a texture: ground less MAP_BASE, growth and foot less MAP_BASE in red, green and blue. */
+  private readonly map: THREE.DataTexture;
+  /** How far from the camera crowns are drawn: FAR, or NEAR on the lowest quality. */
+  private readonly outer: number;
+  /** The camera's cell, and the camera itself: the crowns are placed and chosen by these. */
+  private readonly centre = uniform(new THREE.Vector2());
+  private readonly viewer = uniform(new THREE.Vector3());
+  private readonly materials: THREE.Material[] = [];
+  private readonly geometries: THREE.BufferGeometry[] = [];
+  /** The camera's right and up, which the cards of leaves face along. */
+  private readonly right = uniform(new THREE.Vector3(1, 0, 0));
+  private readonly up = uniform(new THREE.Vector3(0, 1, 0));
+  private leafTexture: THREE.DataTexture | null = null;
+
+  /**
+   * @param map        Where the crowns stand and how fully they grow.
+   * @param sun        Toward the sun's place in the sky, and its colour, as for the other canopy.
+   * @param light      The light on the scenery.
+   * @param detail     false draws only the simple crowns, and only out to NEAR (for the lowest quality).
+   * @param castShadow Whether the crowns throw shadows (when the sun casts them at all).
+   */
+  constructor(
+    map: CrownMap,
+    sun: { direction: THREE.Vector3; color: THREE.Color },
+    light: SceneLight,
+    options: { detail: boolean; sprays: boolean; castShadow: boolean; random: () => number },
+  ) {
+    const { detail, castShadow } = options;
+    const texture = new THREE.DataTexture(map.data, MAP_SIZE, MAP_SIZE, THREE.RGBAFormat, THREE.HalfFloatType);
+    texture.minFilter = THREE.LinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    texture.wrapS = THREE.ClampToEdgeWrapping;
+    texture.wrapT = THREE.ClampToEdgeWrapping;
+    texture.generateMipmaps = false;
+    texture.needsUpdate = true;
+    this.map = texture;
+    this.outer = detail ? FAR : NEAR;
+    // The closest crowns, which a low-flying plane passes just over, are drawn finest, so that
+    // no facets show.
+    const rings = detail
+      ? [
+          { inner: 0, outer: CLOSE, segments: 15, rings: 7 },
+          { inner: CLOSE, outer: NEAR, segments: 9, rings: 4 },
+          { inner: NEAR, outer: FAR, segments: 6, rings: 2 },
+        ]
+      : [{ inner: 0, outer: NEAR, segments: 6, rings: 2 }];
+    for (const ring of rings) {
+      const geometry = crownGeometry(ring.segments, ring.rings);
+      const columns = Math.ceil((2 * ring.outer) / CELL) + 2;
+      geometry.instanceCount = columns * columns;
+      const nodes = this.crownNodes(columns, ring.inner, ring.outer, ring.outer === this.outer);
+      // Within reach of the cards of leaves the crowns' skin is the shade between them.
+      const sprayed = options.sprays ? float(1).sub(smoothstep(SPRAYS[1].outer - SPRAYS[1].fade, SPRAYS[1].outer, positionWorld.sub(this.viewer).length())) : undefined;
+      const material = createCanopyMaterial(sun.direction, sun.color, light, { hue: nodes.hue, inner: sprayed, glow: CROWN_GLOW });
+      material.positionNode = nodes.position;
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.name = `crowns-${ring.inner}`;
+      // The grid moves with the camera on the GPU, so the mesh's own bounds mean nothing.
+      mesh.frustumCulled = false;
+      mesh.castShadow = castShadow;
+      mesh.receiveShadow = true;
+      this.group.add(mesh);
+      this.materials.push(material);
+      this.geometries.push(geometry);
+    }
+
+    if (options.sprays) {
+      this.leafTexture = createLeafTexture(options.random);
+      const quad = new THREE.InstancedBufferGeometry();
+      quad.setAttribute("position", new THREE.BufferAttribute(new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0]), 3));
+      quad.setAttribute("uv", new THREE.BufferAttribute(new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), 2));
+      quad.setIndex([0, 1, 2, 0, 2, 3]);
+      for (const tier of SPRAYS) {
+        const geometry = quad.clone();
+        const columns = 2 * Math.ceil(tier.outer / CELL) + 2;
+        geometry.instanceCount = columns * columns * tier.perCrown;
+        const material = createCardMaterial(this.sprayNodes(tier), { right: this.right, up: this.up }, this.leafTexture, light);
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.name = `crown-sprays-${tier.inner}`;
+        mesh.frustumCulled = false;
+        mesh.receiveShadow = true;
+        this.group.add(mesh);
+        this.materials.push(material);
+        this.geometries.push(geometry);
+      }
+      quad.dispose();
+    }
+  }
+
+  /** The stand pattern on the GPU: as standAt in crownLayout.ts. */
+  private standNode(x: FloatNode, z: FloatNode): FloatNode {
+    const fx = x.div(STAND);
+    const fz = z.div(STAND);
+    const ix = floor(fx);
+    const iz = floor(fz);
+    const tx = smoothstep(0, 1, fx.sub(ix));
+    const tz = smoothstep(0, 1, fz.sub(iz));
+    const corner = (dx: number, dz: number): FloatNode =>
+      hash(uint(ix.add(CELL_OFFSET + dx)).add(uint(iz.add(CELL_OFFSET + dz)).mul(uint(CELL_ROW))).add(uint(R.stand * STREAM)));
+    return mix(mix(corner(0, 0), corner(1, 0), tx), mix(corner(0, 1), corner(1, 1), tx), tz);
+  }
+
+  /**
+   * The crown in cell (cx, cz), on the GPU: its place, kind, size, shape, lift, turn and
+   * shade, as crownsAt in crownLayout.ts works them out in JavaScript, and how fully it grows there.
+   */
+  private crownOf(cx: FloatNode, cz: FloatNode) {
+    const key: UintNode = uint(cx.add(CELL_OFFSET)).add(uint(cz.add(CELL_OFFSET)).mul(uint(CELL_ROW)));
+    const random = (stream: number): FloatNode => hash(key.add(uint(stream * STREAM)));
+
+    const x = cx.add(0.5).add(random(R.x).sub(0.5).mul(0.8)).mul(CELL);
+    const z = cz.add(0.5).add(random(R.z).sub(0.5).mul(0.8)).mul(CELL);
+    const size = random(R.size);
+    const shape = random(R.shape);
+    const lift = random(R.lift);
+    const chance = float(CONIFER[0]).add(smoothstep(STAND_EDGE[0], STAND_EDGE[1], this.standNode(x, z)).mul(CONIFER[1] - CONIFER[0]));
+    const conifer = random(R.kind).lessThan(chance);
+    // Many middling crowns and a few big ones, as in a real forest.
+    const radius = float(CELL / 2).mul(size.mul(size.sqrt()).mul(0.85).add(0.8));
+    // Broadleaf: round, a little oval, some lifted clear of the rest; the biggest are bigger still.
+    const emergent = size.greaterThan(EMERGENT);
+    const broad = radius.mul(emergent.select(float(1.25), float(1)));
+    const oval = random(R.oval).mul(0.36).sub(0.18);
+    const broadStretch = vec3(
+      broad.mul(oval.add(1)),
+      broad.mul(shape.mul(0.4).add(0.75)).mul(emergent.select(float(1.1), float(1))),
+      broad.mul(float(1).sub(oval)),
+    );
+    // Conifer: narrower, three to four times as tall as it is wide, standing on the ground.
+    const narrow = radius.mul(shape.mul(0.25).add(0.5));
+    const coneStretch = vec3(narrow, narrow.mul(lift.mul(CONIFER_HEIGHT[1] - CONIFER_HEIGHT[0]).add(CONIFER_HEIGHT[0])), narrow);
+    const stretch = conifer.select(coneStretch, broadStretch);
+    const raise = conifer.select(float(0), broad.mul(lift.mul(lift).mul(lift)).mul(0.9));
+    const turn = random(R.turn).mul(Math.PI * 2);
+
+    const place = vec2(x, z);
+    const sample = texture(this.map, place.add(MAP_HALF).div(2 * MAP_HALF)).level(float(0));
+    const ground = sample.b.add(MAP_BASE - SINK);
+    const grow = sample.g.mul(float(1).sub(smoothstep(EDGE_START, EDGE_END, place.length())));
+    // Each crown its own shade of green, from the same ranges as the trees on the chunks:
+    // conifers dark, broadleaf crowns anywhere from middling to light.
+    const hue = conifer.select(random(R.hue).mul(0.22), random(R.hue).mul(0.72).add(0.28));
+    return { key, x, z, conifer, stretch, raise, turn, ground, grow, hue };
+  }
+
+  /** The cell of an instance's crown, in a square of `columns` cells around the camera's. */
+  private cellOf(index: UintNode, columns: number) {
+    const half = Math.floor(columns / 2);
+    const column = index.mod(uint(columns)).toFloat();
+    const row = index.div(uint(columns)).toFloat();
+    return { cx: column.add(this.centre.x).sub(half), cz: row.add(this.centre.y).sub(half) };
+  }
+
+  /** How fully a crown is drawn by the mesh that covers [inner, outer) metres from the camera, fading out over the last FADE if it is the last. */
+  private keepOf(crown: ReturnType<CrownField["crownOf"]>, inner: number, outer: number, fadeOut: boolean, fade = FADE): FloatNode {
+    // Chosen by distance from the camera in all three directions, so that from high up the
+    // forest is left to the painted ground, which is made to be seen from above.
+    const range = vec3(crown.x, crown.ground, crown.z).sub(this.viewer).length();
+    let keep: FloatNode = crown.grow.mul(range.greaterThanEqual(inner).select(float(1), float(0))).mul(range.lessThan(outer).select(float(1), float(0)));
+    if (fadeOut) keep = keep.mul(float(1).sub(smoothstep(outer - fade, outer, range)));
+    return keep;
+  }
+
+  /**
+   * The GPU side of the crowns: from the instance's number, its cell in the grid around the
+   * camera and the crown there; then the dome's vertex moved into place, or drawn out into a
+   * cone for a conifer. Crowns outside [inner, outer) metres of the camera, in the chunks, on
+   * cliffs or past the rim shrink to nothing.
+   */
+  private crownNodes(columns: number, inner: number, outer: number, fadeOut: boolean) {
+    const { cx, cz } = this.cellOf(instanceIndex, columns);
+    const crown = this.crownOf(cx, cz);
+    const { conifer, stretch, turn } = crown;
+    const keep = this.keepOf(crown, inner, outer, fadeOut);
+    const foot = vec3(crown.x, crown.ground.add(crown.raise.mul(keep)), crown.z);
+
+    const c = cos(turn);
+    const s = sin(turn);
+    const position = Fn(() => {
+      // The dome as it is, or drawn out into a cone: its rings keep their heights and close in
+      // toward the top, a little full in the middle as a spruce is.
+      const unit = positionGeometry;
+      const level = clamp(unit.y, -0.3, 1);
+      const out = unit.xz.div(max(unit.xz.length(), 1e-4));
+      const taper = pow(float(1).sub(max(level, 0)), CONE_TAPER);
+      const shaped = conifer.select(vec3(out.x.mul(taper), level, out.y.mul(taper)), unit);
+      const local = shaped.mul(stretch).mul(keep);
+      // Normals: the dome's take the inverse of the stretch; the cone's lean out by its slope.
+      const domeNormal = normalGeometry.div(stretch);
+      const coneNormal = vec3(out.x.mul(stretch.y), stretch.x, out.y.mul(stretch.y));
+      const n = normalize(conifer.select(coneNormal, domeNormal));
+      normalLocal.assign(vec3(n.x.mul(c).add(n.z.mul(s)), n.y, n.z.mul(c).sub(n.x.mul(s))));
+      const placed = foot.add(vec3(local.x.mul(c).add(local.z.mul(s)), local.y, local.z.mul(c).sub(local.x.mul(s)))).toVar();
+      // The skirt reaches down to the ground beneath it, so that on a slope no crown hangs
+      // over the ground on its downhill side.
+      const below = texture(this.map, placed.xz.add(MAP_HALF).div(2 * MAP_HALF)).level(float(0)).r.add(MAP_BASE - SINK - 0.5);
+      If(unit.y.lessThan(-0.2).and(keep.greaterThan(0)), () => {
+        placed.y.assign(min(placed.y, below));
+      });
+      return placed;
+    })();
+    return { position, hue: varying(crown.hue) };
+  }
+
+  /**
+   * Sprays of leaves on the crowns near the camera, as on the trees by the viewpoint (see
+   * leaves.ts): a smooth crown reads as moss close up, the cards give it a leafy skin and a
+   * ragged outline. Each crown in a square around the camera carries `perCrown` cards, each
+   * at a place on its crown picked from the crown's cell and the card's number, so the cards
+   * stay put as the camera moves.
+   */
+  private sprayNodes(tier: SprayTier) {
+    const columns = 2 * Math.ceil(tier.outer / CELL) + 2;
+    const card = instanceIndex.mod(uint(tier.perCrown));
+    const { cx, cz } = this.cellOf(instanceIndex.div(uint(tier.perCrown)), columns);
+    const crown = this.crownOf(cx, cz);
+    const { conifer, stretch, turn } = crown;
+    const keep = this.keepOf(crown, tier.inner, tier.outer, true, tier.fade);
+    // Numbers of the card's own: from its crown's cell and its number on the crown.
+    const seed = crown.key.mul(uint(128)).add(card);
+    const random = (stream: number): FloatNode => hash(seed.add(uint(stream * 536_870_912)));
+    const around = random(0).mul(Math.PI * 2);
+    // Broadleaf: anywhere on the dome above its rim, evenly by area. Conifer: anywhere on the
+    // cone, more toward its broad foot.
+    const y = float(1).sub(random(1).mul(1.05));
+    const across = float(1).sub(y.mul(y)).max(0).sqrt();
+    // The lumps of domeLumps in crownLayout.ts, so that the cards lie on the drawn dome.
+    const lumps = float(1)
+      .add(cos(around.mul(3).add(1.3)).mul(float(1).sub(y)).mul(0.1))
+      .add(cos(around.mul(5).sub(0.4)).mul(across).mul(0.07))
+      .add(cos(y.mul(7).add(around.mul(2))).mul(0.05));
+    const dome = vec3(across.mul(cos(around)), y, across.mul(sin(around))).mul(lumps);
+    const level = float(1).sub(random(1).sqrt());
+    const taper = pow(float(1).sub(level), CONE_TAPER);
+    const cone = vec3(taper.mul(cos(around)), level, taper.mul(sin(around)));
+    const local = conifer.select(cone, dome).mul(stretch);
+    const normal = normalize(conifer.select(vec3(cos(around).mul(stretch.y), stretch.x, sin(around).mul(stretch.y)), vec3(across.mul(cos(around)), y, across.mul(sin(around))).div(stretch)));
+    const c = cos(turn);
+    const s = sin(turn);
+    const turned = (v: THREE.Node<"vec3">) => vec3(v.x.mul(c).add(v.z.mul(s)), v.y, v.z.mul(c).sub(v.x.mul(s)));
+    const foot = vec3(crown.x, crown.ground.add(crown.raise), crown.z);
+    const width = random(2).mul(0.5).add(0.75).mul(tier.size).mul(keep);
+    // The card stands a little proud of the crown, so its edge breaks the outline.
+    const worldNormal = turned(normal);
+    const centre = foot.add(turned(local)).add(worldNormal.mul(width.mul(0.18)));
+    // Low on a crown little light arrives, as on the baked trees.
+    const height = conifer.select(level, y);
+    const occlusion = smoothstep(-0.15, 0.85, height).mul(0.75).add(0.1);
+    const stand = mx_noise_float(centre.mul(0.018)).mul(0.5).add(0.5);
+    const tone = clamp(crown.hue.mul(0.75).add(stand.mul(0.25)).add(random(3).sub(0.5).mul(0.16)).sub(0.05), 0, 1);
+    return { centre, normal: worldNormal, width, spin: random(4).mul(Math.PI * 2), tone, occlusion, seed };
+  }
+
+  /**
+   * How much of the ground at a point of the ground mesh lies under the crowns, 0 to 1: for
+   * its material, which there shows only the shade between them.
+   */
+  groundCover(): FloatNode {
+    const p = positionWorld;
+    const grow = texture(this.map, p.xz.add(MAP_HALF).div(2 * MAP_HALF)).g;
+    const edge = float(1).sub(smoothstep(EDGE_START, EDGE_END, p.xz.length()));
+    const near = float(1).sub(smoothstep(this.outer - FADE, this.outer, p.sub(this.viewer).length()));
+    return grow.mul(edge).mul(near);
+  }
+
+  /** Moves the grid with the camera. Call once a frame, before drawing. */
+  update(camera: THREE.Camera): void {
+    this.centre.value.set(Math.floor(camera.position.x / CELL), Math.floor(camera.position.z / CELL));
+    this.viewer.value.copy(camera.position);
+    // From the camera's own turn (it has no parent), which is up to date even before the
+    // frame's matrices are.
+    this.right.value.set(1, 0, 0).applyQuaternion(camera.quaternion);
+    this.up.value.set(0, 1, 0).applyQuaternion(camera.quaternion);
+  }
+
+  dispose(): void {
+    this.group.removeFromParent();
+    for (const material of this.materials) material.dispose();
+    for (const geometry of this.geometries) geometry.dispose();
+    this.leafTexture?.dispose();
+    this.map.dispose();
+  }
+}

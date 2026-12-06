@@ -78,13 +78,16 @@ function coverAt(distance: number): { density: number; size: number } {
 
 const rgb = (value: readonly [number, number, number]) => vec3(value[0], value[1], value[2]);
 
+type FloatNode = THREE.Node<"float">;
+type Vec3Node = THREE.Node<"vec3">;
+
 /**
  * A picture of a clump of leaves: a few dozen small pointed leaves, crowded toward the
  * middle and thinning out toward the edge, each turned its own way. Seen from a little
  * way off it reads as leafy texture with a ragged outline, not as one star of leaves.
  * Red holds each leaf's brightness, green is 1 where there is a leaf.
  */
-function createLeafTexture(random: () => number): THREE.DataTexture {
+export function createLeafTexture(random: () => number): THREE.DataTexture {
   const size = 128;
   const pixels = new Uint8Array(size * size * 4);
   const leaves = 46;
@@ -132,6 +135,54 @@ function createLeafTexture(random: () => number): THREE.DataTexture {
   leafTexture.magFilter = THREE.LinearFilter;
   leafTexture.needsUpdate = true;
   return leafTexture;
+}
+
+/** A card of leaves, as nodes: see createCardMaterial. */
+export interface CardNodes {
+  /** Where the card's middle is, world metres. */
+  centre: Vec3Node;
+  /** The crown's outward normal under the card. */
+  normal: Vec3Node;
+  /** The card's width, metres: 0 hides it. */
+  width: FloatNode;
+  /** Its turn about the line of sight, radians. */
+  spin: FloatNode;
+  /** Its shade of green, 0 (darkest) to 1. */
+  tone: FloatNode;
+  /** How much light gets down to it, 0 to 1: low between crowns. */
+  occlusion: FloatNode;
+  /** A number of the card's own, for the tilt of its leaves (by default, its instance's number). */
+  seed?: THREE.Node<"uint">;
+}
+
+/**
+ * The material of the cards of leaves, here around the viewpoint and on the crowns around
+ * the camera (see crowns.ts). Each card faces the camera (right and up are the camera's
+ * axes, kept up to date by the owner), turned by its own angle about the line of sight, and
+ * is lit as the crown under it is lit, with each clump tilted a little its own way.
+ */
+export function createCardMaterial(card: CardNodes, view: { right: Vec3Node; up: Vec3Node }, leafTexture: THREE.Texture, light: SceneLight): THREE.MeshStandardNodeMaterial {
+  const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.5, metalness: 0 });
+  const corner = positionGeometry.xy;
+  const turned = vec2(corner.x.mul(cos(card.spin)).sub(corner.y.mul(sin(card.spin))), corner.x.mul(sin(card.spin)).add(corner.y.mul(cos(card.spin))));
+  material.positionNode = card.centre.add(view.right.mul(turned.x).add(view.up.mul(turned.y)).mul(card.width));
+
+  const seed = card.seed ?? instanceIndex;
+  const tilt = vec3(hash(seed), hash(seed.add(7919)), hash(seed.add(104729))).sub(0.5);
+  const leaning = varying(normalize(card.normal.add(tilt.mul(0.24)).add(vec3(0, 0.08, 0))));
+  material.normalNode = transformDirection(leaning, cameraViewMatrix);
+
+  const tone = varying(card.tone);
+  // Down between two crowns little light arrives: the gaps go dark, which is what
+  // separates one tree from the next.
+  const occlusion = varying(card.occlusion);
+  const leaf = texture(leafTexture, uv());
+  const color = mix(rgb(palette.sprayShade), rgb(palette.sprayLit), smoothstep(0.15, 0.9, tone)).mul(leaf.r);
+  material.colorNode = color.mul(mix(float(0.4), float(1), occlusion));
+  material.aoNode = mix(float(0.4), float(1), occlusion);
+  material.emissiveNode = leafTransmission(color, leaning, light, occlusion);
+  material.maskNode = leaf.g.greaterThan(0.35);
+  return material;
 }
 
 export class LeafCards {
@@ -244,39 +295,27 @@ export class LeafCards {
     geometry.boundingSphere = new THREE.Sphere(centre.clone(), FAR + SIZE_LIMIT);
 
     this.leafTexture = createLeafTexture(random);
-    const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.5, metalness: 0 });
     const cardCentre = attribute("cardCentre", "vec3");
     const cardNormal = attribute("cardNormal", "vec3");
     const cardData = attribute("cardData", "vec4");
-
-    // Each card faces the camera, turned by its own angle about the line of sight.
-    const spin = cardData.w.mul(Math.PI * 2);
-    const corner = positionGeometry.xy;
-    const turned = vec2(corner.x.mul(cos(spin)).sub(corner.y.mul(sin(spin))), corner.x.mul(sin(spin)).add(corner.y.mul(cos(spin))));
     const range = cardCentre.sub(cameraPosition).length();
-    const width = cardData.x.mul(SIZE_LIMIT).mul(float(1).sub(smoothstep(HIDE_START, HIDE_END, range)));
-    material.positionNode = cardCentre.add(vec3(this.right).mul(turned.x).add(vec3(this.up).mul(turned.y)).mul(width));
-
-    // Lit as the crown under it, which is lit on its side toward the light, with each clump
-    // tilted a little its own way.
-    const tilt = vec3(hash(instanceIndex), hash(instanceIndex.add(7919)), hash(instanceIndex.add(104729))).sub(0.5);
-    const leaning = varying(normalize(cardNormal.add(tilt.mul(0.24)).add(vec3(0, 0.08, 0))));
-    material.normalNode = transformDirection(leaning, cameraViewMatrix);
-
     // Each tree and each clump its own shade, from the same range as the crown under it, a
     // little brighter, as the outer leaves are. Conifers (the lowest values of the baked
     // shade) stay dark.
     const stand = mx_noise_float(cardCentre.mul(0.018)).mul(0.5).add(0.5);
-    const tone = varying(clamp(cardData.z.mul(0.75).add(stand.mul(0.25)).add(hash(instanceIndex.add(31337)).sub(0.5).mul(0.16)).sub(0.05), 0, 1));
-    // Down between two crowns little light arrives: the gaps go dark, which is what
-    // separates one tree from the next.
-    const occlusion = varying(smoothstep(0.15, 0.8, cardData.y));
-    const leaf = texture(this.leafTexture, uv());
-    const color = mix(rgb(palette.sprayShade), rgb(palette.sprayLit), smoothstep(0.15, 0.9, tone)).mul(leaf.r);
-    material.colorNode = color.mul(mix(float(0.4), float(1), occlusion));
-    material.aoNode = mix(float(0.4), float(1), occlusion);
-    material.emissiveNode = leafTransmission(color, leaning, light, occlusion);
-    material.maskNode = leaf.g.greaterThan(0.35);
+    const material = createCardMaterial(
+      {
+        centre: cardCentre,
+        normal: cardNormal,
+        width: cardData.x.mul(SIZE_LIMIT).mul(float(1).sub(smoothstep(HIDE_START, HIDE_END, range))),
+        spin: cardData.w.mul(Math.PI * 2),
+        tone: clamp(cardData.z.mul(0.75).add(stand.mul(0.25)).add(hash(instanceIndex.add(31337)).sub(0.5).mul(0.16)).sub(0.05), 0, 1),
+        occlusion: smoothstep(0.15, 0.8, cardData.y),
+      },
+      { right: this.right, up: this.up },
+      this.leafTexture,
+      light,
+    );
 
     this.mesh = new THREE.Mesh(geometry, material);
     this.mesh.name = "leaf-cards";

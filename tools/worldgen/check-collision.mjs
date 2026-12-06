@@ -4,11 +4,14 @@
 //   node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tools/worldgen/check-collision.mjs [--out <folder>]
 //
 // It loads world.json and collision.bin from the bake folder (public/sim/zhangjiajie by
-// default), builds the field exactly as the world does (sim/worlds/zhangjiajie/collision.ts),
-// rebuilds the ground mesh the same way the bake does, and then:
+// default), rebuilds the ground mesh the same way the bake does, lays out the tree crowns
+// that stand on it as the world does (sim/worlds/zhangjiajie/crownLayout.ts), builds the
+// field exactly as the world does (sim/worlds/zhangjiajie/collision.ts), and then:
 //   - rebuilds a few shapes and measures every sample point's true distance to their drawn
 //     surface (the nearest vertex of the finest meshes), for each of their pillars in the
 //     layout: the field must never say more than that;
+//   - does the same for the crowns, from points on their surface, and measures how close
+//     above them the field keeps;
 //   - checks the ground height against the ground mesh;
 //   - flies the plane through the valley with the field and counts what it hits;
 //   - times the field.
@@ -30,6 +33,7 @@ const root = path.resolve(here, "../..");
 const args = parseArgs({ options: { out: { type: "string", default: path.join(root, "public/sim/zhangjiajie") } } }).values;
 const load = (file) => import(path.join(root, file));
 const { createCollisionField, GroundMesh } = await load("sim/worlds/zhangjiajie/collision.ts");
+const layout = await load("sim/worlds/zhangjiajie/crownLayout.ts");
 const { createFlightState, stepFlight, NEUTRAL } = await load("sim/flight/model.ts");
 const { plane } = await load("sim/flight/profile.ts");
 
@@ -42,7 +46,17 @@ const view = terrain.viewpoint;
 const cutouts = data.shapes.filter((shape) => shape.kind === "chunk").map((shape) => ({ x0: shape.box[0], x1: shape.box[3], z0: shape.box[2], z1: shape.box[5], drop: 16 }));
 const groundMeshData = buildGround(terrain, data.seed, cutouts);
 const groundMesh = new GroundMesh(groundMeshData.positions, groundMeshData.indices, 3000);
-const field = createCollisionField({ shapes: data.shapes, instances: data.instances, bytes, ground: groundMesh });
+// The crowns as the world lays them out: everywhere on the ground but in the chunks.
+const crownStart = performance.now();
+const chunkAreas = data.shapes.filter((shape) => shape.box).map((shape) => [shape.box[0], shape.box[2], shape.box[3], shape.box[5]]);
+const crownMap = new layout.CrownMap(groundMeshData.positions, groundMeshData.indices, chunkAreas);
+const mapTime = performance.now() - crownStart;
+const canopy = layout.canopyGrid(crownMap);
+const canopyTime = performance.now() - crownStart - mapTime;
+// The field as the world builds it, and one without the crowns for the checks of the rock and the ground.
+const field = createCollisionField({ shapes: data.shapes, instances: data.instances, bytes: bytes.slice(), ground: groundMesh, canopy });
+// (The field decodes its bytes in place, so each takes its own copy.)
+const bareField = createCollisionField({ shapes: data.shapes, instances: data.instances, bytes: bytes.slice(), ground: groundMesh });
 
 const results = [];
 async function check(name, run) {
@@ -126,7 +140,7 @@ await check("The field never says a point is further from a pillar than its draw
         const pz = z + Math.sin(a) * r;
         const py = y + rng() * (height + 20);
         if (py < terrain.height(px, pz) + 1) continue;
-        const f = field.distance(px, py, pz);
+        const f = bareField.distance(px, py, pz);
         if (f <= 0) continue;
         const truth = nearest(px, py, pz, Math.min(f + 2, 24));
         if (!Number.isFinite(truth)) continue; // nothing within reach: the field's answer is less than the truth anyway
@@ -144,6 +158,110 @@ await check("The field never says a point is further from a pillar than its draw
   return `${tested} points near ${ids.join(", ")}; within 15 m of the rock the field is under the truth by ${fmt(median, 2)} m (median of ${slack.length}); it is never over by more than ${fmt(Math.max(0, worst), 2)} m`;
 });
 
+/** A crown as the GPU draws it at full size where it grows (see crowns.ts): points on its surface every `spacing` metres or so, and its top. */
+function crownSurface(crown, spacing) {
+  const grow = crownMap.sample(crownMap.growth, crown.x, crown.z) * layout.edgeFade(crown.x, crown.z);
+  if (grow <= 0) return null;
+  const [sx, sy, sz] = crown.stretch;
+  const foot = crownMap.sample(crownMap.foot, crown.x, crown.z) - layout.SINK + crown.lift * grow;
+  const c = Math.cos(crown.turn);
+  const s = Math.sin(crown.turn);
+  const size = Math.max(sx, sy, sz) * grow * 1.25;
+  const rings = Math.ceil((size * layout.SKIRT_POLAR) / spacing);
+  const points = [];
+  let top = -Infinity;
+  for (let a = 0; a <= rings; a++) {
+    const polar = (a / rings) * layout.SKIRT_POLAR;
+    const around = Math.max(1, Math.ceil((2 * Math.PI * size * Math.sin(polar)) / spacing));
+    for (let b = 0; b < around; b++) {
+      const turn = (b / around) * Math.PI * 2;
+      const x = Math.sin(polar) * Math.cos(turn);
+      const y = Math.cos(polar);
+      const z = Math.sin(polar) * Math.sin(turn);
+      const k = layout.domeLumps(x, y, z);
+      let ux = x * k;
+      let uy = y * k;
+      let uz = z * k;
+      if (crown.conifer) {
+        // The dome drawn out into a cone, as on the GPU.
+        const level = Math.min(1, Math.max(-0.3, uy));
+        const length = Math.max(Math.hypot(ux, uz), 1e-4);
+        const taper = (1 - Math.max(level, 0)) ** layout.CONE_TAPER;
+        ux = (ux / length) * taper;
+        uz = (uz / length) * taper;
+        uy = level;
+      }
+      const lx = ux * sx * grow;
+      const ly = uy * sy * grow;
+      const lz = uz * sz * grow;
+      points.push(crown.x + lx * c + lz * s, foot + ly, crown.z + lz * c - lx * s);
+      top = Math.max(top, foot + ly);
+    }
+  }
+  return { points, top, grow };
+}
+
+await check("The field never says a point is further from a crown than its drawn surface is, and keeps close above them", () => {
+  const rng = createRng(11, "crown-check");
+  const out = new Float64Array(2);
+  let patches = 0;
+  let tested = 0;
+  let worst = -Infinity;
+  const slack = [];
+  const lidAbove = [];
+  while (patches < 40) {
+    // A crown somewhere in the valley, away from the chunks, where crowns grow fully.
+    const a = rng() * Math.PI * 2;
+    const r = 150 + rng() * 2000;
+    const cx = Math.floor((Math.cos(a) * r) / layout.CELL);
+    const cz = Math.floor((Math.sin(a) * r) / layout.CELL);
+    const centre = layout.crownsAt(cx, cz);
+    const surface = centre.map((crown) => crownSurface(crown, 0.35));
+    if (surface.some((s) => !s || s.grow < 0.9)) continue;
+    patches++;
+    // Every crown that can reach the points tested, finely.
+    const cloud = [];
+    for (let dz = -3; dz <= 3; dz++) {
+      for (let dx = -3; dx <= 3; dx++) {
+        for (const crown of layout.crownsAt(cx + dx, cz + dz)) {
+          const s = crownSurface(crown, 0.35);
+          if (s) for (const v of s.points) cloud.push(v);
+        }
+      }
+    }
+    const nearest = vertexIndex(Float32Array.from(cloud), 2);
+    const crown = centre[0];
+    const top = Math.max(...surface.map((s) => s.top));
+    lidAbove.push(field.groundHeight(crown.x, crown.z) - top);
+    const reach = Math.max(crown.stretch[0], crown.stretch[2]) * 1.25 + 6;
+    for (let n = 0; n < 300; n++) {
+      const px = crown.x + (rng() * 2 - 1) * reach;
+      const pz = crown.z + (rng() * 2 - 1) * reach;
+      const py = top - 8 + rng() * 22;
+      if (py < groundMesh.sample(px, pz, out)[0] + 1) continue;
+      const f = field.distance(px, py, pz);
+      if (f <= 0) continue;
+      const truth = nearest(px, py, pz, Math.min(f + 2, 16));
+      // The field is exact for crowns nearer than three of its cells (13.5 m), and looks no further.
+      if (!Number.isFinite(truth) || truth > 13) continue;
+      tested++;
+      worst = Math.max(worst, f - truth);
+      if (truth < 10) slack.push(truth - f);
+    }
+  }
+  slack.sort((a, b) => a - b);
+  lidAbove.sort((a, b) => a - b);
+  // Points on the surface every 0.35 m: the nearest can lie up to about 0.25 m further than the surface itself.
+  expect(worst <= 0.3, `the field said ${fmt(worst, 2)} m more than the nearest point of a crown`);
+  const median = slack[Math.floor(slack.length / 2)];
+  const above = (q) => fmt(lidAbove[Math.floor(q * (lidAbove.length - 1))]);
+  return (
+    `${tested} points around ${patches} crowns; within 10 m of a crown the field is under the truth by ${fmt(median, 2)} m (median); ` +
+    `over a crown's middle it is ${above(0.5)} m above its top (median, ${above(0.9)} m at 90%); ` +
+    `the crown map took ${fmt(mapTime, 0)} ms and the canopy ${fmt(canopyTime, 0)} ms`
+  );
+});
+
 await check("The ground height follows the ground mesh, and the chunks near the viewpoint stand on it", () => {
   const out = new Float64Array(2);
   let worst = 0;
@@ -155,10 +273,10 @@ await check("The ground height follows the ground mesh, and the chunks near the 
     const z = Math.sin(a) * r;
     if (cutouts.some((c) => x > c.x0 && x < c.x1 && z > c.z0 && z < c.z1)) continue;
     const mesh = groundMesh.sample(x, z, out)[0];
-    worst = Math.max(worst, Math.abs(field.groundHeight(x, z) - mesh));
+    worst = Math.max(worst, Math.abs(bareField.groundHeight(x, z) - mesh));
   }
   expect(worst < 0.01, `the ground height is ${worst} m off the mesh`);
-  const atView = field.groundHeight(view.x, view.z);
+  const atView = bareField.groundHeight(view.x, view.z);
   expect(Math.abs(atView - view.ground) < 4, `the ground at the viewpoint is ${fmt(atView)} m; the bake says ${fmt(view.ground)} m`);
   const spawn = field.distance(40, 380, 1700);
   expect(spawn > 20, `the spawn point is only ${fmt(spawn)} m from anything`);

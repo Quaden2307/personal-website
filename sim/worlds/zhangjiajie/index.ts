@@ -7,6 +7,8 @@ import { createSky } from "../../atmosphere/sky";
 import type { CollisionField, QualityTier, SimContext, WorldFactory } from "../../core/types";
 import { loadWorldAssets, type WorldAssets } from "./assets";
 import { createCollisionField, GroundMesh } from "./collision";
+import { CrownMap, canopyGrid, type ChunkArea } from "./crownLayout";
+import { CrownField } from "./crowns";
 import { LeafCards, type LeafSource } from "./leaves";
 import { atmosphere } from "./look";
 import { createCanopyMaterial, createRockMaterial } from "./materials";
@@ -44,6 +46,7 @@ const createWorld: WorldFactory = () => {
   let assets: WorldAssets | null = null;
   let pillars: PillarField | null = null;
   let leaves: LeafCards | null = null;
+  let crowns: CrownField | null = null;
   let fog: Fog | null = null;
   let sun: THREE.DirectionalLight | null = null;
   let collision: (CollisionField & { pillarCount: number }) | undefined;
@@ -153,8 +156,7 @@ const createWorld: WorldFactory = () => {
       const rock = createRockMaterial();
       const light = { direction: lightVector, color: sunColor, intensity: atmosphere.sun.intensity };
       const canopy = createCanopyMaterial(sunVector, sunColor, light);
-      const forest = createCanopyMaterial(sunVector, sunColor, light, { ground: true });
-      owned.push(rock, canopy, forest);
+      owned.push(rock, canopy);
 
       pillars = new PillarField(assets, rock, canopy, shadowSize > 0);
       scene.add(pillars.group);
@@ -184,6 +186,32 @@ const createWorld: WorldFactory = () => {
 
       const groundBaked = assets.meshes.get("ground");
       if (!groundBaked) throw new Error("The baked scenery is missing the ground. Re-run tools/worldgen.");
+      const groundIndex = groundBaked.geometry.getIndex();
+      if (!groundIndex) throw new Error("The baked ground has no triangles. Re-run tools/worldgen.");
+      const groundPosition = groundBaked.geometry.getAttribute("position");
+      const groundPoints = new Float32Array(groundPosition.count * 3);
+      const point = new THREE.Vector3();
+      for (let i = 0; i < groundPosition.count; i++) {
+        point.fromBufferAttribute(groundPosition, i).applyMatrix4(groundBaked.matrix);
+        groundPoints.set([point.x, point.y, point.z], i * 3);
+      }
+
+      // Crowns standing on the plain ground around the camera, everywhere but in the chunks,
+      // which have their own trees.
+      const chunks: ChunkArea[] = [];
+      for (const shape of assets.data.shapes) if (shape.box) chunks.push([shape.box[0], shape.box[2], shape.box[3], shape.box[5]]);
+      const crownMap = new CrownMap(groundPoints, groundIndex.array, chunks);
+      crowns = new CrownField(crownMap, { direction: sunVector, color: sunColor }, light, {
+        detail: ctx.quality !== "low",
+        sprays: ctx.quality === "high" || ctx.quality === "ultra",
+        castShadow: shadowSize > 0,
+        random: ctx.rng("zhangjiajie/crowns"),
+      });
+      owned.push(crowns);
+      scene.add(crowns.group);
+
+      const forest = createCanopyMaterial(sunVector, sunColor, light, { ground: true, under: crowns.groundCover() });
+      owned.push(forest);
       const ground = new THREE.Mesh(groundBaked.geometry, forest);
       ground.matrixAutoUpdate = false;
       ground.matrix.copy(groundBaked.matrix);
@@ -193,20 +221,16 @@ const createWorld: WorldFactory = () => {
       added.push(ground);
 
       // Collisions: the pillars from their baked distance grids, the ground from the mesh just
-      // drawn, so the plane meets the ground where it is seen.
+      // drawn and the crowns standing on it, so the plane meets them where they are seen.
       if (assets.collision) {
-        const position = groundBaked.geometry.getAttribute("position");
-        const index = groundBaked.geometry.getIndex();
-        if (index) {
-          const point = new THREE.Vector3();
-          const positions = new Float32Array(position.count * 3);
-          for (let i = 0; i < position.count; i++) {
-            point.fromBufferAttribute(position, i).applyMatrix4(groundBaked.matrix);
-            positions.set([point.x, point.y, point.z], i * 3);
-          }
-          const groundMesh = new GroundMesh(positions, index.array, COLLISION_RADIUS);
-          collision = createCollisionField({ shapes: assets.data.shapes, instances: assets.data.instances, bytes: assets.collision, ground: groundMesh });
-        }
+        const groundMesh = new GroundMesh(groundPoints, groundIndex.array, COLLISION_RADIUS);
+        collision = createCollisionField({
+          shapes: assets.data.shapes,
+          instances: assets.data.instances,
+          bytes: assets.collision,
+          ground: groundMesh,
+          canopy: canopyGrid(crownMap),
+        });
       }
 
       // Air.
@@ -239,6 +263,7 @@ const createWorld: WorldFactory = () => {
       fog?.update(time);
       pillars?.update(camera, context.renderer.getDrawingBufferSize(frameSize).y);
       leaves?.update(camera);
+      crowns?.update(camera);
 
       // Sun shadows follow the camera: the lit area sits a little ahead of it.
       if (sun?.castShadow) {
@@ -261,6 +286,7 @@ const createWorld: WorldFactory = () => {
       return {
         ...(pillars?.info() ?? {}),
         leafCards: leaves?.count ?? 0,
+        crowns: crowns ? "on" : "off",
         bake: assets?.data.quality ?? "none",
         collision: collision ? `${collision.pillarCount} pillars` : "off",
       };
@@ -273,6 +299,7 @@ const createWorld: WorldFactory = () => {
       pillars = null;
       leaves?.dispose();
       leaves = null;
+      crowns = null;
       for (const item of owned) item.dispose();
       owned.length = 0;
       assets?.dispose();

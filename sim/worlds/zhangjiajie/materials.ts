@@ -206,16 +206,16 @@ const MOUNTAINS = [2250, 3200] as const;
 const CROWN_CELL = 8.5;
 
 /**
- * Forest canopy. Used three ways: on the baked crowns of the trees that grow on the
- * pillars, on the detailed ground near the viewpoint, and (with `ground`) on the plain
- * ground mesh everywhere else, where there is no tree geometry and the crowns are drawn
- * by shading alone.
+ * Forest canopy. Used four ways: on the baked crowns of the trees that grow on the
+ * pillars, on the detailed ground near the viewpoint, (with `ground`) on the plain
+ * ground mesh everywhere else, where the crowns are drawn by shading alone, and on the
+ * crowns that stand on that ground around the camera (see crowns.ts).
  */
 export function createCanopyMaterial(
   sunDirection: THREE.Vector3,
   sunColor: THREE.Color,
   light: SceneLight,
-  options: { ground?: boolean } = {},
+  options: { ground?: boolean; hue?: FloatNode; under?: FloatNode; inner?: FloatNode; glow?: number } = {},
 ): THREE.MeshStandardNodeMaterial {
   const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.82, metalness: 0 });
   const p = positionWorld;
@@ -225,7 +225,8 @@ export function createCanopyMaterial(
   const sunTint = uniform(sunColor);
 
   let occlusion: FloatNode = baked.r;
-  let hue: FloatNode = baked.b;
+  // Each tree's own shade of green: baked, or given (the crowns around the camera pick theirs on the GPU).
+  let hue: FloatNode = options.hue ?? baked.b;
   let height: FloatNode = float(0);
 
   if (options.ground) {
@@ -262,6 +263,17 @@ export function createCanopyMaterial(
   // The gaps between crowns, and between clumps of leaves, are dark all the way down.
   const depth = mix(float(0.18), float(1), smoothstep(0.05, 0.7, occlusion)).mul(mix(float(1), smoothstep(0.1, 0.6, clump), clumpFade.mul(0.6)));
   color = color.mul(depth);
+  // Where crowns stand on the ground around the camera (see crowns.ts), what shows of the
+  // ground between them is the shade beneath.
+  const under = options.under ?? float(0);
+  if (options.under) {
+    color = color.mul(mix(float(1), float(0.42), under));
+    height = height.mul(float(1).sub(under));
+  }
+  // Where cards of leaves cover a crown (see crowns.ts), its skin is the darker foliage inside,
+  // seen between the sprays.
+  const inner = options.inner ?? float(0);
+  if (options.inner) color = color.mul(mix(float(1), float(0.5), inner));
   // The mountains beyond the rim (the ground mesh past MOUNTAINS metres from the centre).
   const far = options.ground ? smoothstep(MOUNTAINS[0], MOUNTAINS[1], p.xz.length()) : float(0);
   if (options.ground) {
@@ -291,7 +303,8 @@ export function createCanopyMaterial(
   const lit = smoothstep(0.2, 0.8, sky);
   material.emissiveNode = rgb(palette.leafLight)
     .mul(sunTint)
-    .mul(through.mul(rim.mul(0.8).add(0.2)).mul(lit).mul(options.ground ? float(0.5).mul(float(1).sub(far)) : float(1.6)))
-    .add(leafTransmission(color, normalWorld, light, lit.mul(smoothstep(0.2, 0.8, occlusion))));
+    .mul(through.mul(rim.mul(0.8).add(0.2)).mul(lit).mul(options.ground ? float(0.5).mul(float(1).sub(far)) : float(options.glow ?? 1.6)).mul(float(1).sub(inner.mul(0.7))))
+    .add(leafTransmission(color, normalWorld, light, lit.mul(smoothstep(0.2, 0.8, occlusion))))
+    .mul(float(1).sub(under));
   return material;
 }

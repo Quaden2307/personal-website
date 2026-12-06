@@ -4,7 +4,7 @@ import type { CollisionField, Vec3Like } from "../../core/types";
  * The solid world as a distance field, for the flight model: how far a point is
  * from the nearest rock, tree or ground.
  *
- * Three sources, all baked by tools/worldgen (see lib/collision.mjs there):
+ * Four sources, three of them baked by tools/worldgen (see lib/collision.mjs there):
  *   - Each pillar shape has a coarse grid of signed distances in its own frame,
  *     rock and the trees on it together. Every pillar in the layout is that shape
  *     turned, scaled and moved, so a point is taken into the shape's frame,
@@ -13,6 +13,9 @@ import type { CollisionField, Vec3Like } from "../../core/types";
  *     of its surface, tree tops included.
  *   - The plain ground elsewhere is read off the ground mesh that is drawn, so
  *     the plane meets the ground exactly where it is seen.
+ *   - The tree crowns that stand on the plain ground come as the highest any of
+ *     them reaches over each cell of a grid, worked out when the world loads
+ *     (see crownLayout.ts): solid up to that height, like a block of forest.
  *
  * The baked values are already lowered by what their sampling can get wrong,
  * so the field never says a point is further from the solid than it is.
@@ -51,6 +54,22 @@ export interface CollisionSource {
   bytes: Uint8Array;
   /** The plain ground. */
   ground: GroundMesh;
+  /** The tree crowns standing on it. */
+  canopy?: CanopyCells;
+}
+
+/**
+ * Tree tops over the cells of a square grid: cell (i, j) covers x0 + i * step to x0 + (i + 1)
+ * * step across, and z likewise, and holds the highest any crown reaches over it, metres (far
+ * below the ground where none does).
+ */
+export interface CanopyCells {
+  data: Float32Array;
+  x0: number;
+  z0: number;
+  /** Cells along each side. */
+  size: number;
+  step: number;
 }
 
 /** Signed distances are stored in a byte: metres = byte * DISTANCE_STEP + DISTANCE_LOW (as in the bake). */
@@ -73,6 +92,13 @@ const INDEX_CELL = 40;
  * a little is taken off.
  */
 const GROUND_SAFETY = 0.92;
+/**
+ * The distance to the crowns is worked out exactly, as the distance to the cells' blocks, for
+ * the blocks up to this many cells from the point's own: so it is never more than the truth
+ * for a crown nearer than that many cells, which is all the flight model needs to touch them.
+ * Crowns further off are left to the blocks around them.
+ */
+const CANOPY_WINDOW = 3;
 
 /** The ground mesh, triangle by triangle, findable by position. */
 export class GroundMesh {
@@ -398,6 +424,51 @@ export function createCollisionField(source: CollisionSource): CollisionField & 
     return out;
   };
 
+  /** Distance to the blocks of forest within CANOPY_WINDOW cells of the point's, inside them how far below their top. */
+  const canopy = source.canopy;
+  const canopyDistance = (x: number, y: number, z: number, best: number): number => {
+    if (!canopy) return best;
+    const { data, x0, z0, size, step } = canopy;
+    const ci = Math.floor((x - x0) / step);
+    const cj = Math.floor((z - z0) / step);
+    const half = step / 2;
+    for (let j = Math.max(0, cj - CANOPY_WINDOW); j <= Math.min(size - 1, cj + CANOPY_WINDOW); j++) {
+      const dz = Math.max(0, Math.abs(z - (z0 + (j + 0.5) * step)) - half);
+      if (dz >= best) continue;
+      for (let i = Math.max(0, ci - CANOPY_WINDOW); i <= Math.min(size - 1, ci + CANOPY_WINDOW); i++) {
+        const dx = Math.max(0, Math.abs(x - (x0 + (i + 0.5) * step)) - half);
+        const below = y - data[j * size + i];
+        if (dx === 0 && dz === 0 && below < 0) {
+          // Inside the block over the point: how far below its top, so the way out is up.
+          best = Math.min(best, below);
+          continue;
+        }
+        const dy = Math.max(0, below);
+        const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (d < best) best = d;
+      }
+    }
+    return best;
+  };
+
+  /** Height of the crowns at (x, z), smoothly between the middles of the cells, or -Infinity off the grid. */
+  const canopyHeight = (x: number, z: number): number => {
+    if (!canopy) return -Infinity;
+    const { data, x0, z0, size, step } = canopy;
+    const fx = (x - x0) / step - 0.5;
+    const fz = (z - z0) / step - 0.5;
+    if (fx < 0 || fz < 0 || fx > size - 1 || fz > size - 1) return -Infinity;
+    const i = Math.min(Math.floor(fx), size - 2);
+    const j = Math.min(Math.floor(fz), size - 2);
+    const u = fx - i;
+    const v = fz - j;
+    const a = data[j * size + i];
+    const b = data[j * size + i + 1];
+    const c = data[(j + 1) * size + i];
+    const d = data[(j + 1) * size + i + 1];
+    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+  };
+
   const distance = (x: number, y: number, z: number): number => {
     let best = REACH;
     groundAt(x, z, sample);
@@ -405,6 +476,7 @@ export function createCollisionField(source: CollisionSource): CollisionField & 
       const above = y - sample[0];
       best = Math.min(best, above > 0 ? above * sample[1] * GROUND_SAFETY : above);
     }
+    best = canopyDistance(x, y, z, best);
     const i = Math.floor(x / INDEX_CELL) - ix0;
     const j = Math.floor(z / INDEX_CELL) - iz0;
     if (i < 0 || j < 0 || i >= columns || j >= rows) return best;
@@ -442,7 +514,7 @@ export function createCollisionField(source: CollisionSource): CollisionField & 
       return out;
     },
     groundHeight(x: number, z: number): number {
-      const height = groundAt(x, z, sample)[0];
+      const height = Math.max(groundAt(x, z, sample)[0], canopyHeight(x, z));
       return height > -Infinity ? height : 0;
     },
   };
