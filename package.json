@@ -10,7 +10,8 @@
     "start": "next start",
     "lint": "next lint",
     "sim:verify": "node tools/sim-verify/verify.mjs",
-    "sim:flight-check": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tools/sim-verify/flight-check.mjs"
+    "sim:flight-check": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tools/sim-verify/flight-check.mjs",
+    "sim:webgpu-check": "node tools/sim-verify/webgpu-check.mjs"
   },
   "dependencies": {
     "next": "^15.1.6",
