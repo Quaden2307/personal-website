@@ -273,7 +273,7 @@ export function createCanopyMaterial(
   // Where cards of leaves cover a crown (see crowns.ts), its skin is the darker foliage inside,
   // seen between the sprays.
   const inner = options.inner ?? float(0);
-  if (options.inner) color = color.mul(mix(float(1), float(0.5), inner));
+  if (options.inner) color = color.mul(mix(float(1), float(0.22), inner));
   // The mountains beyond the rim (the ground mesh past MOUNTAINS metres from the centre).
   const far = options.ground ? smoothstep(MOUNTAINS[0], MOUNTAINS[1], p.xz.length()) : float(0);
   if (options.ground) {

@@ -451,21 +451,27 @@ export function createCollisionField(source: CollisionSource): CollisionField & 
     return best;
   };
 
-  /** Height of the crowns at (x, z), smoothly between the middles of the cells, or -Infinity off the grid. */
+  /**
+   * Height of the crowns at (x, z), or -Infinity off the grid: smoothly between the corners of
+   * the point's cell, each the highest of the four cells around it, so never below the block
+   * the point is in. (For the camera, which is kept above it, and the height above the trees.)
+   */
   const canopyHeight = (x: number, z: number): number => {
     if (!canopy) return -Infinity;
     const { data, x0, z0, size, step } = canopy;
-    const fx = (x - x0) / step - 0.5;
-    const fz = (z - z0) / step - 0.5;
-    if (fx < 0 || fz < 0 || fx > size - 1 || fz > size - 1) return -Infinity;
-    const i = Math.min(Math.floor(fx), size - 2);
-    const j = Math.min(Math.floor(fz), size - 2);
-    const u = fx - i;
-    const v = fz - j;
-    const a = data[j * size + i];
-    const b = data[j * size + i + 1];
-    const c = data[(j + 1) * size + i];
-    const d = data[(j + 1) * size + i + 1];
+    const fx = (x - x0) / step;
+    const fz = (z - z0) / step;
+    if (fx < 0 || fz < 0 || fx >= size || fz >= size) return -Infinity;
+    const ci = Math.floor(fx);
+    const cj = Math.floor(fz);
+    const cell = (i: number, j: number) => (i < 0 || j < 0 || i >= size || j >= size ? -Infinity : data[j * size + i]);
+    const corner = (i: number, j: number) => Math.max(cell(i - 1, j - 1), cell(i, j - 1), cell(i - 1, j), cell(i, j));
+    const a = corner(ci, cj);
+    const b = corner(ci + 1, cj);
+    const c = corner(ci, cj + 1);
+    const d = corner(ci + 1, cj + 1);
+    const u = fx - ci;
+    const v = fz - cj;
     return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
   };
 
