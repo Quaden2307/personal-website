@@ -37,12 +37,14 @@ const zhangjiajie = await loadZhangjiajie();
 
 /**
  * Zhangjiajie's rock, built the way tools/worldgen/check-collision.mjs builds it: the pillars from the
- * baked distance grids, the ground rebuilt by the generator (the browser takes it from ground.glb).
+ * baked distance grids, the ground rebuilt by the generator (the browser takes it from ground.glb),
+ * and the tree crowns standing on that ground.
  */
 async function loadZhangjiajie() {
   const { buildGround } = await load("tools/worldgen/lib/ground.mjs");
   const { createTerrain } = await load("tools/worldgen/lib/terrain.mjs");
   const { createCollisionField, GroundMesh } = await load("sim/worlds/zhangjiajie/collision.ts");
+  const { CrownMap, canopyGrid } = await load("sim/worlds/zhangjiajie/crownLayout.ts");
   const baked = path.join(root, "public/sim/zhangjiajie");
   const data = JSON.parse(await readFile(path.join(baked, "world.json"), "utf8"));
   const bytes = new Uint8Array(gunzipSync(await readFile(path.join(baked, "collision.bin"))));
@@ -52,8 +54,17 @@ async function loadZhangjiajie() {
     .filter((shape) => shape.kind === "chunk")
     .map((shape) => ({ x0: shape.box[0], x1: shape.box[3], z0: shape.box[2], z1: shape.box[5], drop: 16 }));
   const ground = buildGround(terrain, data.seed, cutouts);
+  // The crowns as the world lays them out: on the plain ground everywhere but in the chunks, which have their own trees.
+  const chunks = data.shapes.filter((shape) => shape.box).map((shape) => [shape.box[0], shape.box[2], shape.box[3], shape.box[5]]);
+  const canopy = canopyGrid(new CrownMap(ground.positions, ground.indices, chunks));
   return {
-    collision: createCollisionField({ shapes: data.shapes, instances: data.instances, bytes, ground: new GroundMesh(ground.positions, ground.indices, 3000) }),
+    collision: createCollisionField({
+      shapes: data.shapes,
+      instances: data.instances,
+      bytes,
+      ground: new GroundMesh(ground.positions, ground.indices, 3000),
+      canopy,
+    }),
     // As in sim/worlds/zhangjiajie/index.ts.
     bounds: { center: [0, 0], radius: 2400, ceiling: 900 },
     start: { x: 40, y: 380, z: 1700, yaw: 0 },
@@ -281,7 +292,7 @@ check("Hands off low among Zhangjiajie's pillars, the instructor finds a way rou
     expect(crashes <= limits[profile.id], `the ${profile.id} crashed ${crashes} times in ${starts.length} minutes (at most ${limits[profile.id]})`);
     counts.push(`${profile.id} ${crashes}`);
   }
-  return `${starts.length} one-minute flights each, 40 to 200 m above the ground: crashes ${counts.join(", ")}; never inside rock`;
+  return `${starts.length} one-minute flights each, 40 to 200 m above the ground or the treetops: crashes ${counts.join(", ")}; never inside rock`;
 });
 
 check("A wing scraped along a pillar bounces off and flies on", () => {
