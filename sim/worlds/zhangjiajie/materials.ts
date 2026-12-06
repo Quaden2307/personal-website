@@ -124,6 +124,16 @@ const LEAF_CLUSTER_SHADE = 0.42;
 const LEAF_CLUSTER_BULGE = 0.35;
 const LEAF_CLUSTER_SEEN = [0.1, 0.32] as const;
 
+/**
+ * The clumps of leaves on the baked canopy (the plants on the pillars and the trees on the
+ * chunks), at a point of it, world metres: 1 in the middle of a clump, falling to 0 in the
+ * shade between clumps. The cards of leaves on that canopy (see leaves.ts) take the same
+ * shade, or those over the gaps between clumps stand out as bright specks.
+ */
+export function canopyClumps(p: Vec3Node): FloatNode {
+  return float(1).sub(mx_worley_noise_float(p.mul(0.43), 1));
+}
+
 /** Baked vertex data. See tools/worldgen/lib/shape.mjs for what each channel holds. */
 const baked = attribute("color", "vec4");
 
@@ -554,7 +564,7 @@ export function createCanopyMaterial(
     clusterShade = mix(float(1), mix(float(LEAF_CLUSTER_SHADE), float(1.12), clusters), clustersSeen);
     clusterRelief = clusters.mul(LEAF_CLUSTER_BULGE).mul(clustersSeen);
   } else {
-    clump = float(1).sub(mx_worley_noise_float(p.mul(0.43), 1)).mul(clumpFade);
+    clump = canopyClumps(p).mul(clumpFade);
     relief = clump.mul(0.5);
   }
   const lumps = mx_noise_float(p.mul(0.78).add(5.3)).mul(float(1).sub(smoothstep(0.3, 1.4, footprint)));

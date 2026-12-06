@@ -28,7 +28,7 @@ import {
   vec3,
 } from "three/tsl";
 import { palette } from "./look";
-import { FoliageLighting, foliageKey, leafTransmission, type SceneLight } from "./materials";
+import { FoliageLighting, canopyClumps, foliageKey, leafTransmission, type SceneLight } from "./materials";
 
 /**
  * Sprays of leaves on the crowns near the camera.
@@ -235,6 +235,8 @@ export interface CardNodes {
   onRock?: FloatNode;
   /** A number of the card's own, for the tilt of its leaves (by default, its instance's number). */
   seed?: THREE.Node<"uint">;
+  /** On the baked canopy, its clumps of leaves under the card (see canopyClumps): over the shade between two clumps a card is shaded as the skin there is. */
+  clumps?: FloatNode;
 }
 
 /**
@@ -263,10 +265,14 @@ export function createCardMaterial(card: CardNodes, view: { right: Vec3Node; up:
   const skin = varying(normalize(card.normal));
   material.normalNode = transformDirection(leaning, cameraViewMatrix);
 
-  const tone = varying(card.tone);
+  // On the baked canopy a card takes the tone and shade of the clump of leaves under it,
+  // as the skin does (createCanopyMaterial), so cards over the shade between two clumps
+  // stay dark there instead of standing out as bright specks from a few hundred metres.
+  const clumps = card.clumps;
+  const tone = varying(clumps ? card.tone.add(clumps.sub(0.45).mul(0.42)) : card.tone);
   // Down between two crowns little light arrives: the gaps go dark, which is what
   // separates one tree from the next.
-  const occlusion = varying(card.occlusion);
+  const occlusion = varying(clumps ? card.occlusion.mul(mix(float(0.4), float(1), smoothstep(0.1, 0.6, clumps))) : card.occlusion);
   const leaf = texture(leafTexture, uv());
   const color = mix(rgb(palette.sprayShade), rgb(palette.sprayLit), smoothstep(0.15, 0.9, tone)).mul(leaf.r);
   material.colorNode = color.mul(mix(float(0.25), float(1), occlusion));
@@ -447,6 +453,7 @@ export class LeafCards {
         tone: clamp(cardData.z.mul(0.75).add(stand.mul(0.25)).add(hash(instanceIndex.add(31337)).sub(0.5).mul(0.16)).sub(0.05), 0, 1),
         occlusion: smoothstep(0.15, 0.8, cardData.y),
         onRock: cardNormal.w,
+        clumps: canopyClumps(cardCentre),
       },
       { right: this.right, up: this.up },
       this.leafTexture,

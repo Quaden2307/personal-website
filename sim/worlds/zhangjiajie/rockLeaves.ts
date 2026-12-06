@@ -15,7 +15,7 @@ import {
   viewpointCoverWins,
   type NearCover,
 } from "./leaves";
-import type { SceneLight } from "./materials";
+import { canopyClumps, type SceneLight } from "./materials";
 
 /**
  * Sprays of leaves on the plants of the pillars around the camera, wherever it flies.
@@ -319,6 +319,7 @@ export class RockLeaves {
         occlusion: smoothstep(0.15, 0.8, cardData.y),
         onRock: float(1),
         seed,
+        clumps: canopyClumps(centre),
       },
       { right: this.right, up: this.up },
       this.leafTexture,
