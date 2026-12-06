@@ -42,6 +42,7 @@ import {
   vec3,
 } from "three/tsl";
 import { FLAT_ROWS, KNOTS_ACROSS, KNOTS_ALONG, paintCarpetPattern, paintFringe } from "./carpet-pattern";
+import { TurnRate } from "./turn-rate";
 import type { VehicleMesh } from "./vehicle-mesh";
 
 export const CARPET_WIDTH = 2.8;
@@ -267,12 +268,9 @@ export function createCarpet(): VehicleMesh {
 
   // ----- Motion ---------------------------------------------------------------------------------
   let phase = 0;
-  // How fast the carpet is turning, in its own frame (rad/s), smoothed: x pitches the nose up, y turns it left.
-  const turning = new THREE.Vector3();
-  const sample = new THREE.Vector3();
-  const lastTurn = new THREE.Quaternion();
-  const change = new THREE.Quaternion();
-  let haveLast = false;
+  // How fast the carpet is turning, in its own frame (rad/s): x pitches the nose up, y turns it left.
+  const turnRate = new TurnRate();
+  const turning = turnRate.rate;
   const position = clothPosition.array as Float32Array;
   const tangent = new THREE.Vector3();
   const normal = new THREE.Vector3();
@@ -410,15 +408,7 @@ export function createCarpet(): VehicleMesh {
       widthFar: 0.14,
     },
     update({ dt, time, pace }) {
-      // How fast the carpet is turning, from the change in its attitude since the last frame.
-      if (haveLast && dt > 0) {
-        change.copy(lastTurn).invert().multiply(object.quaternion);
-        const scale = (change.w < 0 ? -2 : 2) / dt;
-        sample.set(clamp(change.x * scale, -1.5, 1.5), clamp(change.y * scale, -1.5, 1.5), clamp(change.z * scale, -1.5, 1.5));
-        turning.lerp(sample, 1 - Math.exp(-dt / 0.25));
-      }
-      lastTurn.copy(object.quaternion);
-      haveLast = true;
+      turnRate.update(object.quaternion, dt, 0.25);
       phase += dt * (2.6 + 4.2 * Math.min(pace, 2));
       shapeAll(time, pace);
     },

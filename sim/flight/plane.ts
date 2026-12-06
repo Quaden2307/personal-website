@@ -7,8 +7,12 @@
  * streamlined ellipses. One material paints the whole airframe and draws its
  * details where they are on the body rather than in geometry: the windows, a
  * red and gold cheat line, the anti-glare panel in front of the windscreen,
- * the door, the control surfaces and the seams between panels. So the details
- * stay sharp however close the camera comes, for the cost of one draw.
+ * the door, the flaps and the seams between panels. So the details stay sharp
+ * however close the camera comes.
+ *
+ * The ailerons, elevators and rudder are parts of their own, each with a round
+ * nose turning in a cut-out behind the fixed surface, and they move with the
+ * way the plane is turning (see `update`).
  *
  * The paint is glossy (a clear coat over a white base) and the windows are
  * dark glass, so they show the sky that sim/flight/lighting.ts gives them.
@@ -35,6 +39,7 @@ import {
   vec2,
   vec3,
 } from "three/tsl";
+import { TurnRate } from "./turn-rate";
 import type { VehicleMesh } from "./vehicle-mesh";
 
 type Ring = [x: number, y: number, z: number][];
@@ -260,7 +265,191 @@ const WING_SPAN = 5.3;
 const WING_ROOT_Y = 1.1;
 const DIHEDRAL = Math.tan((1.7 * Math.PI) / 180);
 
-function buildAirframe(): THREE.BufferGeometry {
+/** A section through a wing or tail: points [along the chord 0 to 1, up], in order round the loop. */
+type Section = [number, number][];
+
+/** Where the moving surfaces are: across the span (m, from the middle) and the hinge as a share of the chord. */
+const AILERON = { inner: 2.97, outer: 4.63, hinge: 0.74 };
+const ELEVATOR = { inner: 0.14, outer: 1.68, hinge: 0.62 };
+const RUDDER = { bottom: 0.62, top: 1.8, hinge: 0.58 };
+/** The fixed part stops this far (share of the chord) ahead of the hinge, room for the surface's round nose. */
+const HINGE_GAP = 0.035;
+/** Gap at each end of a moving surface, so it swings clear of the fixed part beside it (m). */
+const SURFACE_INSET = 0.02;
+const TAIL_SPAN = 1.78;
+const FIN_STATIONS = [
+  { y: 0.34, leading: 2.15, chord: 2.15, thick: 0.6 },
+  { y: 0.62, leading: 2.82, chord: 1.46, thick: 1 },
+  { y: 1.2, leading: 3.18, chord: 1.1, thick: 1 },
+  { y: 1.8, leading: 3.55, chord: 0.78, thick: 1 },
+  { y: 1.86, leading: 3.62, chord: 0.66, thick: 0.6 },
+];
+
+interface WingStation {
+  out: number;
+  chordScale: number;
+  thicknessScale: number;
+}
+
+/** A moving surface: its own geometry about its hinge, which hinge it is, and where the hinge sits on the airframe. */
+interface ControlSurface {
+  geometry: THREE.BufferGeometry;
+  kind: "aileronLeft" | "aileronRight" | "elevator" | "rudder";
+  /** The hinge's first end, on the airframe. */
+  origin: THREE.Vector3;
+  /** Turns the surface's own frame, whose x runs along the hinge, into the airframe's. */
+  frame: THREE.Quaternion;
+}
+
+/** The aerofoil's upper and lower surfaces, each running from the nose back to the trailing edge. */
+function surfacesOf(section: Section): { upper: Section; lower: Section } {
+  let nose = 0;
+  for (let k = 1; k < section.length; k++) if (section[k][0] < section[nose][0]) nose = k;
+  return { upper: section.slice(0, nose + 1).reverse(), lower: [section[nose], ...section.slice(nose + 1), section[0]] };
+}
+
+/** The height of a surface (nose to tail) at a place along the chord. */
+function heightAt(surface: Section, along: number): number {
+  for (let k = 1; k < surface.length; k++) {
+    const [x0, y0] = surface[k - 1];
+    const [x1, y1] = surface[k];
+    if (along >= x0 && along <= x1) return y0 + ((y1 - y0) * (along - x0)) / Math.max(1e-9, x1 - x0);
+  }
+  return surface[surface.length - 1][1];
+}
+
+/** Halfway between top and bottom at a place along the chord: where a hinge goes. */
+function hingeHeight(section: Section, along: number): number {
+  const { upper, lower } = surfacesOf(section);
+  return (heightAt(upper, along) + heightAt(lower, along)) / 2;
+}
+
+/**
+ * The part of an aerofoil ahead of `cut`, closed by a flat face across the cut. The corners are doubled, so the
+ * flat face and the skin each keep their own shading at the edge between them.
+ */
+function foreOf(section: Section, cut: number): Section {
+  const { upper, lower } = surfacesOf(section);
+  const top = heightAt(upper, cut);
+  const bottom = heightAt(lower, cut);
+  const out: Section = [[cut, top]];
+  for (const point of [...upper].reverse()) if (point[0] < cut) out.push(point);
+  for (const point of lower.slice(1)) if (point[0] < cut) out.push(point);
+  out.push([cut, bottom]);
+  for (let i = 0; i <= 3; i++) out.push([cut, bottom + ((top - bottom) * i) / 3]);
+  return out;
+}
+
+/** The part of an aerofoil behind `cut`, with a round nose about the hinge: a control surface's section. */
+function aftOf(section: Section, cut: number): Section {
+  const { upper, lower } = surfacesOf(section);
+  const top = heightAt(upper, cut);
+  const bottom = heightAt(lower, cut);
+  const middle = (top + bottom) / 2;
+  const radius = (top - bottom) / 2;
+  const out: Section = [];
+  for (const point of [...upper].reverse()) if (point[0] > cut) out.push(point);
+  const steps = 6;
+  for (let i = 0; i <= steps; i++) {
+    const angle = Math.PI / 2 + (Math.PI * i) / steps;
+    out.push([cut + Math.cos(angle) * radius, middle + Math.sin(angle) * radius]);
+  }
+  for (const point of lower) if (point[0] > cut && point[0] < 1 - 1e-6) out.push(point);
+  return out;
+}
+
+/**
+ * Splits stations (sorted along the span) into runs that meet at each break, adding a station at a break
+ * where there is none. `at` makes a station for a break.
+ */
+function splitRuns<T extends number | { out: number }>(stations: readonly T[], breaks: readonly number[], at: (where: number) => T): T[][] {
+  const where = (station: T) => (typeof station === "number" ? station : station.out);
+  const runs: T[][] = [];
+  let current: T[] = [];
+  let next = 0;
+  for (const station of stations) {
+    while (next < breaks.length && where(station) > breaks[next] + 1e-6) {
+      const edge = at(breaks[next]);
+      current.push(edge);
+      runs.push(current);
+      current = [edge];
+      next++;
+    }
+    if (next < breaks.length && Math.abs(where(station) - breaks[next]) <= 1e-6) {
+      current.push(station);
+      runs.push(current);
+      current = [station];
+      next++;
+      continue;
+    }
+    current.push(station);
+  }
+  runs.push(current);
+  return runs;
+}
+
+/** A point on the wing: a place along the chord and a height in chords, at one station across the span. */
+function wingPoint(station: WingStation, along: number, up: number): [number, number, number] {
+  const side = Math.abs(station.out);
+  const plan = wingPlan(Math.min(side, 5.15));
+  const chord = plan.chord * station.chordScale;
+  // A rounded tip: the chord shrinks about its middle.
+  const leading = plan.leading + (plan.chord - chord) * 0.5;
+  const twist = ((1.5 - (3 * Math.min(side, WING_SPAN)) / WING_SPAN) * Math.PI) / 180;
+  const height = WING_ROOT_Y + side * DIHEDRAL;
+  const pivot = leading + 0.25 * chord;
+  const z = leading + along * chord;
+  const y = up * chord * station.thicknessScale;
+  // Twist about the quarter chord: positive lifts the leading edge.
+  const dz = z - pivot;
+  return [station.out, height + y * Math.cos(twist) + dz * Math.sin(twist), pivot + dz * Math.cos(twist) - y * Math.sin(twist)];
+}
+
+function tailPoint(out: number, along: number, up: number): [number, number, number] {
+  const side = Math.abs(out) / TAIL_SPAN;
+  const tipScale = side > 0.95 ? 0.55 + 0.45 * (1 - (side - 0.95) / 0.05) : 1;
+  const chord = (1.02 - 0.38 * side) * tipScale;
+  const leading = 3.08 + 0.32 * side + (1.02 - 0.38 * side - chord) * 0.5;
+  return [out, 0.36 + up * chord * (side > 0.97 ? 0.5 : 1), leading + along * chord];
+}
+
+/** A point on the fin at a height: the stations' leading edge, chord and thickness, straight between them. */
+function finPoint(y: number, along: number, up: number): [number, number, number] {
+  let k = 1;
+  while (k < FIN_STATIONS.length - 1 && FIN_STATIONS[k].y < y) k++;
+  const a = FIN_STATIONS[k - 1];
+  const b = FIN_STATIONS[k];
+  const t = Math.min(1, Math.max(0, (y - a.y) / (b.y - a.y)));
+  const leading = a.leading + (b.leading - a.leading) * t;
+  const chord = a.chord + (b.chord - a.chord) * t;
+  const thick = a.thick + (b.thick - a.thick) * t;
+  return [up * chord * thick, y, leading + along * chord];
+}
+
+/** Lofts a moving surface and draws it about its hinge, from `from` to `to`, which becomes its own x axis. */
+function hinged(
+  rings: Ring[],
+  part: number,
+  surface: (ring: number, point: number) => [number, number],
+  flip: boolean,
+  from: THREE.Vector3,
+  to: THREE.Vector3,
+): Omit<ControlSurface, "kind"> {
+  const builder = new Builder();
+  builder.loft(rings, part, surface, true, true, flip);
+  const geometry = builder.geometry();
+  const x = to.clone().sub(from).normalize();
+  // Any square frame with x along the hinge will do: y as near to up (or, for the rudder, to the right) as it can be.
+  const helper = Math.abs(x.y) > 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+  const y = helper.clone().addScaledVector(x, -helper.dot(x)).normalize();
+  const z = new THREE.Vector3().crossVectors(x, y);
+  const basis = new THREE.Matrix4().makeBasis(x, y, z).setPosition(from);
+  geometry.applyMatrix4(basis.clone().invert());
+  geometry.computeBoundingSphere();
+  return { geometry, origin: from.clone(), frame: new THREE.Quaternion().setFromRotationMatrix(basis) };
+}
+
+function buildAirframe(): { airframe: THREE.BufferGeometry; surfaces: ControlSurface[] } {
   const builder = new Builder();
 
   // Body: rounded squares from the cowl to the tail.
@@ -277,77 +466,90 @@ function buildAirframe(): THREE.BufferGeometry {
   }
   builder.loft(bodyRings, PART.body, (r, k) => [k / around, r / (stations - 1)], true, true);
 
-  // Wing: one piece from tip to tip across the cabin roof, with a little dihedral and washout.
-  const section = aerofoil("2412", 22);
-  const wingRings: Ring[] = [];
-  const spanStations: number[] = [];
-  for (let i = 0; i <= 28; i++) spanStations.push(-WING_SPAN + (2 * WING_SPAN * i) / 28);
+  const surfaces: ControlSurface[] = [];
+
+  // Wing: from tip to tip across the cabin roof, with a little dihedral and washout. Where the ailerons are,
+  // the wing stops short of its trailing edge and the aileron, a part of its own, hangs on a hinge behind.
+  const wingSection = aerofoil("2412", 22);
+  const wingFore = foreOf(wingSection, AILERON.hinge - HINGE_GAP);
+  const wingAft = aftOf(wingSection, AILERON.hinge);
+  const wingHinge = hingeHeight(wingSection, AILERON.hinge);
   const tipRounding = [
     [5.2, 0.9, 0.75],
     [5.26, 0.74, 0.42],
     [5.3, 0.5, 0.12],
   ];
-  const wingStations: { out: number; chordScale: number; thicknessScale: number }[] = [];
+  const wingStations: WingStation[] = [];
   for (const [out, chordScale, thicknessScale] of [...tipRounding].reverse()) wingStations.push({ out: -out, chordScale, thicknessScale });
-  for (const out of spanStations) if (Math.abs(out) < 5.15 + 1e-6) wingStations.push({ out, chordScale: 1, thicknessScale: 1 });
+  for (let i = 0; i <= 28; i++) {
+    const out = -WING_SPAN + (2 * WING_SPAN * i) / 28;
+    if (Math.abs(out) < 5.15 + 1e-6) wingStations.push({ out, chordScale: 1, thicknessScale: 1 });
+  }
   for (const [out, chordScale, thicknessScale] of tipRounding) wingStations.push({ out, chordScale, thicknessScale });
-  for (const station of wingStations) {
-    const side = Math.abs(station.out);
-    const plan = wingPlan(Math.min(side, 5.15));
-    const chord = plan.chord * station.chordScale;
-    // A rounded tip: the chord shrinks about its middle.
-    const leading = plan.leading + (plan.chord - chord) * 0.5;
-    const twist = ((1.5 - (3 * Math.min(side, WING_SPAN)) / WING_SPAN) * Math.PI) / 180;
-    const height = WING_ROOT_Y + side * DIHEDRAL;
-    const pivot = leading + 0.25 * chord;
-    const ring: Ring = section.map(([along, up]) => {
-      const z = leading + along * chord;
-      const y = up * chord * station.thicknessScale;
-      // Twist about the quarter chord: positive lifts the leading edge.
-      const dz = z - pivot;
-      return [station.out, height + y * Math.cos(twist) + dz * Math.sin(twist), pivot + dz * Math.cos(twist) - y * Math.sin(twist)];
-    });
-    wingRings.push(ring);
-  }
-  const chordOf = (k: number) => {
-    // The surface coordinate across the wing: 0 at the leading edge, 1 at the trailing edge, on top and underneath.
-    const half = section.length / 2;
-    return k <= half ? 1 - k / half : (k - half) / half;
-  };
+  const wingBreaks = [-AILERON.outer, -AILERON.inner, AILERON.inner, AILERON.outer];
+  const wingRuns = splitRuns(wingStations, wingBreaks, (out) => ({ out, chordScale: 1, thicknessScale: 1 }));
+  const wingRing = (section: Section) => (station: WingStation) => section.map(([along, up]) => wingPoint(station, along, up));
   // Seen from the right tip, the aerofoil runs clockwise (trailing edge, top, nose, underneath), so the skin is flipped.
-  builder.loft(wingRings, PART.wing, (r, k) => [chordOf(k), wingStations[r].out / WING_SPAN], true, true, true);
-
-  // Tailplane, set into the tail cone.
-  const tailSection = aerofoil("0010", 16);
-  const tailRings: Ring[] = [];
-  const tailSpan = 1.78;
-  const tailStations = [-1.78, -1.74, -1.6, -1.2, -0.6, 0, 0.6, 1.2, 1.6, 1.74, 1.78];
-  for (const out of tailStations) {
-    const side = Math.abs(out) / tailSpan;
-    const tipScale = side > 0.95 ? 0.55 + 0.45 * (1 - (side - 0.95) / 0.05) : 1;
-    const chord = (1.02 - 0.38 * side) * tipScale;
-    const leading = 3.08 + 0.32 * side + (1.02 - 0.38 * side - chord) * 0.5;
-    tailRings.push(tailSection.map(([along, up]) => [out, 0.36 + up * chord * (side > 0.97 ? 0.5 : 1), leading + along * chord]));
+  wingRuns.forEach((run, index) => {
+    const cut = index === 1 || index === 3;
+    const section = cut ? wingFore : wingSection;
+    builder.loft(run.map(wingRing(section)), PART.wing, (r, k) => [section[k][0], run[r].out / WING_SPAN], !cut, !cut, true);
+  });
+  for (const side of [-1, 1]) {
+    // Inboard to outboard on the right, outboard to inboard on the left, so the hinge runs toward +x on both.
+    const ends = [AILERON.inner + SURFACE_INSET, AILERON.outer - SURFACE_INSET].map((out) => side * out).sort((a, b) => a - b);
+    const run = [ends[0], ...wingStations.map((station) => station.out).filter((out) => out > ends[0] && out < ends[1]), ends[1]].map(
+      (out): WingStation => ({ out, chordScale: 1, thicknessScale: 1 }),
+    );
+    const from = new THREE.Vector3(...wingPoint(run[0], AILERON.hinge, wingHinge));
+    const to = new THREE.Vector3(...wingPoint(run[run.length - 1], AILERON.hinge, wingHinge));
+    const rings = run.map(wingRing(wingAft));
+    surfaces.push({ ...hinged(rings, PART.wing, (r, k) => [wingAft[k][0], run[r].out / WING_SPAN], true, from, to), kind: side < 0 ? "aileronLeft" : "aileronRight" });
   }
-  const tailChord = (k: number) => {
-    const half = tailSection.length / 2;
-    return k <= half ? 1 - k / half : (k - half) / half;
-  };
-  builder.loft(tailRings, PART.tailplane, (r, k) => [tailChord(k), tailStations[r] / tailSpan], true, true, true);
 
-  // Fin: a long low fillet running into a swept fin.
+  // Tailplane, set into the tail cone, with an elevator on each side.
+  const tailSection = aerofoil("0010", 16);
+  const tailFore = foreOf(tailSection, ELEVATOR.hinge - HINGE_GAP);
+  const tailAft = aftOf(tailSection, ELEVATOR.hinge);
+  const tailHinge = hingeHeight(tailSection, ELEVATOR.hinge);
+  const tailStations = [-1.78, -1.74, -1.6, -1.2, -0.6, 0, 0.6, 1.2, 1.6, 1.74, 1.78];
+  const tailRuns = splitRuns(tailStations, [-ELEVATOR.outer, -ELEVATOR.inner, ELEVATOR.inner, ELEVATOR.outer], (out) => out);
+  const tailRing = (section: Section) => (out: number) => section.map(([along, up]) => tailPoint(out, along, up));
+  tailRuns.forEach((run, index) => {
+    const cut = index === 1 || index === 3;
+    const section = cut ? tailFore : tailSection;
+    builder.loft(run.map(tailRing(section)), PART.tailplane, (r, k) => [section[k][0], run[r] / TAIL_SPAN], !cut, !cut, true);
+  });
+  for (const side of [-1, 1]) {
+    const ends = [ELEVATOR.inner + SURFACE_INSET, ELEVATOR.outer - SURFACE_INSET].map((out) => side * out).sort((a, b) => a - b);
+    const run = [ends[0], ...tailStations.filter((out) => out > ends[0] && out < ends[1]), ends[1]];
+    const from = new THREE.Vector3(...tailPoint(run[0], ELEVATOR.hinge, tailHinge));
+    const to = new THREE.Vector3(...tailPoint(run[run.length - 1], ELEVATOR.hinge, tailHinge));
+    surfaces.push({ ...hinged(run.map(tailRing(tailAft)), PART.tailplane, (r, k) => [tailAft[k][0], run[r] / TAIL_SPAN], true, from, to), kind: "elevator" });
+  }
+
+  // Fin: a long low fillet running into a swept fin, with the rudder hinged behind its upper part.
   const finSection = aerofoil("0009", 16);
-  const finStations = [
-    { y: 0.34, leading: 2.15, chord: 2.15, thick: 0.6 },
-    { y: 0.62, leading: 2.82, chord: 1.46, thick: 1 },
-    { y: 1.2, leading: 3.18, chord: 1.1, thick: 1 },
-    { y: 1.8, leading: 3.55, chord: 0.78, thick: 1 },
-    { y: 1.86, leading: 3.62, chord: 0.66, thick: 0.6 },
-  ];
-  const finRings: Ring[] = finStations.map(({ y, leading, chord, thick }) =>
-    finSection.map(([along, up]) => [up * chord * thick, y, leading + along * chord]),
-  );
-  builder.loft(finRings, PART.fin, (r, k) => [tailChord(k), (finStations[r].y - 0.34) / 1.52], false, true);
+  const finFore = foreOf(finSection, RUDDER.hinge - HINGE_GAP);
+  const finAft = aftOf(finSection, RUDDER.hinge);
+  const finHeights = [...FIN_STATIONS.map((station) => station.y)];
+  const finRuns = splitRuns(finHeights, [RUDDER.bottom, RUDDER.top], (y) => y);
+  const finRing = (section: Section) => (y: number) => section.map(([along, up]) => finPoint(y, along, up));
+  const finV = (y: number) => (y - FIN_STATIONS[0].y) / (FIN_STATIONS[FIN_STATIONS.length - 1].y - FIN_STATIONS[0].y);
+  finRuns.forEach((run, index) => {
+    const cut = index === 1;
+    const section = cut ? finFore : finSection;
+    // The fillet's foot is buried in the body: no cap there.
+    builder.loft(run.map(finRing(section)), PART.fin, (r, k) => [section[k][0], finV(run[r])], index === 2, index !== 1);
+  });
+  {
+    const bottom = RUDDER.bottom + SURFACE_INSET;
+    const top = RUDDER.top - SURFACE_INSET;
+    const run = [bottom, ...finHeights.filter((y) => y > bottom && y < top), top];
+    const from = new THREE.Vector3(...finPoint(bottom, RUDDER.hinge, 0));
+    const to = new THREE.Vector3(...finPoint(top, RUDDER.hinge, 0));
+    surfaces.push({ ...hinged(run.map(finRing(finAft)), PART.fin, (r, k) => [finAft[k][0], finV(run[r])], false, from, to), kind: "rudder" });
+  }
 
   // Struts: streamlined, from low on the body to under the wing.
   for (const side of [-1, 1]) {
@@ -367,7 +569,7 @@ function buildAirframe(): THREE.BufferGeometry {
   builder.loft(streamlined(new THREE.Vector3(0, -0.5, -2.52), new THREE.Vector3(0, -1.2, -2.62), 0.05, 0.06, 10), PART.gear, (r) => [0.5, r], true, true, true);
   builder.loft(fairing(0, -1.25, -2.62, 0.84, 0.1, 0.15, 0.21), PART.gear, (r) => [0.5, r], true, true);
 
-  return builder.geometry();
+  return { airframe: builder.geometry(), surfaces };
 }
 
 /** An elliptical tube between two points, its long axis along the direction of flight. */
@@ -491,16 +693,21 @@ function createAirframeMaterial(): THREE.MeshPhysicalNodeMaterial {
 
   // Seams and moving surfaces: drawn as fine dark lines.
   const chord = surface.x;
+  // The ailerons, elevators and rudder are parts of their own with real gaps; these lines darken the edges of the
+  // cut-outs they swing in, so the gaps read from a distance.
+  const aileronCut = AILERON.hinge - HINGE_GAP;
+  const aileronInner = AILERON.inner / WING_SPAN;
+  const aileronOuter = AILERON.outer / WING_SPAN;
   const aileron = max(
-    line(chord.sub(0.74), 0.004).mul(edge(abs(span.sub(0.715)).sub(0.165))),
-    line(span.sub(0.55), 0.004).mul(edge(float(0.74).sub(chord))).max(line(span.sub(0.88), 0.004).mul(edge(float(0.74).sub(chord)))),
+    line(chord.sub(aileronCut), 0.004).mul(edge(abs(span.sub((aileronInner + aileronOuter) / 2)).sub((aileronOuter - aileronInner) / 2))),
+    line(span.sub(aileronInner), 0.004).mul(edge(float(aileronCut).sub(chord))).max(line(span.sub(aileronOuter), 0.004).mul(edge(float(aileronCut).sub(chord)))),
   ).mul(wing);
   const flap = max(
     line(chord.sub(0.72), 0.004).mul(edge(abs(span.sub(0.305)).sub(0.225))),
     line(span.sub(0.08), 0.004).mul(edge(float(0.72).sub(chord))).max(line(span.sub(0.53), 0.004).mul(edge(float(0.72).sub(chord)))),
   ).mul(wing);
-  const elevator = line(chord.sub(0.62), 0.004).mul(tailplane);
-  const rudder = line(chord.sub(0.58), 0.004).mul(fin).mul(smoothstep(0.05, 0.12, surface.y));
+  const elevator = line(chord.sub(ELEVATOR.hinge - HINGE_GAP), 0.004).mul(tailplane);
+  const rudder = line(chord.sub(RUDDER.hinge - HINGE_GAP), 0.004).mul(fin).mul(smoothstep(0.17, 0.2, surface.y));
   const doorLine = line(roundedBox(z, y, -0.66, 0.44, 0.52, 0.62, 0.09), 0.004).mul(body).mul(side);
   const cowlSeam = max(line(z.add(2.05), 0.004), line(y.sub(0.04), 0.003).mul(edge(z.add(2.05)))).mul(body);
   const seams = max(max(max(aileron, flap), max(elevator, rudder)), max(doorLine, cowlSeam));
@@ -578,6 +785,13 @@ function spinner(): THREE.BufferGeometry {
 
 // ----- The plane ------------------------------------------------------------------------
 
+/** How far the control surfaces can swing either way (radians). */
+const AILERON_TRAVEL = (16 * Math.PI) / 180;
+const ELEVATOR_TRAVEL = (18 * Math.PI) / 180;
+const RUDDER_TRAVEL = (15 * Math.PI) / 180;
+
+const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
+
 /** The wing tips' trailing corners, where the streaks start. */
 const TIP_Y = WING_ROOT_Y + 5.25 * DIHEDRAL;
 
@@ -589,8 +803,21 @@ export function createPlane(): VehicleMesh {
     return thing;
   };
 
-  const airframe = new THREE.Mesh(keep(buildAirframe()), keep(createAirframeMaterial()));
-  object.add(airframe);
+  const built = buildAirframe();
+  const paint = keep(createAirframeMaterial());
+  object.add(new THREE.Mesh(keep(built.airframe), paint));
+  // The ailerons, elevators and rudder, each turning about its hinge.
+  const hinges = built.surfaces.map((surface) => {
+    const pivot = new THREE.Group();
+    pivot.position.copy(surface.origin);
+    pivot.quaternion.copy(surface.frame);
+    pivot.add(new THREE.Mesh(keep(surface.geometry), paint));
+    object.add(pivot);
+    return { pivot, frame: surface.frame, kind: surface.kind, angle: 0 };
+  });
+  const turnRate = new TurnRate();
+  const swing = new THREE.Quaternion();
+  const hingeAxis = new THREE.Vector3(1, 0, 0);
 
   // Tyres and the metal bits.
   const rubber = keep(new THREE.MeshStandardNodeMaterial({ color: 0x141414, roughness: 0.88, metalness: 0 }));
@@ -683,6 +910,21 @@ export function createPlane(): VehicleMesh {
       widthFar: 0.26,
     },
     update({ dt, time, pace }) {
+      // The control surfaces follow how the plane is turning, as if the pilot's hands were on the controls: the
+      // ailerons move while it rolls (the rising wing's trailing edge down), the elevator lifts while the nose
+      // comes up, as it does all through a turn, and the rudder leans into the turn.
+      const rate = turnRate.update(object.quaternion, dt, 0.08);
+      const aileron = clamp(-rate.z / 1.2, -1, 1) * AILERON_TRAVEL;
+      const elevator = clamp(rate.x / 0.45, -1, 1) * ELEVATOR_TRAVEL;
+      const rudder = clamp(rate.y / 0.6, -1, 1) * RUDDER_TRAVEL;
+      const follow = 1 - Math.exp(-dt / 0.06);
+      for (const hinge of hinges) {
+        // Positive turns a wing or tail surface's trailing edge down, and the rudder's to the right.
+        const target =
+          hinge.kind === "aileronLeft" ? aileron : hinge.kind === "aileronRight" ? -aileron : hinge.kind === "elevator" ? -elevator : -rudder;
+        hinge.angle += (target - hinge.angle) * follow;
+        hinge.pivot.quaternion.copy(hinge.frame).multiply(swing.setFromAxisAngle(hingeAxis, hinge.angle));
+      }
       // Not the real speed of the propeller, only what the eye would catch of it.
       prop.rotation.z -= dt * (31 + 10 * Math.min(pace, 2));
       disc.rotation.z -= dt * (5 + 6 * Math.min(pace, 2));
