@@ -29,6 +29,13 @@ const CREST_END = 25.7;
 const SPINE = 0.5;
 const SPINES = Math.floor((CREST_END - CREST_START) / SPINE);
 
+/** Rings up each spine, at these shares of its height, and points around each ring. */
+const SPINE_HEIGHTS = [0, 0.28, 0.54, 0.78, 1];
+const SPINE_RINGS = SPINE_HEIGHTS.length;
+const SPINE_SIDES = 6;
+/** How far a spine's point curls back toward the tail, as a share of its height. */
+const SPINE_SWEEP = 0.55;
+
 /** Height of the spines along the body (m): low at the neck, tallest over the shoulders, small toward the tail. */
 function crestHeight(s: number): number {
   const rise = Math.min(1, (s - CREST_START) / 5);
@@ -272,18 +279,34 @@ export function createDragon(): VehicleMesh {
   body.frustumCulled = false;
   loose.add(body);
 
-  // The ridge of spines: each spine a slim four-sided pyramid, flat-shaded.
+  // The ridge of spines: each spine a curved thorn, oval across, sweeping back toward the tail and narrowing to a
+  // point, built from rings up its height and smooth-shaded.
   const crestGeometry = new THREE.BufferGeometry();
-  const crestVertices = SPINES * 12;
+  const crestVertices = SPINES * SPINE_RINGS * SPINE_SIDES;
   const crestPosition = new THREE.BufferAttribute(new Float32Array(crestVertices * 3), 3);
   const crestNormal = new THREE.BufferAttribute(new Float32Array(crestVertices * 3), 3);
   crestPosition.setUsage(THREE.DynamicDrawUsage);
   crestNormal.setUsage(THREE.DynamicDrawUsage);
   const crestTip = new Float32Array(crestVertices);
-  for (let k = 0; k < SPINES; k++) for (let f = 0; f < 4; f++) crestTip[k * 12 + f * 3 + 2] = 1;
+  const crestIndex: number[] = [];
+  for (let k = 0; k < SPINES; k++) {
+    const first = k * SPINE_RINGS * SPINE_SIDES;
+    for (let r = 0; r < SPINE_RINGS; r++) {
+      for (let j = 0; j < SPINE_SIDES; j++) crestTip[first + r * SPINE_SIDES + j] = SPINE_HEIGHTS[r];
+      if (r === SPINE_RINGS - 1) break;
+      for (let j = 0; j < SPINE_SIDES; j++) {
+        const a = first + r * SPINE_SIDES + j;
+        const b = first + r * SPINE_SIDES + ((j + 1) % SPINE_SIDES);
+        const c = a + SPINE_SIDES;
+        const d = b + SPINE_SIDES;
+        crestIndex.push(a, b, c, b, d, c);
+      }
+    }
+  }
   crestGeometry.setAttribute("position", crestPosition);
   crestGeometry.setAttribute("normal", crestNormal);
   crestGeometry.setAttribute("tip", new THREE.BufferAttribute(crestTip, 1));
+  crestGeometry.setIndex(crestIndex);
   const crest = new THREE.Mesh(crestGeometry, crestMaterial);
   crest.frustumCulled = false;
   loose.add(crest);
@@ -400,69 +423,51 @@ export function createDragon(): VehicleMesh {
     bodyNormal.needsUpdate = true;
   };
 
-  const corner = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
-  const apex = new THREE.Vector3();
-  const middle = new THREE.Vector3();
-  const edgeA = new THREE.Vector3();
-  const edgeB = new THREE.Vector3();
-  const faceNormal = new THREE.Vector3();
   const writeCrest = () => {
     const positions = crestPosition.array as Float32Array;
-    const normals = crestNormal.array as Float32Array;
     let out = 0;
     for (let k = 0; k < SPINES; k++) {
       const front = CREST_START + k * SPINE;
-      const back = front + SPINE * 0.92;
       const height = crestHeight(front + SPINE * 0.5);
-      const halfWidth = 0.035 + height * 0.12;
-      // The base: a small rectangle sunk into the top of the back.
-      for (const [index, s, across] of [
-        [0, front, -1],
-        [1, front, 1],
-        [2, back, 1],
-        [3, back, -1],
-      ] as const) {
-        const at = sample(s);
-        const lift = at.radius * 0.94;
-        corner[index].set(
-          at.cx + at.ux * lift + at.rx * halfWidth * across,
-          at.cy + at.uy * lift + at.ry * halfWidth * across,
-          at.cz + at.uz * lift + at.rz * halfWidth * across,
-        );
-      }
-      // The point leans back, over the rear of its base.
-      const top = sample(front + SPINE * 0.88);
-      const reach = top.radius * 0.94 + height;
-      apex.set(top.cx + top.ux * reach, top.cy + top.uy * reach, top.cz + top.uz * reach);
-      middle.copy(corner[0]).add(corner[1]).add(corner[2]).add(corner[3]).multiplyScalar(0.25).lerp(apex, 0.25);
-      for (let f = 0; f < 4; f++) {
-        let a = corner[f];
-        let b = corner[(f + 1) % 4];
-        edgeA.subVectors(b, a);
-        edgeB.subVectors(apex, a);
-        faceNormal.crossVectors(edgeA, edgeB);
-        // Faces point away from the spine's own middle, whichever way round its corners run.
-        edgeA.copy(a).add(b).add(apex).multiplyScalar(1 / 3).sub(middle);
-        if (faceNormal.dot(edgeA) < 0) {
-          const swap = a;
-          a = b;
-          b = swap;
-          faceNormal.negate();
-        }
-        faceNormal.normalize();
-        for (const vertex of [a, b, apex]) {
-          positions[out * 3] = vertex.x;
-          positions[out * 3 + 1] = vertex.y;
-          positions[out * 3 + 2] = vertex.z;
-          normals[out * 3] = faceNormal.x;
-          normals[out * 3 + 1] = faceNormal.y;
-          normals[out * 3 + 2] = faceNormal.z;
+      // Half the base's length along the back and half its width across it.
+      const halfLength = SPINE * 0.44;
+      const halfWidth = 0.03 + height * 0.09;
+      const at = sample(front + SPINE * 0.42);
+      // Sunk a little into the back, so no gap shows round the root.
+      const lift = at.radius * 0.92;
+      const baseX = at.cx + at.ux * lift;
+      const baseY = at.cy + at.uy * lift;
+      const baseZ = at.cz + at.uz * lift;
+      const { ux, uy, uz, rx, ry, rz } = at;
+      // Toward the tail.
+      const bx = -at.fx;
+      const by = -at.fy;
+      const bz = -at.fz;
+      for (let r = 0; r < SPINE_RINGS; r++) {
+        const h = SPINE_HEIGHTS[r];
+        // The thorn's middle rises and curls back, more and more toward the point.
+        const up = height * h;
+        const sweep = height * SPINE_SWEEP * Math.pow(h, 1.7);
+        const cx = baseX + ux * up + bx * sweep;
+        const cy = baseY + uy * up + by * sweep;
+        const cz = baseZ + uz * up + bz * sweep;
+        const narrow = Math.pow(1 - h, 0.85);
+        const along = halfLength * narrow;
+        const across = halfWidth * narrow;
+        for (let j = 0; j < SPINE_SIDES; j++) {
+          const angle = (j / SPINE_SIDES) * Math.PI * 2;
+          const c = Math.cos(angle) * along;
+          const sn = Math.sin(angle) * across;
+          positions[out * 3] = cx + bx * c + rx * sn;
+          positions[out * 3 + 1] = cy + by * c + ry * sn;
+          positions[out * 3 + 2] = cz + bz * c + rz * sn;
           out++;
         }
       }
     }
     crestPosition.needsUpdate = true;
-    crestNormal.needsUpdate = true;
+    // The thorns bend with the body every frame, so their shading is worked out afresh from the new shape.
+    crestGeometry.computeVertexNormals();
   };
 
   const writeLegs = (time: number, pace: number, boost: number) => {
