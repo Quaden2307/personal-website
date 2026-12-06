@@ -134,6 +134,12 @@ const HANDOVER_STEP = 8;
  * instead of in a ring that moves ahead of the camera.
  */
 const RING_SPREAD = 0.12;
+/**
+ * How deep the outline of a broadleaf crown is notched between its heads of leaves, as a share
+ * of its size, and how far apart the notches are, metres.
+ */
+const LUMPS_DEEP = 0.14;
+const LUMPS_SIZE = 2.6;
 /** How far the middle of a clump of leaves on a broadleaf crown stands out from the dome, as a share of the crown's size. */
 const CLUMP_BULGE = 0.12;
 /**
@@ -306,7 +312,7 @@ export class CrownField {
       const nodes = this.crownNodes(columns, ring.inner, ring.outer, ring.outer === this.outer, options.sprays);
       // Within reach of the cards of leaves the crowns' skin is the shade between them.
       const sprayed = options.sprays ? float(1).sub(smoothstep(SPRAYS[1].outer - SPRAYS[1].fade, SPRAYS[1].outer, positionWorld.sub(this.viewer).length())) : undefined;
-      const material = createCanopyMaterial(sun.direction, sun.color, light, { hue: nodes.hue, inner: sprayed, glow: CROWN_GLOW });
+      const material = createCanopyMaterial(sun.direction, sun.color, light, { hue: nodes.hue, inner: sprayed, glow: CROWN_GLOW, crown: nodes.skin });
       material.positionNode = nodes.position;
       const mesh = new THREE.Mesh(geometry, material);
       mesh.name = `crowns-${ring.inner}`;
@@ -439,18 +445,28 @@ export class CrownField {
 
     const c = cos(turn);
     const s = sin(turn);
+    // The dome as it is, or drawn out into a cone: its rings keep their heights and close in
+    // toward the top, a little full in the middle as a spruce is.
+    const unit = positionGeometry;
+    const level = clamp(unit.y, -0.3, 1);
+    const out = unit.xz.div(max(unit.xz.length(), 1e-4));
+    const taper = pow(float(1).sub(max(level, 0)), CONE_TAPER);
+    const shaped = conifer.select(vec3(out.x.mul(taper), level, out.y.mul(taper)), unit);
+    // The crown in its own frame, in metres and turned with it, and a number of its own: the
+    // skin's clumps of leaves are laid out by these (see CrownSkin in materials.ts), so they
+    // stay put on the crown and no two crowns share theirs.
+    const frame = shaped.mul(stretch);
+    const seed = hash(crown.key.add(uint(3_221_225_472)));
     const position = Fn(() => {
-      // The dome as it is, or drawn out into a cone: its rings keep their heights and close in
-      // toward the top, a little full in the middle as a spruce is.
-      const unit = positionGeometry;
-      const level = clamp(unit.y, -0.3, 1);
-      const out = unit.xz.div(max(unit.xz.length(), 1e-4));
-      const taper = pow(float(1).sub(max(level, 0)), CONE_TAPER);
-      const shaped = conifer.select(vec3(out.x.mul(taper), level, out.y.mul(taper)), unit);
       // Where the cards of leaves are thickest the crown's skin is drawn in under them (see
       // HOLLOW), so that the leaves make its outline.
       const hollow = sprays ? float(1).sub(smoothstep(HOLLOW_NEAR, HOLLOW_FAR, this.rangeOf(crown))).mul(HOLLOW) : float(0);
-      const local = shaped.mul(stretch).mul(keep).mul(float(1).sub(hollow));
+      // A broadleaf crown's outline is a run of rounded heads of leaves, not a smooth dome:
+      // above its rim it is notched in by up to LUMPS_DEEP between them. Only ever in, so the
+      // crown stays inside what the plane collides with (see crownLayout.ts).
+      const notch = smoothstep(0.1, 0.6, mx_noise_float(frame.add(seed.mul(97)).div(LUMPS_SIZE)));
+      const drawnIn = conifer.select(float(0), notch.mul(LUMPS_DEEP).mul(smoothstep(-0.15, 0.15, unit.y)));
+      const local = frame.mul(float(1).sub(drawnIn)).mul(keep).mul(float(1).sub(hollow));
       // Normals: the dome's take the inverse of the stretch; the cone's lean out by its slope.
       const domeNormal = normalGeometry.div(stretch);
       const coneNormal = vec3(out.x.mul(stretch.y), stretch.x, out.y.mul(stretch.y));
@@ -465,7 +481,7 @@ export class CrownField {
       });
       return placed;
     })();
-    return { position, hue: varying(crown.hue) };
+    return { position, hue: varying(crown.hue), skin: { frame: varying(frame), seed: varying(seed), conifer: varying(conifer.select(float(1), float(0))) } };
   }
 
   /**
