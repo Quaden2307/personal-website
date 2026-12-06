@@ -150,24 +150,30 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
   const mistBody = (position: Vec3Node, rise: FloatNode): FloatNode => {
     const p = position.add(uniforms.drift);
     const large = sample(p, uniforms.mistScaleLarge, vec3(1, 1.7, 1)).r;
-    // Heaps, taller than they are wide, pushed around a little by the swells.
-    const heaps = sample(p.add(large.mul(uniforms.mistScaleSmall).mul(0.4)), uniforms.mistScaleSmall, vec3(1, 0.62, 1)).r;
     // The surface of the solid mist rises and falls with the large noise, and with the heaps
     // on it, so that even where the layer is solid its top is heaped cloud, not a sheet.
-    const swell = large.mul(2).sub(1).mul(uniforms.mistBillow);
-    const lift = heaps.sub(0.5).mul(uniforms.mistHeaps);
-    const surface = uniforms.mistLevel.add(swell).add(rise).add(lift);
-    // Cover: 1 inside the solid layer, falling to 0 at the top of the wisps.
-    // Inside a bank the layer is solid, whatever its cover elsewhere.
-    const solid = mix(uniforms.mistCover, float(1), clamp(rise.div(60), 0, 1));
-    const topLine = uniforms.mistTop.add(swell.mul(0.6)).add(rise.mul(uniforms.mistBankTop)).add(lift.mul(0.5));
-    const cover = float(1).sub(smoothstep(surface.sub(30), topLine, position.y)).mul(solid);
-    // The noise is stretched to the full range from empty to full, so that there are
-    // real gaps to see through as well as solid white.
-    const shape = clamp(large.mul(0.4).add(heaps.mul(0.6)).sub(0.5).mul(2.3).add(0.5), 0, 1);
-    // With full cover the mist is solid; as cover drops it breaks up, first into a
-    // broken layer, then into separate heaps, then into the odd wisp.
-    return clamp(shape.add(cover).sub(0.75).mul(2.4), 0, 1).mul(cover.greaterThan(0.001).select(float(1), float(0)));
+    const swell = large.mul(2).sub(1).mul(uniforms.mistBillow).toVar();
+    const body = float(0).toVar();
+    // Above the top of the mist with the heaps at their highest there is no mist here, and the
+    // heaps need not be read: much of a ray that comes down into the layer passes there.
+    If(position.y.lessThan(uniforms.mistTop.add(swell.mul(0.6)).add(rise.mul(uniforms.mistBankTop)).add(uniforms.mistHeaps.mul(0.25))), () => {
+      // Heaps, taller than they are wide, pushed around a little by the swells.
+      const heaps = sample(p.add(large.mul(uniforms.mistScaleSmall).mul(0.4)), uniforms.mistScaleSmall, vec3(1, 0.62, 1)).r;
+      const lift = heaps.sub(0.5).mul(uniforms.mistHeaps);
+      const surface = uniforms.mistLevel.add(swell).add(rise).add(lift);
+      // Cover: 1 inside the solid layer, falling to 0 at the top of the wisps.
+      // Inside a bank the layer is solid, whatever its cover elsewhere.
+      const solid = mix(uniforms.mistCover, float(1), clamp(rise.div(60), 0, 1));
+      const topLine = uniforms.mistTop.add(swell.mul(0.6)).add(rise.mul(uniforms.mistBankTop)).add(lift.mul(0.5));
+      const cover = float(1).sub(smoothstep(surface.sub(30), topLine, position.y)).mul(solid);
+      // The noise is stretched to the full range from empty to full, so that there are
+      // real gaps to see through as well as solid white.
+      const shape = clamp(large.mul(0.4).add(heaps.mul(0.6)).sub(0.5).mul(2.3).add(0.5), 0, 1);
+      // With full cover the mist is solid; as cover drops it breaks up, first into a
+      // broken layer, then into separate heaps, then into the odd wisp.
+      body.assign(clamp(shape.add(cover).sub(0.75).mul(2.4), 0, 1).mul(cover.greaterThan(0.001).select(float(1), float(0))));
+    });
+    return body;
   };
 
   /**
