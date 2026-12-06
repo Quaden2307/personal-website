@@ -11,6 +11,8 @@
 // Prints one line per check and exits with 1 if any of them fails.
 
 import { fileURLToPath } from "node:url";
+import { readFile } from "node:fs/promises";
+import { gunzipSync } from "node:zlib";
 import path from "node:path";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -31,6 +33,32 @@ const valley = {
   start: { x: SPAWN.x, y: SPAWN.y, z: SPAWN.z, yaw: 0 },
 };
 const openAir = { bounds: { center: [0, 0], radius: 1e9, ceiling: 1e9 }, start: { x: 0, y: 500, z: 0, yaw: 0 } };
+const zhangjiajie = await loadZhangjiajie();
+
+/**
+ * Zhangjiajie's rock, built the way tools/worldgen/check-collision.mjs builds it: the pillars from the
+ * baked distance grids, the ground rebuilt by the generator (the browser takes it from ground.glb).
+ */
+async function loadZhangjiajie() {
+  const { buildGround } = await load("tools/worldgen/lib/ground.mjs");
+  const { createTerrain } = await load("tools/worldgen/lib/terrain.mjs");
+  const { createCollisionField, GroundMesh } = await load("sim/worlds/zhangjiajie/collision.ts");
+  const baked = path.join(root, "public/sim/zhangjiajie");
+  const data = JSON.parse(await readFile(path.join(baked, "world.json"), "utf8"));
+  const bytes = new Uint8Array(gunzipSync(await readFile(path.join(baked, "collision.bin"))));
+  const terrain = createTerrain(data.seed);
+  // The same cut-outs as the bake makes under the ground chunks.
+  const cutouts = data.shapes
+    .filter((shape) => shape.kind === "chunk")
+    .map((shape) => ({ x0: shape.box[0], x1: shape.box[3], z0: shape.box[2], z1: shape.box[5], drop: 16 }));
+  const ground = buildGround(terrain, data.seed, cutouts);
+  return {
+    collision: createCollisionField({ shapes: data.shapes, instances: data.instances, bytes, ground: new GroundMesh(ground.positions, ground.indices, 3000) }),
+    // As in sim/worlds/zhangjiajie/index.ts.
+    bounds: { center: [0, 0], radius: 2400, ceiling: 900 },
+    start: { x: 40, y: 380, z: 1700, yaw: 0 },
+  };
+}
 
 /** Flies for `seconds`, asking `control(time, state)` for the input at each step. Returns what happened. */
 function fly(state, profile, env, seconds, control = () => NEUTRAL) {
@@ -219,6 +247,41 @@ check("Hands off through the whole valley, crashes are rare", () => {
   }
   expect(crashes / minutes < 0.1, `${crashes} crashes in ${minutes} minutes of hands-off flight`);
   return `${minutes} one-minute flights from random places: ${crashes} crashes, ${grazes} flights with a graze`;
+});
+
+check("Hands off low among Zhangjiajie's pillars, the instructor finds a way round them", () => {
+  const field = zhangjiajie.collision;
+  const random = createRng(5, "flight-check/zhangjiajie");
+  const starts = [];
+  while (starts.length < 40) {
+    const distance = 1700 * Math.sqrt(random());
+    const angle = random() * Math.PI * 2;
+    const x = Math.cos(angle) * distance;
+    const z = Math.sin(angle) * distance;
+    const y = field.groundHeight(x, z) + 40 + 160 * random();
+    const yaw = random() * Math.PI * 2;
+    if (field.distance(x, y, z) >= 60) starts.push({ x, y, z, yaw });
+  }
+  // Some pillars here stand closer together than the plane can turn, so a few crashes cannot be
+  // helped. Before the instructor weighed its ways out and learned to slow down, these same flights
+  // crashed 39 times with the plane, 13 with the carpet and 30 with the dragon.
+  const limits = { plane: 12, carpet: 3, dragon: 8 };
+  const counts = [];
+  for (const profile of [plane, carpet, dragon]) {
+    let crashes = 0;
+    let inside = 0;
+    for (const start of starts) {
+      const s = createFlightState(start, profile);
+      crashes += fly(s, profile, zhangjiajie, 60, (time, state) => {
+        if (state.crash <= 0 && field.distance(state.x, state.y, state.z) < -1) inside++;
+        return NEUTRAL;
+      }).crashes;
+    }
+    expect(inside === 0, `the ${profile.id} was inside rock on ${inside} steps`);
+    expect(crashes <= limits[profile.id], `the ${profile.id} crashed ${crashes} times in ${starts.length} minutes (at most ${limits[profile.id]})`);
+    counts.push(`${profile.id} ${crashes}`);
+  }
+  return `${starts.length} one-minute flights each, 40 to 200 m above the ground: crashes ${counts.join(", ")}; never inside rock`;
 });
 
 check("A wing scraped along a pillar bounces off and flies on", () => {
