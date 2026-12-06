@@ -227,6 +227,12 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   const moss = clamp(cover.mul(0.3).add(upward.mul(float(1).sub(occlusion)).mul(cover.mul(0.7).add(0.12))).add(joint.mul(blotch).mul(0.4)), 0, 1);
   color = mix(color, rgb(palette.rockMoss), moss.mul(0.85));
 
+  // From afar the coarse levels of a pillar's plants leave out the small shrubs on its walls
+  // (see tools/worldgen), and the rock where they grew would show bare. There the plants'
+  // cover is painted on as dark foliage instead, so a far tower keeps its streaks of green.
+  const farPlants = cover.mul(smoothstep(0.4, 0.9, footprint));
+  color = mix(color, mix(rgb(palette.leafDark), rgb(palette.leafMid), 0.6), farPlants.mul(0.9));
+
   // Dirt gathers in crevices.
   material.colorNode = color.mul(mix(float(0.45), float(1), occlusion));
   material.aoNode = mix(float(0.35), float(1), occlusion).mul(mix(float(0.5), float(1), sky));
