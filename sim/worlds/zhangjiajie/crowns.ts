@@ -31,6 +31,8 @@ import type { SceneLight } from "./materials";
 import { createCardMaterial, createLeafTexture } from "./leaves";
 import { createCanopyMaterial } from "./materials";
 import {
+  BROAD_FLAT,
+  BROAD_SCALE,
   CELL,
   CELL_OFFSET,
   CELL_ROW,
@@ -274,8 +276,8 @@ export class CrownField {
     const rings = detail
       ? [
           { inner: 0, outer: CLOSE, segments: 15, rings: 7 },
-          { inner: CLOSE, outer: NEAR, segments: 9, rings: 4 },
-          { inner: NEAR, outer: FAR, segments: 6, rings: 2 },
+          { inner: CLOSE, outer: NEAR, segments: 11, rings: 5 },
+          { inner: NEAR, outer: FAR, segments: 8, rings: 3 },
         ]
       : [{ inner: 0, outer: NEAR, segments: 6, rings: 2 }];
     for (const ring of rings) {
@@ -354,11 +356,11 @@ export class CrownField {
     const radius = float(CELL / 2).mul(size.mul(size.sqrt()).mul(0.85).add(0.8));
     // Broadleaf: round, a little oval, some lifted clear of the rest; the biggest are bigger still.
     const emergent = size.greaterThan(EMERGENT);
-    const broad = radius.mul(emergent.select(float(1.25), float(1)));
+    const broad = radius.mul(emergent.select(float(1.25 * BROAD_SCALE), float(BROAD_SCALE)));
     const oval = random(R.oval).mul(0.36).sub(0.18);
     const broadStretch = vec3(
       broad.mul(oval.add(1)),
-      broad.mul(shape.mul(0.4).add(0.75)).mul(emergent.select(float(1.1), float(1))),
+      broad.mul(shape.mul(0.4).add(0.75)).mul(emergent.select(float(1.1 * BROAD_FLAT), float(BROAD_FLAT))),
       broad.mul(float(1).sub(oval)),
     );
     // Conifer: narrower, three to four times as tall as it is wide, standing on the ground.
@@ -372,9 +374,9 @@ export class CrownField {
     const sample = texture(this.map, place.add(MAP_HALF).div(2 * MAP_HALF)).level(float(0));
     const ground = sample.b.add(MAP_BASE - SINK);
     const grow = sample.g.mul(float(1).sub(smoothstep(EDGE_START, EDGE_END, place.length())));
-    // Each crown its own shade of green, from the same ranges as the trees on the chunks:
-    // conifers dark, broadleaf crowns anywhere from middling to light.
-    const hue = conifer.select(random(R.hue).mul(0.22), random(R.hue).mul(0.72).add(0.28));
+    // Each crown its own shade of green: conifers dark, broadleaf crowns anywhere from fairly
+    // dark to light, so that seen from above the canopy is not an even field of bright crowns.
+    const hue = conifer.select(random(R.hue).mul(0.22), random(R.hue).mul(0.87).add(0.13));
     return { key, x, z, conifer, stretch, raise, turn, ground, grow, hue };
   }
 
