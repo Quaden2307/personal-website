@@ -58,6 +58,14 @@ export interface AtmosphereSettings {
      * (the far mountains) are seen through the thin haze alone.
      */
     bank?: { start: number; end: number; depth: number; top?: number };
+    /**
+     * Close around a low sun the haze is far brighter than the wide glow of `sunColor`: its
+     * droplets scatter most light only a little off its path. Far things on the sun's side,
+     * seen through a lot of haze, burn out to the colour of the sky, while nearer things,
+     * with little haze in front of them, keep their colour. `power` sets how closely the
+     * glow hugs the sun (higher is tighter).
+     */
+    glow?: { color: readonly [number, number, number]; power: number };
   };
   /** The thick mist that pools in the valley. */
   mist: {

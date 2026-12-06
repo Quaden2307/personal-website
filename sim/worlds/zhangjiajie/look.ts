@@ -37,12 +37,15 @@ export const atmosphere: AtmosphereSettings = {
     density: 0.00018,
     falloffHeight: 450,
     // Warm and a little golden, as the photo's distance is.
-    color: [0.62, 0.55, 0.41],
-    sunColor: [0.46, 0.42, 0.29],
-    // Thick enough to pale each row of pillars behind the last, thin enough that the stone
-    // forest still shows all the way to the far rim. It lies below the far plateau's cliffs,
-    // so the mountains behind them stand out darker.
-    bank: { start: 700, end: 3000, depth: 0.85, top: 340 },
+    color: [0.55, 0.53, 0.42],
+    sunColor: [0.48, 0.43, 0.3],
+    // Clear over the central group, then thick enough by the far side of the valley that each
+    // row of pillars stands paler than the one in front, as in the photo. It reaches up over the
+    // far mountains too, which the photo shows as pale silhouettes, not dark ridges.
+    bank: { start: 350, end: 2000, depth: 1.1, top: 650 },
+    // Toward the low sun, just out of the frame at the top left, the far ridge and the far end
+    // of the valley burn out to the colour of the sky.
+    glow: { color: [2.8, 2.6, 2.2], power: 14 },
   },
   mist: {
     density: 0.022,

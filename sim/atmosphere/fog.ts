@@ -100,6 +100,8 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
     mistShadow: uniform(mist.shadow ?? 1),
     mistForward: uniform(mist.forward ?? 0.5),
     mistMaxDistance: uniform(mist.maxDistance),
+    hazeGlowColor: uniform(new THREE.Vector3(...(settings.haze.glow?.color ?? [0, 0, 0]))),
+    hazeGlowPower: uniform(settings.haze.glow?.power ?? 10),
     /** Toward the light that shades the mist: the same direction as the light on the rock. */
     lightDirection: uniform(new THREE.Vector3(...lightDirection(settings))),
     /** Wind offset in metres, set from the world clock each frame. */
@@ -224,10 +226,13 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
     const k = direction.y.mul(distance).div(uniforms.hazeFalloff);
     const integral = k.abs().lessThan(1e-3).select(float(1).sub(k.mul(0.5)), float(1).sub(exp(k.negate())).div(k));
     const thin = uniforms.hazeDensity.mul(exp(cameraPosition.y.div(uniforms.hazeFalloff).negate())).mul(distance).mul(integral);
-    // The bank across the middle distance. It lies in the valley: what stands above its top,
-    // such as the far mountains, is seen through the thin haze alone.
+    // The bank across the middle distance. It lies in the valley, below its top: a ray counts
+    // the bank by the share of its length below the top, all of it while both ends are under
+    // the top, little of it looking down from high above. The top is soft over 180 m.
     const height = cameraPosition.y.add(direction.y.mul(distance));
-    const inBank = float(1).sub(smoothstep(uniforms.hazeBankTop.sub(90), uniforms.hazeBankTop.add(90), height));
+    const low = min(cameraPosition.y, height);
+    const high = max(cameraPosition.y, height);
+    const inBank = clamp(uniforms.hazeBankTop.add(90).sub(low).div(high.sub(low).add(180)), 0, 1);
     const bank = uniforms.hazeBankDepth.mul(smoothstep(uniforms.hazeBankStart, uniforms.hazeBankEnd, distance)).mul(inBank);
     return exp(thin.add(bank).negate());
   };
@@ -235,7 +240,11 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
   /** The colour things fade toward in a direction: the haze glows toward the sun. */
   const hazeColorToward = (direction: Vec3Node): Vec3Node => {
     const horizonward = normalize(vec3(direction.x, max(direction.y, 0.015), direction.z));
-    return vec3(uniforms.hazeColor).add(vec3(uniforms.hazeSunColor).mul(sky.sunward(horizonward)));
+    // Close around the sun the haze burns out (see haze.glow in the settings). Eased toward
+    // the sun itself, so that looking straight at it the haze turns white but not blinding.
+    const close = pow(max(dot(direction, sky.uniforms.sunDirection), 0), uniforms.hazeGlowPower);
+    const glow = close.div(close.mul(1.5).add(1));
+    return vec3(uniforms.hazeColor).add(vec3(uniforms.hazeSunColor).mul(sky.sunward(horizonward))).add(vec3(uniforms.hazeGlowColor).mul(glow));
   };
 
   const steps = options.steps;
