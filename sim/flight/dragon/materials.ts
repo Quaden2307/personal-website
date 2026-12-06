@@ -7,6 +7,7 @@
  * a hide of small domed scales drawn over the red and orange parts.
  */
 import * as THREE from "three/webgpu";
+import { noise3, worley3Pair } from "../../atmosphere/noise";
 import { EYE } from "./head";
 import {
   abs,
@@ -26,8 +27,6 @@ import {
   min,
   mix,
   mod,
-  mx_noise_float,
-  mx_worley_noise_vec3,
   normalView,
   positionLocal,
   positionView,
@@ -165,14 +164,15 @@ export function createSkinMaterial(): THREE.MeshPhysicalNodeMaterial {
   const where = positionLocal.mul(HIDE_SCALES);
   // Distances to the nearest scale's middle and the next nearest: they are equal on the border between the two,
   // so their difference is 0 in the groove and grows across the scale.
-  const cells = mx_worley_noise_vec3(where, 1, 0);
-  const across = cells.y.sub(cells.x) as Scalar;
+  const cells = worley3Pair(where);
+  const nearest = cells.x.sqrt() as Scalar;
+  const across = cells.y.sqrt().sub(nearest) as Scalar;
   const pixel = max(fwidth(where.x), fwidth(where.y));
   const detail = float(1).sub(smoothstep(0.25, 0.7, pixel)).mul(hide);
   // The groove's edge is kept at least a pixel soft, so it does not shimmer as the scales get smaller on screen.
   const soft = fwidth(across).max(0.04);
   const plate = smoothstep(float(0.08).sub(soft), soft.add(0.08), across) as Scalar;
-  const dome = float(1).sub(smoothstep(0.1, 0.9, cells.x as Scalar));
+  const dome = float(1).sub(smoothstep(0.1, 0.9, nearest));
   const height = plate.mul(dome.mul(0.45).add(0.55));
   material.normalNode = bumped(height.mul(detail).mul(HIDE_RELIEF));
   // The vertex colour is multiplied in after this (vertexColors), so this is only the shading of the scales: the
@@ -207,8 +207,8 @@ export function createHairMaterial(): THREE.MeshPhysicalNodeMaterial {
   const seed = hair.z;
   // Fibres: lines by where they sit across the strand, wandering a little along it. The fine ones fade out
   // once they are smaller than a pixel or two, so a far mane does not shimmer.
-  const coarse = mx_noise_float(vec3(across.mul(6), along.mul(1.6), seed));
-  const fine = mx_noise_float(vec3(across.mul(17), along.mul(4.2), seed.add(13.7)));
+  const coarse = noise3(vec3(across.mul(6), along.mul(1.6), seed));
+  const fine = noise3(vec3(across.mul(17), along.mul(4.2), seed.add(13.7)));
   const detail = smoothstep(0.05, 0.25, fwidth(across).mul(17)).oneMinus();
   const fibres = coarse.mul(0.6).add(fine.mul(0.4).mul(detail));
   const root = smoothstep(0, 0.22, along);
@@ -275,9 +275,9 @@ export function createEyeMaterial(): THREE.MeshPhysicalNodeMaterial {
   // Streaks running out from the middle: noise that changes quickly round the iris and slowly out from it,
   // read on a circle so it has no seam.
   const round = vec2(a, b).div(max(r, 0.001));
-  const streaks = mx_noise_float(vec3(round.x.mul(9), round.y.mul(9), r.mul(2.2)))
+  const streaks = noise3(vec3(round.x.mul(9), round.y.mul(9), r.mul(2.2)))
     .mul(0.65)
-    .add(mx_noise_float(vec3(round.x.mul(23), round.y.mul(23), r.mul(4.5).add(5.1))).mul(0.35));
+    .add(noise3(vec3(round.x.mul(23), round.y.mul(23), r.mul(4.5).add(5.1))).mul(0.35));
   const gold = mix(color(0xffd860), color(0xf2a22e), smoothstep(0.12, 0.5, r));
   const amber = mix(gold, color(0xb0501a), smoothstep(0.5, 0.92, r));
   const streaked = amber.mul(streaks.mul(0.34).add(0.92));

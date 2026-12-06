@@ -14,7 +14,8 @@
  * through as the ribbon trails away, instead of sliding along with it.
  */
 import * as THREE from "three/webgpu";
-import { attribute, color, float, mix, mx_noise_float, smoothstep, uniform, vec2, vec3 } from "three/tsl";
+import { attribute, color, float, mix, smoothstep, uniform, vec3 } from "three/tsl";
+import { noise3 } from "../atmosphere/noise";
 
 export type TrailLook = "vapour" | "sparkle";
 
@@ -113,15 +114,15 @@ export class Trail {
       // A dim glow down the middle, and round motes that come and go as the noise drifts with time. The motes
       // are thickest where the ribbon leaves the vehicle and thin out as it fades.
       const glow = middle.mul(middle).mul(0.22);
-      const motes = mx_noise_float(vec3(mark.mul(15), across.mul(2.6), this.clock.mul(2.2)));
+      const motes = noise3(vec3(mark.mul(15), across.mul(2.6), this.clock.mul(2.2)));
       const threshold = strength.mul(-0.25).add(0.32);
       const mote = smoothstep(threshold, threshold.add(0.3), motes).mul(middle.sqrt());
       this.material.colorNode = colour.mul(glow.add(mote.mul(3)));
       this.material.opacityNode = strength.min(1);
     } else {
       // The vapour thickens and thins along its length, and its edges fray.
-      const wisps = mx_noise_float(vec2(mark.mul(0.45), across.mul(0.6))).mul(0.5).add(0.5);
-      const fray = mx_noise_float(vec2(mark.mul(1.9), across.mul(2.4).add(7.3))).mul(0.5).add(0.5);
+      const wisps = noise3(vec3(mark.mul(0.45), across.mul(0.6), 0.37)).mul(0.5).add(0.5);
+      const fray = noise3(vec3(mark.mul(1.9), across.mul(2.4).add(7.3), 0.61)).mul(0.5).add(0.5);
       const body = mix(float(0.12), float(1), smoothstep(0.2, 0.85, wisps));
       const edgeSoftness = mix(float(0.55), float(1), fray);
       this.material.colorNode = colour;

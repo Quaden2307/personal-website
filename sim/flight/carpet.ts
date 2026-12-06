@@ -31,7 +31,6 @@ import {
   fwidth,
   max,
   mix,
-  mx_noise_float,
   normalMap,
   positionViewDirection,
   sin,
@@ -41,6 +40,7 @@ import {
   vec2,
   vec3,
 } from "three/tsl";
+import { noise3 } from "../atmosphere/noise";
 import { FLAT_ROWS, KNOTS_ACROSS, KNOTS_ALONG, paintCarpetPattern, paintFringe } from "./carpet-pattern";
 import { TurnRate } from "./turn-rate";
 import type { VehicleMesh } from "./vehicle-mesh";
@@ -91,7 +91,7 @@ function createPileMaterial(pattern: THREE.Texture): THREE.MeshPhysicalNodeMater
 
   // Grooves between knots read darker close up; the rug is a little lighter where it is worn.
   const groove = mix(float(1), tuft.mul(0.24).add(0.76), near.mul(pile));
-  const wear = mx_noise_float(vec3(surface.mul(vec2(9, 13.5)), 0)).mul(0.05).add(1);
+  const wear = noise3(vec3(surface.mul(vec2(9, 13.5)), 0)).mul(0.05).add(1);
   // Seen against the lean of the pile (from behind, the pile leaning toward the eye) the wool looks deeper.
   const pileDirection = vec3(bitangentView as unknown as THREE.Node<"vec3">).mul(-1);
   const against = dot(positionViewDirection, pileDirection).mul(pile).mul(front);
