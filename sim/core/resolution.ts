@@ -1,12 +1,14 @@
 /**
  * Keeps the flying smooth on computers that cannot draw every pixel in time.
  *
- * When frames come back slower than about 48 a second for a second or so,
- * the view is drawn with fewer pixels: the canvas keeps its size, so the
- * picture only softens a little. When frames come back well inside the time
- * for a few seconds, the pixels come back, a step at a time. A display that
- * refreshes 60 times a second and a computer that keeps up with it sit
- * between the two limits, so nothing changes there.
+ * The aim is a steady 60 frames a second. When frames come back slower than
+ * that on average for a second or so (a frame that misses the display's
+ * refresh waits for the next one, so even a few late frames pull the average
+ * well past it), the view is drawn with fewer pixels: the canvas keeps its
+ * size, so the picture only softens a little. When frames come back well
+ * inside the time for a few seconds, the pixels come back, a step at a time.
+ * A display that refreshes 60 times a second and a computer that keeps up
+ * with it sit between the two limits, so nothing changes there.
  *
  * A display that refreshes 60 times a second hides how much time a frame had
  * to spare, so after a while at fewer pixels with frames on time it tries a
@@ -18,8 +20,8 @@
  * ignores single long frames, which fewer pixels would not cure.
  */
 
-/** Slower than this on average (s per frame), and the view is drawn with fewer pixels. */
-const SLOW = 1 / 48;
+/** Slower than this on average (s per frame), and the view is drawn with fewer pixels: a little over a 60th of a second. */
+const SLOW = 1 / 57;
 /** Faster than this on average, and pixels come back. */
 const FAST = 1 / 72;
 /** For this long in a row (s) before each step down, and before each step up. */

@@ -104,12 +104,13 @@ class PassNamer extends THREE.InspectorBase {
   }
 }
 
-/** A name for something drawn: its own, its material's, or its parent's, with its kind. */
+/** A name for something drawn: its own, its material's, or the nearest named group it is part of, with its kind. */
 function objectName(object: THREE.Object3D): string {
   const material = (object as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
   const materialName = Array.isArray(material) ? material[0]?.name : material?.name;
-  const parentName = object.parent && !(object.parent as THREE.Scene).isScene ? object.parent.name : "";
-  const own = object.name || materialName || parentName || "unnamed";
+  let named = "";
+  for (let parent = object.parent; parent && !(parent as THREE.Scene).isScene && !named; parent = parent.parent) named = parent.name;
+  const own = object.name || materialName || named || "unnamed";
   return `${own} (${object.type})`;
 }
 

@@ -212,6 +212,7 @@ export function createDragon(): VehicleMesh {
   // ----- The head, riding on the vehicle's object ---------------------------------------------------
   const head = buildHead();
   const object = new THREE.Group();
+  object.name = "dragon";
   // The head is modelled at a handy size and drawn larger, inside a group of its own so the vehicle's object keeps its unit scale.
   const headParts = new THREE.Group();
   headParts.scale.setScalar(HEAD_SCALE);
