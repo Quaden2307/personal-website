@@ -7,6 +7,10 @@
  * the view into the turn. It leans with the bank, but less than the vehicle
  * does, so the horizon tilts without rolling over. Speed widens the view and
  * lets the vehicle pull ahead.
+ *
+ * Looking around (sim/camera/look.ts) turns this whole arrangement around the
+ * vehicle, the camera and the point it looks at together, so the vehicle
+ * keeps its place on screen while the view swings around it.
  */
 import type * as THREE from "three/webgpu";
 import type { CollisionField } from "../core/types";
@@ -42,7 +46,48 @@ const CLEARANCE = 2.5;
 const MIN_HORIZONTAL_VIEW = (68 * Math.PI) / 180;
 const DEG = Math.PI / 180;
 
+/** How far the view is turned from straight behind the vehicle (radians): positive yaw turns it left, positive pitch tilts it down. */
+export interface LookAngles {
+  yaw: number;
+  pitch: number;
+}
+
+const STRAIGHT_BEHIND: Readonly<LookAngles> = { yaw: 0, pitch: 0 };
+
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
+
+function smoothstep(edge0: number, edge1: number, value: number): number {
+  const t = clamp((value - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+/** Scratch vectors for turning the view, so that a frame allocates nothing. */
+const offset = { x: 0, y: 0, z: 0 };
+const aim = { x: 0, y: 0, z: 0 };
+const up = { x: 0, y: 1, z: 0 };
+
+/**
+ * Turns a vector measured from the vehicle by the look angles: first tilted
+ * over the vehicle (about the level axis across the camera's heading), then
+ * swung around it (about the vertical).
+ */
+function turnView(v: { x: number; y: number; z: number }, heading: number, look: Readonly<LookAngles>): void {
+  const backX = Math.sin(heading);
+  const backZ = Math.cos(heading);
+  // The vector as parts along the camera's back, right and up.
+  const back = v.x * backX + v.z * backZ;
+  const right = v.x * backZ - v.z * backX;
+  const cosTilt = Math.cos(look.pitch);
+  const sinTilt = Math.sin(look.pitch);
+  const tiltedBack = back * cosTilt - v.y * sinTilt;
+  const tiltedUp = back * sinTilt + v.y * cosTilt;
+  const turned = heading + look.yaw;
+  const turnedBackX = Math.sin(turned);
+  const turnedBackZ = Math.cos(turned);
+  v.x = turnedBackX * tiltedBack + turnedBackZ * right;
+  v.y = tiltedUp;
+  v.z = turnedBackZ * tiltedBack - turnedBackX * right;
+}
 
 export class ChaseCamera {
   private yaw = 0;
@@ -65,7 +110,7 @@ export class ChaseCamera {
     this.settled = false;
   }
 
-  update(pose: VehiclePose, p: VehicleProfile, dt: number): void {
+  update(pose: VehiclePose, p: VehicleProfile, dt: number, look: Readonly<LookAngles> = STRAIGHT_BEHIND): void {
     const toward = (seconds: number) => (dt <= 0 ? 0 : 1 - Math.exp(-dt / Math.max(seconds, 0.001)));
 
     // How far beyond cruise speed the vehicle is: 0 at cruise, 1 at boost, negative when slow.
@@ -91,9 +136,30 @@ export class ChaseCamera {
     // Behind the vehicle along the camera's own, slightly late, heading.
     const cosPitch = Math.cos(this.pitch);
     const distance = p.cameraDistance * (1 + 0.16 * this.boost);
-    let offsetX = Math.sin(this.yaw) * cosPitch * distance;
-    let offsetY = -Math.sin(this.pitch) * distance + p.cameraHeight;
-    let offsetZ = Math.cos(this.yaw) * cosPitch * distance;
+    offset.x = Math.sin(this.yaw) * cosPitch * distance;
+    offset.y = -Math.sin(this.pitch) * distance + p.cameraHeight;
+    offset.z = Math.cos(this.yaw) * cosPitch * distance;
+
+    // Look past the vehicle along its true heading, so the view leads into turns, climbs and dives.
+    const lookPitch = pose.pitch * LOOK_PITCH_SHARE;
+    const cosLook = Math.cos(lookPitch);
+    aim.x = -Math.sin(pose.yaw) * cosLook * p.cameraLookAhead;
+    aim.y = Math.sin(lookPitch) * p.cameraLookAhead + p.cameraHeight * 0.35;
+    aim.z = -Math.cos(pose.yaw) * cosLook * p.cameraLookAhead;
+    up.x = 0;
+    up.y = 1;
+    up.z = 0;
+
+    // Looking around turns all of it around the vehicle together.
+    const turned = look.yaw !== 0 || look.pitch !== 0;
+    if (turned) {
+      turnView(offset, this.yaw, look);
+      turnView(aim, this.yaw, look);
+      turnView(up, this.yaw, look);
+    }
+    let offsetX = offset.x;
+    let offsetY = offset.y;
+    let offsetZ = offset.z;
 
     // Rock in the way: come closer to the vehicle rather than look through the rock.
     const field = this.field;
@@ -132,18 +198,13 @@ export class ChaseCamera {
       rollShake = Math.sin(t * 52.9 + 0.6) * 0.03 * strength;
     }
 
-    // Look past the vehicle along its true heading, so the view leads into turns, climbs and dives.
-    const lookPitch = pose.pitch * LOOK_PITCH_SHARE;
-    const cosLook = Math.cos(lookPitch);
     const camera = this.camera;
     camera.position.set(x, y, z);
-    camera.up.set(0, 1, 0);
-    camera.lookAt(
-      pose.x - Math.sin(pose.yaw) * cosLook * p.cameraLookAhead,
-      pose.y + Math.sin(lookPitch) * p.cameraLookAhead + p.cameraHeight * 0.35,
-      pose.z - Math.cos(pose.yaw) * cosLook * p.cameraLookAhead,
-    );
-    camera.rotateZ(-(this.roll + rollShake));
+    camera.up.set(up.x, up.y, up.z);
+    camera.lookAt(pose.x + aim.x, pose.y + aim.y, pose.z + aim.z);
+    // Leaning with the bank only makes sense looking along the vehicle; seen from the side or above it would tip the world over.
+    const leaning = turned ? 1 - smoothstep(0.1, 0.7, Math.max(Math.abs(look.yaw), Math.abs(look.pitch))) : 1;
+    camera.rotateZ(-(this.roll * leaning + rollShake));
 
     // Speed widens the view. A tall, narrow window gets a wider one, so the sides stay in sight.
     let fov = (p.cameraFov + p.cameraFovBoost * this.boost) * DEG;

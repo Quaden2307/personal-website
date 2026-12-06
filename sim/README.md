@@ -1,6 +1,6 @@
 # Flight simulator
 
-The simulator behind `/fly`: a small plane flying through Zhangjiajie's sandstone pillars. It is plain TypeScript on three.js (`WebGPURenderer`, with its automatic WebGL 2 fallback). React is only used for the page around the canvas.
+The simulator behind `/fly`: a small plane, a magic carpet or a Chinese dragon flying through Zhangjiajie's sandstone pillars. It is plain TypeScript on three.js (`WebGPURenderer`, with its automatic WebGL 2 fallback). React is only used for the page around the canvas.
 
 ## Layout
 
@@ -8,9 +8,9 @@ The simulator behind `/fly`: a small plane flying through Zhangjiajie's sandston
 | --- | --- |
 | `sim/index.ts` | The front door: `startSim()` starts the simulator and, unless the page was opened with `bm=` or `fly=0`, a flight |
 | `sim/core/` | Start-up, the renderer, the frame loop, URL options, debug hooks, and `types.ts`, the contract every other part is written against |
-| `sim/flight/` | The flight model (`model.ts`), the vehicles as sets of numbers (`profile.ts`), what they look like, and `session.ts`, which ties one flight together |
+| `sim/flight/` | The flight model (`model.ts`), the vehicles as sets of numbers (`profile.ts`), what they look like (`vehicle-mesh.ts`, and the dragon in `dragon/`), the path flown lately (`path.ts`), which the dragon's body follows, and `session.ts`, which ties one flight together |
 | `sim/input/` | Keyboard, mouse, trackpad and touch |
-| `sim/camera/` | The chase camera |
+| `sim/camera/` | The chase camera, and looking around with the mouse (`look.ts`) |
 | `components/sim/` | The page around the canvas: loading, the start card, speed and height, the pause menu and the tuning panel |
 | `sim/worlds/<id>/` | One folder per world. `greybox` is a plain test valley; `zhangjiajie` is the real setting |
 | `sim/atmosphere/` | Sky, sun, haze, mist and the post-processing chain |
@@ -24,7 +24,7 @@ The simulator behind `/fly`: a small plane flying through Zhangjiajie's sandston
 - Import three.js from `three/webgpu` and shader nodes from `three/tsl`. Do not import plain `three` under `sim/`.
 - Nothing calls `Math.random()`. Random numbers come from `ctx.rng(label)`, which is derived from the seed, so any frame can be reproduced.
 - A world adds everything it shows to the scene itself, lights and sky included, and exposes a distance field if the plane can collide with it. See `WorldModule` in `sim/core/types.ts`.
-- A paused view is not drawn over and over. It is drawn for half a second after something changes (the camera, the clock, the window's size, the vehicle), and about once a second after that, less often where a frame is expensive. Code that changes the picture while the simulation is paused calls `sim.requestFrame()`.
+- A paused view is not drawn over and over. It is drawn for half a second after something changes (the camera, the clock, the window's size, the vehicle), and about once a second after that, less often where a frame is expensive. Code that changes the picture while the simulation is paused calls `sim.requestFrame()`. A pilot that keeps moving the camera while paused (looking around does) does it in `Pilot.whilePaused()`, which returns true when the view changed.
 - Reference photos are stock images. They are never committed.
 
 ## URL options
@@ -48,16 +48,18 @@ The simulator behind `/fly`: a small plane flying through Zhangjiajie's sandston
 
 | Control | What it does |
 | --- | --- |
-| `W` `A` `S` `D` or the arrow keys | Climb, turn left, dive, turn right |
-| The pointer | A stick: bring it to the ring in the middle of the window, then move it the way to go. The further from the ring, the harder the turn. A steering key takes over until the pointer is brought back to the ring |
-| A finger on a touch screen | A stick that rests wherever the finger first touched |
-| `Shift`, or the mouse button held | Faster |
-| `Space`, or the right mouse button | Slower |
-| `Q` `E` | Slide sideways (the carpet, while hovering) |
-| `Esc` or `P` | Pause and the menu: vehicle, pointer steering, inverted pitch |
+| `W` `A` `S` `D` or the arrow keys | Climb, turn left, dive, turn right. The keys are all the steering there is |
+| Left mouse button held, and the mouse moved | Look around the vehicle. Let go and the view swings back behind it. Works while paused too |
+| A finger on a touch screen | A stick that rests wherever the finger first touched (touch screens have no keys) |
+| `Shift` | Faster |
+| `Space` | Slower; the carpet and the dragon slow right down to a hover |
+| `Q` `E` | Slide sideways (the carpet and the dragon, while hovering) |
+| `Esc` or `P` | Pause and the menu: vehicle, inverted pitch |
 | `R` | Back to the starting point |
-| `V` | Switch between the plane and the carpet |
+| `V` | Switch between the plane, the magic carpet and the dragon |
 | `T` | The tuning panel |
+
+The dragon flies the same model as the others; only its body is different. Its head is the vehicle, and its body is laid along the path the head has flown (`sim/flight/path.ts`, `sim/flight/dragon/body.ts`), so in flight it follows the head through every turn. When the dragon slows to a hover the path is no longer left where it was flown: the head drags it round behind itself like a rope, so turning on the spot, rising or sliding swings the body round instead of folding the neck back over it.
 
 The flight model is arcade with assists: the controls set where the nose should go and smoothing takes it there, the wings and the nose level themselves, there is no stall, the edge of the world turns the vehicle back, and a hidden instructor steers away from rock ahead. A scrape bounces; a head-on hit fades out and puts the vehicle back on a safe stretch of its own path.
 
@@ -71,7 +73,7 @@ The model is plain arithmetic with no three.js in it, so it can be flown without
 npm run sim:flight-check
 ```
 
-This flies scripted inputs for a few hundred simulated minutes in about a second and checks what the model promises: level flight stays level, a held turn is steady, the edge turns the plane back, crashes hands off are rare, a crash puts the plane back somewhere safe, the same inputs give the same flight. It needs Node 22.18 or newer, which runs TypeScript files directly.
+This flies scripted inputs for a few hundred simulated minutes in about a second and checks what the model promises: level flight stays level, a held turn is steady, the edge turns the plane back, crashes hands off are rare, a crash puts the plane back somewhere safe, the same inputs give the same flight. It also checks that the dragon's body lies on the flown path at its full length, and that turning on the spot, rising or sliding never folds it. It needs Node 22.18 or newer, which runs TypeScript files directly.
 
 ## Checking frames
 
@@ -104,11 +106,12 @@ With a flight in progress there is also `__sim.flight`, for flying by script:
 
 | Call | What it does |
 | --- | --- |
-| `__sim.flight.state()` | Position, attitude (degrees), speed, height, and what the assists are doing |
+| `__sim.flight.state()` | Position, attitude (degrees), speed, height, what the assists are doing, and how far the view is turned (`lookYaw`, `lookPitch`) |
 | `__sim.flight.setInput({ turn, pitch, throttle, strafe })` | Flies with these controls, each from -1 to 1, instead of the keys and the pointer; `null` hands control back |
 | `__sim.flight.place(x, y, z, yaw)` | Puts the vehicle somewhere, level, at cruise speed |
 | `__sim.flight.reset()` | Back to the starting point |
-| `__sim.flight.setVehicle(id)` | `"plane"` or `"carpet"` |
+| `__sim.flight.setVehicle(id)` | `"plane"`, `"carpet"` or `"dragon"` |
 | `__sim.flight.setTuning(key, value)` | Changes one value of the vehicle's profile |
+| `__sim.flight.setLook({ yaw, pitch })` | Holds the view turned this far around the vehicle (degrees: positive yaw turns it left, positive pitch raises it above), as the mouse would; `null` lets it swing back |
 
 A flight starts paused behind its start card. For an exact, repeatable flight, keep it paused and step it: `__sim.pause()`, `__sim.flight.setInput({ turn: 1 })`, then `__sim.step(1 / 60)` as many times as needed and `await __sim.renderOnce()`.

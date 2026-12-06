@@ -1,14 +1,13 @@
 /**
- * Keyboard, mouse, trackpad and touch, turned into the four numbers the flight
- * model reads. Keys are matched by position on the keyboard (event.code), so
- * W A S D sit where they should on any layout.
+ * Keyboard, mouse, trackpad and touch, turned into what the flight model and
+ * the camera read. Keys are matched by position on the keyboard (event.code),
+ * so W A S D sit where they should on any layout.
  *
- * The pointer works like a stick: its distance from the middle of the window
- * is how hard the vehicle turns and climbs. The stick is picked up by bringing
- * the pointer to the ring in the middle, so a pointer that happens to be far
- * out never jerks the vehicle around. A finger on a touch screen is a stick
- * that rests wherever it first touched. Whichever was used last, keys or
- * pointer, does the steering.
+ * The keys fly the vehicle. The mouse only looks around: holding the left
+ * button and moving the mouse turns the view around the vehicle, and letting
+ * go brings the view back behind it (sim/camera/look.ts). On a touch screen,
+ * where there are no keys, a finger is a stick that rests wherever it first
+ * touched.
  */
 import type { ControlInput } from "../flight/model";
 
@@ -16,27 +15,31 @@ import type { ControlInput } from "../flight/model";
 export type ControlAction = "pause" | "reset" | "vehicle" | "tuning";
 
 export interface ControlOptions {
-  /** Up on the keys and the pointer pushes the nose down, as on a real stick. */
+  /** Up on the keys pushes the nose down, as on a real stick. */
   invertPitch: boolean;
-  /** Whether moving the pointer steers. */
-  pointerSteering: boolean;
 }
 
-/** Where the pointer "stick" is, for drawing it. Distances are in pixels and +y is up. */
-export interface PointerStick {
-  /** The pointer may steer: the option is on and no script is flying. */
-  enabled: boolean;
-  /** The pointer is steering now. */
+/** How far the mouse has asked the view to turn since it was last asked, and whether it is still being held. */
+export interface LookInput {
+  /** The left button is down over the view: the view stays where the mouse puts it. */
+  held: boolean;
+  /** Radians. Positive turns the view left, as yaw does everywhere in the simulator. */
+  yaw: number;
+  /** Radians. Positive tilts the view down, raising the camera above the vehicle. */
+  pitch: number;
+}
+
+/** Where a finger's stick is, for drawing it. Distances are in pixels from the middle of the window, and +y is up. */
+export interface TouchStick {
+  /** A finger is down and steering. */
   active: boolean;
-  /** The pointer has just moved without steering, so the pilot may be looking for the ring. */
-  seeking: boolean;
-  /** Where the stick rests, measured from the middle of the window. */
+  /** Where the stick rests: where the finger first touched. */
   originX: number;
   originY: number;
-  /** Where the pointer is, measured from where the stick rests. */
+  /** Where the finger is now, measured from where the stick rests. */
   x: number;
   y: number;
-  /** Radius of the ring that picks the stick up. */
+  /** Radius of the ring drawn where the stick rests. */
   ring: number;
 }
 
@@ -59,16 +62,16 @@ const ACTION_KEYS: Readonly<Record<string, ControlAction>> = {
   KeyT: "tuning",
 };
 
-/** Pointer travel that gives full deflection, as a share of the window's shorter side: for a mouse, and for a finger. */
-const REACH = 0.36;
+/** How far the view turns for a drag across the full height of the window (radians), so it feels the same in any window. */
+const LOOK_PER_HEIGHT = 1.4 * Math.PI;
+
+/** Finger travel that gives full deflection, as a share of the window's shorter side. */
 const TOUCH_REACH = 0.2;
-/** Shares of that travel: nothing happens inside the dead zone, and the ring picks the stick up. */
+/** Share of that travel inside which a finger does nothing, and the size of the ring drawn under it. */
 const DEAD_ZONE = 0.07;
 const RING = 0.12;
 /** Above 1, the middle of the stick's travel is gentler and the outside sharper. */
 const CURVE = 1.5;
-/** How long after a stray pointer movement the ring asks to be noticed (ms). */
-const SEEK_TIME = 1600;
 
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 
@@ -96,7 +99,7 @@ function keyBelongsToPage(event: KeyboardEvent): boolean {
   return false;
 }
 
-/** The simulator's own panels mark themselves with data-sim-ui; the pointer does not steer while it is over one. */
+/** The simulator's own panels mark themselves with data-sim-ui; a press on one belongs to the panel, not to the view. */
 function overPanel(event: Event): boolean {
   return event.target instanceof Element && event.target.closest("[data-sim-ui]") !== null;
 }
@@ -106,20 +109,22 @@ export class Controls {
   private options: ControlOptions;
   private scripted: ControlInput | null = null;
 
-  // The pointer, as a stick: -1 to 1 on each axis, +y up.
+  // Looking around with the mouse: which pointer holds the view, where it was last, and the turn not yet taken.
+  private lookPointer: number | null = null;
+  private lookX = 0;
+  private lookY = 0;
+  private lookYaw = 0;
+  private lookPitch = 0;
+
+  // A finger as a stick: -1 to 1 on each axis, +y up, and the same in pixels for drawing it.
+  private touchId: number | null = null;
   private stickX = 0;
   private stickY = 0;
-  private stickActive = false;
-  // The same in pixels: where the stick rests (from the middle of the window) and where the pointer is (from there).
   private originX = 0;
   private originY = 0;
   private offsetX = 0;
   private offsetY = 0;
   private reach = 1;
-  private strayedAt = -Infinity;
-  private boostButton = false;
-  private slowButton = false;
-  private touchId: number | null = null;
 
   constructor(
     private readonly host: HTMLElement,
@@ -134,21 +139,20 @@ export class Controls {
     host.addEventListener("pointerdown", this.onPointerDown);
     host.addEventListener("pointerup", this.onPointerUp);
     host.addEventListener("pointercancel", this.onPointerUp);
+    host.addEventListener("lostpointercapture", this.onPointerUp);
     host.addEventListener("contextmenu", this.onContextMenu);
-    document.documentElement.addEventListener("mouseleave", this.onLeave);
   }
 
   setOptions(options: ControlOptions): void {
     this.options = { ...options };
-    if (!options.pointerSteering) this.centreStick();
   }
 
-  /** Replaces the keys and the pointer with fixed values, for scripted checks. Null hands control back. */
+  /** Replaces the keys and the finger with fixed values, for scripted checks. Null hands control back. */
   setScripted(input: Partial<ControlInput> | null): void {
     this.scripted = input === null ? null : { pitch: 0, turn: 0, throttle: 0, strafe: 0, ...input };
   }
 
-  /** Writes the present controls into `out`. */
+  /** Writes the present flight controls into `out`. */
   read(out: ControlInput): ControlInput {
     if (this.scripted) {
       out.pitch = this.scripted.pitch;
@@ -161,26 +165,35 @@ export class Controls {
     const down = (a: string, b?: string) => (held.has(a) || (b !== undefined && held.has(b)) ? 1 : 0);
     let turn = down("KeyD", "ArrowRight") - down("KeyA", "ArrowLeft");
     let pitch = down("KeyW", "ArrowUp") - down("KeyS", "ArrowDown");
-    if (turn === 0 && pitch === 0 && this.options.pointerSteering && this.stickActive) {
+    if (turn === 0 && pitch === 0 && this.touchId !== null) {
       turn = shaped(this.stickX);
       pitch = shaped(this.stickY);
     }
     out.turn = turn;
     out.pitch = this.options.invertPitch ? -pitch : pitch;
-    const boost = down("ShiftLeft", "ShiftRight") || this.boostButton ? 1 : 0;
-    const slow = down("Space") || this.slowButton ? 1 : 0;
-    out.throttle = boost - slow;
+    out.throttle = down("ShiftLeft", "ShiftRight") - down("Space");
     out.strafe = down("KeyE") - down("KeyQ");
     return out;
   }
 
-  pointerStick(): PointerStick {
-    const enabled = this.options.pointerSteering && this.scripted === null;
-    const active = enabled && this.stickActive;
+  /** True while the left button holds the view. */
+  get looking(): boolean {
+    return this.lookPointer !== null;
+  }
+
+  /** Hands over the turn the mouse has asked for since the last call, and whether the button is still held. */
+  takeLook(out: LookInput): LookInput {
+    out.held = this.lookPointer !== null;
+    out.yaw = this.lookYaw;
+    out.pitch = this.lookPitch;
+    this.lookYaw = 0;
+    this.lookPitch = 0;
+    return out;
+  }
+
+  touchStick(): TouchStick {
     return {
-      enabled,
-      active,
-      seeking: enabled && !active && performance.now() - this.strayedAt < SEEK_TIME,
+      active: this.touchId !== null && this.scripted === null,
       originX: this.originX,
       originY: this.originY,
       x: this.offsetX,
@@ -189,13 +202,13 @@ export class Controls {
     };
   }
 
-  /** Lets go of every key and button, and centres the pointer stick. */
+  /** Lets go of every key, the mouse and the finger. */
   readonly releaseAll = (): void => {
     this.held.clear();
-    this.boostButton = false;
-    this.slowButton = false;
+    this.endLook();
     this.touchId = null;
-    this.centreStick();
+    this.stickX = 0;
+    this.stickY = 0;
   };
 
   dispose(): void {
@@ -206,8 +219,8 @@ export class Controls {
     this.host.removeEventListener("pointerdown", this.onPointerDown);
     this.host.removeEventListener("pointerup", this.onPointerUp);
     this.host.removeEventListener("pointercancel", this.onPointerUp);
+    this.host.removeEventListener("lostpointercapture", this.onPointerUp);
     this.host.removeEventListener("contextmenu", this.onContextMenu);
-    document.documentElement.removeEventListener("mouseleave", this.onLeave);
   }
 
   // ----- Keys -------------------------------------------------------------
@@ -226,27 +239,24 @@ export class Controls {
     event.preventDefault();
     if (event.repeat) return;
     this.held.add(event.code);
-    // The keys take over. The pointer steers again once it is brought back to the ring.
-    if (STEER_KEYS.has(event.code) && this.touchId === null) this.centreStick();
   };
 
   private readonly onKeyUp = (event: KeyboardEvent): void => {
     this.held.delete(event.code);
   };
 
-  // ----- Pointer ----------------------------------------------------------
+  // ----- Mouse: looking around -----------------------------------------------
 
-  private centreStick(): void {
-    this.stickX = 0;
-    this.stickY = 0;
-    this.stickActive = false;
-    this.strayedAt = -Infinity;
+  private endLook(): void {
+    this.lookPointer = null;
   }
 
-  /** Where the pointer is, in pixels from the middle of the window, and how far a full deflection reaches. */
-  private locate(event: PointerEvent, reachShare: number): { x: number; y: number } {
+  // ----- Pointer ----------------------------------------------------------------
+
+  /** Where the pointer is, in pixels from the middle of the window, and how far a finger's full deflection reaches. */
+  private locate(event: PointerEvent): { x: number; y: number } {
     const box = this.host.getBoundingClientRect();
-    this.reach = Math.max(1, Math.min(box.width, box.height) * reachShare);
+    this.reach = Math.max(1, Math.min(box.width, box.height) * TOUCH_REACH);
     return { x: event.clientX - (box.left + box.width / 2), y: box.top + box.height / 2 - event.clientY };
   }
 
@@ -260,29 +270,20 @@ export class Controls {
   private readonly onPointerMove = (event: PointerEvent): void => {
     if (event.pointerType === "touch") {
       if (event.pointerId !== this.touchId) return;
-      const at = this.locate(event, TOUCH_REACH);
+      const at = this.locate(event);
       this.moveStick(at.x, at.y);
       return;
     }
-    if (this.touchId !== null) return;
-    if (overPanel(event)) {
-      // Over a panel the pointer is busy with the panel: fly straight meanwhile.
-      this.centreStick();
-      return;
-    }
-    const at = this.locate(event, REACH);
-    this.originX = 0;
-    this.originY = 0;
-    if (!this.stickActive) {
-      if (Math.hypot(at.x, at.y) > this.reach * RING) {
-        this.offsetX = at.x;
-        this.offsetY = at.y;
-        this.strayedAt = performance.now();
-        return;
-      }
-      this.stickActive = true;
-    }
-    this.moveStick(at.x, at.y);
+    if (event.pointerId !== this.lookPointer) return;
+    const dx = event.clientX - this.lookX;
+    const dy = event.clientY - this.lookY;
+    this.lookX = event.clientX;
+    this.lookY = event.clientY;
+    if (dx === 0 && dy === 0) return;
+    const perPixel = LOOK_PER_HEIGHT / Math.max(200, this.host.clientHeight);
+    // Moving the mouse right turns the view right (a negative yaw); moving it down tilts the view down.
+    this.lookYaw -= dx * perPixel;
+    this.lookPitch += dy * perPixel;
   };
 
   private readonly onPointerDown = (event: PointerEvent): void => {
@@ -291,45 +292,39 @@ export class Controls {
       // The first finger steers for as long as it stays down, from wherever it landed.
       if (this.touchId !== null) return;
       this.touchId = event.pointerId;
-      const at = this.locate(event, TOUCH_REACH);
+      const at = this.locate(event);
       this.originX = at.x;
       this.originY = at.y;
-      this.stickActive = true;
       this.moveStick(at.x, at.y);
       return;
     }
-    if (event.button === 0) this.boostButton = true;
-    else if (event.button === 2) this.slowButton = true;
-    else return;
+    if (event.button !== 0 || this.lookPointer !== null) return;
+    this.lookPointer = event.pointerId;
+    this.lookX = event.clientX;
+    this.lookY = event.clientY;
     try {
-      // So that the button's release is heard even if it happens outside the window.
-      (event.target as Element).setPointerCapture(event.pointerId);
+      // So that the drag keeps turning the view, and its end is heard, even outside the window.
+      this.host.setPointerCapture(event.pointerId);
     } catch {
-      // Not every pointer can be captured; the worst case is a boost that lasts until the next click.
+      // Not every pointer can be captured; the view then stops turning when the pointer leaves the window.
     }
+    // No text selection or image dragging starts from a drag over the view.
+    event.preventDefault();
   };
 
   private readonly onPointerUp = (event: PointerEvent): void => {
     if (event.pointerType === "touch") {
       if (event.pointerId !== this.touchId) return;
       this.touchId = null;
-      this.centreStick();
+      this.stickX = 0;
+      this.stickY = 0;
       return;
     }
-    if (event.type === "pointercancel") {
-      this.boostButton = false;
-      this.slowButton = false;
-    } else if (event.button === 0) this.boostButton = false;
-    else if (event.button === 2) this.slowButton = false;
+    if (event.pointerId === this.lookPointer && (event.type !== "pointerup" || event.button === 0)) this.endLook();
   };
 
   private readonly onContextMenu = (event: Event): void => {
-    // The right button slows the vehicle, so it must not open a menu over the view.
+    // A menu popping up over the view would only get in the way of flying.
     if (!overPanel(event)) event.preventDefault();
-  };
-
-  private readonly onLeave = (): void => {
-    // The pointer left the window: without this the vehicle would keep the last turn for ever.
-    if (this.touchId === null) this.centreStick();
   };
 }
