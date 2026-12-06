@@ -182,6 +182,11 @@ const PREDICT_SECONDS = 2.6;
 const PREDICT_STEP = 0.2;
 /** The predicted path must stay this far from rock, beyond the vehicle's own size (m). */
 const PREDICT_MARGIN = 10;
+/** Past the look ahead, the path is followed on in a straight line for this long, in this many checks. */
+const ONWARD_SECONDS = 1.3;
+const ONWARD_CHECKS = 2;
+/** What `timeToRock` gives a path that is clear for the whole look ahead but heads on into rock: better than any path that meets rock sooner, not as good as one that is clear. */
+const PUT_OFF = PREDICT_SECONDS * 2;
 /**
  * When the path ahead ends in rock, the ways out the instructor tries: a turn
  * to the right (+1) or the left (-1), a climb, or a climbing turn, as shares
@@ -263,16 +268,27 @@ function timeToRock(
   let x = from.x;
   let y = from.y;
   let z = from.z;
+  let pitch = from.pitch;
   for (let seconds = PREDICT_STEP; seconds <= PREDICT_SECONDS + 1e-9; seconds += PREDICT_STEP) {
     const mid = seconds - PREDICT_STEP * 0.5;
     const roll = bank + (rollChange + rollPush * mid) * Math.exp(-rollOmega * mid);
-    const pitch = climb + (pitchChange + pitchPush * mid) * Math.exp(-pitchOmega * mid);
+    pitch = climb + (pitchChange + pitchPush * mid) * Math.exp(-pitchOmega * mid);
     heading -= turnScale * Math.tan(roll) * PREDICT_STEP;
     const level = Math.cos(pitch) * from.speed;
     x += -Math.sin(heading) * level * PREDICT_STEP;
     y += Math.sin(pitch) * from.speed * PREDICT_STEP;
     z += -Math.cos(heading) * level * PREDICT_STEP;
     if (field.distance(x, y, z) < clearance) return seconds;
+  }
+  // Clear all the way. But a path can end still heading for rock, such as a climb up the face of a cliff taller than
+  // it can top, which only puts the rock off. Follow it on a little further, wings level and the climb eased.
+  const onPitch = pitch * 0.5;
+  const alongX = -Math.sin(heading) * Math.cos(onPitch);
+  const alongY = Math.sin(onPitch);
+  const alongZ = -Math.cos(heading) * Math.cos(onPitch);
+  for (let k = 1; k <= ONWARD_CHECKS; k++) {
+    const reach = from.speed * ONWARD_SECONDS * (k / ONWARD_CHECKS);
+    if (field.distance(x + alongX * reach, y + alongY * reach, z + alongZ * reach) < clearance) return PUT_OFF;
   }
   return Infinity;
 }

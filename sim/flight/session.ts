@@ -27,6 +27,7 @@ import { Trail } from "./trails";
 import { createVehicleMesh, type MeshMotion, type VehicleMesh } from "./vehicle-mesh";
 import { createVehicleLighting, type VehicleLighting } from "./lighting";
 import { airSway, type Sway } from "./air";
+import { Settle } from "./settle";
 
 export interface FlightOptions extends ControlOptions {
   /** Which vehicle is flown: a key of `vehicles`. */
@@ -167,6 +168,8 @@ export class FlightSession implements Pilot {
   /** Where the vehicle was one step ago, and where it is drawn this frame. */
   private readonly previous = emptyPose();
   private readonly pose = emptyPose();
+  /** What is left of a sudden turn from a bounce off rock, which the drawn vehicle and view make smoothly. */
+  private readonly settle = new Settle();
   private readonly tip = new Vector3();
   private readonly motion: MeshMotion;
   private trails: Trail[] = [];
@@ -244,6 +247,12 @@ export class FlightSession implements Pilot {
       const share = pullShare(s.speed, this.currentProfile.cruiseSpeed);
       if (share > 0) this.path.pullBehind(s.x, s.y, s.z, s.yaw, s.pitch, s.roll, share, dt);
     }
+    if (events.grazed && !events.respawned) {
+      // A bounce turns the heading within this step. Drawn from where it pointed before, the vehicle turns smoothly.
+      this.settle.kick(wrapAngle(s.yaw - this.previous.yaw), s.pitch - this.previous.pitch);
+      this.previous.yaw = s.yaw;
+      this.previous.pitch = s.pitch;
+    }
     if (events.crashed) this.listener.onEvent?.("crash");
     if (events.grazed) this.listener.onEvent?.("graze");
   }
@@ -258,14 +267,16 @@ export class FlightSession implements Pilot {
       this.chase.snap();
       this.look.reset();
       for (const trail of this.trails) trail.clear();
+      this.settle.reset();
       this.jumped = false;
     }
     // Draw the vehicle between the last two steps, so motion is smooth at any refresh rate.
+    this.settle.update(frameSeconds);
     pose.x = from.x + (s.x - from.x) * blend;
     pose.y = from.y + (s.y - from.y) * blend;
     pose.z = from.z + (s.z - from.z) * blend;
-    pose.yaw = from.yaw + wrapAngle(s.yaw - from.yaw) * blend;
-    pose.pitch = from.pitch + (s.pitch - from.pitch) * blend;
+    pose.yaw = from.yaw + wrapAngle(s.yaw - from.yaw) * blend + this.settle.yaw;
+    pose.pitch = from.pitch + (s.pitch - from.pitch) * blend + this.settle.pitch;
     pose.roll = from.roll + (s.roll - from.roll) * blend;
     pose.speed = s.speed;
     pose.shake = s.shake;
