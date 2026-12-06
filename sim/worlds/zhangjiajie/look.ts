@@ -54,8 +54,8 @@ export const atmosphere: AtmosphereSettings = {
     scaleSmall: 230,
     scaleDetail: 250,
     scaleWisp: 70,
-    erosion: 0.55,
-    wisps: 0.35,
+    erosion: 0.62,
+    wisps: 0.65,
     color: [0.4, 0.45, 0.5],
     sunColor: [0.8, 0.78, 0.7],
     groundColor: [0.04, 0.06, 0.03],
@@ -63,18 +63,21 @@ export const atmosphere: AtmosphereSettings = {
     forward: 0.65,
     wind: [1.6, 0.7],
     maxDistance: 5200,
-    // The ravine below the viewpoint is full of mist, as in the main photo.
+    // Banks add up where they overlap, so they stand apart and barely reach the central group,
+    // which rises clear of the mist as an island, as in the main photo.
     banks: [
-      [5, 1755, 60, 100],
+      // Mist rising out of the ravine below the viewpoint, to the left of the central group.
+      [-19, 1663, 70, 90],
       [-25, 1690, 100, 70],
+      [-69, 1570, 75, 70],
+      // A low swell across the left of the view, and a bank behind the central group.
       [-330, 1380, 260, 18],
-      [55, 1410, 120, 46],
-      [-55, 1565, 75, 50],
-      // A dip in the mist around the central group, so that its pillars stand clear of it.
-      [35, 1495, 85, -45],
-      [140, 1430, 120, 45],
-      // Behind the rock heads on the right, mist hides the foot of the promontory.
-      [205, 1400, 210, 50],
+      [37, 1296, 90, 35],
+      // The dip that keeps the central group clear.
+      [30, 1500, 130, -75],
+      // To its right, and behind the rock heads, hiding the foot of the promontory.
+      [151, 1440, 80, 55],
+      [230, 1330, 150, 65],
     ],
   },
   grade: {
