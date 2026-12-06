@@ -61,7 +61,7 @@ The simulator behind `/fly`: a small plane, a magic carpet or a Chinese dragon f
 
 The dragon flies the same model as the others; only its body is different. Its head is the vehicle, and its body is laid along the path the head has flown (`sim/flight/path.ts`, `sim/flight/dragon/body.ts`), so in flight it follows the head through every turn. When the dragon slows to a hover the path is no longer left where it was flown: the head drags it round behind itself like a rope, so turning on the spot, rising or sliding swings the body round instead of folding the neck back over it.
 
-The flight model is arcade with assists: the controls set where the nose should go and smoothing takes it there, the wings and the nose level themselves, there is no stall, the edge of the world turns the vehicle back, and a hidden instructor steers away from rock ahead. A scrape bounces; a head-on hit fades out and puts the vehicle back on a safe stretch of its own path.
+The flight model is arcade with assists: the controls set where the nose should go and smoothing takes it there, the wings and the nose level themselves, there is no stall, the edge of the world turns the vehicle back, and a hidden instructor steers or climbs away from rock ahead, slowing down when it is boxed in. A scrape bounces; a head-on hit fades out and puts the vehicle back on a safe stretch of its own path.
 
 A vehicle is a set of numbers in `sim/flight/profile.ts`. The tuning panel changes them while flying and keeps the changes in the browser (`localStorage`, under `fly:tuning:<vehicle>`; the menu's choices are under `fly:options`). "Copy settings" puts the changed values on the clipboard, ready to become the defaults in `profile.ts`.
 
@@ -73,7 +73,7 @@ The model is plain arithmetic with no three.js in it, so it can be flown without
 npm run sim:flight-check
 ```
 
-This flies scripted inputs for a few hundred simulated minutes in about a second and checks what the model promises: level flight stays level, a held turn is steady, the edge turns the plane back, crashes hands off are rare, a crash puts the plane back somewhere safe, the same inputs give the same flight. It also checks that the dragon's body lies on the flown path at its full length, and that turning on the spot, rising or sliding never folds it. It needs Node 22.18 or newer, which runs TypeScript files directly.
+This flies scripted inputs for a few hundred simulated minutes in about twenty seconds and checks what the model promises: level flight stays level, a held turn is steady, the edge turns the plane back, crashes hands off are rare (in the grey-box valley, and low among Zhangjiajie's pillars for all three vehicles, using the baked rock in `public/sim/zhangjiajie/`), a crash puts the plane back somewhere safe, the same inputs give the same flight. It also checks that the dragon's body lies on the flown path at its full length, and that turning on the spot, rising or sliding never folds it. It needs Node 22.18 or newer, which runs TypeScript files directly.
 
 ## Checking frames
 
