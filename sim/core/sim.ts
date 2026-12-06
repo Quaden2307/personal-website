@@ -202,6 +202,9 @@ export class Sim {
     try {
       renderer = new THREE.WebGPURenderer({
         canvas,
+        // Every frame covers the whole canvas with an opaque picture, so the canvas is opaque: the
+        // browser then need not blend it over the page behind it each time it puts it on screen.
+        alpha: false,
         antialias: params.antialias ?? (quality === "high" || quality === "ultra"),
         forceWebGL: params.forceWebGL,
         powerPreference: "high-performance",
