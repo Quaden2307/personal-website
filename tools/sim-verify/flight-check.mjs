@@ -430,9 +430,12 @@ function flyDragon(legs, start = openAir.start) {
   for (const [seconds, input] of legs) {
     const steps = Math.round(seconds / STEP);
     for (let i = 0; i < steps; i++) {
+      const [fromX, fromY, fromZ] = [s.x, s.y, s.z];
       stepFlight(s, { ...NEUTRAL, ...input }, dragon, openAir, STEP);
-      path.record(s.x, s.y, s.z, s.yaw, s.pitch, s.roll);
+      // As sim/flight/session.ts does it.
       const share = pullShare(s.speed, dragon.cruiseSpeed);
+      path.carry(s.x - fromX, s.y - fromY, s.z - fromZ, share);
+      path.record(s.x, s.y, s.z, s.yaw, s.pitch, s.roll);
       if (share > 0) path.pullBehind(s.x, s.y, s.z, s.yaw, s.pitch, s.roll, share, STEP);
       trail.push([s.x, s.y, s.z]);
     }

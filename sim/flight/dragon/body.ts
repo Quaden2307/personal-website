@@ -103,6 +103,7 @@ export interface BodyMotion {
 }
 
 const point: PathPoint = { x: 0, y: 0, z: 0, upX: 0, upY: 1, upZ: 0 };
+const closest = { t: 0, dx: 0, dy: 0, dz: 0 };
 
 export class BodyLine {
   /** Each ring's distance behind the head (m) and its radius (m). */
@@ -196,6 +197,86 @@ export class BodyLine {
       centre[at + 2] += this.up[at + 2] * lift + this.right[at + 2] * sway;
     }
     this.frames();
+  }
+
+  /**
+   * Keeps `point` (the chase camera) `margin` metres clear of the body by moving it straight up or down, and returns
+   * the side it keeps it on: 1 above, -1 below, 0 when it is clear and was not moved. The camera sits closer behind
+   * the head than the body is long, so in a steep dive the body behind rises past it, and pulling up out of the dive
+   * sweeps the view down through it.
+   *
+   * Pass back the side from the frame before. A point that comes near the body from above is kept above, carried
+   * over the top however far the body swings past, and one that comes from below is kept below; it is let go only
+   * once it is clear by itself. So the view never goes through the body and never jumps from one side to the other.
+   */
+  keepOut(point: { x: number; y: number; z: number }, margin: number, side: number): number {
+    if (side === 0) {
+      // Not held: only a point inside the margin is moved, to the side of the body it is on.
+      side = this.entering(point.x, point.y, point.z, margin);
+      if (side === 0) return 0;
+    }
+    const move = this.clearing(point.x, point.y, point.z, margin, side);
+    if (move <= 0) return 0;
+    point.y += side * move;
+    return side;
+  }
+
+  /** If the point is within the margin of the body, the side of the body it is on (1 above, -1 below); else 0. */
+  private entering(px: number, py: number, pz: number, margin: number): number {
+    const radius = this.radius;
+    let deepest = 0;
+    let side = 0;
+    for (let i = 0; i < RINGS - 1; i++) {
+      const near = this.nearest(i * 3, px, py, pz);
+      const depth = radius[i] + (radius[i + 1] - radius[i]) * near.t + margin - Math.hypot(near.dx, near.dy, near.dz);
+      if (depth > deepest) {
+        deepest = depth;
+        side = near.dy >= 0 ? 1 : -1;
+      }
+    }
+    return side;
+  }
+
+  /**
+   * How far to move the point up (side 1) or down (side -1) to clear the body. Each stretch of the body keeps clear
+   * the inside of a dome over it (or a bowl under it): the margin beyond the body's top at its middle, falling away
+   * to the sides, so the move grows and shrinks smoothly as the body passes, wherever the point is.
+   */
+  private clearing(px: number, py: number, pz: number, margin: number, side: number): number {
+    const radius = this.radius;
+    let moved = 0;
+    // Over again until nothing is left to clear, as clearing one stretch can meet another.
+    for (let pass = 0; pass < 8; pass++) {
+      let most = 0;
+      const y = py + side * moved;
+      for (let i = 0; i < RINGS - 1; i++) {
+        const near = this.nearest(i * 3, px, y, pz);
+        const reach = radius[i] + (radius[i + 1] - radius[i]) * near.t + margin;
+        const need = reach - (near.dx * near.dx + near.dz * near.dz) / (2 * reach) - side * near.dy;
+        if (need > most) most = need;
+      }
+      if (most <= 1e-4) break;
+      moved += most;
+    }
+    return moved;
+  }
+
+  /** The nearest point to (px, py, pz) on the stretch of the body's line from the ring at `a` to the next: how far along it, and the way from it to the point. */
+  private nearest(a: number, px: number, py: number, pz: number): typeof closest {
+    const centre = this.centre;
+    const ax = centre[a];
+    const ay = centre[a + 1];
+    const az = centre[a + 2];
+    const dx = centre[a + 3] - ax;
+    const dy = centre[a + 4] - ay;
+    const dz = centre[a + 5] - az;
+    const length2 = dx * dx + dy * dy + dz * dz;
+    const t = length2 > 1e-12 ? clamp(((px - ax) * dx + (py - ay) * dy + (pz - az) * dz) / length2, 0, 1) : 0;
+    closest.t = t;
+    closest.dx = px - (ax + dx * t);
+    closest.dy = py - (ay + dy * t);
+    closest.dz = pz - (az + dz * t);
+    return closest;
   }
 
   /** The polyline the body is laid along: the head first, then the flown path, newest first. Returns its number of points. */

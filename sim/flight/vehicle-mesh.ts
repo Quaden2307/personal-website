@@ -56,6 +56,12 @@ export interface VehicleMesh {
   update(motion: Readonly<MeshMotion>): void;
   /** Writes a sphere in world space that holds the whole vehicle this frame (after `update`), for the vehicle's own shadow. */
   bounds(sphere: THREE.Sphere): void;
+  /**
+   * For a vehicle longer than the chase camera's distance (the dragon), which can swing through the view: moves a
+   * world-space point up or down to `margin` metres clear of the vehicle's parts behind the head. Takes and returns
+   * the side it keeps the point on, 1 above, -1 below or 0 when clear (see BodyLine.keepOut).
+   */
+  keepOut?(point: { x: number; y: number; z: number }, margin: number, side: number): number;
   dispose(): void;
 }
 

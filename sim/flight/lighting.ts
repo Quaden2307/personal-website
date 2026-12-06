@@ -3,11 +3,14 @@
  *
  * The worlds light their scenery with a sun and a sky (a hemisphere light).
  * Glossy paint, glass and metal also need something to reflect, or they look
- * like plastic. So this paints a small picture of that same sky all around the
- * vehicle (darker blue overhead, bright and hazy toward the horizon, brightest
- * around the sun, the ground's colour below) and gives it to the vehicle's
- * materials as their surroundings. It takes the place of the hemisphere light
- * on the vehicle, so the sky is not counted twice.
+ * like plastic. So this paints a picture of that same sky all around the
+ * vehicle (deeper overhead, bright and hazy toward the horizon, brightest
+ * around the sun), with a skyline of far ridges standing pale in the haze and
+ * land below the horizon that darkens to the ground's colour straight down,
+ * and gives it to the vehicle's materials as their surroundings. The crisp
+ * horizon and skyline are what make paint and glass read as glossy: they show
+ * in the reflection as they would on a real aircraft. It takes the place of
+ * the hemisphere light on the vehicle, so the sky is not counted twice.
  *
  * The sun on the vehicle is a light of its own that copies the world's sun.
  * That lets it do two things the world's sun cannot:
@@ -75,8 +78,12 @@ const PENUMBRA_SPREAD = 0.01;
 /** How quickly the vehicle's light follows a change of shade, seconds. */
 const SHADE_TIME = 0.12;
 
-const WIDTH = 128;
-const HEIGHT = 64;
+/**
+ * Width of the picture of the surroundings by quality, in pixels (it is half as tall). three.js turns it into a cube
+ * a quarter as wide for the reflections, so 512 gives faces of 128 pixels, under a degree each: sharp enough for the
+ * horizon to show crisply in gloss paint, glass and the dragon's eyes. 128 blurred every reflection by about 3°.
+ */
+const SURROUNDINGS_WIDTH: Record<QualityTier, number> = { low: 256, medium: 512, high: 512, ultra: 512 };
 /** The sky is painted again when the sun has moved more than this (cosine of the angle). */
 const SUN_MOVED = Math.cos((2 * Math.PI) / 180);
 
@@ -85,6 +92,50 @@ const clamp = (value: number, low: number, high: number) => Math.min(high, Math.
 function smoothstep(edge0: number, edge1: number, value: number): number {
   const t = clamp((value - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
+}
+
+/** A number from 0 to 1 that looks random but is always the same for the same two whole numbers. */
+function hash(ix: number, iy: number): number {
+  let h = Math.imul(ix, 374761393) + Math.imul(iy, 668265263);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+/** Smooth noise from 0 to 1 over a grid of cells, repeating every `period` cells along x so it joins up all the way round. */
+function noise(x: number, y: number, period: number): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+  const x0 = ((ix % period) + period) % period;
+  const x1 = (x0 + 1) % period;
+  const a = hash(x0, iy);
+  const b = hash(x1, iy);
+  const c = hash(x0, iy + 1);
+  const d = hash(x1, iy + 1);
+  return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+}
+
+/**
+ * The height of the far skyline all the way round, as the sine of its elevation, for each column of the picture:
+ * ridges between about 0.7° and 3° above the horizon, as hills and far rock stand when seen from the air. Waves of
+ * whole numbers of cycles round the circle, so the skyline meets itself behind the vehicle without a step.
+ */
+function skylineHeights(width: number): Float32Array {
+  const heights = new Float32Array(width);
+  for (let i = 0; i < width; i++) {
+    const a = ((i + 0.5) / width) * Math.PI * 2;
+    const wave =
+      0.5 * Math.sin(3 * a + 1.3) +
+      0.3 * Math.sin(7 * a + 4.1) +
+      0.18 * Math.sin(13 * a + 2.2) +
+      0.12 * Math.abs(Math.sin(29 * a + 0.7)) +
+      0.06 * Math.sin(53 * a + 5.3);
+    heights[i] = 0.012 + 0.04 * clamp((wave + 1.04) / 2.2, 0, 1);
+  }
+  return heights;
 }
 
 /** Materials that take light: the standard and physical node materials, and anything built on them. */
@@ -100,8 +151,11 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
   });
   const { sun, sky } = found;
 
-  const data = new Float32Array(WIDTH * HEIGHT * 4);
-  const texture = new THREE.DataTexture(data, WIDTH, HEIGHT, THREE.RGBAFormat, THREE.FloatType);
+  const width = SURROUNDINGS_WIDTH[options.quality];
+  const height = width / 2;
+  const skyline = skylineHeights(width);
+  const data = new Float32Array(width * height * 4);
+  const texture = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.FloatType);
   texture.mapping = THREE.EquirectangularReflectionMapping;
   texture.colorSpace = THREE.LinearSRGBColorSpace;
   texture.magFilter = THREE.LinearFilter;
@@ -155,27 +209,45 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
     const sunTint = sunColour.clone().multiplyScalar(1 / Math.max(1e-6, Math.max(sunColour.r, sunColour.g, sunColour.b)));
     const skyBrightness = 0.2126 * skyColour.r + 0.7152 * skyColour.g + 0.0722 * skyColour.b;
     const horizon = skyColour.clone().multiplyScalar(1.25).lerp(sunTint.multiplyScalar(skyBrightness * 1.6), 0.3);
+    // Far ridges stand pale in the haze, darker than the sky behind them; land just below the horizon is seen through
+    // some of that haze, and darkens to the ground's own colour looking more steeply down. The land stays well
+    // darker than the sky at the horizon, as it is from the air, so the horizon shows as a line in gloss paint.
+    const ridge = horizon.clone().lerp(groundColour, 0.4);
     const { x: sx, y: sy, z: sz } = sunDirection;
     const colour = new THREE.Color();
-    for (let j = 0; j < HEIGHT; j++) {
+    const below = new THREE.Color();
+    // Edges a pixel wide, so the horizon and skyline are as crisp as the picture allows.
+    const pixel = Math.PI / height;
+    for (let j = 0; j < height; j++) {
       // Rows run from straight down (v = 0) to straight up, as three.js reads an equirectangular picture.
-      const elevation = ((j + 0.5) / HEIGHT - 0.5) * Math.PI;
+      const elevation = ((j + 0.5) / height - 0.5) * Math.PI;
       const dy = Math.sin(elevation);
       const across = Math.cos(elevation);
       const high = Math.sqrt(Math.max(0, dy));
-      const skyShare = smoothstep(-0.05, 0.08, dy);
-      for (let i = 0; i < WIDTH; i++) {
-        const azimuth = ((i + 0.5) / WIDTH - 0.5) * Math.PI * 2;
+      const skyShare = smoothstep(-pixel, pixel, dy);
+      const down = Math.max(0, -elevation);
+      const depth = smoothstep(0, 0.3, down);
+      for (let i = 0; i < width; i++) {
+        const azimuth = ((i + 0.5) / width - 0.5) * Math.PI * 2;
         const dx = across * Math.cos(azimuth);
         const dz = across * Math.sin(azimuth);
         colour.copy(horizon).lerp(zenith, high);
-        // Below the horizon: the ground's colour, a little darker straight down, with the haze over it near the horizon.
-        const below = groundColour.clone().multiplyScalar(0.8 + 0.2 * (1 + dy));
-        colour.lerp(below, 1 - skyShare);
+        colour.lerp(ridge, smoothstep(-pixel, pixel, skyline[i] - dy));
+        if (skyShare < 1) {
+          // The land: patches of lighter and darker ground (clearings, rock, mist, forest), drawn closer together
+          // toward the horizon as distance foreshortens them, and fading into the haze there.
+          const u = (i / width) * 48;
+          const v = 3 / (down + 0.15);
+          const patches = 0.65 * noise(u, v, 48) + 0.35 * noise(u * 2, v * 2, 96) - 0.5;
+          const patchiness = 0.44 * smoothstep(0, 0.15, down);
+          below.copy(groundColour).multiplyScalar((0.82 + 0.18 * (1 + dy)) * (1 + patchiness * patches));
+          below.lerp(ridge, (1 - depth) * 0.5);
+          colour.lerp(below, 1 - skyShare);
+        }
         // A bright haze around the sun.
         const toSun = Math.max(0, dx * sx + dy * sy + dz * sz);
         const glow = 0.035 * toSun ** 6 + 0.3 * toSun ** 48;
-        const k = (j * WIDTH + i) * 4;
+        const k = (j * width + i) * 4;
         data[k] = colour.r + sunColour.r * glow;
         data[k + 1] = colour.g + sunColour.g * glow;
         data[k + 2] = colour.b + sunColour.b * glow;

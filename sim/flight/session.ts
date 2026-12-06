@@ -242,9 +242,12 @@ export class FlightSession implements Pilot {
       this.path.reset(s.x, s.y, s.z, s.yaw);
       this.listener.onEvent?.("respawn");
     } else {
-      this.path.record(s.x, s.y, s.z, s.yaw, s.pitch, s.roll);
-      // Slow or hovering, the vehicle drags its path round behind it, so the dragon's body swings after a turn on the spot.
+      // Slow or hovering, the vehicle takes its path with it as it rises, sinks or slides, and drags it round behind
+      // it as it turns, so the dragon's body follows without crumpling or folding.
       const share = pullShare(s.speed, this.currentProfile.cruiseSpeed);
+      const from = this.previous;
+      this.path.carry(s.x - from.x, s.y - from.y, s.z - from.z, share);
+      this.path.record(s.x, s.y, s.z, s.yaw, s.pitch, s.roll);
       if (share > 0) this.path.pullBehind(s.x, s.y, s.z, s.yaw, s.pitch, s.roll, share, dt);
     }
     if (events.grazed && !events.respawned) {
@@ -303,7 +306,7 @@ export class FlightSession implements Pilot {
     // The view: behind the vehicle, turned by however far the mouse has looked around.
     this.look.apply(this.controls.takeLook(this.lookInput));
     this.look.update(frameSeconds);
-    this.chase.update(pose, p, frameSeconds, this.look);
+    this.chase.update(pose, p, frameSeconds, this.look, this.mesh);
 
     // The streaks start where the tips are now, and turn to face the camera.
     const strength = s.crash > 0 ? 0 : this.streakStrength(pose);
@@ -322,7 +325,7 @@ export class FlightSession implements Pilot {
     this.look.apply(input);
     const swung = this.look.update(frameSeconds);
     if (!moved && !swung) return preparing;
-    this.chase.update(this.pose, this.currentProfile, frameSeconds, this.look);
+    this.chase.update(this.pose, this.currentProfile, frameSeconds, this.look, this.mesh);
     return true;
   }
 
@@ -638,7 +641,7 @@ export class FlightSession implements Pilot {
       setTuning: (key, value) => this.setTuning(key as TunableKey, value),
       setLook: (angles) => {
         this.look.pin(angles === null ? null : { yaw: angles.yaw / DEG, pitch: angles.pitch / DEG });
-        this.chase.update(this.pose, this.currentProfile, 0, this.look);
+        this.chase.update(this.pose, this.currentProfile, 0, this.look, this.mesh);
         this.sim.requestFrame();
       },
     };

@@ -7,8 +7,9 @@
  * streamlined ellipses. One material paints the whole airframe and draws its
  * details where they are on the body rather than in geometry: the windows, a
  * red and gold cheat line, the anti-glare panel in front of the windscreen,
- * the door, the flaps and the seams between panels. So the details stay sharp
- * however close the camera comes.
+ * the door, the flaps, the seams between skin panels with their rows of
+ * rivets, the fuel caps, and panels a shade apart in tone and gloss as real
+ * paint weathers. So the details stay sharp however close the camera comes.
  *
  * The ailerons, elevators and rudder are parts of their own, each with a round
  * nose turning in a cut-out behind the fixed surface, and they move with the
@@ -27,14 +28,18 @@ import {
   color,
   dot,
   float,
+  fract,
   fwidth,
+  hash,
   max,
   min,
   mix,
   normalLocal,
   positionLocal,
   pow,
+  round,
   smoothstep,
+  step,
   uniform,
   uv,
   vec2,
@@ -638,6 +643,14 @@ function roundedBox(z: FloatNode, y: FloatNode, cz: number, cy: number, hz: numb
   return max(q, vec2(0, 0)).length().add(min(max(q.x, q.y), 0)).sub(r);
 }
 
+/** Ribs along the wing are this far apart (m): each has a row of rivets across the chord. */
+const RIB_SPACING = 0.43;
+/** Rivet heads along a row are this far apart, and this wide across (m). */
+const RIVET_SPACING = 0.045;
+const RIVET_RADIUS = 0.0045;
+/** Where the fuselage's skin panels meet round its circumference, as distance back (z, m). */
+const FRAME_SEAMS = [1.32, 2.2, 3.05, 3.8];
+
 function createAirframeMaterial(): THREE.MeshPhysicalNodeMaterial {
   const material = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.32, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.06 });
   const p = positionLocal;
@@ -660,6 +673,20 @@ function createAirframeMaterial(): THREE.MeshPhysicalNodeMaterial {
     // Thinner than a pixel far away: fade rather than flicker.
     const fade = smoothstep(0.006, 0.02, width).oneMinus();
     return smoothstep(float(halfWidth), width.add(halfWidth), abs(distance)).oneMinus().mul(fade);
+  };
+  /**
+   * A row of rivet heads: `across` is the distance from the row's line and `along` the distance along it, both in
+   * metres. Close up each head is a dot; once the heads are only a few pixels apart they blur into a faint line,
+   * and that fades as the line gets thinner than a pixel, so the rows never flicker.
+   */
+  const rivets = (across: FloatNode, along: FloatNode): FloatNode => {
+    const pixel = max(fwidth(along), fwidth(across)).max(0.00002);
+    const cell = fract(along.div(RIVET_SPACING)).sub(0.5).mul(RIVET_SPACING);
+    const head = vec2(across, cell).length().sub(RIVET_RADIUS);
+    const resolved = smoothstep(RIVET_SPACING * 0.1, RIVET_SPACING * 0.25, pixel).oneMinus();
+    const heads = smoothstep(pixel.negate(), pixel, head).oneMinus().mul(resolved);
+    const blur = smoothstep(float(RIVET_RADIUS), pixel.add(RIVET_RADIUS), abs(across)).oneMinus().mul(resolved.oneMinus()).mul(0.4);
+    return heads.add(blur).mul(smoothstep(0.006, 0.02, pixel).oneMinus());
   };
 
   const white = color(0xeceae4);
@@ -714,6 +741,53 @@ function createAirframeMaterial(): THREE.MeshPhysicalNodeMaterial {
   const cowlSeam = max(line(z.add(2.05), 0.004), line(y.sub(0.04), 0.003).mul(edge(z.add(2.05)))).mul(body);
   const seams = max(max(max(aileron, flap), max(elevator, rudder)), max(doorLine, cowlSeam));
 
+  // ----- Skin: lap joints, rivets, fuel caps, and panels a shade apart ------------------------------------------
+  // On the wing, in metres: out from the middle, and along the chord, which is constant to 2.55 m out and then
+  // tapers to the tip (see wingPlan).
+  const out = span.mul(WING_SPAN);
+  const wingChord = mix(float(1.55), float(1.13), out.sub(2.55).div(5.15 - 2.55).clamp(0, 1));
+  const alongChord = chord.mul(wingChord);
+  const inWing = smoothstep(0.7, 0.75, out).mul(smoothstep(5.0, 5.05, out).oneMinus());
+  // Rows along the front and rear spars, and across the chord at every rib.
+  const sparRows = max(rivets(chord.sub(0.25).mul(wingChord), out), rivets(chord.sub(0.69).mul(wingChord), out));
+  const ribRows = rivets(out.sub(round(out.div(RIB_SPACING)).mul(RIB_SPACING)), alongChord).mul(step(0.12, chord));
+  // The leading edge's skin wraps round to just behind the nose, and the skins join across the span at two ribs.
+  const wingJoints = max(line(chord.sub(0.12).mul(wingChord), 0.0025), max(line(out.sub(1.72), 0.0025), line(out.sub(4.3), 0.0025)).mul(step(0.12, chord)));
+  const wingRivets = max(sparRows, ribRows).mul(inWing).mul(wing);
+  const wingSeams = wingJoints.mul(inWing).mul(wing);
+  // The tail's skins: a row along the spar and two across, on the tailplane and the fin.
+  const tailRows = max(
+    max(rivets(chord.sub(0.3).mul(0.9), span.mul(TAIL_SPAN)), rivets(abs(span.mul(TAIL_SPAN).sub(0.85)).sub(0.42), chord.mul(0.9))).mul(tailplane),
+    max(rivets(chord.sub(0.3).mul(1.2), surface.y.mul(1.5)), rivets(surface.y.sub(0.5).mul(1.5), chord.mul(1.2))).mul(fin).mul(smoothstep(0.17, 0.2, surface.y)),
+  );
+  // The body: skins meet in rings round the tail cone, and rivets run along the longerons under the windows, low on
+  // the cabin's sides and back along the tail cone.
+  let frames: FloatNode = float(0);
+  let panel: FloatNode = float(0);
+  for (const seam of FRAME_SEAMS) {
+    frames = max(frames, line(z.sub(seam), 0.0025));
+    panel = panel.add(step(seam, z));
+  }
+  const cabinLength = smoothstep(-1.97, -1.93, z).mul(smoothstep(1.3, 1.34, z).oneMinus());
+  const coneLength = smoothstep(1.3, 1.34, z).mul(smoothstep(4.05, 4.1, z).oneMinus());
+  const bodyRows = max(
+    max(rivets(y.sub(0.3), z), rivets(y.add(0.3), z)).mul(cabinLength),
+    rivets(y.sub(z.sub(1.3).mul(0.06).add(0.12)), z).mul(coneLength),
+  ).mul(side);
+  const rivetRows = max(max(wingRivets, tailRows), bodyRows.mul(body));
+  const joints = max(wingSeams, frames.mul(smoothstep(1.2, 1.3, z)).mul(body));
+  const skin = max(rivetRows, joints);
+  // A fuel cap on top of each wing, a metal disc in a dark ring, near the root.
+  const capDistance = vec2(out.sub(1.05), chord.sub(0.3).mul(wingChord)).length();
+  const onTop = smoothstep(0.3, 0.6, normalLocal.y);
+  const capRing = line(capDistance.sub(0.046), 0.004).mul(onTop).mul(wing);
+  const cap = edge(capDistance.sub(0.042)).mul(onTop).mul(wing);
+  // Each skin panel a shade apart in tone and gloss, as paint is that has weathered for a few years.
+  const wingPanel = round(out.div(0.86)).add(step(0.12, chord).mul(13)).add(step(0.72, chord).mul(29)).add(step(0, surface.y).mul(57));
+  const panelId = mix(mix(float(101), wingPanel, wing), panel.add(step(0, p.x).mul(7)).add(203), body);
+  const tone = hash(panelId).sub(0.5);
+  const gloss = hash(panelId.add(17)).sub(0.5);
+
   // A little grime along the belly, from the exhaust back.
   const belly = smoothstep(-0.55, -0.3, y).oneMinus().mul(body).mul(smoothstep(-2.4, -1.8, z)).mul(smoothstep(0.2, 1.6, z).oneMinus());
 
@@ -721,16 +795,21 @@ function createAirframeMaterial(): THREE.MeshPhysicalNodeMaterial {
   paint = mix(paint, gold, pin);
   paint = mix(paint, dark, glare);
   paint = paint.mul(float(1).sub(belly.mul(0.12)));
+  paint = paint.mul(tone.mul(0.05).add(1));
   paint = paint.mul(float(1).sub(seams.mul(0.55)));
+  paint = paint.mul(float(1).sub(joints.mul(0.4)));
+  paint = paint.mul(float(1).sub(rivetRows.mul(0.3)));
+  paint = mix(paint, color(0xc4c8cc), cap);
+  paint = paint.mul(float(1).sub(capRing.mul(0.6)));
   // The glass is nearly black itself: what shows in it is its reflection, and the cabin behind it (sim/flight/cabin.ts).
   const glassColour = color(0x040506);
   material.colorNode = mix(paint, glassColour, glass);
   material.emissiveNode = cabinView(glass);
   // Glass is smooth; the anti-glare panel is matte; seams catch a little less light.
-  material.roughnessNode = mix(mix(float(0.3), float(0.75), glare).add(seams.mul(0.2)), float(0.03), glass);
-  material.clearcoatNode = mix(float(1), float(0.15), glare);
-  material.clearcoatRoughnessNode = float(0.06);
-  material.metalnessNode = float(0);
+  material.roughnessNode = mix(mix(float(0.3).add(gloss.mul(0.08)), float(0.75), glare).add(seams.mul(0.2)).add(skin.mul(0.1)), float(0.03), glass);
+  material.clearcoatNode = mix(mix(float(1), float(0.15), glare), float(0.4), cap);
+  material.clearcoatRoughnessNode = float(0.06).add(gloss.mul(0.05)).add(skin.mul(0.08));
+  material.metalnessNode = cap.mul(0.6);
   return material;
 }
 
