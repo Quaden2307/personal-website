@@ -11,13 +11,18 @@
  *
  * World frame: +X east, +Y up, +Z south, y = 0 at the valley datum.
  */
-import { createNoise, lerp, smoothstep } from "./noise.mjs";
+import { clamp, createNoise, lerp, smoothstep } from "./noise.mjs";
 
 export const WORLD = {
   /** Mean radius of the rim line, metres from the world centre. */
   rimRadius: 2080,
-  /** Height of the plateau around the valley. */
+  /**
+   * Height of the plateau around the valley: `plateauHeight` on the viewpoint's side, falling
+   * to `farPlateauHeight` across the valley. The main photo is taken from high ground and
+   * looks down on the far side, where the mountains rise from below the eye's level.
+   */
   plateauHeight: 340,
+  farPlateauHeight: 255,
   /** Height the talus slope reaches at the foot of the rim cliffs. */
   talusTop: 236,
   /** Width of the talus slope, measured inward from the rim line. */
@@ -29,6 +34,9 @@ export const WORLD = {
   /** Horizon: the ground keeps rolling out to here. */
   farRadius: 16000,
 };
+
+/** Metres beyond the rim line where the mountains around the plateau begin to rise. */
+const MOUNTAIN_START = 300;
 
 /**
  * Hand-placed hills and ridges, as seen from the viewpoint. Each end of a crest line is
@@ -93,6 +101,13 @@ export function createTerrain(seed) {
     return r;
   }
 
+  /** Height of the plateau in direction `theta` from the centre (before its small undulation). */
+  function plateauAt(theta) {
+    let dTheta = theta - WORLD.spurAngle;
+    dTheta = Math.abs(Math.atan2(Math.sin(dTheta), Math.cos(dTheta)));
+    return lerp(WORLD.farPlateauHeight, WORLD.plateauHeight, 1 - smoothstep(0.35, 1.4, dTheta));
+  }
+
   /** Metres inside the rim line (negative outside, on the plateau). */
   function insideRim(x, z) {
     return rimAt(Math.atan2(z, x)) - Math.hypot(x, z);
@@ -130,14 +145,21 @@ export function createTerrain(seed) {
       const gully = 26 * noise.fbm2(x / 150 + 11, z / 150, 3) * t * (1 - 0.5 * t);
       return lerp(floor, WORLD.talusTop, Math.pow(t, 1.5)) + gully;
     }
-    // The plateau: a quick step up at the rim line, then rolling upland that
-    // rises slowly into distant ridges.
-    const plateau = WORLD.plateauHeight + 14 * noise.fbm2(x / 520, z / 520 + 2.2, 3);
+    // The plateau: a quick step up at the rim line and a few hundred metres of rolling
+    // upland, then mountains. A first range of forested ridges stands two or three
+    // kilometres out and makes the skyline of the main view; a second, higher range far
+    // beyond it shows over the first as paler peaks. Ridged noise gives both ranges sharp
+    // crests with spurs running down from them. Nothing changes within MOUNTAIN_START of
+    // the rim, where the flying area and the ground chunks end.
+    const plateau = plateauAt(Math.atan2(z, x)) + 14 * noise.fbm2(x / 520, z / 520 + 2.2, 3);
     const out = -d;
-    const upland =
-      smoothstep(500, 7000, out) * (110 + 440 * Math.max(0, noise.fbm2(x / 2600 + 5, z / 2600, 4) + 0.3)) +
-      smoothstep(300, 2500, out) * 60 * noise.fbm2(x / 900, z / 900 + 4, 3);
-    return lerp(WORLD.talusTop, plateau, smoothstep(0, 46, out)) + upland;
+    const rolling = smoothstep(MOUNTAIN_START, 1400, out) * 30 * noise.fbm2(x / 700, z / 700 + 4, 3);
+    // Along each crest a slower noise picks out peaks and saddles, so the skyline is jagged.
+    const peaks1 = clamp(0.6 + 0.8 * noise.fbm2(x / 1100 + 1.7, z / 1100 - 2.9, 3), 0.25, 1);
+    const first = smoothstep(MOUNTAIN_START, 1800, out) * (80 + 360 * peaks1 * noise.ridged3(x / 1500 + 3.3, 0.61, z / 1500, 6));
+    const peaks2 = clamp(0.6 + 0.8 * noise.fbm2(x / 2600 - 4.1, z / 2600 + 6.3, 3), 0.25, 1);
+    const second = smoothstep(4000, 10000, out) * (100 + 340 * peaks2 * noise.ridged3(x / 3600 + 9.1, 4.4, z / 3600, 6));
+    return lerp(WORLD.talusTop, plateau, smoothstep(0, 46, out)) + rolling + first + second;
   }
 
   /** The ground with the hand-placed hills and ridges added. */
@@ -241,5 +263,5 @@ export function createTerrain(seed) {
     }
   }
 
-  return { height: heightWithMounds, normal, insideRim, rimAt, ridge, stageMask, spurTip, viewpoint };
+  return { height: heightWithMounds, normal, insideRim, rimAt, plateauAt, ridge, stageMask, spurTip, viewpoint };
 }

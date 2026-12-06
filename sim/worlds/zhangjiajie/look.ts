@@ -36,9 +36,13 @@ export const atmosphere: AtmosphereSettings = {
   haze: {
     density: 0.00026,
     falloffHeight: 450,
-    color: [0.6, 0.56, 0.46],
-    sunColor: [0.42, 0.43, 0.33],
-    bank: { start: 500, end: 3600, depth: 2.0, top: 400 },
+    // Warm and a little golden, as the photo's distance is.
+    color: [0.62, 0.55, 0.41],
+    sunColor: [0.46, 0.42, 0.29],
+    // Thick enough to pale each row of pillars behind the last, thin enough that the stone
+    // forest still shows all the way to the far rim. It lies below the far plateau's cliffs,
+    // so the mountains behind them stand out darker.
+    bank: { start: 0, end: 3000, depth: 0.72, top: 340 },
   },
   mist: {
     density: 0.018,

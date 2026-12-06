@@ -195,6 +195,13 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   return material;
 }
 
+/**
+ * Where the mountains beyond the rim begin and are complete, metres from the world centre:
+ * the rim line lies about 2080 m out and the mountains rise from 300 m past it
+ * (tools/worldgen/lib/terrain.mjs).
+ */
+const MOUNTAINS = [2250, 3200] as const;
+
 /** Width of the cells that stand for single crowns where the forest is drawn by shading alone, metres. */
 const CROWN_CELL = 8.5;
 
@@ -255,12 +262,17 @@ export function createCanopyMaterial(
   // The gaps between crowns, and between clumps of leaves, are dark all the way down.
   const depth = mix(float(0.18), float(1), smoothstep(0.05, 0.7, occlusion)).mul(mix(float(1), smoothstep(0.1, 0.6, clump), clumpFade.mul(0.6)));
   color = color.mul(depth);
+  // The mountains beyond the rim (the ground mesh past MOUNTAINS metres from the centre).
+  const far = options.ground ? smoothstep(MOUNTAINS[0], MOUNTAINS[1], p.xz.length()) : float(0);
   if (options.ground) {
-    // The far mountains beyond the rim are seen against the light, through miles of air:
-    // their forest reads dark and grey-green, not as the sunlit green of the valley.
-    const far = smoothstep(2300, 6500, p.xz.length());
+    // They stand against the light, seen through miles of air. The light that brightens the
+    // faces toward the camera in the valley (see lightAzimuth in the look) would show them as
+    // sunlit meadow; instead their forest is shaded by the real sun low in the sky: slopes
+    // turned away from it read dark and grey-green, and the faces toward it catch the light,
+    // which is what shows their ridges and spurs.
+    const sunward = clamp(dot(normalWorld, sun), 0, 1);
     const grey = dot(color, vec3(0.2126, 0.7152, 0.0722));
-    color = mix(color, vec3(grey).mul(vec3(0.95, 1.0, 1.0)).mul(0.62), far.mul(0.75));
+    color = mix(color, vec3(grey).mul(vec3(0.82, 1.0, 0.74)).mul(mix(float(0.24), float(0.9), sunward)), far.mul(0.9));
   }
   material.colorNode = color;
   material.aoNode = mix(float(0.3), float(1), occlusion).mul(mix(float(0.5), float(1), sky));
@@ -279,7 +291,7 @@ export function createCanopyMaterial(
   const lit = smoothstep(0.2, 0.8, sky);
   material.emissiveNode = rgb(palette.leafLight)
     .mul(sunTint)
-    .mul(through.mul(rim.mul(0.8).add(0.2)).mul(lit).mul(options.ground ? 0.5 : 1.6))
+    .mul(through.mul(rim.mul(0.8).add(0.2)).mul(lit).mul(options.ground ? float(0.5).mul(float(1).sub(far)) : float(1.6)))
     .add(leafTransmission(color, normalWorld, light, lit.mul(smoothstep(0.2, 0.8, occlusion))));
   return material;
 }

@@ -197,7 +197,10 @@ export function createLayout(shapes, terrain, seed) {
       const z = Math.sin(theta) * r;
       const nearView = Math.hypot(x - view.x, z - view.z) < 250;
       if (!nearView) {
-        const top = WORLD.plateauHeight + rng.range(-4, 14);
+        // On the far side, where the plateau is lower, the blocks stand higher above it, so
+        // that the rim still reads as a line of cliffs at the foot of the mountains.
+        const plateau = terrain.plateauAt(theta);
+        const top = plateau + rng.range(-4, 14) + 0.5 * (WORLD.plateauHeight - plateau);
         // Turn the block so that its long side runs along the rim.
         const turn = -theta + Math.PI / 2 + rng.range(-0.35, 0.35);
         add(id, x, z, top, scale, turn, rng());

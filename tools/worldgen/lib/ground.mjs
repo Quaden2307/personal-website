@@ -1,7 +1,7 @@
 /**
  * The ground as one mesh: rings around the world centre, finely spaced across
- * the valley and the rim, then growing wider out to the horizon, where the
- * rolling upland makes the distant ridgelines.
+ * the valley and the rim, close enough across the mountains beyond the plateau
+ * to draw their crests, then growing wider out to the horizon.
  *
  * Vertex colours follow the canopy layout: R ambient occlusion, G sky
  * visibility, B a hue value (here a slow noise, so the forest is not one flat
@@ -19,11 +19,15 @@ import { WORLD } from "./terrain.mjs";
  */
 export function buildGround(terrain, seed, cutouts = []) {
   const noise = createNoise(seed ^ 0x2545f491);
-  const segments = 384;
+  const segments = 512;
   const radii = [0];
   let r = 0;
   while (r < WORLD.rimRadius + 520) {
     r += 24;
+    radii.push(r);
+  }
+  while (r < 9000) {
+    r *= 1.03;
     radii.push(r);
   }
   while (r < WORLD.farRadius) {
