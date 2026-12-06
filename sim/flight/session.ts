@@ -26,6 +26,7 @@ import { tunables, vehicles, type TunableKey, type VehicleProfile } from "./prof
 import { Trail } from "./trails";
 import { createVehicleMesh, type MeshMotion, type VehicleMesh } from "./vehicle-mesh";
 import { createVehicleLighting, type VehicleLighting } from "./lighting";
+import { airSway, type Sway } from "./air";
 
 export interface FlightOptions extends ControlOptions {
   /** Which vehicle is flown: a key of `vehicles`. */
@@ -161,6 +162,10 @@ export class FlightSession implements Pilot {
   private listener: FlightListener = {};
   /** The vehicle was moved by something other than flying, so nothing should be smoothed across the move. */
   private jumped = true;
+  /** How the drawn vehicle rides the air this frame (sim/flight/air.ts). */
+  private readonly sway: Sway = { lift: 0, pitch: 0, roll: 0, yaw: 0 };
+  /** The system asks for less motion: no shake and no swaying in the air. */
+  private readonly calm: boolean;
 
   constructor(sim: Sim, host: HTMLElement) {
     this.sim = sim;
@@ -189,8 +194,8 @@ export class FlightSession implements Pilot {
     this.path.reset(x, y, z, world.spawn.heading);
     this.motion = { dt: 0, time: 0, pace: 0, speed: 0, boost: 0, path: this.path };
     this.mesh = this.showVehicle(this.currentProfile.id);
-    const calm = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-    this.chase = new ChaseCamera(sim.camera, world.collision, calm);
+    this.calm = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    this.chase = new ChaseCamera(sim.camera, world.collision, this.calm);
     this.refresh();
 
     if (sim.ctx.debug && window.__sim) window.__sim.flight = this.debugHandle();
@@ -244,15 +249,18 @@ export class FlightSession implements Pilot {
     pose.time = s.time;
 
     const p = this.currentProfile;
+    const pace = s.speed / Math.max(1, p.cruiseSpeed);
+    // The vehicle is drawn riding a little unsteady air; the camera keeps to the smooth path.
+    const sway = this.calm ? this.sway : airSway(p.id, s.time, pace, s.proximity, p.minSpeed <= 0, this.sway);
     const object = this.mesh.object;
-    object.position.set(pose.x, pose.y, pose.z);
-    object.rotation.set(pose.pitch, pose.yaw, -pose.roll);
+    object.position.set(pose.x, pose.y + sway.lift, pose.z);
+    object.rotation.set(pose.pitch + sway.pitch, pose.yaw + sway.yaw, -pose.roll - sway.roll);
     object.updateMatrixWorld();
     const motion = this.motion;
     motion.dt = frameSeconds;
     motion.time = s.time;
     motion.speed = s.speed;
-    motion.pace = s.speed / Math.max(1, p.cruiseSpeed);
+    motion.pace = pace;
     motion.boost = clamp((s.speed - p.cruiseSpeed) / Math.max(1, p.boostSpeed - p.cruiseSpeed), -1, 1.5);
     this.mesh.update(motion);
     this.mesh.bounds(this.reach);
