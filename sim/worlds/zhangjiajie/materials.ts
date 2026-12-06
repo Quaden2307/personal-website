@@ -389,16 +389,17 @@ export function createCanopyMaterial(
   const depth = mix(float(0.18), float(1), smoothstep(0.05, 0.7, occlusion)).mul(mix(float(1), smoothstep(0.1, 0.6, clump), clumpFade.mul(0.6)));
   color = color.mul(depth);
   // Where crowns stand on the ground around the camera (see crowns.ts), what shows of the
-  // ground between them is the shade beneath.
+  // ground between them is the deep shade beneath a closed canopy, dark and smooth: lit as
+  // open ground it showed the crowns as bushes dotted over a lawn.
   const under = options.under ?? float(0);
   if (options.under) {
-    color = color.mul(mix(float(1), float(0.42), under));
+    color = color.mul(mix(float(1), float(0.14), under));
     height = height.mul(float(1).sub(under));
   }
-  // Where cards of leaves cover a crown (see crowns.ts), its skin is the darker foliage inside,
-  // seen between the sprays.
+  // Where cards of leaves cover a crown (see crowns.ts), its skin is the dark foliage deep
+  // inside, seen between the sprays: smoother and duller than the outside of a crown.
   const inner = options.inner ?? float(0);
-  if (options.inner) color = color.mul(mix(float(1), float(0.22), inner));
+  if (options.inner) color = color.mul(mix(float(1), float(0.16), inner));
   // The mountains beyond the rim (the ground mesh past MOUNTAINS metres from the centre).
   const far = options.ground ? smoothstep(MOUNTAINS[0], MOUNTAINS[1], p.xz.length()) : float(0);
   if (options.ground) {
@@ -408,7 +409,8 @@ export function createCanopyMaterial(
   }
   // Leaves tilt every way: roughen the normal at crown, clump and leaf scale. The baked
   // normals follow each crown as a whole, so the clumps here are what break up its light.
-  const shading = bumpNormal(height.add(clump.mul(0.5)).add(lumps.mul(0.28)).add(leaf.mul(0.12)));
+  const detail = float(1).sub(under.mul(0.7)).sub(inner.mul(0.5));
+  const shading = bumpNormal(height.add(clump.mul(0.5).add(lumps.mul(0.28)).add(leaf.mul(0.12)).mul(detail)));
   if (options.ground) {
     // They stand against the light, seen through miles of air. The light that brightens the
     // faces toward the camera in the valley (see lightAzimuth in the look) would show them as
@@ -427,8 +429,11 @@ export function createCanopyMaterial(
   // Leaves are waxy: where they face between the sun and the eye they shine, and those
   // glints are the brightest, palest spots in a sunlit crown. On the ground drawn by shading
   // alone, crowns too small to see would each still catch a glint, in rows of white dots:
-  // there the forest turns matt as its crowns melt away.
-  material.roughnessNode = options.ground ? mix(float(0.55), float(0.92), smoothstep(1, 4, along)) : float(0.55);
+  // there the forest turns matt as its crowns melt away. Nothing shines in the shade under
+  // the crowns or deep inside them.
+  material.roughnessNode = options.ground
+    ? mix(mix(float(0.55), float(0.92), smoothstep(1, 4, along)), float(0.95), under)
+    : mix(float(0.55), float(1), inner);
 
   material.normalNode = shading;
   if (options.ground) {
