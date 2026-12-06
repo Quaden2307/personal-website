@@ -244,7 +244,10 @@ export interface CardNodes {
  * is lit as the crown under it is lit, with each clump tilted a little its own way.
  */
 export function createCardMaterial(card: CardNodes, view: { right: Vec3Node; up: Vec3Node }, leafTexture: THREE.Texture, light: SceneLight): THREE.MeshStandardNodeMaterial {
-  const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.5, metalness: 0 });
+  // Matt: shinier, the cards on the sides of a crown, whose leaves are lit as the crown's
+  // surface there and so meet the eye nearly edge on, caught white glints in clusters that
+  // read as blossom. The glow of the sun through the leaves is what makes them bright.
+  const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.85, metalness: 0 });
   const key = foliageKey(light);
   const corner = positionGeometry.xy;
   const turned = vec2(corner.x.mul(cos(card.spin)).sub(corner.y.mul(sin(card.spin))), corner.x.mul(sin(card.spin)).add(corner.y.mul(cos(card.spin))));

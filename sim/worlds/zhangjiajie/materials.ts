@@ -312,11 +312,15 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   // keep few of them (their summits simplify to points), so a far tower would show bare rock
   // to its tip. There the top of the rock is painted as treetops: the top part of the
   // pillar's height (the baked shapes run from -1 at the foot to 1 at the top), down to a
-  // ragged line that drops where a strip of trees runs down a wall, and every ledge or other
-  // upward face above the lowest third of the pillar.
+  // ragged line that drops where a strip of trees runs down a wall, and stands of trees on
+  // the ledges and other upward faces above the lowest third of the pillar.
   const height = positionGeometry.y;
   const capLine = float(SUMMIT_CAP).add(mx_noise_float(p.mul(0.035).add(5.1)).mul(0.08)).sub(strips.mul(0.25));
-  const summit = max(smoothstep(capLine, capLine.add(0.06), height), upward.mul(smoothstep(-0.4, -0.1, height))).mul(smoothstep(SUMMIT_FAR[0], SUMMIT_FAR[1], footprint));
+  // On the ledges the trees stand in stands with bare rock between, and their edge runs across
+  // the faces of the coarse levels rather than along them: by face alone, whole triangles of a
+  // far massif turned green.
+  const ledges = smoothstep(0.3, 0.75, normalWorld.y.add(mx_noise_float(p.mul(0.045).add(3.3)).mul(0.3))).mul(smoothstep(-0.25, 0.25, mx_noise_float(p.mul(0.012).add(8.9))));
+  const summit = max(smoothstep(capLine, capLine.add(0.06), height), ledges.mul(smoothstep(-0.4, -0.1, height))).mul(smoothstep(SUMMIT_FAR[0], SUMMIT_FAR[1], footprint));
   // Each treetop lit on top and dark in the gaps between, a few metres across, in stands of lighter and darker green.
   const treetops = smoothstep(0.15, 0.85, float(1).sub(mx_worley_noise_float(p.div(5.5), 1)));
   const stand = mx_noise_float(p.mul(0.05).add(2.7)).mul(0.12);
