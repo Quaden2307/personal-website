@@ -294,10 +294,13 @@ export class RockLeaves {
     geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0]), 3));
     geometry.setAttribute("uv", new THREE.BufferAttribute(new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), 2));
     geometry.setIndex([0, 1, 2, 0, 2, 3]);
-    this.centreAttribute = new THREE.InstancedBufferAttribute(this.centres, 4).setUsage(THREE.DynamicDrawUsage);
-    this.normalAttribute = new THREE.InstancedBufferAttribute(this.normals, 4, true).setUsage(THREE.DynamicDrawUsage);
-    this.dataAttribute = new THREE.InstancedBufferAttribute(this.data, 4, true).setUsage(THREE.DynamicDrawUsage);
-    this.shadeAttribute = new THREE.InstancedBufferAttribute(this.shades, 4, true).setUsage(THREE.DynamicDrawUsage);
+    // Left at the default usage: three sends a buffer marked for dynamic drawing whole every
+    // frame, whatever ranges are marked, which here came to megabytes a frame. At the default
+    // usage only the ranges flush() marks are sent, and only in frames where cards changed.
+    this.centreAttribute = new THREE.InstancedBufferAttribute(this.centres, 4);
+    this.normalAttribute = new THREE.InstancedBufferAttribute(this.normals, 4, true);
+    this.dataAttribute = new THREE.InstancedBufferAttribute(this.data, 4, true);
+    this.shadeAttribute = new THREE.InstancedBufferAttribute(this.shades, 4, true);
     geometry.setAttribute("rockCardCentre", this.centreAttribute);
     geometry.setAttribute("rockCardNormal", this.normalAttribute);
     geometry.setAttribute("rockCardData", this.dataAttribute);

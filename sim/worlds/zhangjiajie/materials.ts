@@ -269,6 +269,8 @@ const BED_THICK = 5.7;
  */
 const SUMMIT_CAP = 0.62;
 const SUMMIT_FAR = [0.3, 0.8] as const;
+/** How far past 1 either way the Perlin noise could reach, with room to spare (it stays within about 0.995). */
+const NOISE_REACH = 1.1;
 
 /**
  * Seen from a few hundred metres in, a wall breaks into blocks: the joints and bedding cut
@@ -412,38 +414,46 @@ const rockJoints = Fn(
 );
 
 /**
- * What the far rock is painted with, worked out only where a pixel is large enough for any of
- * it to show: the strips of plants down the walls (x), the noise of the summit cap's ragged
- * line (y), and of the stands of trees on ledges (z, w).
+ * What the far rock is painted with, where a pixel is large enough for any of it to show: the
+ * strips of plants down the walls (x), the noise of the summit cap's ragged line (y), and of
+ * the stands of trees on ledges (z, w). Each is worked out only where it can make a difference
+ * (`strips`, `cap` and `ledges` are 1 there, see createRockMaterial), and left at 0 elsewhere,
+ * which there gives the same colour: most of a far wall needs none of them.
  */
 const rockFar = Fn(
-  ([p, footprint]: [Vec3Node, FloatNode]) => {
+  ([p, footprint, strips, cap, ledges]: [Vec3Node, FloatNode, FloatNode, FloatNode, FloatNode]) => {
     const far = vec4(0, 0, 0, 0).toVar();
     If(footprint.greaterThan(SUMMIT_FAR[0]), () => {
-      far.assign(
-        vec4(
-          smoothstep(0.05, 0.55, noise3(vec3(p.x.mul(0.06), p.y.mul(0.007), p.z.mul(0.06)).add(41.3))),
-          noise3(p.mul(0.035).add(5.1)),
-          noise3(p.mul(0.045).add(3.3)),
-          noise3(p.mul(0.012).add(8.9)),
-        ),
-      );
+      If(strips.greaterThan(0.5), () => {
+        far.x.assign(smoothstep(0.05, 0.55, noise3(vec3(p.x.mul(0.06), p.y.mul(0.007), p.z.mul(0.06)).add(41.3))));
+      });
+      If(cap.greaterThan(0.5), () => {
+        far.y.assign(noise3(p.mul(0.035).add(5.1)));
+      });
+      If(ledges.greaterThan(0.5), () => {
+        far.z.assign(noise3(p.mul(0.045).add(3.3)));
+        far.w.assign(noise3(p.mul(0.012).add(8.9)));
+      });
     });
     return far;
   },
-  { p: "vec3", footprint: "float", return: "vec4" },
+  { p: "vec3", footprint: "float", strips: "float", cap: "float", ledges: "float", return: "vec4" },
 );
 
-/** The summit cap's treetops (x, lit on top and dark between) and stands of lighter and darker green (y), where a pixel is large enough for the cap to show. */
+/**
+ * The summit cap's treetops (x, lit on top and dark between) and stands of lighter and darker
+ * green (y), worked out only where the cap shows (`summit` above 0): elsewhere the cap's colour
+ * is mixed in by nothing, so it need not be known.
+ */
 const rockTreetops = Fn(
-  ([p, footprint]: [Vec3Node, FloatNode]) => {
+  ([p, summit]: [Vec3Node, FloatNode]) => {
     const tops = vec2(0, 0).toVar();
-    If(footprint.greaterThan(SUMMIT_FAR[0]), () => {
+    If(summit.greaterThan(0), () => {
       tops.assign(vec2(smoothstep(0.15, 0.85, float(1).sub(worley3(p.div(5.5)))), noise3(p.mul(0.05).add(2.7)).mul(0.12)));
     });
     return tops;
   },
-  { p: "vec3", footprint: "float", return: "vec2" },
+  { p: "vec3", summit: "float", return: "vec2" },
 );
 
 /**
@@ -548,19 +558,28 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   // the edge of the plants far down the walls, which would paint whole cliffs dark. And on the
   // walls only in strips that run down them: across the valley the photos show pale towers
   // with a cap of trees and streaks of green, not dark green towers.
-  const far = rockFar(p, footprint);
-  const strips = far.x;
-  const farPlants = smoothstep(0.55, 0.9, cover).mul(mix(strips, float(1), upward)).mul(smoothstep(0.4, 0.9, footprint));
-  color = mix(color, mix(rgb(palette.leafDark), rgb(palette.leafMid), 0.6), farPlants.mul(0.9));
-
-  // From afar a pillar's summit reads as a cap of trees: those on its top and its highest
+  //
+  // From afar a pillar's summit also reads as a cap of trees: those on its top and its highest
   // ledges crowd together, and more hang down the walls in strips below. The coarse levels
   // keep few of them (their summits simplify to points), so a far tower would show bare rock
   // to its tip. There the top of the rock is painted as treetops: the top part of the
   // pillar's height (the baked shapes run from -1 at the foot to 1 at the top), down to a
   // ragged line that drops where a strip of trees runs down a wall, and stands of trees on
   // the ledges and other upward faces above the lowest third of the pillar.
+  //
+  // The noises below the cap line and on the ledges only matter where they can move it there:
+  // the cap line never drops below SUMMIT_CAP less its noise's reach and a full strip, and a
+  // ledge needs a face turned up past what its noise can lift (the noise stays within about
+  // -1 to 1; NOISE_REACH leaves room). Elsewhere they are left out (see rockFar).
   const height = positionGeometry.y;
+  const capZone = height.greaterThan(SUMMIT_CAP - 0.08 * NOISE_REACH - 0.25);
+  const ledgeZone = height.greaterThan(-0.4).and(normalWorld.y.greaterThan(0.3 - 0.3 * NOISE_REACH));
+  const thickCover = cover.greaterThan(0.55).and(footprint.greaterThan(0.4));
+  const far = rockFar(p, footprint, float(capZone.or(thickCover)), float(capZone), float(ledgeZone));
+  const strips = far.x;
+  const farPlants = smoothstep(0.55, 0.9, cover).mul(mix(strips, float(1), upward)).mul(smoothstep(0.4, 0.9, footprint));
+  color = mix(color, mix(rgb(palette.leafDark), rgb(palette.leafMid), 0.6), farPlants.mul(0.9));
+
   const capLine = float(SUMMIT_CAP).add(far.y.mul(0.08)).sub(strips.mul(0.25));
   // On the ledges the trees stand in stands with bare rock between, and their edge runs across
   // the faces of the coarse levels rather than along them: by face alone, whole triangles of a
@@ -568,7 +587,7 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   const ledges = smoothstep(0.3, 0.75, normalWorld.y.add(far.z.mul(0.3))).mul(smoothstep(-0.25, 0.25, far.w));
   const summit = max(smoothstep(capLine, capLine.add(0.06), height), ledges.mul(smoothstep(-0.4, -0.1, height))).mul(smoothstep(SUMMIT_FAR[0], SUMMIT_FAR[1], footprint));
   // Each treetop lit on top and dark in the gaps between, a few metres across, in stands of lighter and darker green.
-  const tops = rockTreetops(p, footprint);
+  const tops = rockTreetops(p, summit);
   const treetops = tops.x;
   const stand = tops.y;
   const capColor = mix(rgb(palette.leafMid), rgb(palette.leafLight), clamp(treetops.mul(0.3).add(0.12).add(stand), 0, 1)).mul(mix(float(0.55), float(1), treetops));

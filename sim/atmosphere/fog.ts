@@ -20,6 +20,7 @@ import {
   screenCoordinate,
   screenUV,
   smoothstep,
+  texture,
   texture3D,
   uniform,
   vec2,
@@ -120,7 +121,6 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
 
   // Banks of mist: up to eight places where the surface stands higher.
   const bankList = (mist.banks ?? []).slice(0, 8);
-  const banks = bankList.map((bank) => uniform(new THREE.Vector4(bank[0], bank[1], bank[2], bank[3])));
   // The most the banks lift the mist anywhere. Where banks overlap their lifts add up, and a
   // sum of such bumps peaks close to one of their centres, so trying each centre is enough.
   const highestBank = Math.max(
@@ -128,15 +128,14 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
     ...bankList.map(([x, z]) => bankList.reduce((sum, [bx, bz, radius, rise]) => sum + Math.max(0, rise) * Math.exp(-((x - bx) ** 2 + (z - bz) ** 2) / (radius * radius)), 0)),
   );
 
-  /** How far the banks lift the surface of the mist above a position. */
-  const bankRise = (position: Vec3Node): FloatNode => {
-    let rise: FloatNode = float(0);
-    for (const bank of banks) {
-      const offset = position.xz.sub(bank.xy);
-      rise = rise.add(bank.w.mul(exp(dot(offset, offset).div(bank.z.mul(bank.z)).negate())));
-    }
-    return rise;
-  };
+  // What the banks lift the surface by, read from a map of it laid out once here (see
+  // createBankMap) rather than summed over every bank at every step of every ray, which cost
+  // about a tenth of the march.
+  const bankMap = createBankMap(bankList);
+
+  /** How far the banks lift the surface of the mist above a position. Read at level 0: inside the marching loop the GPU cannot pick a level itself. */
+  const bankRise = (position: Vec3Node): FloatNode =>
+    bankMap ? texture(bankMap.texture, position.xz.sub(vec2(bankMap.x, bankMap.z)).div(vec2(bankMap.width, bankMap.depth))).level(float(0)).r : float(0);
 
   /** The noise volume at a position, at a given scale (metres per repeat) and stretch. Read at level 0: inside the marching loop the GPU cannot pick a level itself. */
   const sample = (p: Vec3Node, scale: THREE.Node<"float">, stretch: Vec3Node) => texture3D(noise, p.div(scale).mul(stretch)).level(float(0));
@@ -170,6 +169,27 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
   };
 
   /**
+   * The highest the top of the mist can reach where the banks lift it by `rise`: the top with
+   * the large noise's swell and the heaps at their highest (as the march's own top, which takes
+   * the highest of the banks instead).
+   */
+  const topReach = (rise: FloatNode): FloatNode =>
+    uniforms.mistTop.add(uniforms.mistBillow.mul(0.6)).add(uniforms.mistBankTop.mul(rise)).add(uniforms.mistHeaps.mul(0.25));
+
+  /**
+   * mistBody, read only below topReach: above it the mist's cover is nothing, so its body is
+   * nothing too, and the noise need not be read. Much of a ray that enters the mist's layer
+   * from above passes over its top away from the banks.
+   */
+  const mistBodyBelowTop = (position: Vec3Node, rise: FloatNode): FloatNode => {
+    const body = float(0).toVar();
+    If(position.y.lessThan(topReach(rise)), () => {
+      body.assign(mistBody(position, rise));
+    });
+    return body;
+  };
+
+  /**
    * Mist density at a world position, 0..1 (to be multiplied by the extinction): the body
    * with its edges eaten away by finer noise. Knobbly cellular detail gives the edge of a
    * heap; finer smoky noise tears the thin parts into wisps.
@@ -194,25 +214,32 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
     return float(1 - g2).div(pow(float(1 + g2).sub(cosTheta.mul(2 * g)), 1.5));
   };
 
-  /** Light scattered toward the camera by a unit of mist at a position. */
-  const mistLight = (position: Vec3Node, direction: Vec3Node, rise: FloatNode): Vec3Node => {
-    // Optical depth toward the light: the mist between here and the light dims what reaches here.
-    let toLight: FloatNode = float(0);
-    for (let i = 0; i < lightSamples; i++) {
-      const [distance, length] = LIGHT_SAMPLES[i];
-      toLight = toLight.add(mistBody(position.add(vec3(uniforms.lightDirection).mul(distance)), rise).mul(length * lightScale));
-    }
-    toLight = toLight.mul(uniforms.mistDensity).mul(uniforms.mistShadow);
-    // Light from the sky comes from above: the mist overhead shades what lies under it.
-    let overhead: FloatNode = float(0);
-    if (skySample) overhead = mistBody(position.add(vec3(0, 28, 0)), rise).mul(40).mul(uniforms.mistDensity).mul(uniforms.mistShadow);
-
+  /**
+   * How much brighter the mist glows looking along a direction than looking across the light,
+   * for light that has scattered once and for light that has scattered more (see mistLight).
+   * The same all along a ray: worked out once for it, not at every step.
+   */
+  const glowToward = (direction: Vec3Node) => {
     // Forward scattering: the mist glows when the camera looks toward the sun. Light that has
     // scattered many times inside the mist fills the shade and has forgotten where it came
     // from, so each later bounce reaches further and glows less (Wrenninge's approximation).
     const toSun = dot(direction, sky.uniforms.sunDirection);
-    const glow = mix(float(1), phase(toSun, 0.55), uniforms.mistForward);
-    const glowSoft = mix(float(1), phase(toSun, 0.28), uniforms.mistForward);
+    return { glow: mix(float(1), phase(toSun, 0.55), uniforms.mistForward).toVar(), glowSoft: mix(float(1), phase(toSun, 0.28), uniforms.mistForward).toVar() };
+  };
+
+  /** Light scattered toward the camera by a unit of mist at a position, given the ray's glow (from glowToward). */
+  const mistLight = (position: Vec3Node, glow: FloatNode, glowSoft: FloatNode, rise: FloatNode): Vec3Node => {
+    // Optical depth toward the light: the mist between here and the light dims what reaches here.
+    let toLight: FloatNode = float(0);
+    for (let i = 0; i < lightSamples; i++) {
+      const [distance, length] = LIGHT_SAMPLES[i];
+      toLight = toLight.add(mistBodyBelowTop(position.add(vec3(uniforms.lightDirection).mul(distance)), rise).mul(length * lightScale));
+    }
+    toLight = toLight.mul(uniforms.mistDensity).mul(uniforms.mistShadow);
+    // Light from the sky comes from above: the mist overhead shades what lies under it.
+    let overhead: FloatNode = float(0);
+    if (skySample) overhead = mistBodyBelowTop(position.add(vec3(0, 28, 0)), rise).mul(40).mul(uniforms.mistDensity).mul(uniforms.mistShadow);
+
     const sunlit = exp(toLight.negate())
       .mul(glow)
       .add(exp(toLight.mul(-0.4)).mul(glowSoft).mul(0.5))
@@ -276,7 +303,7 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
       // March the part of the ray that lies inside the mist layer.
       const dirY = direction.y.greaterThanEqual(0).select(max(direction.y, 1e-5), min(direction.y, -1e-5));
       const tBottom = float(-40).sub(cameraPosition.y).div(dirY);
-      const tTop = uniforms.mistTop.add(uniforms.mistBillow.mul(0.6)).add(uniforms.mistBankTop.mul(highestBank)).add(uniforms.mistHeaps.mul(0.25)).sub(cameraPosition.y).div(dirY);
+      const tTop = topReach(float(highestBank)).sub(cameraPosition.y).div(dirY);
       const reachLimit = isSky.select(uniforms.mistMaxDistance, min(surfaceDistance, uniforms.mistMaxDistance));
       const tStart = max(min(tBottom, tTop), 0);
       const tEnd = min(max(tBottom, tTop), reachLimit);
@@ -286,25 +313,33 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
       const scattered = vec3(0).toVar();
       const jitter = interleavedGradientNoise(screenCoordinate.xy);
       const hazeColor = hazeColorToward(direction);
+      const { glow, glowSoft } = glowToward(direction);
+      // Where the step before this one ended, as a share of the march (see below).
+      const reached = float(0).toVar();
 
       If(marchLength.greaterThan(0.5), () => {
-        // Steps grow with distance: detail matters most close to the camera.
+        // Steps grow with distance: detail matters most close to the camera. Each step starts
+        // where the last one ended, so only its end is worked out.
         Loop(steps, ({ i }) => {
-          const u0 = float(i).div(steps);
           const u1 = float(i).add(1).div(steps);
-          const t0 = pow(u0, 1.6).mul(marchLength);
-          const t1 = pow(u1, 1.6).mul(marchLength);
+          // Held in a variable now: as a plain expression it would read `reached` after it moves on below.
+          const t0 = reached.mul(marchLength).toVar();
+          const end = pow(u1, 1.6).toVar();
+          const t1 = end.mul(marchLength);
+          reached.assign(end);
           const stepLength = t1.sub(t0);
           const distance = tStart.add(t0).add(stepLength.mul(jitter));
           const position = cameraPosition.add(direction.mul(distance)).toVar();
           const rise = bankRise(position).toVar();
-          const body = mistBody(position, rise).toVar();
+          const body = mistBodyBelowTop(position, rise);
           If(body.greaterThan(0.002), () => {
-            const amount = mistAmount(position, body);
+            // Where the body is solid its edges are not eaten away: however much the finer
+            // noise takes, the mist stays full (see mistAmount), so it need not be read.
+            const amount = body.greaterThanEqual(1).select(float(1), mistAmount(position, body));
             If(amount.greaterThan(0.002), () => {
               const stepTransmittance = exp(amount.mul(uniforms.mistDensity).mul(stepLength).negate());
               // The mist is seen through the haze in front of it, like anything else at its distance.
-              const light = mix(hazeColor, mistLight(position, direction, rise), hazeTransmittance(direction, distance));
+              const light = mix(hazeColor, mistLight(position, glow, glowSoft, rise), hazeTransmittance(direction, distance));
               scattered.addAssign(light.mul(transmittance.mul(float(1).sub(stepTransmittance))));
               transmittance.mulAssign(stepTransmittance);
             });
@@ -398,7 +433,60 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
     update(time: number) {
       uniforms.drift.value.set(-mist.wind[0] * time, time * 0.6, -mist.wind[1] * time);
     },
+    /** Frees the map of the banks (the noise volume is the caller's). */
+    dispose() {
+      bankMap?.texture.dispose();
+    },
   };
 }
 
 export type Fog = ReturnType<typeof createFog>;
+
+/** A bank lifts the mist by less than a hundredth of a metre past this many of its radii: the bank map stops there. */
+const BANK_REACH = 3;
+/** The bank map's spacing, as a share of the smallest bank's radius: fine enough that the lifts read from it are within about a fifth of a metre of the sums. */
+const BANK_SPACING = 1 / 12;
+/** The most texels the bank map has along a side. */
+const BANK_MAP_LIMIT = 512;
+
+/**
+ * A map of how far the banks of mist lift its surface (the sum, over the banks, of each one's
+ * rise times exp(-d²/r²) at a distance d from its middle), over the ground they reach, metres.
+ * Its outermost texels are left at zero, so that the edge, repeated past the map, reads zero.
+ * `x` and `z` are the map's corner and `width` and `depth` its size, metres. Null with no banks.
+ */
+function createBankMap(banks: readonly (readonly number[])[]) {
+  if (banks.length === 0) return null;
+  const reach = (bank: readonly number[]) => bank[2] * BANK_REACH;
+  const spacing = Math.max(1, Math.min(...banks.map((bank) => bank[2])) * BANK_SPACING);
+  let x0 = Math.min(...banks.map((bank) => bank[0] - reach(bank)));
+  let z0 = Math.min(...banks.map((bank) => bank[1] - reach(bank)));
+  const x1 = Math.max(...banks.map((bank) => bank[0] + reach(bank)));
+  const z1 = Math.max(...banks.map((bank) => bank[1] + reach(bank)));
+  // One texel of zeros all round the ground the banks reach.
+  const step = Math.max(spacing, (x1 - x0) / (BANK_MAP_LIMIT - 2), (z1 - z0) / (BANK_MAP_LIMIT - 2));
+  const columns = Math.ceil((x1 - x0) / step) + 2;
+  const rows = Math.ceil((z1 - z0) / step) + 2;
+  x0 -= step;
+  z0 -= step;
+  const data = new Uint16Array(columns * rows);
+  for (let row = 1; row < rows - 1; row++) {
+    for (let column = 1; column < columns - 1; column++) {
+      // Each texel holds the lift at its middle, where the GPU reads it exactly.
+      const x = x0 + (column + 0.5) * step;
+      const z = z0 + (row + 0.5) * step;
+      let rise = 0;
+      for (const [bx, bz, radius, lift] of banks) rise += lift * Math.exp(-((x - bx) ** 2 + (z - bz) ** 2) / (radius * radius));
+      data[row * columns + column] = THREE.DataUtils.toHalfFloat(rise);
+    }
+  }
+  const texture = new THREE.DataTexture(data, columns, rows, THREE.RedFormat, THREE.HalfFloatType);
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.wrapS = THREE.ClampToEdgeWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.generateMipmaps = false;
+  texture.needsUpdate = true;
+  return { texture, x: x0, z: z0, width: columns * step, depth: rows * step };
+}
+

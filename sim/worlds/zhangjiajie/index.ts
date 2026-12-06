@@ -282,6 +282,7 @@ const createWorld: WorldFactory = () => {
         lightSamples: MIST_LIGHT[ctx.quality].samples,
         skySample: MIST_LIGHT[ctx.quality].sky,
       });
+      owned.push(fog);
 
       if (ctx.debug) {
         const { x, z } = assets.data.viewpoint;
