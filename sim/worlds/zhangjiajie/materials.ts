@@ -1,6 +1,7 @@
 import * as THREE from "three/webgpu";
 import {
   Fn,
+  If,
   abs,
   attribute,
   cameraPosition,
@@ -16,6 +17,7 @@ import {
   fract,
   hash,
   max,
+  min,
   mix,
   mx_noise_float,
   mx_noise_vec3,
@@ -33,15 +35,17 @@ import {
   pow,
   smoothstep,
   transformDirection,
+  uint,
   uniform,
   vec3,
   vec4,
 } from "three/tsl";
-import { PAINTED_SEEN } from "./crownLayout";
+import { PAINTED_SEEN, STREAM } from "./crownLayout";
 import { palette } from "./look";
 
 type FloatNode = THREE.Node<"float">;
 type Vec3Node = THREE.Node<"vec3">;
+type UintNode = THREE.Node<"uint">;
 
 const rgb = (value: readonly [number, number, number]) => vec3(value[0], value[1], value[2]);
 
@@ -230,6 +234,77 @@ const SUMMIT_CAP = 0.62;
 const SUMMIT_FAR = [0.3, 0.8] as const;
 
 /**
+ * Seen from a few hundred metres in, a wall breaks into blocks: the joints and bedding cut
+ * it into irregular blocks a couple of metres across, and each block has weathered on its
+ * own, a shade lighter or darker than its neighbours, its face turned a little its own way,
+ * with a crack round it where the joint has opened. Lichens grow on it in pale and dark
+ * patches. Without all this a wall seen close reads as smooth clay. BLOCK is the blocks'
+ * size across and up, metres; they come in as one pixel shrinks from the second to the first
+ * of BLOCK_SEEN, metres.
+ */
+const BLOCK = [2.6, 1.8] as const;
+const BLOCK_SEEN = [0.12, 0.5] as const;
+
+/**
+ * The rock seen close (see BLOCK): from a point of it (metres), how much of the close detail
+ * to draw there (0 to 1), how steep it is there (0 to 1) and its colour so far, returns its
+ * colour with the blocks' shades, their cracks and the lichens on it, and the height in metres
+ * the blocks' turned faces and cracks add to its relief. Far rock skips all of it.
+ */
+const closeRock = Fn(([p, close, steep, color]: [Vec3Node, FloatNode, FloatNode, Vec3Node]) => {
+  const result = vec4(color, 0).toVar();
+  If(close.greaterThan(0.001), () => {
+    // The block the point lies in: the nearest of the jittered cell middles around it, warped a
+    // little so the blocks are of uneven sizes and their edges not all straight.
+    const scale = vec3(BLOCK[0], BLOCK[1], BLOCK[0]);
+    const q = p.div(scale).add(mx_noise_vec3(p.mul(0.09).add(71.1)).mul(0.4));
+    const cell = floor(q);
+    let nearest: FloatNode = float(64);
+    let next: FloatNode = float(64);
+    let offset: Vec3Node = vec3(0, 0, 0);
+    let key: UintNode = uint(0);
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const corner = cell.add(vec3(dx, dy, dz));
+          const k = uint(corner.x.add(4096))
+            .add(uint(corner.z.add(4096)).mul(uint(8192)))
+            .add(uint(corner.y.add(256)).mul(uint(STREAM * 16)));
+          const jitter = hash(k);
+          const middle = corner.add(vec3(jitter, fract(jitter.mul(7.31)), fract(jitter.mul(13.73))).mul(0.85).add(0.075));
+          const away = q.sub(middle).mul(scale);
+          const d = dot(away, away);
+          const nearer = d.lessThan(nearest);
+          next = nearer.select(nearest, min(next, d));
+          offset = nearer.select(away, offset);
+          key = nearer.select(k, key);
+          nearest = min(nearest, d);
+        }
+      }
+    }
+    // Metres to the nearest crack, roughly.
+    const toCrack = next.sqrt().sub(nearest.sqrt()).mul(0.5);
+    const shade = hash(key.add(uint(STREAM))).mul(0.2).add(0.9);
+    const lean = vec3(hash(key.add(uint(2 * STREAM))), hash(key.add(uint(3 * STREAM))), hash(key.add(uint(4 * STREAM)))).sub(0.5);
+    // Not every joint has opened: where one has not, the blocks either side only differ in shade.
+    const opened = smoothstep(0.15, 0.5, mx_noise_float(p.mul(0.23).add(19.3)));
+    const crack = float(1).sub(smoothstep(0.01, 0.06, toCrack)).mul(opened).mul(mix(float(0.4), float(1), steep));
+    // Lichens, in patches from a hand's span to a few metres: pale grey crusts and dark grey films.
+    const crust = mx_noise_float(p.mul(0.6).add(31.7)).add(mx_noise_float(p.mul(1.9).add(13.1)).mul(0.5));
+    const film = mx_noise_float(p.mul(0.45).add(57.3)).add(mx_noise_float(p.mul(1.5).add(5.9)).mul(0.5));
+    const paleCrust = smoothstep(0.2, 0.5, crust).mul(close);
+    const darkFilm = smoothstep(0.25, 0.55, film).mul(close);
+    let near: Vec3Node = color.mul(mix(float(1), shade, close));
+    near = mix(near, vec3(dot(near, vec3(0.3, 0.5, 0.2))).mul(1.15), paleCrust.mul(0.6));
+    near = near.mul(mix(float(1), float(0.5), darkFilm.mul(0.7))).mul(float(1).sub(crack.mul(close).mul(0.6)));
+    // Each block's face turned its own way, flat out to its rounded edges, and grooved cracks.
+    const relief = dot(offset, lean).mul(0.6).mul(smoothstep(0, 0.3, toCrack)).sub(crack.mul(0.12)).mul(close).mul(steep);
+    result.assign(vec4(near, relief));
+  });
+  return result;
+});
+
+/**
  * Sandstone: quartz sandstone that weathers from pale grey to warm tan. The beds
  * are thin, a couple of metres each, and every one has rounded off a little, so a
  * wall reads as a stack of blocks; joints run down the walls and step sideways
@@ -297,6 +372,11 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   // Rust-coloured patches where iron has leached out, here and there.
   const iron = smoothstep(0.3, 0.8, mx_noise_float(p.mul(vec3(0.045, 0.02, 0.045)).add(7.3)));
   color = mix(color, rgb(palette.rockIron), iron.mul(0.3));
+
+  // Seen close, the blocks, their cracks and the lichens (see BLOCK).
+  const close = float(1).sub(smoothstep(BLOCK_SEEN[0], BLOCK_SEEN[1], footprint));
+  const seenClose = closeRock(p, close, steep, color);
+  color = seenClose.xyz;
 
   // Water seeps out of a bedding crack and darkens the top of the bed below it, and the
   // flat tops, where rain sits, weather to a darker grey.
@@ -370,7 +450,7 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
     .add(pits.mul(0.085))
     .add(grain.mul(0.02))
     .add(mx_noise_float(p.mul(0.45)).mul(0.12).mul(float(1).sub(smoothstep(0.5, 2, footprint))));
-  material.normalNode = bumpNormal(relief);
+  material.normalNode = bumpNormal(relief.add(seenClose.w));
   return material;
 }
 
