@@ -150,8 +150,11 @@ export class StrandSet {
         const tangent = this.tangents[r];
         scratchNormal.addScaledVector(tangent, -scratchNormal.dot(tangent)).normalize();
         scratch.crossVectors(tangent, scratchNormal);
+        // Both ends close to a point, so no strand shows the open end of a tube where it leaves the skin or ends.
+        const closed = r === 0 || r === rings ? 0 : 1;
         const radius =
           size *
+          closed *
           (spec.shape === "whisker"
             ? spec.radius * (1 - 0.88 * t)
             : spec.radius * Math.pow(1 - t, 0.75) * (0.8 + 0.6 * Math.sin(Math.PI * t)));
