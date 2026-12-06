@@ -403,9 +403,10 @@ export function createCarpet(): VehicleMesh {
         [CARPET_WIDTH / 2, 0, CARPET_LENGTH / 2],
       ],
       tint: 0xffdf9a,
-      length: 5,
-      widthNear: 0.05,
-      widthFar: 0.14,
+      length: 6,
+      widthNear: 0.12,
+      widthFar: 0.5,
+      look: "sparkle",
     },
     update({ dt, time, pace }) {
       turnRate.update(object.quaternion, dt, 0.25);
