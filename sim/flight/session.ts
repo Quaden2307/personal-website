@@ -303,7 +303,7 @@ export class FlightSession implements Pilot {
     // The view: behind the vehicle, turned by however far the mouse has looked around.
     this.look.apply(this.controls.takeLook(this.lookInput));
     this.look.update(frameSeconds);
-    this.chase.update(pose, p, frameSeconds, this.look);
+    this.chase.update(pose, p, frameSeconds, this.look, this.mesh);
 
     // The streaks start where the tips are now, and turn to face the camera.
     const strength = s.crash > 0 ? 0 : this.streakStrength(pose);
@@ -322,7 +322,7 @@ export class FlightSession implements Pilot {
     this.look.apply(input);
     const swung = this.look.update(frameSeconds);
     if (!moved && !swung) return preparing;
-    this.chase.update(this.pose, this.currentProfile, frameSeconds, this.look);
+    this.chase.update(this.pose, this.currentProfile, frameSeconds, this.look, this.mesh);
     return true;
   }
 
@@ -638,7 +638,7 @@ export class FlightSession implements Pilot {
       setTuning: (key, value) => this.setTuning(key as TunableKey, value),
       setLook: (angles) => {
         this.look.pin(angles === null ? null : { yaw: angles.yaw / DEG, pitch: angles.pitch / DEG });
-        this.chase.update(this.pose, this.currentProfile, 0, this.look);
+        this.chase.update(this.pose, this.currentProfile, 0, this.look, this.mesh);
         this.sim.requestFrame();
       },
     };

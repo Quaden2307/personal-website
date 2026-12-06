@@ -42,6 +42,8 @@ const PITCH_SHARE = 0.6;
 const LOOK_PITCH_SHARE = 0.55;
 /** The camera keeps at least this far from rock (m). */
 const CLEARANCE = 2.5;
+/** How far the camera keeps from the vehicle's own body, where it is long enough to swing through the view (m). */
+const BODY_CLEARANCE = 1.5;
 /** Windows narrower than this still see this much from side to side (radians). */
 const MIN_HORIZONTAL_VIEW = (68 * Math.PI) / 180;
 const DEG = Math.PI / 180;
@@ -65,6 +67,12 @@ function smoothstep(edge0: number, edge1: number, value: number): number {
 const offset = { x: 0, y: 0, z: 0 };
 const aim = { x: 0, y: 0, z: 0 };
 const up = { x: 0, y: 1, z: 0 };
+const spot = { x: 0, y: 0, z: 0 };
+
+/** Something besides rock that the camera keeps out of: a vehicle's own long body (VehicleMesh.keepOut). */
+export interface KeepOut {
+  keepOut?(point: { x: number; y: number; z: number }, margin: number, side: number): number;
+}
 
 /**
  * Turns a vector measured from the vehicle by the look angles: first tilted
@@ -96,6 +104,10 @@ export class ChaseCamera {
   private boost = 0;
   /** Share of the full distance the camera may sit at without touching rock. */
   private room = 1;
+  /** Which side of the vehicle's own long body the camera is being kept on: 1 above, -1 below, 0 none (KeepOut). */
+  private bodySide = 0;
+  /** How far the camera is moved up (or down) to keep clear of that body, eased so a body that whips past does not jerk the view. */
+  private bodyLift = 0;
   private settled = false;
 
   constructor(
@@ -110,7 +122,7 @@ export class ChaseCamera {
     this.settled = false;
   }
 
-  update(pose: VehiclePose, p: VehicleProfile, dt: number, look: Readonly<LookAngles> = STRAIGHT_BEHIND): void {
+  update(pose: VehiclePose, p: VehicleProfile, dt: number, look: Readonly<LookAngles> = STRAIGHT_BEHIND, clearOf?: KeepOut): void {
     const toward = (seconds: number) => (dt <= 0 ? 0 : 1 - Math.exp(-dt / Math.max(seconds, 0.001)));
 
     // How far beyond cruise speed the vehicle is: 0 at cruise, 1 at boost, negative when slow.
@@ -125,6 +137,8 @@ export class ChaseCamera {
       this.roll = rollNow;
       this.boost = boostNow;
       this.room = 1;
+      this.bodySide = 0;
+      this.bodyLift = 0;
       this.settled = true;
     } else {
       this.yaw = wrapAngle(this.yaw + wrapAngle(pose.yaw - this.yaw) * toward(p.cameraLag));
@@ -186,6 +200,24 @@ export class ChaseCamera {
     let y = pose.y + offsetY;
     let z = pose.z + offsetZ;
     if (field?.groundHeight) y = Math.max(y, field.groundHeight(x, z) + 1.5);
+
+    // The dragon is longer than the camera is far behind it: in a steep dive its body rises past the view, and pulling
+    // up sweeps the view down through it. Stay clear of it, over or under it as the view came to it, unless that
+    // would mean going into rock.
+    let lift = 0;
+    if (clearOf?.keepOut) {
+      spot.x = x;
+      spot.y = y;
+      spot.z = z;
+      this.bodySide = clearOf.keepOut(spot, BODY_CLEARANCE, this.bodySide);
+      if (this.bodySide !== 0 && !(field && field.distance(spot.x, spot.y, spot.z) < CLEARANCE * 0.5)) lift = spot.y - y;
+    } else {
+      this.bodySide = 0;
+    }
+    // Away from the body at once, back to the usual place gently. The margin leaves room for the easing.
+    const away = Math.abs(lift) > Math.abs(this.bodyLift) && lift * this.bodyLift >= 0;
+    this.bodyLift += (lift - this.bodyLift) * toward(away ? 0.03 : 0.12);
+    y += this.bodyLift;
 
     // A scrape shakes the view for a moment.
     let rollShake = 0;
