@@ -34,7 +34,7 @@ export const atmosphere: AtmosphereSettings = {
     ambientIntensity: 2.1,
   },
   haze: {
-    density: 0.00026,
+    density: 0.00018,
     falloffHeight: 450,
     // Warm and a little golden, as the photo's distance is.
     color: [0.62, 0.55, 0.41],
@@ -42,25 +42,25 @@ export const atmosphere: AtmosphereSettings = {
     // Thick enough to pale each row of pillars behind the last, thin enough that the stone
     // forest still shows all the way to the far rim. It lies below the far plateau's cliffs,
     // so the mountains behind them stand out darker.
-    bank: { start: 0, end: 3000, depth: 0.72, top: 340 },
+    bank: { start: 700, end: 3000, depth: 0.85, top: 340 },
   },
   mist: {
-    density: 0.028,
+    density: 0.022,
     level: 88,
     top: 195,
     cover: 0.36,
     billow: 52,
-    heaps: 50,
+    heaps: 35,
     scaleLarge: 620,
     scaleSmall: 230,
     scaleDetail: 250,
     scaleWisp: 70,
-    erosion: 0.62,
+    erosion: 0.5,
     wisps: 0.65,
-    color: [0.46, 0.5, 0.54],
-    sunColor: [1.0, 0.96, 0.86],
+    color: [0.5, 0.52, 0.5],
+    sunColor: [0.8, 0.78, 0.66],
     groundColor: [0.04, 0.06, 0.03],
-    shadow: 4,
+    shadow: 3,
     forward: 0.65,
     wind: [1.6, 0.7],
     maxDistance: 5200,
@@ -94,15 +94,15 @@ export const atmosphere: AtmosphereSettings = {
 
 /** Surface colours (albedo), linear RGB. */
 export const palette = {
-  rockLight: [0.78, 0.75, 0.68],
-  rockDark: [0.55, 0.5, 0.43],
+  rockLight: [0.8, 0.72, 0.66],
+  rockDark: [0.58, 0.5, 0.45],
   rockStain: [0.11, 0.105, 0.09],
   rockIron: [0.5, 0.33, 0.2],
   rockMoss: [0.08, 0.1, 0.04],
   leafDark: [0.03, 0.05, 0.03],
-  leafMid: [0.18, 0.25, 0.13],
-  leafLight: [0.42, 0.5, 0.27],
+  leafMid: [0.12, 0.18, 0.08],
+  leafLight: [0.4, 0.48, 0.24],
   // The outer leaves, which the leaf cards draw: a little brighter than the crown behind them.
-  sprayShade: [0.085, 0.13, 0.07],
-  sprayLit: [0.37, 0.46, 0.24],
+  sprayShade: [0.06, 0.095, 0.045],
+  sprayLit: [0.36, 0.45, 0.22],
 } as const satisfies Record<string, readonly [number, number, number]>;

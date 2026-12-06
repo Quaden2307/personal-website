@@ -176,7 +176,7 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   color = mix(color, rgb(palette.rockStain), clamp(stain, 0, 0.85));
 
   // Moss and leaf litter near plants, on shaded upward-facing rock, and here and there in the joints.
-  const moss = clamp(cover.mul(0.6).add(upward.mul(float(1).sub(occlusion)).mul(cover.mul(0.7).add(0.12))).add(joint.mul(blotch).mul(0.4)), 0, 1);
+  const moss = clamp(cover.mul(0.3).add(upward.mul(float(1).sub(occlusion)).mul(cover.mul(0.7).add(0.12))).add(joint.mul(blotch).mul(0.4)), 0, 1);
   color = mix(color, rgb(palette.rockMoss), moss.mul(0.85));
 
   // Dirt gathers in crevices.

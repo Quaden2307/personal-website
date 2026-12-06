@@ -98,7 +98,7 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
         // Plants hang on the walls in long patches, as they do in the photos: whole strips of
         // a tower are green, the rock between them bare.
         const patch = smoothstep(-0.25, 0.3, noise.noise3(x / 14 + 5.1, y / 30, z / 14));
-        const suits = Math.min(1, 0.12 + 0.55 * cleft + 0.8 * patch) * (up > 0.25 ? 1 : 0.75) * wallPlants;
+        const suits = Math.min(1, 0.18 + 0.6 * cleft + 0.9 * patch) * (up > 0.25 ? 1 : 0.75) * wallPlants;
         if (rng() > suits) continue;
       }
 
@@ -114,10 +114,12 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
       if (ground && patch < lerp(0.3, -0.5, wallPlants) && !skirt) continue;
 
       // Sizes: a forest is a mix of many middling crowns and a few big ones. On the rock the
-      // trees are small: a summit carries a tuft of many little crowns, a ledge a shrub.
+      // trees are smaller, but in the photos a summit still reads as a mass: it carries a cap of
+      // crowns. A ledge has a bush, a crack in the wall a shrub, kept small because a pass close
+      // by shows a big one as a lump.
       let r;
       if (ground && skirt) r = lerp(1.6, 3.6, Math.pow(support, 1.3)) * lerp(0.6, 1.15, Math.pow(rng(), 0.7)) * forestScale;
-      else if (ground) r = lerp(1.5, 3.6, Math.pow(support, 1.3)) * rng.range(0.75, 1.25) * treeScale;
+      else if (ground) r = lerp(1.9, 4.4, Math.pow(support, 1.3)) * rng.range(0.75, 1.25) * treeScale;
       else if (up > 0.25) r = rng.range(1.3, 2.8) * treeScale;
       else r = rng.range(1.0, 2.2) * treeScale;
 
@@ -133,7 +135,11 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
       } else {
         // One tree in five stands clear above its neighbours.
         const lift = ground ? r * (rng.chance(0.2) ? rng.range(0.5, 0.9) : rng.range(0, 0.3)) : 0;
-        candidates.push({ x, y, z, r, ry: r * (ground ? rng.range(0.9, 1.25) : rng.range(0.85, 1.2)), lift, kind, hue: 0.28 + rng() * 0.72, flat });
+        // On the rock the trees are hardy, dark-leaved kinds, and they stand in each other's
+        // shade on the ledges: in the photos the plants on the pillars are a darker green than
+        // the forest below.
+        const hue = skirt ? 0.4 + rng() * 0.6 : 0.12 + rng() * 0.6;
+        candidates.push({ x, y, z, r, ry: r * (ground ? rng.range(0.9, 1.25) : rng.range(0.85, 1.2)), lift, kind, hue, flat });
       }
     }
   }
