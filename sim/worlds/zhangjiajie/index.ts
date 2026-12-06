@@ -248,7 +248,7 @@ const createWorld: WorldFactory = () => {
       owned.push(crowns);
       scene.add(crowns.group);
 
-      const forest = createCanopyMaterial(sunVector, sunColor, light, { ground: true, under: crowns.groundCover() });
+      const forest = createCanopyMaterial(sunVector, sunColor, light, { ground: true, under: crowns.groundCover(), painted: crowns.paintedCanopy(foliageVector) });
       owned.push(forest);
       const ground = new THREE.Mesh(groundBaked.geometry, forest);
       ground.matrixAutoUpdate = false;

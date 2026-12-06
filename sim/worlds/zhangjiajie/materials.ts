@@ -35,6 +35,7 @@ import {
   vec3,
   vec4,
 } from "three/tsl";
+import { PAINTED_SEEN } from "./crownLayout";
 import { palette } from "./look";
 
 type FloatNode = THREE.Node<"float">;
@@ -59,6 +60,24 @@ const bumpNormal = Fn(([height]: [FloatNode]) => {
 
 /** Metres of surface covered by one pixel: used to fade out detail too fine to draw. */
 const pixelFootprint = () => max(dFdx(positionView).length(), dFdy(positionView).length());
+
+/**
+ * The crowns past the crown meshes, painted onto the ground mesh from the crowns' own layout
+ * (see CrownField.paintedCanopy): at a point of the ground, the canopy's height above it in
+ * metres (below zero in a gap), how many metres inside the nearest crown's rim it is (below
+ * zero in a gap), and that crown's shade of green and light.
+ */
+export interface PaintedCanopy {
+  top: FloatNode;
+  edge: FloatNode;
+  hue: FloatNode;
+  /** How lit the crown's surface is there: darker toward its rim and on its side away from the light, 0 to 1. */
+  lit: FloatNode;
+  /** How much of the ground's forest the painted crowns make there: none where the crown meshes stand, on cliffs or past the rim. */
+  share: FloatNode;
+  /** How squarely the line of sight meets the ground: 1 looking straight down on it, 0 along it. */
+  facing: FloatNode;
+}
 
 /** Baked vertex data. See tools/worldgen/lib/shape.mjs for what each channel holds. */
 const baked = attribute("color", "vec4");
@@ -312,16 +331,27 @@ const CROWN_CELL = 8.5;
 const GROUP_CELL = 34;
 
 /**
+ * Where the crowns past the crown meshes are painted (see PaintedCanopy): how dark the forest
+ * is on average, crowns and the gaps between them together, which it keeps where they are
+ * too small to draw one by one; and how dark the gaps are when the ground is seen from the
+ * side, when the crowns in front hide most of the shade between them (against 0 seen from
+ * above: see the crown's own shade).
+ */
+const PAINTED_MEAN = 0.71;
+const PAINTED_GAP_GRAZING = 0.4;
+
+/**
  * Forest canopy. Used four ways: on the baked crowns of the trees that grow on the
  * pillars, on the detailed ground near the viewpoint, (with `ground`) on the plain
- * ground mesh everywhere else, where the crowns are drawn by shading alone, and on the
+ * ground mesh everywhere else, where the crowns are drawn by shading alone (past the
+ * crown meshes, the same crowns painted in their places: see `painted`), and on the
  * crowns that stand on that ground around the camera (see crowns.ts).
  */
 export function createCanopyMaterial(
   sunDirection: THREE.Vector3,
   sunColor: THREE.Color,
   light: SceneLight,
-  options: { ground?: boolean; hue?: FloatNode; under?: FloatNode; inner?: FloatNode; glow?: number } = {},
+  options: { ground?: boolean; hue?: FloatNode; under?: FloatNode; inner?: FloatNode; glow?: number; painted?: PaintedCanopy } = {},
 ): THREE.MeshStandardNodeMaterial {
   const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.82, metalness: 0 });
   const key = foliageKey(light);
@@ -342,6 +372,10 @@ export function createCanopyMaterial(
   // they alias into rows of dots.
   const along = footprint.div(max(dot(normalWorld, toCamera).abs(), 0.12));
 
+  // Where the crowns past the meshes are painted (see PaintedCanopy): how dark the forest is
+  // there, crowns and gaps together, and how much of the ground they cover.
+  let paintedDepth: FloatNode | null = null;
+  let paintedShare: FloatNode = float(0);
   if (options.ground) {
     // One crown per cell of a jittered grid: a dome, with a dark gap where it meets its
     // neighbours. The grid is bent by noise so that no rows show.
@@ -370,7 +404,31 @@ export function createCanopyMaterial(
     const groups = float(1).sub(fade).mul(float(1).sub(smoothstep(9, 24, along)));
     height = height.add(group.mul(9).mul(groups));
     occlusion = mix(occlusion, mix(float(0.42), float(1), smoothstep(0.05, 0.65, group)), groups);
-    hue = mix(hue, mx_noise_float(vec3(p.x.div(GROUP_CELL * 1.3), p.z.div(GROUP_CELL * 1.3), 8.1)).mul(0.5).add(0.5), groups.mul(0.5));
+    const groupHue = mx_noise_float(vec3(p.x.div(GROUP_CELL * 1.3), p.z.div(GROUP_CELL * 1.3), 8.1)).mul(0.5).add(0.5);
+    hue = mix(hue, groupHue, groups.mul(0.5));
+
+    if (options.painted) {
+      const painted = options.painted;
+      // Each crown's rim softened across a pixel, so that it does not crawl as the camera moves.
+      const pixel = max(footprint, 0.01);
+      const cover = smoothstep(pixel.mul(-0.5), pixel.mul(0.5), painted.edge);
+      // The crowns melt into the forest's average tone once they are only a few pixels across.
+      const seen = float(1).sub(smoothstep(PAINTED_SEEN[0], PAINTED_SEEN[1], footprint));
+      // Down a crown's sides its leaves are shaded by its neighbours, and the gaps between the
+      // crowns are dark all the way down, as under the crowns drawn near the camera.
+      const gap = float(1).sub(smoothstep(0.12, 0.5, painted.facing)).mul(PAINTED_GAP_GRAZING);
+      const crownShade = mix(gap, painted.lit, cover);
+      const crownDepth = mix(float(0.18), float(1), smoothstep(0.05, 0.7, crownShade));
+      // Further off the groups of crowns take over, then an even tone: each as dark on average
+      // as the crowns with their gaps, so the forest does not brighten into a lawn with distance.
+      const groupsSeen = float(1).sub(seen).mul(float(1).sub(smoothstep(9, 24, footprint)));
+      const groupDepth = mix(float(0.78), float(1.14), smoothstep(0.05, 0.65, group)).mul(PAINTED_MEAN);
+      paintedDepth = mix(mix(float(PAINTED_MEAN), groupDepth, groupsSeen), crownDepth, seen);
+      paintedShare = painted.share;
+      height = mix(height, max(painted.top, 0).mul(seen).add(group.mul(9).mul(groupsSeen)), paintedShare);
+      occlusion = mix(occlusion, mix(float(0.75), crownShade, seen), paintedShare);
+      hue = mix(hue, mix(mix(baked.b, groupHue, groupsSeen.mul(0.5)), painted.hue, seen.mul(0.85)), paintedShare);
+    }
   }
 
   // Clumps of leaves (a couple of metres across), the lumps they gather into, and single
@@ -386,7 +444,8 @@ export function createCanopyMaterial(
   let color: Vec3Node = mix(rgb(palette.leafDark), rgb(palette.leafMid), smoothstep(0, 0.55, tone));
   color = mix(color, rgb(palette.leafLight), smoothstep(0.5, 1, tone).mul(0.8));
   // The gaps between crowns, and between clumps of leaves, are dark all the way down.
-  const depth = mix(float(0.18), float(1), smoothstep(0.05, 0.7, occlusion)).mul(mix(float(1), smoothstep(0.1, 0.6, clump), clumpFade.mul(0.6)));
+  const shadeDepth = mix(float(0.18), float(1), smoothstep(0.05, 0.7, occlusion));
+  const depth = (paintedDepth ? mix(shadeDepth, paintedDepth, paintedShare) : shadeDepth).mul(mix(float(1), smoothstep(0.1, 0.6, clump), clumpFade.mul(0.6)));
   color = color.mul(depth);
   // Where crowns stand on the ground around the camera (see crowns.ts), what shows of the
   // ground between them is the deep shade beneath a closed canopy, dark and smooth: lit as

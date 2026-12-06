@@ -31,6 +31,12 @@ const RELIEF = [32, 44] as const;
  * the steepest slopes sink out of sight.
  */
 const SLOPE_SINK = 0.1;
+/**
+ * Past the crown meshes the crowns are painted onto the ground (see paintedCanopy in
+ * crowns.ts) while one pixel covers less than the first width, and melt into the forest's
+ * average tone by the second, metres: one crown is then three pixels across.
+ */
+export const PAINTED_SEEN = [1.3, 3.2] as const;
 /** Broadleaf crowns bigger than this (of 0 to 1) are trees that stand out above the rest. */
 export const EMERGENT = 0.94;
 /**

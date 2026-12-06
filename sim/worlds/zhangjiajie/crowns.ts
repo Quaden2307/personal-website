@@ -2,8 +2,12 @@ import * as THREE from "three/webgpu";
 import {
   Fn,
   If,
+  cameraPosition,
   clamp,
   cos,
+  dFdx,
+  dFdy,
+  dot,
   float,
   floor,
   hash,
@@ -14,20 +18,24 @@ import {
   mx_noise_float,
   normalGeometry,
   normalLocal,
+  normalWorld,
   normalize,
   positionGeometry,
+  positionView,
   positionWorld,
   pow,
   sin,
   smoothstep,
+  sqrt,
   texture,
   uint,
   uniform,
   varying,
   vec2,
   vec3,
+  vec4,
 } from "three/tsl";
-import type { SceneLight } from "./materials";
+import type { PaintedCanopy, SceneLight } from "./materials";
 import { createCardMaterial, createLeafTexture } from "./leaves";
 import { createCanopyMaterial } from "./materials";
 import {
@@ -45,6 +53,7 @@ import {
   MAP_BASE,
   MAP_HALF,
   MAP_SIZE,
+  PAINTED_SEEN,
   R,
   SINK,
   SKIRT_POLAR,
@@ -75,6 +84,15 @@ type UintNode = THREE.Node<"uint">;
  * so the plane meets the crowns where they are drawn: a change to the numbers here must be
  * made there too.
  */
+
+/**
+ * Seen from the side, a crown painted on the ground past the meshes (see paintedCanopy) covers
+ * at most this many times its width of the ground behind it.
+ */
+const PAINTED_REACH = 1.6;
+/** How dark a painted crown is at its rim, and on its side away from the light, against its lit top. */
+const PAINTED_RIM_SHADE = 0.45;
+const PAINTED_FAR_SIDE = 0.5;
 
 /** Crowns are drawn finest out to CLOSE metres from the camera, in full detail out to NEAR and simpler out to FAR; over the last FADE metres they sink away. */
 const CLOSE = 60;
@@ -562,6 +580,88 @@ export class CrownField {
     const edge = float(1).sub(smoothstep(EDGE_START, EDGE_END, p.xz.length()));
     const near = float(1).sub(smoothstep(this.outer - FADE, this.outer, p.sub(this.viewer).length()));
     return grow.mul(edge).mul(near);
+  }
+
+  /**
+   * The crowns past the meshes, painted onto the ground mesh (see createCanopyMaterial): at a
+   * point of the ground, the crowns of its cell and of the eight around it, laid out as the
+   * meshes lay them out, and the highest of them there. So where a crown's mesh sinks away
+   * past FAR metres the same crown carries on, painted in its place, and from far off or high
+   * up the forest still shows its crowns and the deep shade between them. The painted crowns
+   * are round, a dome or a cone each: from where they are seen, too far for a crown's lumps
+   * and lean to show.
+   *
+   * Only worked out where it shows: past where the meshes cover the ground, and where a crown
+   * is more than a few pixels across (PAINTED_SEEN); and of the nine crowns, only for those
+   * that can reach the point. `light` is the direction toward the light on leaves.
+   */
+  paintedCanopy(light: THREE.Vector3): PaintedCanopy {
+    const p = positionWorld;
+    const toLight = uniform(light);
+    const footprint = max(dFdx(positionView).length(), dFdy(positionView).length());
+    const grow = texture(this.map, p.xz.add(MAP_HALF).div(2 * MAP_HALF)).g.mul(float(1).sub(smoothstep(EDGE_START, EDGE_END, p.xz.length())));
+    // How far the point is out past the ground the crown meshes cover: 0 within it, 1 past their last crowns.
+    const beyond = smoothstep(this.outer - FADE, this.outer, p.sub(this.viewer).length());
+    const wanted = footprint.lessThan(PAINTED_SEEN[1]).and(grow.greaterThan(0.001)).and(beyond.greaterThan(0.001));
+    // Seen from overhead a crown covers a round patch of ground; seen across a slope, a round
+    // patch of the slope. A crown stands up from the ground, so it covers what lies within its
+    // width of its middle across the line of sight, wherever that is: seen from the side, a
+    // long patch of ground behind it. That is kept to PAINTED_REACH times its width, or it
+    // would reach past the cells looked at here.
+    const view = normalize(p.sub(cameraPosition));
+    const facing = dot(view, normalWorld).abs();
+    const square = facing.mul(facing);
+    const keepAhead = clamp(float(1 / (PAINTED_REACH * PAINTED_REACH)).sub(square).div(max(float(1).sub(square), 0.001)), 0, 1);
+    const found = Fn(() => {
+      const top = float(-1).toVar();
+      const edge = float(-CELL).toVar();
+      const hue = float(0.5).toVar();
+      const lit = float(1).toVar();
+      If(wanted, () => {
+        const cx = floor(p.x.div(CELL));
+        const cz = floor(p.z.div(CELL));
+        for (let dz = -1; dz <= 1; dz++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            // First, cheaply, whether this cell's crown could reach the point at its biggest.
+            const key: UintNode = uint(cx.add(dx + CELL_OFFSET)).add(uint(cz.add(dz + CELL_OFFSET)).mul(uint(CELL_ROW)));
+            const random = (stream: number): FloatNode => hash(key.add(uint(stream * STREAM)));
+            const x = cx.add(dx + 0.5).add(random(R.x).sub(0.5).mul(0.8)).mul(CELL);
+            const z = cz.add(dz + 0.5).add(random(R.z).sub(0.5).mul(0.8)).mul(CELL);
+            const size = random(R.size);
+            const reach = size.mul(size.sqrt()).mul(0.85).add(0.8).mul((CELL / 2) * BROAD_SCALE * 1.25 * PAINTED_REACH);
+            If(p.xz.sub(vec2(x, z)).length().lessThan(reach), () => {
+              const crown = this.crownOf(cx.add(dx), cz.add(dz));
+              const width = crown.stretch.x.add(crown.stretch.z).mul(0.5).mul(crown.grow);
+              const tall = crown.stretch.y.mul(crown.grow);
+              const offset = p.sub(vec3(crown.x, crown.ground.add(SINK), crown.z));
+              const ahead = dot(offset, view);
+              const away = sqrt(max(dot(offset, offset).sub(float(1).sub(keepAhead).mul(ahead.mul(ahead))), 0));
+              const out = away.div(max(width, 0.01));
+              // A dome rounded off toward its rim, as a crown's lumps round it; a cone curved in toward its tip.
+              const dome = max(float(1).sub(out.mul(out)), 0);
+              const coneOut = pow(min(out, 1), 1 / CONE_TAPER);
+              const cone = max(float(1).sub(coneOut), 0);
+              const up = crown.conifer.select(cone, dome);
+              const height = crown.stretch.y.mul(up).add(crown.raise).mul(crown.grow);
+              If(out.lessThan(1).and(crown.grow.greaterThan(0.02)).and(height.greaterThan(top)), () => {
+                // The crown's surface there leans out from its middle, steeper toward its rim:
+                // lit on the side toward the light, darker on the far side and down its sides,
+                // where its neighbours shade it.
+                const slope = crown.conifer.select(coneOut.div(max(out.mul(out), 0.0004)).mul(1 / CONE_TAPER), float(2)).mul(tall).div(max(width, 0.01));
+                const lean = offset.xz.div(max(width, 0.01)).mul(slope);
+                const toward = smoothstep(-0.25, 0.75, dot(normalize(vec3(lean.x, 1, lean.y)), toLight));
+                top.assign(height);
+                hue.assign(crown.hue);
+                lit.assign(mix(float(PAINTED_RIM_SHADE), float(1), smoothstep(0, 0.8, up)).mul(mix(float(PAINTED_FAR_SIDE), float(1), toward)));
+              });
+              edge.assign(max(edge, width.sub(away)));
+            });
+          }
+        }
+      });
+      return vec4(top, edge, hue, lit);
+    })();
+    return { top: found.x, edge: found.y, hue: found.z, lit: found.w, share: grow.mul(beyond), facing };
   }
 
   /** Moves the grid with the camera. Call once a frame, before drawing. */
