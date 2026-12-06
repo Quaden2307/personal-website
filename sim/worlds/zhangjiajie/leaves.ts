@@ -5,6 +5,7 @@ import {
   cameraViewMatrix,
   clamp,
   cos,
+  dot,
   float,
   hash,
   instanceIndex,
@@ -12,6 +13,7 @@ import {
   mx_noise_float,
   normalize,
   positionGeometry,
+  pow,
   sin,
   smoothstep,
   texture,
@@ -43,6 +45,8 @@ import { leafTransmission, type SceneLight } from "./materials";
 export interface LeafSource {
   geometry: THREE.BufferGeometry;
   matrix: THREE.Matrix4;
+  /** Whether these leaves grow on rock (the plants on the pillars), which keeps the sun from shining through them from behind. */
+  onRock?: boolean;
 }
 
 /**
@@ -78,8 +82,36 @@ function coverAt(distance: number): { density: number; size: number } {
 
 const rgb = (value: readonly [number, number, number]) => vec3(value[0], value[1], value[2]);
 
+/** How brightly the cards glow where the sun shines through them toward the camera: the outer ones most, the inner ones, in the shade of the rest, barely. */
+const CARD_GLOW = 3.4;
+
 type FloatNode = THREE.Node<"float">;
 type Vec3Node = THREE.Node<"vec3">;
+
+type DirectInput = Parameters<THREE.PhysicalLightingModel["direct"]>[0];
+type Builder = Parameters<THREE.PhysicalLightingModel["direct"]>[1];
+
+/**
+ * The standard lighting, plus the sunlight that shines through a card toward the eye. It is
+ * added to the direct light, which the sun's shadows have already dimmed, rather than as
+ * emitted light: leaves on the shaded side of a pillar, or down in the shadow of a crown,
+ * get no sun to let through and must not glow.
+ */
+class SunThroughLighting extends THREE.PhysicalLightingModel {
+  /** The share of the arriving sunlight each card sends on toward the eye. */
+  private readonly through: Vec3Node;
+
+  constructor(through: Vec3Node) {
+    super();
+    this.through = through;
+  }
+
+  direct(input: DirectInput, builder: Builder) {
+    super.direct(input, builder);
+    const diffuse = input.reflectedLight.directDiffuse as Vec3Node;
+    diffuse.addAssign((input.lightColor as Vec3Node).mul(this.through));
+  }
+}
 
 /**
  * A picture of a clump of leaves: a few dozen small pointed leaves, crowded toward the
@@ -151,6 +183,8 @@ export interface CardNodes {
   tone: FloatNode;
   /** How much light gets down to it, 0 to 1: low between crowns. */
   occlusion: FloatNode;
+  /** 1 where the leaves grow on rock, which keeps the sun from shining through them from behind (by default 0). */
+  onRock?: FloatNode;
   /** A number of the card's own, for the tilt of its leaves (by default, its instance's number). */
   seed?: THREE.Node<"uint">;
 }
@@ -181,6 +215,19 @@ export function createCardMaterial(card: CardNodes, view: { right: Vec3Node; up:
   material.colorNode = color.mul(mix(float(0.4), float(1), occlusion));
   material.aoNode = mix(float(0.4), float(1), occlusion);
   material.emissiveNode = leafTransmission(color, leaning, light, occlusion);
+  if (light.sun) {
+    // Toward the low sun the leaves glow yellow-green with the light through them, as the
+    // crowns do (see createCanopyMaterial): the brightest foliage in the photo is there.
+    // The light arriving already carries the sun's strength, hence the division.
+    const toCard = varying(normalize(card.centre.sub(cameraPosition)));
+    const sun = uniform(light.sun);
+    let toward: FloatNode = pow(clamp(dot(toCard, sun), 0, 1), 1.5);
+    // Leaves on a pillar wall have rock behind them: only those on a wall that faces the sun
+    // get any sun to let through.
+    if (card.onRock) toward = toward.mul(mix(float(1), smoothstep(-0.2, 0.5, dot(leaning, sun)), varying(card.onRock)));
+    const through = rgb(palette.sprayLit).mul(toward.mul(occlusion).mul(occlusion).mul(CARD_GLOW / light.intensity)).mul(leaf.r);
+    material.setupLightingModel = () => new SunThroughLighting(through);
+  }
   material.maskNode = leaf.g.greaterThan(0.35);
   return material;
 }
@@ -239,7 +286,7 @@ export class LeafCards {
 
     const capacity = Math.min(MAX_CARDS, Math.ceil(wanted * thin * 1.05) + 16);
     const centres = new Float32Array(capacity * 3);
-    const normals = new Int8Array(capacity * 3);
+    const normals = new Int8Array(capacity * 4);
     const data = new Uint8Array(capacity * 4);
     let count = 0;
     eachTriangle((source, ia, ib, ic, area, density) => {
@@ -268,9 +315,10 @@ export class LeafCards {
         centres[count * 3] = mid.x;
         centres[count * 3 + 1] = mid.y;
         centres[count * 3 + 2] = mid.z;
-        normals[count * 3] = Math.round(cross.x * 127);
-        normals[count * 3 + 1] = Math.round(cross.y * 127);
-        normals[count * 3 + 2] = Math.round(cross.z * 127);
+        normals[count * 4] = Math.round(cross.x * 127);
+        normals[count * 4 + 1] = Math.round(cross.y * 127);
+        normals[count * 4 + 2] = Math.round(cross.z * 127);
+        normals[count * 4 + 3] = source.onRock ? 127 : 0;
         // Baked vertex colours: ambient occlusion in red, the tree's own shade of green in blue.
         const occlusion = color ? color.getX(ia) * w + color.getX(ib) * u + color.getX(ic) * v : 1;
         const hue = color ? color.getZ(ia) * w + color.getZ(ib) * u + color.getZ(ic) * v : 0.5;
@@ -288,7 +336,7 @@ export class LeafCards {
     geometry.setAttribute("uv", new THREE.BufferAttribute(new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), 2));
     geometry.setIndex([0, 1, 2, 0, 2, 3]);
     geometry.setAttribute("cardCentre", new THREE.InstancedBufferAttribute(centres.subarray(0, count * 3), 3));
-    geometry.setAttribute("cardNormal", new THREE.InstancedBufferAttribute(normals.subarray(0, count * 3), 3, true));
+    geometry.setAttribute("cardNormal", new THREE.InstancedBufferAttribute(normals.subarray(0, count * 4), 4, true));
     geometry.setAttribute("cardData", new THREE.InstancedBufferAttribute(data.subarray(0, count * 4), 4, true));
     geometry.instanceCount = count;
     // The quad itself says nothing about where the cards are: they lie within FAR of the centre.
@@ -296,7 +344,8 @@ export class LeafCards {
 
     this.leafTexture = createLeafTexture(random);
     const cardCentre = attribute("cardCentre", "vec3");
-    const cardNormal = attribute("cardNormal", "vec3");
+    // The skin's normal under the card, and in w whether the leaves grow on rock.
+    const cardNormal = attribute("cardNormal", "vec4");
     const cardData = attribute("cardData", "vec4");
     const range = cardCentre.sub(cameraPosition).length();
     // Each tree and each clump its own shade, from the same range as the crown under it, a
@@ -306,11 +355,12 @@ export class LeafCards {
     const material = createCardMaterial(
       {
         centre: cardCentre,
-        normal: cardNormal,
+        normal: cardNormal.xyz,
         width: cardData.x.mul(SIZE_LIMIT).mul(float(1).sub(smoothstep(HIDE_START, HIDE_END, range))),
         spin: cardData.w.mul(Math.PI * 2),
         tone: clamp(cardData.z.mul(0.75).add(stand.mul(0.25)).add(hash(instanceIndex.add(31337)).sub(0.5).mul(0.16)).sub(0.05), 0, 1),
         occlusion: smoothstep(0.15, 0.8, cardData.y),
+        onRock: cardNormal.w,
       },
       { right: this.right, up: this.up },
       this.leafTexture,

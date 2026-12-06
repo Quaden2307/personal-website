@@ -60,6 +60,12 @@ export interface SceneLight {
   direction: THREE.Vector3;
   color: THREE.Color;
   intensity: number;
+  /**
+   * Toward the sun's place in the sky, where that is not where the light on surfaces comes
+   * from (see lightAzimuth in the look): leaves between the sun and the eye glow with the
+   * light through them.
+   */
+  sun?: THREE.Vector3;
 }
 
 /**

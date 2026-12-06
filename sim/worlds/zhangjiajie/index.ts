@@ -154,7 +154,7 @@ const createWorld: WorldFactory = () => {
 
       // Scenery.
       const rock = createRockMaterial();
-      const light = { direction: lightVector, color: sunColor, intensity: atmosphere.sun.intensity };
+      const light = { direction: lightVector, color: sunColor, intensity: atmosphere.sun.intensity, sun: sunVector };
       const canopy = createCanopyMaterial(sunVector, sunColor, light);
       owned.push(rock, canopy);
 
@@ -178,7 +178,7 @@ const createWorld: WorldFactory = () => {
             if (Math.hypot(x - viewpoint.x, z - viewpoint.z) > LEAF_RANGE) continue;
             matrix.compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromAxisAngle(up, turn), new THREE.Vector3(s, sy, s));
           }
-          sources.push({ geometry: baked.geometry, matrix: matrix.multiply(baked.matrix) });
+          sources.push({ geometry: baked.geometry, matrix: matrix.multiply(baked.matrix), onRock: !shape.box });
         }
         leaves = new LeafCards(sources, viewpoint, ctx.rng("zhangjiajie/leaves"), light);
         scene.add(leaves.mesh);
