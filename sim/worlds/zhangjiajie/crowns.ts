@@ -12,6 +12,7 @@ import {
   floor,
   hash,
   instanceIndex,
+  ivec2,
   max,
   min,
   mix,
@@ -28,6 +29,7 @@ import {
   smoothstep,
   sqrt,
   texture,
+  textureLoad,
   uint,
   uniform,
   varying,
@@ -257,15 +259,111 @@ function crownGeometry(segments: number, rings: number): THREE.InstancedBufferGe
   return geometry;
 }
 
+/**
+ * Only the cells whose crowns could be seen are drawn: those within each mesh's distances of
+ * the camera, where crowns grow, and in view or near enough to it to throw a shadow into it
+ * (see CrownField.cull). The rest of the square of cells around the camera, most of it behind
+ * or beside the camera or bare, costs nothing. Cells are looked at in square blocks of
+ * CULL_BLOCK cells on a side first, so that most of them are passed over a block at a time.
+ */
+const CULL_BLOCK = 8;
+/**
+ * Every crown, with its cards of leaves, lies within CROWN_ACROSS metres of its cell's middle
+ * across (half a cell, and the widest crown: an emergent one, oval, on a steep slope) and below
+ * CROWN_TALL metres above its foot (the tallest conifer, or a broadleaf crown lifted clear of
+ * the rest), and hangs no more than CROWN_BELOW metres below it on a slope.
+ */
+const CROWN_ACROSS = CELL / 2 + 18;
+const CROWN_TALL = 36;
+const CROWN_BELOW = 6;
+/** How far out of view a crown can still throw its shadow into the view, metres: the tallest crown's shadow under the sun, with room to spare. */
+const SHADOW_MARGIN = 40;
+/** Cells per row of the textures that list the cells to draw. */
+const LIST_WIDTH = 256;
+/** The cells the map covers, on a side, and the number of the first. */
+const CELL_SPAN = Math.ceil((2 * MAP_HALF) / CELL) + 2;
+const CELL_FIRST = -Math.floor(CELL_SPAN / 2);
+/** Blocks of cells the map covers, on a side, and the number of the first. */
+const BLOCK_SPAN = Math.ceil(CELL_SPAN / CULL_BLOCK) + 2;
+const BLOCK_FIRST = Math.floor(CELL_FIRST / CULL_BLOCK) - 1;
+/** A cell's numbers as half floats, by number less CELL_FIRST. */
+const HALF_CELL = Uint16Array.from({ length: CELL_SPAN + 2 * CULL_BLOCK }, (_, i) => THREE.DataUtils.toHalfFloat(i + CELL_FIRST - CULL_BLOCK));
+
+/**
+ * The cells one mesh draws this frame, for the GPU: a texture with one cell's numbers (x and z,
+ * as half floats, which hold them exactly) per texel, which the mesh reads by instance number,
+ * and how many cells there are. A cell is listed when crowns in it could be drawn by the mesh:
+ * from `near` to `far` metres from the camera (measured as the mesh measures, to a crown's
+ * foot) and within `margin` metres of the view.
+ */
+class CellList {
+  readonly texture: THREE.DataTexture;
+  readonly capacity: number;
+  count = 0;
+  private readonly data: Uint16Array;
+
+  constructor(
+    capacity: number,
+    readonly near: number,
+    readonly far: number,
+    readonly margin: number,
+    /** Instances drawn per cell: one crown, or its cards of leaves. */
+    readonly perCell: number,
+    readonly geometry: THREE.InstancedBufferGeometry | THREE.BufferGeometry,
+  ) {
+    const rows = Math.ceil(capacity / LIST_WIDTH);
+    this.capacity = rows * LIST_WIDTH;
+    this.data = new Uint16Array(this.capacity * 4);
+    this.texture = new THREE.DataTexture(this.data, LIST_WIDTH, rows, THREE.RGBAFormat, THREE.HalfFloatType);
+    this.texture.minFilter = THREE.NearestFilter;
+    this.texture.magFilter = THREE.NearestFilter;
+    this.texture.generateMipmaps = false;
+    this.texture.needsUpdate = true;
+  }
+
+  add(cx: number, cz: number): void {
+    if (this.count >= this.capacity) return;
+    const k = this.count++ * 4;
+    this.data[k] = HALF_CELL[cx - CELL_FIRST + CULL_BLOCK];
+    this.data[k + 1] = HALF_CELL[cz - CELL_FIRST + CULL_BLOCK];
+  }
+
+  /** Hands this frame's cells to the GPU. */
+  finish(): void {
+    this.texture.needsUpdate = true;
+    (this.geometry as THREE.InstancedBufferGeometry).instanceCount = this.count * this.perCell;
+  }
+
+  dispose(): void {
+    this.texture.dispose();
+  }
+}
+
 export class CrownField {
   readonly group = new THREE.Group();
   /** The crown map (see CrownMap) as a texture: ground less MAP_BASE, growth, foot less MAP_BASE and spread in red, green, blue and alpha. */
   private readonly map: THREE.DataTexture;
   /** How far from the camera crowns are drawn: FAR, or NEAR on the lowest quality. */
   private readonly outer: number;
-  /** The camera's cell, and the camera itself: the crowns are placed and chosen by these. */
-  private readonly centre = uniform(new THREE.Vector2());
+  /** The camera: the crowns are chosen by their distance from it. */
   private readonly viewer = uniform(new THREE.Vector3());
+  /** The crown map, kept to tell which cells grow crowns and how high their ground lies. */
+  private readonly crownMap: CrownMap;
+  /** The cells each mesh draws this frame (see cull). */
+  private readonly lists: CellList[] = [];
+  /** For each cell of the map, worked out when first wanted: whether crowns grow there (1), not (0), or not known yet (-1), and the lowest and highest a crown's foot can be there. */
+  private readonly cellGrows = new Int8Array(CELL_SPAN * CELL_SPAN).fill(-1);
+  private readonly cellLow = new Float32Array(CELL_SPAN * CELL_SPAN);
+  private readonly cellHigh = new Float32Array(CELL_SPAN * CELL_SPAN);
+  /** The same for blocks of CULL_BLOCK by CULL_BLOCK cells. */
+  private readonly blockGrows = new Int8Array(BLOCK_SPAN * BLOCK_SPAN).fill(-1);
+  private readonly blockLow = new Float32Array(BLOCK_SPAN * BLOCK_SPAN);
+  private readonly blockHigh = new Float32Array(BLOCK_SPAN * BLOCK_SPAN);
+  private readonly frustum = new THREE.Frustum();
+  private readonly viewProjection = new THREE.Matrix4();
+  private readonly sphere = new THREE.Vector3();
+  /** Crowns are looked for out to this many metres from the camera, across: the furthest of the lists. */
+  private readonly reach: number;
   private readonly materials: THREE.Material[] = [];
   private readonly geometries: THREE.BufferGeometry[] = [];
   /** The camera's right and up, which the cards of leaves face along. */
@@ -305,12 +403,16 @@ export class CrownField {
           { inner: NEAR, outer: FAR, segments: 8, rings: 3 },
         ]
       : [{ inner: 0, outer: NEAR, segments: 6, rings: 2 }];
+    this.crownMap = map;
     for (const ring of rings) {
       const geometry = crownGeometry(ring.segments, ring.rings);
-      const reach = ring.outer === this.outer ? ring.outer : ring.outer * (1 + RING_SPREAD);
+      const last = ring.outer === this.outer;
+      const reach = last ? ring.outer : ring.outer * (1 + RING_SPREAD);
       const columns = Math.ceil((2 * reach) / CELL) + 2;
-      geometry.instanceCount = columns * columns;
-      const nodes = this.crownNodes(columns, ring.inner, ring.outer, ring.outer === this.outer, options.sprays);
+      const list = new CellList(columns * columns, ring.inner * (1 - RING_SPREAD), reach, castShadow ? SHADOW_MARGIN : 0, 1, geometry);
+      this.lists.push(list);
+      geometry.instanceCount = 0;
+      const nodes = this.crownNodes(list, ring.inner, ring.outer, last, options.sprays);
       // Within reach of the cards of leaves the crowns' skin is the shade between them.
       const sprayed = options.sprays ? float(1).sub(smoothstep(SPRAYS[1].outer - SPRAYS[1].fade, SPRAYS[1].outer, positionWorld.sub(this.viewer).length())) : undefined;
       const material = createCanopyMaterial(sun.direction, sun.color, light, { hue: nodes.hue, inner: sprayed, glow: CROWN_GLOW, crown: nodes.skin });
@@ -335,8 +437,10 @@ export class CrownField {
       for (const [index, tier] of SPRAYS.entries()) {
         const geometry = quad.clone();
         const columns = 2 * Math.ceil(tier.outer / CELL) + 2;
-        geometry.instanceCount = columns * columns * tier.perCrown;
-        const material = createCardMaterial(this.sprayNodes(index), { right: this.right, up: this.up }, this.leafTexture, light);
+        const list = new CellList(columns * columns, index > 0 ? tier.inner - HANDOVER : tier.inner, tier.outer, 0, tier.perCrown, geometry);
+        this.lists.push(list);
+        geometry.instanceCount = 0;
+        const material = createCardMaterial(this.sprayNodes(index, list), { right: this.right, up: this.up }, this.leafTexture, light);
         const mesh = new THREE.Mesh(geometry, material);
         mesh.name = `crown-sprays-${tier.inner}`;
         mesh.frustumCulled = false;
@@ -347,6 +451,7 @@ export class CrownField {
       }
       quad.dispose();
     }
+    this.reach = Math.max(...this.lists.map((list) => list.far)) + CELL;
   }
 
   /** The stand pattern on the GPU: as standAt in crownLayout.ts. */
@@ -405,12 +510,10 @@ export class CrownField {
     return { key, x, z, conifer, stretch, raise, turn, ground, grow, hue };
   }
 
-  /** The cell of an instance's crown, in a square of `columns` cells around the camera's. */
-  private cellOf(index: UintNode, columns: number) {
-    const half = Math.floor(columns / 2);
-    const column = index.mod(uint(columns)).toFloat();
-    const row = index.div(uint(columns)).toFloat();
-    return { cx: column.add(this.centre.x).sub(half), cz: row.add(this.centre.y).sub(half) };
+  /** The cell of an instance's crown: the `index`th of the cells listed for the frame (see cull). */
+  private cellOf(index: UintNode, list: CellList) {
+    const cell = textureLoad(list.texture, ivec2(index.mod(uint(LIST_WIDTH)).toInt(), index.div(uint(LIST_WIDTH)).toInt()));
+    return { cx: cell.x, cz: cell.y };
   }
 
   /** How far a crown is from the camera, in all three directions, so that from high up the forest is left to the painted ground, which is made to be seen from above. */
@@ -435,8 +538,8 @@ export class CrownField {
    * cone for a conifer. Crowns outside [inner, outer) metres of the camera, in the chunks, on
    * cliffs or past the rim shrink to nothing.
    */
-  private crownNodes(columns: number, inner: number, outer: number, fadeOut: boolean, sprays: boolean) {
-    const { cx, cz } = this.cellOf(instanceIndex, columns);
+  private crownNodes(list: CellList, inner: number, outer: number, fadeOut: boolean, sprays: boolean) {
+    const { cx, cz } = this.cellOf(instanceIndex, list);
     const crown = this.crownOf(cx, cz);
     const { conifer, stretch, turn } = crown;
     // Where this ring meets the next, each crown crosses over at its own distance (see RING_SPREAD).
@@ -496,13 +599,12 @@ export class CrownField {
    * out from the dome, lit on top and dark at their edges, as the clusters of leaves on a
    * real crown are; on a conifer they cover the cone, more toward its broad foot.
    */
-  private sprayNodes(index: number) {
+  private sprayNodes(index: number, list: CellList) {
     const tier = SPRAYS[index];
     const before = index > 0;
     const after = index < SPRAYS.length - 1;
-    const columns = 2 * Math.ceil(tier.outer / CELL) + 2;
     const card = instanceIndex.mod(uint(tier.perCrown));
-    const { cx, cz } = this.cellOf(instanceIndex.div(uint(tier.perCrown)), columns);
+    const { cx, cz } = this.cellOf(instanceIndex.div(uint(tier.perCrown)), list);
     const crown = this.crownOf(cx, cz);
     const { conifer, stretch, turn } = crown;
     // Numbers of the card's own, and of its clump: from its crown's cell and its number on the crown.
@@ -683,20 +785,149 @@ export class CrownField {
     return { top: found.x, edge: found.y, hue: found.z, lit: found.w, share: grow.mul(beyond), facing };
   }
 
-  /** Moves the grid with the camera. Call once a frame, before drawing. */
+  /** Chooses the crowns to draw around the camera. Call once a frame, before drawing. */
   update(camera: THREE.Camera): void {
-    this.centre.value.set(Math.floor(camera.position.x / CELL), Math.floor(camera.position.z / CELL));
     this.viewer.value.copy(camera.position);
     // From the camera's own turn (it has no parent), which is up to date even before the
     // frame's matrices are.
     this.right.value.set(1, 0, 0).applyQuaternion(camera.quaternion);
     this.up.value.set(0, 1, 0).applyQuaternion(camera.quaternion);
+    this.cull(camera);
+  }
+
+  /**
+   * Lists the cells each mesh draws this frame: those near enough to the camera for the mesh,
+   * where crowns grow, and in view (or within the mesh's margin of it, for the shadows of crowns
+   * just out of view). Only the side planes of the view are used, which pass through the camera:
+   * they leave out what is behind it as well as beside it, whatever the depth range.
+   */
+  private cull(camera: THREE.Camera): void {
+    camera.updateMatrixWorld();
+    this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    this.frustum.setFromProjectionMatrix(this.viewProjection);
+    const { x, y, z } = camera.position;
+    for (const list of this.lists) list.count = 0;
+    const size = CULL_BLOCK * CELL;
+    const bx0 = Math.floor((x - this.reach) / size);
+    const bx1 = Math.floor((x + this.reach) / size);
+    const bz0 = Math.floor((z - this.reach) / size);
+    const bz1 = Math.floor((z + this.reach) / size);
+    for (let bz = bz0; bz <= bz1; bz++) {
+      for (let bx = bx0; bx <= bx1; bx++) {
+        const b = this.block(bx, bz);
+        if (b < 0 || this.wanted(bx * size, bz * size, size, this.blockLow[b], this.blockHigh[b], x, y, z) === 0) continue;
+        for (let cz = bz * CULL_BLOCK; cz < (bz + 1) * CULL_BLOCK; cz++) {
+          for (let cx = bx * CULL_BLOCK; cx < (bx + 1) * CULL_BLOCK; cx++) {
+            const c = this.cell(cx, cz);
+            if (c < 0) continue;
+            const wanted = this.wanted(cx * CELL, cz * CELL, CELL, this.cellLow[c], this.cellHigh[c], x, y, z);
+            for (let i = 0; i < this.lists.length; i++) if (wanted & (1 << i)) this.lists[i].add(cx, cz);
+          }
+        }
+      }
+    }
+    for (const list of this.lists) list.finish();
+  }
+
+  /**
+   * Which lists want the crowns of a square of ground `size` metres on a side from (x0, z0), whose
+   * crowns' feet lie from `low` to `high` metres up, seen from the camera at (x, y, z): a bit for
+   * each list, in order.
+   */
+  private wanted(x0: number, z0: number, size: number, low: number, high: number, x: number, y: number, z: number): number {
+    // From the camera to a crown's foot, as crownNodes measures it: the nearest and furthest it can be.
+    const dx = Math.max(x0 - x, 0, x - x0 - size);
+    const dz = Math.max(z0 - z, 0, z - z0 - size);
+    const fx = Math.max(Math.abs(x - x0), Math.abs(x - x0 - size));
+    const fz = Math.max(Math.abs(z - z0), Math.abs(z - z0 - size));
+    const above = y - (high - SINK);
+    const below = low - SINK - y;
+    const dy = Math.max(above, below, 0);
+    const fy = Math.max(Math.abs(above), Math.abs(below));
+    const nearest = Math.hypot(dx, dy, dz);
+    const furthest = Math.hypot(fx, fy, fz);
+    // Around every crown that could stand there: its middle, and how far from it any of them reaches.
+    const across = size / 2 + CROWN_ACROSS - CELL / 2;
+    const upDown = (high - low + CROWN_TALL + CROWN_BELOW) / 2;
+    const radius = Math.sqrt(2 * across * across + upDown * upDown);
+    this.sphere.set(x0 + size / 2, (low + high + CROWN_TALL - CROWN_BELOW) / 2, z0 + size / 2);
+    let outside = Infinity;
+    for (let i = 0; i < 4; i++) outside = Math.min(outside, this.frustum.planes[i].distanceToPoint(this.sphere) + radius);
+    let wanted = 0;
+    for (let i = 0; i < this.lists.length; i++) {
+      const list = this.lists[i];
+      if (furthest >= list.near && nearest < list.far && outside > -list.margin) wanted |= 1 << i;
+    }
+    return wanted;
+  }
+
+  /** The cell (cx, cz)'s number in the cell arrays, once it is known whether crowns grow there; -1 where none do. */
+  private cell(cx: number, cz: number): number {
+    const i = cx - CELL_FIRST;
+    const j = cz - CELL_FIRST;
+    if (i < 0 || j < 0 || i >= CELL_SPAN || j >= CELL_SPAN) return -1;
+    const c = j * CELL_SPAN + i;
+    if (this.cellGrows[c] < 0) {
+      // Every texel of the map a crown in the cell could sample (the GPU samples it bilinearly).
+      const map = this.crownMap;
+      const texel = (2 * MAP_HALF) / MAP_SIZE;
+      const at = (metres: number) => (metres + MAP_HALF) / texel - 0.5;
+      const i0 = Math.max(0, Math.floor(at(cx * CELL)));
+      const i1 = Math.min(MAP_SIZE - 1, Math.floor(at((cx + 1) * CELL)) + 1);
+      const j0 = Math.max(0, Math.floor(at(cz * CELL)));
+      const j1 = Math.min(MAP_SIZE - 1, Math.floor(at((cz + 1) * CELL)) + 1);
+      let grows = 0;
+      let low = Infinity;
+      let high = -Infinity;
+      for (let tj = j0; tj <= j1; tj++) {
+        for (let ti = i0; ti <= i1; ti++) {
+          const k = tj * MAP_SIZE + ti;
+          grows = Math.max(grows, map.growth[k]);
+          low = Math.min(low, map.foot[k]);
+          high = Math.max(high, map.foot[k]);
+        }
+      }
+      // Past EDGE_END from the middle no crowns grow (see crownOf).
+      const nearestX = Math.max(cx * CELL, 0, -(cx + 1) * CELL);
+      const nearestZ = Math.max(cz * CELL, 0, -(cz + 1) * CELL);
+      this.cellGrows[c] = grows > 0 && Math.hypot(nearestX, nearestZ) < EDGE_END ? 1 : 0;
+      this.cellLow[c] = low;
+      this.cellHigh[c] = high;
+    }
+    return this.cellGrows[c] > 0 ? c : -1;
+  }
+
+  /** The block (bx, bz) of cells' number in the block arrays, once its cells are known; -1 where no crowns grow in any of them. */
+  private block(bx: number, bz: number): number {
+    const i = bx - BLOCK_FIRST;
+    const j = bz - BLOCK_FIRST;
+    if (i < 0 || j < 0 || i >= BLOCK_SPAN || j >= BLOCK_SPAN) return -1;
+    const b = j * BLOCK_SPAN + i;
+    if (this.blockGrows[b] < 0) {
+      let grows = 0;
+      let low = Infinity;
+      let high = -Infinity;
+      for (let cz = bz * CULL_BLOCK; cz < (bz + 1) * CULL_BLOCK; cz++) {
+        for (let cx = bx * CULL_BLOCK; cx < (bx + 1) * CULL_BLOCK; cx++) {
+          const c = this.cell(cx, cz);
+          if (c < 0) continue;
+          grows = 1;
+          low = Math.min(low, this.cellLow[c]);
+          high = Math.max(high, this.cellHigh[c]);
+        }
+      }
+      this.blockGrows[b] = grows;
+      this.blockLow[b] = low;
+      this.blockHigh[b] = high;
+    }
+    return this.blockGrows[b] > 0 ? b : -1;
   }
 
   dispose(): void {
     this.group.removeFromParent();
     for (const material of this.materials) material.dispose();
     for (const geometry of this.geometries) geometry.dispose();
+    for (const list of this.lists) list.dispose();
     this.leafTexture?.dispose();
     this.map.dispose();
   }
