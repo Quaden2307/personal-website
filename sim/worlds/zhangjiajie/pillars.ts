@@ -54,34 +54,177 @@ export function crossfadeMask() {
   return margin.greaterThan(0);
 }
 
+/** How many slabs, one above another, a pillar is cut into to test whether it is in the frame (see ShapeBounds). */
+const SLABS = 8;
+/** How many columns across and along a ground chunk is cut into for the same test. */
+const COLUMNS = 8;
+
 /**
- * The upright cylinder about a shape's axis that holds every level of its rock and its plants:
- * the lowest and highest point (metres up the shape, before it is scaled where it stands) and how
- * far any point lies from the axis, from the baked meshes themselves.
+ * What holds every level of a shape's rock and plants, to test whether it is in the frame, from
+ * the baked meshes themselves. For a pillar: the upright cylinder about its axis (`low` and
+ * `high`, metres up the shape before it is scaled where it stands, and `reach`, metres out from
+ * the axis), and the shape cut into slabs one above another, each held by an upright cylinder
+ * about its own middle (`slabs`: x, z, radius, low, high), which follow a tapering or leaning
+ * tower far more closely. For a ground chunk: a box over each column of it, in world space. Each
+ * triangle lies wholly inside the slab or column its middle falls in, so where none of them is in
+ * the frame, nothing of the shape is.
  */
-function shapeBounds(shape: ShapeInfo, meshes: Map<string, BakedMesh>): { low: number; high: number; reach: number } {
+interface ShapeBounds {
+  low: number;
+  high: number;
+  reach: number;
+  slabs: Float32Array | null;
+  columns: THREE.Box3[] | null;
+}
+
+function shapeBounds(shape: ShapeInfo, meshes: Map<string, BakedMesh>): ShapeBounds {
+  // Every level's points, in the shape's own metres, and its triangles; the coarsest level of
+  // each part is last in its part.
+  const parts: { points: Float32Array; index: ArrayLike<number>; coarsest: boolean }[] = [];
   let low = Infinity;
   let high = -Infinity;
   let reach = 0;
-  const point = new THREE.Vector3();
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
   for (const [part, lods] of [
     ["rock", shape.rockLods],
     ["canopy", shape.canopyLods],
   ] as const) {
     for (let lod = 0; lod < lods; lod++) {
       const baked = meshes.get(`${part}_${shape.id}_lod${lod}`);
-      if (!baked) continue;
-      const position = baked.geometry.getAttribute("position");
-      for (let i = 0; i < position.count; i++) {
-        point.fromBufferAttribute(position, i).applyMatrix4(baked.matrix);
-        if (point.y < low) low = point.y;
-        if (point.y > high) high = point.y;
-        reach = Math.max(reach, Math.hypot(point.x, point.z));
+      const index = baked?.geometry.getIndex();
+      if (!baked || !index) continue;
+      const points = shapePoints(baked);
+      for (let i = 0; i < points.length; i += 3) {
+        const x = points[i];
+        const y = points[i + 1];
+        const z = points[i + 2];
+        if (y < low) low = y;
+        if (y > high) high = y;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+        const out = x * x + z * z;
+        if (out > reach) reach = out;
       }
+      parts.push({ points, index: index.array, coarsest: lod === lods - 1 });
     }
   }
-  if (low > high) return { low: 0, high: shape.height, reach: shape.radius };
-  return { low, high, reach };
+  reach = Math.sqrt(reach);
+  if (parts.length === 0) return { low: 0, high: shape.height, reach: shape.radius, slabs: null, columns: null };
+
+  if (shape.box) {
+    // A box over each column: the extent of the triangles whose first points fall in it.
+    const across = COLUMNS / Math.max(maxX - minX, 1e-3);
+    const along = COLUMNS / Math.max(maxZ - minZ, 1e-3);
+    const extent = emptyExtents(COLUMNS * COLUMNS);
+    for (const { points: p, index } of parts) {
+      for (let t = 0; t < index.length; t += 3) {
+        const a = index[t] * 3;
+        const b = index[t + 1] * 3;
+        const c = index[t + 2] * 3;
+        const i = Math.min(COLUMNS - 1, Math.floor((p[a] - minX) * across));
+        const j = Math.min(COLUMNS - 1, Math.floor((p[a + 2] - minZ) * along));
+        grow(extent, (j * COLUMNS + i) * 6, p, a, b, c);
+      }
+    }
+    const columns: THREE.Box3[] = [];
+    for (let k = 0; k < extent.length; k += 6) {
+      if (extent[k] > extent[k + 1]) continue;
+      columns.push(new THREE.Box3(new THREE.Vector3(extent[k], extent[k + 4], extent[k + 2]), new THREE.Vector3(extent[k + 1], extent[k + 5], extent[k + 3])));
+    }
+    return { low, high, reach, slabs: null, columns };
+  }
+
+  // Each slab's middle, from the points of the coarsest levels in it (the axis where it has none),
+  // then the height and the furthest reach from that middle of the triangles whose first points
+  // fall in it.
+  const up = SLABS / Math.max(high - low, 1e-3);
+  const middles = emptyExtents(SLABS);
+  for (const { points: p, coarsest } of parts) {
+    if (!coarsest) continue;
+    for (let i = 0; i < p.length; i += 3) {
+      const e = Math.min(SLABS - 1, Math.floor((p[i + 1] - low) * up)) * 6;
+      middles[e] = Math.min(middles[e], p[i]);
+      middles[e + 1] = Math.max(middles[e + 1], p[i]);
+      middles[e + 2] = Math.min(middles[e + 2], p[i + 2]);
+      middles[e + 3] = Math.max(middles[e + 3], p[i + 2]);
+    }
+  }
+  // x, z, radius squared and then radius (-1 for an empty slab), low, high.
+  const slabs = new Float32Array(SLABS * 5);
+  for (let s = 0; s < SLABS; s++) {
+    const e = s * 6;
+    const known = middles[e] <= middles[e + 1];
+    slabs.set([known ? (middles[e] + middles[e + 1]) / 2 : 0, known ? (middles[e + 2] + middles[e + 3]) / 2 : 0, -1, Infinity, -Infinity], s * 5);
+  }
+  for (const { points: p, index } of parts) {
+    for (let t = 0; t < index.length; t += 3) {
+      const a = index[t] * 3;
+      const b = index[t + 1] * 3;
+      const c = index[t + 2] * 3;
+      const k = Math.min(SLABS - 1, Math.floor((p[a + 1] - low) * up)) * 5;
+      const x = slabs[k];
+      const z = slabs[k + 1];
+      slabs[k + 2] = Math.max(slabs[k + 2], (p[a] - x) ** 2 + (p[a + 2] - z) ** 2, (p[b] - x) ** 2 + (p[b + 2] - z) ** 2, (p[c] - x) ** 2 + (p[c + 2] - z) ** 2);
+      slabs[k + 3] = Math.min(slabs[k + 3], p[a + 1], p[b + 1], p[c + 1]);
+      slabs[k + 4] = Math.max(slabs[k + 4], p[a + 1], p[b + 1], p[c + 1]);
+    }
+  }
+  for (let k = 2; k < slabs.length; k += 5) if (slabs[k] >= 0) slabs[k] = Math.sqrt(slabs[k]);
+  return { low, high, reach, slabs, columns: null };
+}
+
+/** A baked mesh's points in the shape's own metres (its quantized positions put back through its matrix). */
+function shapePoints(baked: BakedMesh): Float32Array {
+  const position = baked.geometry.getAttribute("position");
+  const m = baked.matrix.elements;
+  const points = new Float32Array(position.count * 3);
+  // The baked positions are 16-bit integers standing for -1 to 1, laid out with the other
+  // attributes: read straight from the array where they are, which is several times quicker.
+  const interleaved = (position as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute ? (position as THREE.InterleavedBufferAttribute) : null;
+  const raw = interleaved && interleaved.normalized && interleaved.data.array instanceof Int16Array ? interleaved.data.array : null;
+  const stride = interleaved ? interleaved.data.stride : 0;
+  const offset = interleaved ? interleaved.offset : 0;
+  for (let i = 0; i < position.count; i++) {
+    let px: number;
+    let py: number;
+    let pz: number;
+    if (raw) {
+      const at = i * stride + offset;
+      px = Math.max(raw[at] / 32767, -1);
+      py = Math.max(raw[at + 1] / 32767, -1);
+      pz = Math.max(raw[at + 2] / 32767, -1);
+    } else {
+      px = position.getX(i);
+      py = position.getY(i);
+      pz = position.getZ(i);
+    }
+    points[i * 3] = m[0] * px + m[4] * py + m[8] * pz + m[12];
+    points[i * 3 + 1] = m[1] * px + m[5] * py + m[9] * pz + m[13];
+    points[i * 3 + 2] = m[2] * px + m[6] * py + m[10] * pz + m[14];
+  }
+  return points;
+}
+
+/** Room for `count` extents, each [min x, max x, min z, max z, min y, max y], empty to start with. */
+function emptyExtents(count: number): Float32Array {
+  const extent = new Float32Array(count * 6);
+  for (let k = 0; k < extent.length; k += 6) extent.set([Infinity, -Infinity, Infinity, -Infinity, Infinity, -Infinity], k);
+  return extent;
+}
+
+/** Grows the extent at `e` (see emptyExtents) to hold the triangle whose points are at a, b and c in `p`. */
+function grow(extent: Float32Array, e: number, p: Float32Array, a: number, b: number, c: number): void {
+  extent[e] = Math.min(extent[e], p[a], p[b], p[c]);
+  extent[e + 1] = Math.max(extent[e + 1], p[a], p[b], p[c]);
+  extent[e + 2] = Math.min(extent[e + 2], p[a + 2], p[b + 2], p[c + 2]);
+  extent[e + 3] = Math.max(extent[e + 3], p[a + 2], p[b + 2], p[c + 2]);
+  extent[e + 4] = Math.min(extent[e + 4], p[a + 1], p[b + 1], p[c + 1]);
+  extent[e + 5] = Math.max(extent[e + 5], p[a + 1], p[b + 1], p[c + 1]);
 }
 
 interface Instance {
@@ -100,8 +243,12 @@ interface Instance {
   low: THREE.Vector3;
   high: THREE.Vector3;
   reach: number;
+  /** Pillars: their slabs (see ShapeBounds) as they stand, in world space: x, z, radius (-1 for none), low, high. */
+  slabs: Float32Array | null;
   /** Ground chunks: the box they fill. Their distance is measured to it, not to an axis. */
   box?: THREE.Box3;
+  /** Ground chunks: the boxes over their columns (see ShapeBounds). */
+  columns?: THREE.Box3[] | null;
   tint: number;
   /** Bigger pillars keep their detail for longer. */
   size: number;
@@ -165,7 +312,8 @@ export class PillarField {
   constructor(assets: WorldAssets, rock: THREE.Material, canopy: THREE.Material, fading: { rock: THREE.Material; canopy: THREE.Material }, castShadows: boolean) {
     const { data, meshes } = assets;
     const perShape = data.shapes.map(() => 0);
-    const bounds = data.shapes.map((shape) => (shape.box ? null : shapeBounds(shape, meshes)));
+    const bounds = data.shapes.map((shape) => shapeBounds(shape, meshes));
+    const middle = new THREE.Vector3();
     const position = new THREE.Vector3();
     const quaternion = new THREE.Quaternion();
     const scale = new THREE.Vector3();
@@ -190,7 +338,9 @@ export class PillarField {
           low: centre,
           high: centre,
           reach: 0,
+          slabs: null,
           box,
+          columns: bounds[shapeIndex].columns,
           tint,
           size: shape.lodScale ?? 1,
           shown: -1,
@@ -203,8 +353,17 @@ export class PillarField {
       const top = new THREE.Vector3(x, y + shape.height * sy, z);
       const radius = Math.hypot(shape.radius * s, (shape.height * sy) / 2) + 20;
       // The shape turns about its upright axis and is scaled by s across and sy up (see `matrix`),
-      // so its cylinder only scales. A metre to spare all round.
-      const bound = bounds[shapeIndex]!;
+      // so its cylinder only scales. A metre to spare all round, and half a metre round each slab.
+      const bound = bounds[shapeIndex];
+      let slabs: Float32Array | null = null;
+      if (bound.slabs) {
+        slabs = new Float32Array(bound.slabs.length);
+        for (let k = 0; k < slabs.length; k += 5) {
+          middle.set(bound.slabs[k], 0, bound.slabs[k + 1]).multiply(scale).applyQuaternion(quaternion);
+          const empty = bound.slabs[k + 2] < 0;
+          slabs.set([x + middle.x, z + middle.z, empty ? -1 : bound.slabs[k + 2] * s + 0.5, y + bound.slabs[k + 3] * sy - 0.5, y + bound.slabs[k + 4] * sy + 0.5], k);
+        }
+      }
       this.instances.push({
         shape: shapeIndex,
         matrix: new THREE.Matrix4().compose(position, quaternion, scale),
@@ -214,6 +373,7 @@ export class PillarField {
         low: new THREE.Vector3(x, y + bound.low * sy - 1, z),
         high: new THREE.Vector3(x, y + bound.high * sy + 1, z),
         reach: bound.reach * s + 1,
+        slabs,
         tint,
         // The cliff blocks of the rim are seen across the valley from wherever the plane flies,
         // often side on: they keep their finer levels further out than other pillars, as their
@@ -375,7 +535,7 @@ export class PillarField {
       // in the frame goes by its tighter bound: one wholly out of the frame is drawn only into the
       // sun's shadow map, where its shadow may still fall into the frame, and not at all at a level
       // that casts no shadow. A pillar changing level is drawn as before.
-      const framed = inView && (instance.box ? this.frustum.intersectsBox(instance.box) : this.cylinderInView(instance));
+      const framed = inView && (instance.box ? this.chunkInView(instance) : this.cylinderInView(instance) && this.slabsInView(instance));
       if (framed || instance.from >= 0) this.drawn++;
       else this.shadowOnly++;
       for (const list of this.levels[instance.shape]) {
@@ -471,6 +631,35 @@ export class PillarField {
       if (inside < 0) return false;
     }
     return true;
+  }
+
+  /** Whether any of a pillar's slabs may lie in the view (each tested as cylinderInView tests the whole). */
+  private slabsInView(instance: Instance): boolean {
+    const slabs = instance.slabs;
+    if (!slabs) return true;
+    const planes = this.frustum.planes;
+    for (let k = 0; k < slabs.length; k += 5) {
+      const radius = slabs[k + 2];
+      if (radius < 0) continue;
+      let inside = true;
+      for (const plane of planes) {
+        const n = plane.normal;
+        if (n.x * slabs[k] + n.z * slabs[k + 1] + Math.max(n.y * slabs[k + 3], n.y * slabs[k + 4]) + plane.constant + radius * Math.hypot(n.x, n.z) < 0) {
+          inside = false;
+          break;
+        }
+      }
+      if (inside) return true;
+    }
+    return false;
+  }
+
+  /** Whether any of a ground chunk may lie in the view: its box, then the boxes over its columns. */
+  private chunkInView(instance: Instance): boolean {
+    if (!instance.box || !this.frustum.intersectsBox(instance.box)) return false;
+    if (!instance.columns) return true;
+    for (const column of instance.columns) if (this.frustum.intersectsBox(column)) return true;
+    return false;
   }
 
   info(): Record<string, unknown> {
