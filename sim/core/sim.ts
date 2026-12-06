@@ -4,6 +4,7 @@ import { installDebugHandle } from "./debug";
 import { FixedClock } from "./loop";
 import { createOverlay, type Overlay } from "./overlay";
 import { createRng } from "./rng";
+import { ResolutionGovernor } from "./resolution";
 import { FrameStats, type FrameSummary } from "./stats";
 import type {
   BackendKind,
@@ -148,6 +149,8 @@ export class Sim {
   private fixedTime: number | null;
   private paused = false;
   private disposed = false;
+  /** Draws fewer pixels when the computer falls behind. Off for still pictures (a fixed time or a bookmark), which must come out the same every time. */
+  private readonly governor: ResolutionGovernor | null;
   private drawCalls = 0;
   private triangles = 0;
 
@@ -165,6 +168,7 @@ export class Sim {
     this.gpu = parts.gpu;
     this.fixedTime = this.params.fixedTime;
     this.worldTime = this.params.fixedTime ?? 0;
+    this.governor = this.params.fixedTime === null && this.params.bookmark === null ? new ResolutionGovernor() : null;
     this.ready = new Promise((resolve) => (this.markReady = resolve));
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(this.host);
@@ -315,6 +319,7 @@ export class Sim {
     this.paused = false;
     this.scripted = false;
     this.lastFrameAt = null;
+    this.governor?.restart(performance.now());
   }
 
   get isPaused(): boolean {
@@ -368,6 +373,8 @@ export class Sim {
       this.draw();
       this.lastDrawAt = now;
     }
+    // Fewer pixels when the computer falls behind, more when it has time to spare (sim/core/resolution.ts).
+    if (!this.paused && this.drewLastFrame && this.governor?.update(frameSeconds, now)) this.resize();
 
     if (this.overlay && now - this.lastOverlayAt > 250) {
       this.lastOverlayAt = now;
@@ -417,7 +424,9 @@ export class Sim {
     if (this.disposed) return;
     const width = Math.max(1, Math.floor(this.host.clientWidth));
     const height = Math.max(1, Math.floor(this.host.clientHeight));
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, pixelRatioCap[this.quality]));
+    const fullRatio = Math.min(window.devicePixelRatio || 1, pixelRatioCap[this.quality]);
+    this.governor?.setFullRatio(fullRatio);
+    this.renderer.setPixelRatio(fullRatio * (this.governor?.scale ?? 1));
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
