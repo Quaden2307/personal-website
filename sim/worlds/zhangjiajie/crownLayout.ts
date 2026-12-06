@@ -34,6 +34,13 @@ const SLOPE_SINK = 0.1;
 /** Broadleaf crowns bigger than this (of 0 to 1) are trees that stand out above the rest. */
 export const EMERGENT = 0.94;
 /**
+ * Broadleaf crowns are drawn BROAD_SCALE times as wide as the spacing alone would make them,
+ * so that they crowd together into a closed canopy rather than standing apart, and BROAD_FLAT
+ * times as tall, a little flatter than round, as crowns pressed together grow.
+ */
+export const BROAD_SCALE = 1.12;
+export const BROAD_FLAT = 0.9;
+/**
  * Conifers grow in stands: a smooth pattern with blobs about STAND metres across, where one
  * tree in CONIFER[1] is a conifer, against one in CONIFER[0] elsewhere, as on the chunks.
  */
@@ -304,9 +311,9 @@ export function crownsAt(cx: number, cz: number): Crown[] {
   }
   if (pick > -1e-3) {
     // Broadleaf: round, a little oval, some lifted clear of the rest; the biggest are bigger still.
-    const broad = radius * (size > EMERGENT ? 1.25 : 1);
+    const broad = radius * BROAD_SCALE * (size > EMERGENT ? 1.25 : 1);
     const oval = random(R.oval) * 0.36 - 0.18;
-    const height = broad * (0.75 + 0.4 * shape) * (size > EMERGENT ? 1.1 : 1);
+    const height = broad * (0.75 + 0.4 * shape) * BROAD_FLAT * (size > EMERGENT ? 1.1 : 1);
     out.push({ x, z, conifer: false, stretch: [broad * (1 + oval), height, broad * (1 - oval)], lift: broad * 0.9 * lift * lift * lift, turn });
   }
   return out;
