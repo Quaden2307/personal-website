@@ -389,28 +389,33 @@ export function headStrands(): StrandSpec[] {
     }
   }
 
-  // Whiskers: long and thin, from beside the nose out to the side and back along the body. Each starts inside the
-  // nose, so it grows out of the skin rather than starting in the air beside it.
+  // Whiskers: long and thin, from beside the nose out to the side and back along the body in an S, sagging, rising
+  // again and curling up at the tip, as the barbels of a dragon in a painting do. Each starts inside the nose, so it
+  // grows out of the skin rather than starting in the air beside it, and ripples in the wind of flight.
   for (const side of [-1, 1]) {
     strands.push({
       anchor: HEAD_FRAME,
       points: [
         [side * 0.24, 0.11, -2.32],
-        [side * 0.8, 0.16, -2.4],
-        [side * 1.3, 0.08, -1.9],
-        [side * 1.72, -0.08, -0.8],
-        [side * 2.0, 0.04, 0.5],
-        [side * 2.16, 0.26, 1.9],
+        [side * 0.62, 0.2, -2.42],
+        [side * 1.05, 0.13, -2.2],
+        [side * 1.4, -0.1, -1.55],
+        [side * 1.6, -0.3, -0.6],
+        [side * 1.72, -0.22, 0.4],
+        [side * 1.95, 0.08, 1.25],
+        [side * 2.25, 0.32, 1.75],
+        [side * 2.42, 0.3, 2.08],
       ],
-      radius: 0.06,
-      rings: 26,
-      sides: 10,
+      radius: 0.042,
+      rings: 40,
+      sides: 8,
       shape: "whisker",
       colours: [WHISKER_ROOT, rgb(0xf7dc8e), WHISKER_TIP],
-      sway: 0.42,
+      sway: 0.34,
       swayRate: 2.1,
       phase: side > 0 ? 0 : 1.9,
-      stream: 0.7,
+      stream: 0.55,
+      flutter: 0.07,
     });
   }
 

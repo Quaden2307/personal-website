@@ -32,6 +32,8 @@ export interface StrandSpec {
   phase: number;
   /** How far the tip streams back at full speed (m). */
   stream?: number;
+  /** How far a quick ripple running from root to tip moves the strand at cruise speed (m), as wind makes hair flutter. */
+  flutter?: number;
 }
 
 /** The frames strands hang from, as world matrices, and how the dragon is moving. */
@@ -62,6 +64,7 @@ export class StrandSet {
       sides: 6,
       shape: "flame" as const,
       stream: 0,
+      flutter: 0,
       ...spec,
     }));
     let vertices = 0;
@@ -133,8 +136,11 @@ export class StrandSet {
         const rest = curvePoint(points, t);
         const reach = Math.pow(t, 1.6);
         const wave = motion.time * spec.swayRate + spec.phase - t * 2.6;
-        local[0] = rest[0] + Math.sin(wave) * spec.sway * reach;
-        local[1] = rest[1] + Math.sin(wave * 1.31 + 1.7) * spec.sway * 0.6 * reach;
+        // The ripple: short waves, quick enough to read as flutter, travelling out to the tip, stronger the faster the flight.
+        const ripple = spec.flutter * reach * Math.min(1.5, motion.pace);
+        const quick = motion.time * 9 + spec.phase * 3 - t * 11;
+        local[0] = rest[0] + Math.sin(wave) * spec.sway * reach + Math.sin(quick * 1.13 + 1.1) * ripple * 0.6;
+        local[1] = rest[1] + Math.sin(wave * 1.31 + 1.7) * spec.sway * 0.6 * reach + Math.sin(quick) * ripple;
         local[2] = rest[2] + spec.stream * reach * Math.min(1.6, motion.pace);
         this.centres[r].set(local[0], local[1], local[2]).applyMatrix4(frame);
       }
@@ -156,7 +162,7 @@ export class StrandSet {
           size *
           closed *
           (spec.shape === "whisker"
-            ? spec.radius * (1 - 0.88 * t)
+            ? spec.radius * (1 - 0.93 * Math.pow(t, 0.8))
             : spec.radius * Math.pow(1 - t, 0.75) * (0.8 + 0.6 * Math.sin(Math.PI * t)));
         const centre = this.centres[r];
         for (let a = 0; a < sides; a++) {
