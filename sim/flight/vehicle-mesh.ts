@@ -50,6 +50,8 @@ export interface VehicleMesh {
   readonly streaks: Streaks;
   /** Moves the parts that move by themselves. Called after `object` has been placed for the frame. */
   update(motion: Readonly<MeshMotion>): void;
+  /** Writes a sphere in world space that holds the whole vehicle this frame (after `update`), for the vehicle's own shadow. */
+  bounds(sphere: THREE.Sphere): void;
   dispose(): void;
 }
 
@@ -203,6 +205,10 @@ function createCarpet(): VehicleMesh {
     update({ dt, pace }) {
       phase += dt * (3.2 + 5 * Math.min(pace, 2));
       ripple(pace);
+    },
+    bounds(sphere) {
+      sphere.center.copy(object.position);
+      sphere.radius = 3.2;
     },
     dispose() {
       object.removeFromParent();

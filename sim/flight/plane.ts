@@ -695,6 +695,11 @@ export function createPlane(): VehicleMesh {
       beacon.sprite.visible = pulse > 0.02;
       beacon.material.opacity = pulse;
     },
+    bounds(sphere) {
+      // Half the span, with a little room.
+      sphere.center.copy(object.position);
+      sphere.radius = 5.8;
+    },
     dispose() {
       object.removeFromParent();
       for (const thing of owned) thing.dispose();

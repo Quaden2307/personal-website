@@ -7,22 +7,59 @@
  * vehicle (darker blue overhead, bright and hazy toward the horizon, brightest
  * around the sun, the ground's colour below) and gives it to the vehicle's
  * materials as their surroundings. It takes the place of the hemisphere light
- * on the vehicle, so the sky is not counted twice; the sun stays as it is and
- * gives the sharp highlights.
+ * on the vehicle, so the sky is not counted twice.
+ *
+ * The sun on the vehicle is a light of its own that copies the world's sun.
+ * That lets it do two things the world's sun cannot:
+ * - Cast shadows from the vehicle onto itself (the wing on the cabin, the
+ *   dragon's mane on its neck) from a small shadow map that follows the
+ *   vehicle, sharp enough for parts a few centimetres across. Only the vehicle
+ *   is drawn into it: the vehicle's parts are on an extra layer, and the
+ *   shadow camera looks at that layer alone. The parts also cast into the
+ *   world's own shadows, so the vehicle's shadow falls on rock and trees.
+ * - Dim where rock or trees stand between the vehicle and the sun, so flying
+ *   into a pillar's shadow darkens the vehicle. That is worked out on the CPU
+ *   by stepping through the world's distance field toward the sun, which costs
+ *   far less than drawing the scenery into a second shadow map, and gives a
+ *   soft edge as wide as the vehicle.
  *
  * Nothing here is specific to one world: it reads the colours and the sun's
  * direction from whatever lights the world has put in the scene.
  */
 import * as THREE from "three/webgpu";
 import { lights } from "three/tsl";
+import type { CollisionField, QualityTier } from "../core/types";
 
 export interface VehicleLighting {
-  /** Gives every lit material under `object` the sun and the sky's reflection. */
+  /** Gives every lit material under `object` the sun and the sky's reflection, and lets its solid parts cast shadows. */
   applyTo(object: THREE.Object3D): void;
-  /** Follows the sun if the world has moved it since the sky was painted. */
-  update(): void;
+  /**
+   * Once a frame, after the vehicle has been placed: `bounds` is a sphere in world space that holds the whole
+   * vehicle. Keeps the vehicle's shadow map on it, dims its sun in the shade of the scenery, and follows the sun
+   * if the world has moved it.
+   */
+  update(bounds: THREE.Sphere, dt: number): void;
   dispose(): void;
 }
+
+export interface VehicleLightingOptions {
+  renderer: THREE.WebGPURenderer;
+  quality: QualityTier;
+  /** The world's solid ground and rock, for the shade of the scenery. Without it the vehicle is always in sun. */
+  collision?: CollisionField | null;
+  /** Nothing in the world stands higher than this, metres: the search for shade stops above it. */
+  ceiling: number;
+}
+
+/** The layer the vehicle's parts are on as well as the default one, so its own shadow map can see them alone. */
+export const VEHICLE_LAYER = 5;
+
+/** Size of the vehicle's own shadow map by quality, in texels a side (0: no shadows from the vehicle). */
+const SHADOW_MAP: Record<QualityTier, number> = { low: 0, medium: 1024, high: 2048, ultra: 2048 };
+/** How much wider the soft edge of the scenery's shade gets for each metre between the vehicle and the rock that casts it. */
+const PENUMBRA_SPREAD = 0.01;
+/** How quickly the vehicle's light follows a change of shade, seconds. */
+const SHADE_TIME = 0.12;
 
 const WIDTH = 128;
 const HEIGHT = 64;
@@ -41,7 +78,7 @@ function isLit(material: THREE.Material): material is THREE.MeshStandardNodeMate
   return (material as THREE.MeshStandardNodeMaterial).isMeshStandardNodeMaterial === true;
 }
 
-export function createVehicleLighting(scene: THREE.Scene): VehicleLighting {
+export function createVehicleLighting(scene: THREE.Scene, options: VehicleLightingOptions): VehicleLighting {
   const found: { sun: THREE.DirectionalLight | null; sky: THREE.HemisphereLight | null } = { sun: null, sky: null };
   scene.traverse((object) => {
     if (!found.sun && (object as THREE.DirectionalLight).isDirectionalLight) found.sun = object as THREE.DirectionalLight;
@@ -60,7 +97,24 @@ export function createVehicleLighting(scene: THREE.Scene): VehicleLighting {
   const sunDirection = new THREE.Vector3(0.3, 0.6, 0.4).normalize();
   const painted = new THREE.Vector3(0, 0, 0);
   const lit: THREE.MeshStandardNodeMaterial[] = [];
-  const lightsNode = sun ? lights([sun]) : null;
+
+  // The vehicle's own sun. It is only on the vehicle layer, so the scene's other materials, which take every light
+  // the camera can see, never pick it up: only the vehicle's materials have it, by name, in their lights.
+  const own = new THREE.DirectionalLight();
+  own.layers.set(VEHICLE_LAYER);
+  const shadowSize = sun ? SHADOW_MAP[options.quality] : 0;
+  if (shadowSize > 0) {
+    own.castShadow = true;
+    own.shadow.mapSize.set(shadowSize, shadowSize);
+    own.shadow.camera.layers.set(VEHICLE_LAYER);
+    own.shadow.bias = -0.0004;
+    own.shadow.normalBias = 0.02;
+    options.renderer.shadowMap.enabled = true;
+  }
+  scene.add(own, own.target);
+  const lightsNode = sun ? lights([own]) : null;
+  let shade = 1;
+  let reach = 0;
 
   function readSun(): void {
     if (!sun) return;
@@ -121,9 +175,15 @@ export function createVehicleLighting(scene: THREE.Scene): VehicleLighting {
   return {
     applyTo(object) {
       object.traverse((child) => {
+        child.layers.enable(VEHICLE_LAYER);
         const mesh = child as THREE.Mesh;
         if (!mesh.isMesh) return;
-        for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+        const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        // See-through parts (a propeller's blur, glows) cast no shadow.
+        const solid = materials.every((material) => !material.transparent);
+        mesh.castShadow = solid;
+        mesh.receiveShadow = true;
+        for (const material of materials) {
           if (!isLit(material) || lit.includes(material)) continue;
           material.envMap = texture;
           if (lightsNode) material.lightsNode = lightsNode;
@@ -132,9 +192,32 @@ export function createVehicleLighting(scene: THREE.Scene): VehicleLighting {
         }
       });
     },
-    update() {
+    update(bounds, dt) {
       readSun();
       if (sunDirection.dot(painted) < SUN_MOVED) paint();
+      if (!sun) return;
+      const { center, radius } = bounds;
+      const sunlit = options.collision ? sunlightAt(options.collision, center, sunDirection, radius, options.ceiling) : 1;
+      shade += (sunlit - shade) * (1 - Math.exp(-dt / SHADE_TIME));
+      own.color.copy(sun.color);
+      own.intensity = sun.intensity * shade;
+      // The shadow camera looks down the sun's rays at the vehicle, just wide and deep enough to hold it.
+      const distance = radius + 20;
+      own.position.copy(center).addScaledVector(sunDirection, distance);
+      own.target.position.copy(center);
+      own.updateMatrixWorld();
+      own.target.updateMatrixWorld();
+      if (own.castShadow && Math.abs(radius - reach) > 0.01) {
+        reach = radius;
+        const camera = own.shadow.camera;
+        camera.left = -radius;
+        camera.right = radius;
+        camera.top = radius;
+        camera.bottom = -radius;
+        camera.near = Math.max(0.1, distance - radius - 1);
+        camera.far = distance + radius + 1;
+        camera.updateProjectionMatrix();
+      }
     },
     dispose() {
       for (const material of lit) {
@@ -143,6 +226,30 @@ export function createVehicleLighting(scene: THREE.Scene): VehicleLighting {
       }
       lit.length = 0;
       texture.dispose();
+      own.shadow.dispose();
+      scene.remove(own, own.target);
     },
   };
+}
+
+/**
+ * How much of the sun reaches a vehicle at `center`, 1 in full sun to 0 in full shade. Steps from the vehicle
+ * toward the sun through the world's distance field, keeping the narrowest gap it passes as a share of the soft
+ * edge's width there: the edge is as wide as the vehicle where the rock is close, and wider the farther away
+ * the rock is, as a real shadow's edge is.
+ */
+function sunlightAt(field: CollisionField, center: THREE.Vector3, toSun: THREE.Vector3, size: number, ceiling: number): number {
+  if (toSun.y <= 0.02) return 1;
+  const half = Math.max(1, size * 0.5);
+  let travelled = half;
+  let narrowest = Infinity;
+  for (let step = 0; step < 120 && travelled < 1500; step++) {
+    const y = center.y + toSun.y * travelled;
+    if (y > ceiling) break;
+    const gap = field.distance(center.x + toSun.x * travelled, y, center.z + toSun.z * travelled);
+    narrowest = Math.min(narrowest, gap / (half + travelled * PENUMBRA_SPREAD));
+    if (narrowest <= -1) break;
+    travelled += clamp(Math.abs(gap), 1, 60);
+  }
+  return narrowest === Infinity ? 1 : smoothstep(-1, 1, narrowest);
 }
