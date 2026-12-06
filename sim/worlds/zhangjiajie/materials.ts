@@ -237,8 +237,11 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   // (see tools/worldgen), and the rock where they grew would show bare. There the plants'
   // cover is painted on as dark foliage instead, so a far tower keeps its streaks of green.
   // Only where the cover is thick: the coarse levels' large triangles spread the thin cover at
-  // the edge of the plants far down the walls, which would paint whole cliffs dark.
-  const farPlants = smoothstep(0.45, 0.85, cover).mul(smoothstep(0.4, 0.9, footprint));
+  // the edge of the plants far down the walls, which would paint whole cliffs dark. And on the
+  // walls only in strips that run down them: across the valley the photos show pale towers
+  // with a cap of trees and streaks of green, not dark green towers.
+  const strips = smoothstep(0.05, 0.55, mx_noise_float(vec3(p.x.mul(0.06), p.y.mul(0.007), p.z.mul(0.06)).add(41.3)));
+  const farPlants = smoothstep(0.55, 0.9, cover).mul(mix(strips, float(1), upward)).mul(smoothstep(0.4, 0.9, footprint));
   color = mix(color, mix(rgb(palette.leafDark), rgb(palette.leafMid), 0.6), farPlants.mul(0.9));
 
   // The cliffs along the rim face into the valley, most of them away from the light, and are
@@ -305,6 +308,9 @@ const MOUNTAINS = [2250, 3200] as const;
 /** Width of the cells that stand for single crowns where the forest is drawn by shading alone, metres. */
 const CROWN_CELL = 8.5;
 
+/** The spacing of the groups of crowns the ground shows from further off, metres. */
+const GROUP_CELL = 34;
+
 /**
  * Forest canopy. Used four ways: on the baked crowns of the trees that grow on the
  * pillars, on the detailed ground near the viewpoint, (with `ground`) on the plain
@@ -353,6 +359,18 @@ export function createCanopyMaterial(
     // Each crown its own shade of green.
     const shade = mx_noise_float(vec3(p.x.div(CROWN_CELL * 1.6), p.z.div(CROWN_CELL * 1.6), 3.7)).mul(0.5).add(0.5);
     hue = mix(hue, shade, fade.mul(0.7));
+    // Further off, where single crowns are too small to see, the forest still shows as groups
+    // of crowns a few trees across, each a mound of leaves with deep shade around it: without
+    // them the valley floor seen from a kilometre away reads as an even lawn. They take over
+    // the relief and the shade as the crowns melt, and melt away in turn once a pixel spans a
+    // good part of one.
+    const groupCells = mx_worley_noise_vec2(p.add(bend.mul(3)).xz.div(GROUP_CELL), 1);
+    const groupDome = clamp(float(1).sub(groupCells.x.mul(groupCells.x).mul(1.3)), 0, 1);
+    const group = groupDome.mul(mix(float(0.3), float(1), smoothstep(0, 0.6, groupCells.y.sub(groupCells.x))));
+    const groups = float(1).sub(fade).mul(float(1).sub(smoothstep(9, 24, along)));
+    height = height.add(group.mul(9).mul(groups));
+    occlusion = mix(occlusion, mix(float(0.42), float(1), smoothstep(0.05, 0.65, group)), groups);
+    hue = mix(hue, mx_noise_float(vec3(p.x.div(GROUP_CELL * 1.3), p.z.div(GROUP_CELL * 1.3), 8.1)).mul(0.5).add(0.5), groups.mul(0.5));
   }
 
   // Clumps of leaves (a couple of metres across), the lumps they gather into, and single

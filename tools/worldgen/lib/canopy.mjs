@@ -29,7 +29,7 @@ const RING = Array.from({ length: 8 }, (_, i) => [Math.cos((i / 8) * Math.PI * 2
 
 /**
  * @param {{positions: Float32Array, indices: Uint32Array}} mesh  The full-detail rock mesh.
- * @param {{sdf: Function, skirtTop: number, height: number, spec?: {treeScale?: number, wallPlants?: number, forestScale?: number}}} pillar
+ * @param {{sdf: Function, skirtTop: number, height: number, spec?: {treeScale?: number, wallPlants?: number, forestScale?: number, topTrees?: number}}} pillar
  * @param {ReturnType<import("./rng.mjs").createRng>} rng
  * @param {number} noiseSeed
  * @returns {Site[]}
@@ -40,6 +40,9 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
   const treeScale = pillar.spec?.treeScale ?? 1;
   const wallPlants = pillar.spec?.wallPlants ?? 1;
   const forestScale = pillar.spec?.forestScale ?? 1;
+  // The trees on a summit can be grown larger than those elsewhere on the rock: seen from
+  // across the valley, a tower in the photos wears a cap of crowns, not a fringe of shrubs.
+  const topTrees = pillar.spec?.topTrees ?? 1;
   /** @type {Site[]} */
   const candidates = [];
 
@@ -119,7 +122,7 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
       // by shows a big one as a lump.
       let r;
       if (ground && skirt) r = lerp(1.6, 3.6, Math.pow(support, 1.3)) * lerp(0.6, 1.15, Math.pow(rng(), 0.7)) * forestScale;
-      else if (ground) r = lerp(1.9, 4.4, Math.pow(support, 1.3)) * rng.range(0.75, 1.25) * treeScale;
+      else if (ground) r = lerp(1.9, 4.4, Math.pow(support, 1.3)) * rng.range(0.75, 1.25) * treeScale * topTrees;
       else if (up > 0.25) r = rng.range(1.3, 2.8) * treeScale;
       else r = rng.range(1.0, 2.2) * treeScale;
 
