@@ -51,7 +51,7 @@ export const HEROES = [
   // two on the right.
   { shape: "head-b", az: -27.4, dist: 200, top: 297, scale: 1.25, turn: 160 },
   { shape: "head-a", az: 16.7, dist: 115, top: 296, scale: 0.95, turn: 60 },
-  { shape: "head-b", az: 23.8, dist: 125, top: 303, scale: 1.0, turn: 215 },
+  { shape: "head-c", az: 23.8, dist: 125, top: 303, scale: 1.0, turn: 215 },
 ];
 
 /**

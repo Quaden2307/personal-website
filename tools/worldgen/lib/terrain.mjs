@@ -56,9 +56,11 @@ const MOUNDS = [
   { a: [0, 140, 260], b: [7, 136, 263], flat: 7, steep: 1.3 },
   { a: [7, 136, 263], b: [13.8, 129, 259], flat: 8, steep: 1.25 },
   { a: [13.8, 129, 256], b: [22, 129, 264], flat: 8, steep: 1.25 },
-  { a: [22, 129, 264], b: [27, 129, 279], flat: 8, steep: 1.25 },
-  { a: [27, 129, 279], b: [34.6, 128, 293], flat: 9, steep: 1.2 },
-  { a: [34.6, 128, 293], b: [50, 150, 306], flat: 10, steep: 1.2 },
+  // Past the rock heads it stays low for a while, so that the right-hand head stands against
+  // the mist and not against the hill behind it, as in the photo.
+  { a: [22, 129, 264], b: [27, 129, 270], flat: 8, steep: 1.25 },
+  { a: [27, 129, 270], b: [34.6, 128, 280], flat: 9, steep: 1.2 },
+  { a: [34.6, 128, 280], b: [50, 150, 302], flat: 10, steep: 1.2 },
   // The hill under the central group, and the tree-covered knob that stands on its left end.
   // Its sides are steep, so that the group rises out of the mist like an island.
   { a: [-6.2, 405, 181], b: [6.6, 414, 172], flat: 14, steep: 1.45 },

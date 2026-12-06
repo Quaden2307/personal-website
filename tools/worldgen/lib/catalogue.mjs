@@ -25,9 +25,14 @@ export const SHAPES = [
   { id: "needle-b", kind: "spire", jointAngle: 0, height: 88, radiusU: 13, radiusV: 8, cell: 8.5, core: 0.6, shoulder: 0.6, fingers: 0.1, taper: 0.14, ribs: 0.9, treeScale: 0.85, wallPlants: 1.7, lean: [0.015, 0.01], skirt: 0.1, voxelScale: 0.55, budget: 0.9 },
   { id: "needle-c", kind: "spire", height: 80, radiusU: 11.5, radiusV: 10, cell: 8, core: 0.62, shoulder: 0.62, fingers: 0.08, taper: 0.18, ribs: 0.9, treeScale: 0.85, wallPlants: 1.7, skirt: 0.1, voxelScale: 0.55, budget: 0.9 },
   // Rock heads: stubs that stand out of the trees close to the viewpoint. Their joints are
-  // welded, so each is one block, with beds that have weathered into rounded courses.
-  { id: "head-a", kind: "stub", height: 46, radiusU: 8, radiusV: 6.5, cell: 5.4, clefts: 0, core: 0.95, shoulder: 0.7, taper: 0.22, rough: 1.0, lumps: 0.35, ribs: 0, slabs: true, blocks: 1.4, blockSize: [5.2, 3.6], wallPlants: 0.3, treeScale: 0.5, skirt: 0.05, voxelScale: 0.42, budget: 1.5 },
+  // welded, so each is one block, with beds that have weathered into rounded courses. As in
+  // the photo, a head stands on a broad foot of lower blocks (the outer columns are a shoulder
+  // of about half the height) and narrows as it rises, to a rounded top with a tuft of shrubs.
+  { id: "head-a", kind: "stub", height: 46, radiusU: 8, radiusV: 6.5, cell: 4.4, clefts: 0, core: 0.55, shoulder: 0.42, taper: 0.5, rough: 1.0, lumps: 0.35, ribs: 0, slabs: true, blocks: 1.1, blockSize: [5.6, 4.2], crownEdge: 2.2, wallPlants: 0.25, treeScale: 0.55, skirt: 0.05, voxelScale: 0.42, budget: 1.5 },
   { id: "head-b", kind: "stub", height: 40, radiusU: 7, radiusV: 6, cell: 4.8, clefts: 0, core: 0.95, shoulder: 0.62, taper: 0.2, rough: 1.0, lumps: 0.35, ribs: 0, slabs: true, blocks: 1.4, blockSize: [4.8, 3.3], wallPlants: 0.3, treeScale: 0.5, lean: [0.03, -0.02], skirt: 0.05, voxelScale: 0.42, budget: 1.3 },
+  // A leaning column, the right-hand head in the photo: its top is a ledge of shrubs. The lean is
+  // in the shape's own axes; turned by 215° where it stands, it leans to the right of the view.
+  { id: "head-c", kind: "stub", height: 42, radiusU: 4.8, radiusV: 4.2, cell: 4.2, clefts: 0, core: 0.8, shoulder: 0.5, taper: 0.3, rough: 1.0, lumps: 0.35, ribs: 0, slabs: true, blocks: 1.1, blockSize: [5.2, 4.0], crownEdge: 1.8, wallPlants: 0.3, treeScale: 0.8, lean: [-0.16, -0.11], skirt: 0.05, voxelScale: 0.42, budget: 1.3 },
   // Groups of towers on one base.
   { id: "cluster-a", kind: "cluster", height: 252, radiusU: 48, radiusV: 31, cell: 12, core: 0.4, shoulder: 0.65, fingers: 0.2, voxelScale: 1.25, budget: 1.5, skirt: 0.22 },
   { id: "cluster-b", kind: "cluster", height: 226, radiusU: 40, radiusV: 36, cell: 13, core: 0.45, shoulder: 0.60, fingers: 0.14, voxelScale: 1.25, budget: 1.5, skirt: 0.22 },

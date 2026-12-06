@@ -53,6 +53,8 @@ import { createNoise, clamp, lerp, smoothstep, smin } from "./noise.mjs";
  * @property {number} [treeScale]   Size of the trees that grow on the rock (1 = default): small shapes carry small trees.
  * @property {number} [forestScale] Size of the forest trees on the talus skirt or on a ground chunk (1 = default).
  * @property {number} [voxelScale]  Grid spacing for this shape, as a multiple of the usual one.
+ * @property {number} [crownEdge]   Radius in metres of the rounded edge along the top of each column (1.1). A
+ *                                  bigger one weathers a head of rock round, as on the stubs near the viewpoint.
  */
 
 const DEPTH_BELOW_FOOT = 40;
@@ -225,6 +227,7 @@ export function createPillar(spec, seed) {
   const skirtAspectV = rv / Math.max(ru, rv);
 
   const SMOOTH = 0.9;
+  const crownEdge = spec.crownEdge ?? 1.1;
   const maxDisp = 3.0 * rough + 0.5 * Math.max(0, (spec.ribs ?? 1) - 1) + 1.2 * (spec.blocks ?? 1) * (spec.slabs ? 1.6 : 1);
 
   /** The columns alone, without weathering. */
@@ -271,7 +274,7 @@ export function createPillar(spec, seed) {
         const d2 = (Math.min(Math.max(qx, qy), 0) + Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) - r) * s;
         const dTop = y - (colTop[c] + colTiltU[c] * du + colTiltV[c] * dv);
         // Extrusion of the rounded box up to its top, with a rounded upper edge.
-        const er = 1.1;
+        const er = crownEdge;
         const ex = d2 + er;
         const ey = dTop + er;
         const dc = Math.min(Math.max(ex, ey), 0) + Math.hypot(Math.max(ex, 0), Math.max(ey, 0)) - er;
