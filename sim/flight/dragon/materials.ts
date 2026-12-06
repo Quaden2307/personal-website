@@ -23,10 +23,11 @@ import {
   fwidth,
   length,
   max,
+  min,
   mix,
   mod,
   mx_noise_float,
-  mx_worley_noise_float,
+  mx_worley_noise_vec3,
   normalView,
   positionLocal,
   positionView,
@@ -145,29 +146,39 @@ export function createScaleMaterial(): THREE.MeshPhysicalNodeMaterial {
   return material;
 }
 
-/** Small scales on the head and legs, per metre of the model, and how high each one is domed (m). */
-const HIDE_SCALES = 30;
-const HIDE_RELIEF = 0.004;
+/** Scales on the head and legs, per metre of the model, and how high each one stands (m). */
+const HIDE_SCALES = 26;
+const HIDE_RELIEF = 0.0045;
 
 /**
- * The head, legs, horns, teeth and claws: colours from the vertices. The red and orange hide is covered in small
- * domed scales, darker in the cracks between them; horn, teeth and claws stay smooth.
+ * The head, legs, horns, teeth and claws: colours from the vertices. The red and orange hide is covered in scales,
+ * each a slightly domed plate with a narrow groove round it, darker and rougher in the grooves; horn, teeth and
+ * claws stay smooth.
  */
 export function createSkinMaterial(): THREE.MeshPhysicalNodeMaterial {
   const material = new THREE.MeshPhysicalNodeMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.05, clearcoat: 0.3, clearcoatRoughness: 0.3 });
   const tint = vertexColor();
-  // Reds and oranges are hide; pale horn and teeth, and the dark mouth, are not.
-  const hide = smoothstep(0.16, 0.32, tint.r.sub(tint.b)) as Scalar;
+  // The strong reds, oranges and golds are hide; the paler horn and teeth, and the dark mouth, are not.
+  const brightest = max(tint.r, max(tint.g, tint.b));
+  const saturation = brightest.sub(min(tint.r, min(tint.g, tint.b))).div(brightest.max(0.001));
+  const hide = smoothstep(0.62, 0.78, saturation).mul(smoothstep(0.03, 0.08, brightest)) as Scalar;
   const where = positionLocal.mul(HIDE_SCALES);
-  // Distance to the nearest scale's middle: 0 there, about 1 in the cracks between scales.
-  const cell = mx_worley_noise_float(where) as unknown as Scalar;
+  // Distances to the nearest scale's middle and the next nearest: they are equal on the border between the two,
+  // so their difference is 0 in the groove and grows across the scale.
+  const cells = mx_worley_noise_vec3(where, 1, 0);
+  const across = cells.y.sub(cells.x) as Scalar;
   const pixel = max(fwidth(where.x), fwidth(where.y));
   const detail = float(1).sub(smoothstep(0.25, 0.7, pixel)).mul(hide);
-  const dome = float(1).sub(smoothstep(0.05, 0.75, cell));
-  material.normalNode = bumped(dome.mul(detail).mul(HIDE_RELIEF));
-  // The vertex colour is multiplied in after this (vertexColors), so this is only the shading of the scales.
-  material.colorNode = vec3(1, 1, 1).mul(mix(float(1), dome.mul(0.25).add(0.75), detail));
-  material.roughnessNode = mix(float(0.5), float(0.42), hide);
+  // The groove's edge is kept at least a pixel soft, so it does not shimmer as the scales get smaller on screen.
+  const soft = fwidth(across).max(0.04);
+  const plate = smoothstep(float(0.08).sub(soft), soft.add(0.08), across) as Scalar;
+  const dome = float(1).sub(smoothstep(0.1, 0.9, cells.x as Scalar));
+  const height = plate.mul(dome.mul(0.45).add(0.55));
+  material.normalNode = bumped(height.mul(detail).mul(HIDE_RELIEF));
+  // The vertex colour is multiplied in after this (vertexColors), so this is only the shading of the scales: the
+  // grooves dark, each scale a touch brighter toward its crown.
+  material.colorNode = vec3(1, 1, 1).mul(mix(float(1), plate.mul(0.32).add(0.62).add(dome.mul(0.06)), detail));
+  material.roughnessNode = mix(float(0.5), mix(float(0.62), float(0.4), plate), hide);
   return material;
 }
 

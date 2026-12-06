@@ -397,8 +397,8 @@ export function headStrands(): StrandSpec[] {
       anchor: HEAD_FRAME,
       points: [
         [side * 0.24, 0.11, -2.32],
-        [side * 0.62, 0.2, -2.42],
-        [side * 1.05, 0.13, -2.2],
+        [side * 0.62, 0.17, -2.3],
+        [side * 1.05, 0.11, -2.06],
         [side * 1.4, -0.1, -1.55],
         [side * 1.6, -0.3, -0.6],
         [side * 1.72, -0.22, 0.4],
