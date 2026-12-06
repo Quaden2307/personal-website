@@ -23,6 +23,7 @@ import {
   modelWorldMatrix,
   modelWorldMatrixInverse,
   normalView,
+  normalViewGeometry,
   normalWorld,
   normalWorldGeometry,
   normalize,
@@ -42,7 +43,7 @@ import {
   vec4,
 } from "three/tsl";
 import { PAINTED_SEEN, STREAM } from "./crownLayout";
-import { noise3, noise3At, noise3v, worley2Pair, worley3, worley3At, worley3Pair } from "../../atmosphere/noise";
+import { noise3, noise3At, noise3v, volumeNoise, worley2Pair, worley3, worley3At, worley3Pair } from "../../atmosphere/noise";
 import { palette } from "./look";
 
 type FloatNode = THREE.Node<"float">;
@@ -288,15 +289,16 @@ const BLOCK_SEEN = [0.12, 0.5] as const;
  * The rock seen close (see BLOCK): from a point of it (metres), how much of the close detail
  * to draw there (0 to 1), how steep it is there (0 to 1) and its colour so far, returns its
  * colour with the blocks' shades, their cracks and the lichens on it, and the height in metres
- * the blocks' turned faces and cracks add to its relief. Far rock skips all of it.
+ * the blocks' turned faces and cracks add to its relief. Far rock skips all of it. Made for a
+ * noise volume (see createRockMaterial).
  */
-const closeRock = Fn(([p, close, steep, color]: [Vec3Node, FloatNode, FloatNode, Vec3Node]) => {
+const closeRockFor = (volume: THREE.Data3DTexture) => Fn(([p, close, steep, color]: [Vec3Node, FloatNode, FloatNode, Vec3Node]) => {
   const result = vec4(color, 0).toVar();
   If(close.greaterThan(0.001), () => {
     // The block the point lies in: the nearest of the jittered cell middles around it, warped a
     // little so the blocks are of uneven sizes and their edges not all straight.
     const scale = vec3(BLOCK[0], BLOCK[1], BLOCK[0]);
-    const q = p.div(scale).add(noise3v(p.mul(0.09).add(71.1)).mul(0.4));
+    const q = p.div(scale).add(volumeNoise(volume, p.mul(0.09).add(71.1)).xyz.mul(0.4));
     const cell = floor(q);
     let nearest: FloatNode = float(64);
     let next: FloatNode = float(64);
@@ -398,14 +400,14 @@ const rockRelief = Fn(
   { p: "vec3", footprint: "float", return: "vec4" },
 );
 
-/** The open joints at a point of the rock, as in createRockMaterial but before they are kept to the steep faces, faded out by the size of a pixel. */
-const rockJoints = Fn(
+/** The open joints at a point of the rock, as in createRockMaterial but before they are kept to the steep faces, faded out by the size of a pixel. Made for a noise volume. */
+const rockJointsFor = (volume: THREE.Data3DTexture) => Fn(
   ([p, shift, footprint]: [Vec3Node, FloatNode, FloatNode]) => {
     const joint = float(0).toVar();
     If(footprint.lessThan(1.2), () => {
       const cells = worley2Pair(p.xz.div(5.6).add(shift));
       const toJoint = cells.y.sqrt().sub(cells.x.sqrt());
-      const open = smoothstep(0.05, 0.5, noise3(vec3(p.x.mul(0.11), p.y.mul(0.045), p.z.mul(0.11)).add(3.1)));
+      const open = smoothstep(0.05, 0.5, volumeNoise(volume, vec3(p.x.mul(0.11), p.y.mul(0.045), p.z.mul(0.11)).add(3.1)).z);
       joint.assign(float(1).sub(smoothstep(0.012, 0.085, toJoint)).mul(open).mul(float(1).sub(smoothstep(0.3, 1.2, footprint))));
     });
     return joint;
@@ -418,21 +420,22 @@ const rockJoints = Fn(
  * strips of plants down the walls (x), the noise of the summit cap's ragged line (y), and of
  * the stands of trees on ledges (z, w). Each is worked out only where it can make a difference
  * (`strips`, `cap` and `ledges` are 1 there, see createRockMaterial), and left at 0 elsewhere,
- * which there gives the same colour: most of a far wall needs none of them.
+ * which there gives the same colour: most of a far wall needs none of them. Made for a noise
+ * volume.
  */
-const rockFar = Fn(
+const rockFarFor = (volume: THREE.Data3DTexture) => Fn(
   ([p, footprint, strips, cap, ledges]: [Vec3Node, FloatNode, FloatNode, FloatNode, FloatNode]) => {
     const far = vec4(0, 0, 0, 0).toVar();
     If(footprint.greaterThan(SUMMIT_FAR[0]), () => {
       If(strips.greaterThan(0.5), () => {
-        far.x.assign(smoothstep(0.05, 0.55, noise3(vec3(p.x.mul(0.06), p.y.mul(0.007), p.z.mul(0.06)).add(41.3))));
+        far.x.assign(smoothstep(0.05, 0.55, volumeNoise(volume, vec3(p.x.mul(0.06), p.y.mul(0.007), p.z.mul(0.06)).add(41.3)).y));
       });
       If(cap.greaterThan(0.5), () => {
-        far.y.assign(noise3(p.mul(0.035).add(5.1)));
+        far.y.assign(volumeNoise(volume, p.mul(0.035).add(5.1)).z);
       });
       If(ledges.greaterThan(0.5), () => {
-        far.z.assign(noise3(p.mul(0.045).add(3.3)));
-        far.w.assign(noise3(p.mul(0.012).add(8.9)));
+        far.z.assign(volumeNoise(volume, p.mul(0.045).add(3.3)).w);
+        far.w.assign(volumeNoise(volume, p.mul(0.012).add(8.9)).x);
       });
     });
     return far;
@@ -443,13 +446,13 @@ const rockFar = Fn(
 /**
  * The summit cap's treetops (x, lit on top and dark between) and stands of lighter and darker
  * green (y), worked out only where the cap shows (`summit` above 0): elsewhere the cap's colour
- * is mixed in by nothing, so it need not be known.
+ * is mixed in by nothing, so it need not be known. Made for a noise volume.
  */
-const rockTreetops = Fn(
+const rockTreetopsFor = (volume: THREE.Data3DTexture) => Fn(
   ([p, summit]: [Vec3Node, FloatNode]) => {
     const tops = vec2(0, 0).toVar();
     If(summit.greaterThan(0), () => {
-      tops.assign(vec2(smoothstep(0.15, 0.85, float(1).sub(worley3(p.div(5.5)))), noise3(p.mul(0.05).add(2.7)).mul(0.12)));
+      tops.assign(vec2(smoothstep(0.15, 0.85, float(1).sub(worley3(p.div(5.5)))), volumeNoise(volume, p.mul(0.05).add(2.7)).x.mul(0.12)));
     });
     return tops;
   },
@@ -462,9 +465,19 @@ const rockTreetops = Fn(
  * wall reads as a stack of blocks; joints run down the walls and step sideways
  * from bed to bed, and water stains streak them. Moss grows wherever plants are
  * close by.
+ *
+ * `volume` is a noise volume (createNoise3Volume, shared by all rock materials): the noise of
+ * the rock's large features, tens of metres to hundreds across, is read from it rather than
+ * worked out at every pixel, which is several times cheaper. Its pattern repeats every few
+ * hundred metres, which no wall is wide enough to show. Finer noise, which would repeat within
+ * a wall, is still worked out.
  */
-export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
+export function createRockMaterial(volume: THREE.Data3DTexture): THREE.MeshStandardNodeMaterial {
   const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.93, metalness: 0 });
+  const closeRock = closeRockFor(volume);
+  const rockJoints = rockJointsFor(volume);
+  const rockFar = rockFarFor(volume);
+  const rockTreetops = rockTreetopsFor(volume);
   const p = positionWorld;
   const occlusion = baked.r;
   const sky = baked.g;
@@ -480,7 +493,7 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   // Bedding: beds of uneven thickness, each a slightly different tone, with a thin dark
   // line along some of the bedding planes. The planes undulate, and the lines come and go
   // along the wall, as they do where a bed is welded to the next.
-  const bedY = p.y.add(noise3(p.mul(0.021)).mul(2.6));
+  const bedY = p.y.add(volumeNoise(volume, p.mul(0.021)).x.mul(2.6));
   const bedA = bedY.div(BED_THIN);
   const bedB = bedY.div(BED_THICK).add(0.31);
   const bedTone = hash(floor(bedA).add(2000)).mul(0.04).add(hash(floor(bedB).add(5000)).mul(0.06)).add(0.95);
@@ -507,8 +520,8 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   // They are the strongest pattern on a wall seen from afar, and they run up and down: the
   // walls read as upright, not as stacked layers.
   const streak = smoothstep(0.05, 0.6, noise3(vec3(p.x.mul(0.42), p.y.mul(0.03), p.z.mul(0.42))));
-  const broad = smoothstep(0.1, 0.75, noise3(vec3(p.x.mul(0.11), p.y.mul(0.009), p.z.mul(0.11)).add(23.1)));
-  const wash = noise3(vec3(p.x.mul(0.13), p.y.mul(0.012), p.z.mul(0.13)).add(11.3)).mul(0.5).add(0.5);
+  const broad = smoothstep(0.1, 0.75, volumeNoise(volume, vec3(p.x.mul(0.11), p.y.mul(0.009), p.z.mul(0.11)).add(23.1)).x);
+  const wash = volumeNoise(volume, vec3(p.x.mul(0.13), p.y.mul(0.012), p.z.mul(0.13)).add(11.3)).y.mul(0.5).add(0.5);
 
   // The weathered surface, seen close: lumps a metre across, pits the size of a hand's
   // span, and grain. Each fades out where a pixel covers more than the feature.
@@ -518,14 +531,14 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
 
   // The colour of the stone: pale where it is freshly broken, tan where it has weathered,
   // in big blotches, in washes down the wall and in patches a few metres across.
-  const blotch = noise3(p.mul(0.033)).mul(0.5).add(0.5);
+  const blotch = volumeNoise(volume, p.mul(0.033)).y.mul(0.5).add(0.5);
   const patch = noise3(p.mul(0.3).add(9.7)).mul(0.5).add(0.5);
   const fresh = clamp(blotch.mul(0.5).add(wash.mul(0.4)).add(patch.mul(0.4)).add(tint.sub(0.5).mul(0.5)).sub(0.15), 0, 1);
   let color: Vec3Node = mix(rgb(palette.rockDark), rgb(palette.rockLight), fresh);
   color = color.mul(bedTone).mul(lamina.mul(0.05).add(1)).mul(pits.mul(0.12).add(grain.mul(0.07)).add(1));
 
   // Rust-coloured patches where iron has leached out, here and there.
-  const iron = smoothstep(0.3, 0.8, noise3(p.mul(vec3(0.045, 0.02, 0.045)).add(7.3)));
+  const iron = smoothstep(0.3, 0.8, volumeNoise(volume, p.mul(vec3(0.045, 0.02, 0.045)).add(7.3)).z);
   color = mix(color, rgb(palette.rockIron), iron.mul(0.3));
 
   // Seen close, the blocks, their cracks and the lichens (see BLOCK).
@@ -731,6 +744,52 @@ const mountainDetail = Fn(
   { p: "vec3", return: "vec2" },
 );
 
+/** Metres of ground a pixel spans along the line of sight past which the plain ground's single crowns have melted away, and its groups of crowns (see createCanopyMaterial). */
+const CROWNS_MELTED = 6;
+const GROUPS_MELTED = 24;
+
+/**
+ * The single crowns the plain ground is shaded with (see createCanopyMaterial), at a point of
+ * it and that point bent as the crowns' grid is bent: each crown's shape there (x, 0 to 1: a
+ * dome with a dark gap where it meets its neighbours, its outline broken by lumps of leaves)
+ * and its own shade of green (y). Worked out only where `along` (metres of ground a pixel spans
+ * along the line of sight) is under CROWNS_MELTED: past that they have melted away and nothing
+ * uses them.
+ */
+const groundCrowns = Fn(
+  ([p, bent, along]: [Vec3Node, Vec3Node, FloatNode]) => {
+    const crown = vec2(0, 0).toVar();
+    If(along.lessThan(CROWNS_MELTED), () => {
+      const cells = worley2Pair(bent.xz.div(CROWN_CELL));
+      const dome = clamp(float(1).sub(cells.x.mul(cells.x).mul(1.7)), 0, 1);
+      const gap = smoothstep(0, 0.85, cells.y.sub(cells.x));
+      const lumps = noise3(p.mul(0.5)).mul(0.22);
+      crown.x.assign(clamp(dome.mul(mix(float(0.45), float(1), gap)).add(lumps), 0, 1));
+      crown.y.assign(noise3(vec3(p.x.div(CROWN_CELL * 1.6), p.z.div(CROWN_CELL * 1.6), 3.7)).mul(0.5).add(0.5));
+    });
+    return crown;
+  },
+  { p: "vec3", bent: "vec3", along: "float", return: "vec2" },
+);
+
+/**
+ * The groups of crowns the plain ground shows further off (see createCanopyMaterial), at a
+ * point bent as their grid is bent: a mound of leaves over each group with deep shade around
+ * it, 0 to 1. Worked out only where `shown` is 1, the only places anything uses it.
+ */
+const groundGroups = Fn(
+  ([bent, shown]: [Vec3Node, FloatNode]) => {
+    const group = float(0).toVar();
+    If(shown.greaterThan(0.5), () => {
+      const groupCells = worley2Pair(bent.xz.div(GROUP_CELL));
+      const groupDome = clamp(float(1).sub(groupCells.x.mul(groupCells.x).mul(1.3)), 0, 1);
+      group.assign(groupDome.mul(mix(float(0.3), float(1), smoothstep(0, 0.6, groupCells.y.sub(groupCells.x)))));
+    });
+    return group;
+  },
+  { bent: "vec3", shown: "float", return: "float" },
+);
+
 /**
  * The shape of the skin of a crown near the camera (see CrownSkin), from a point in its own
  * frame (`at`, offset by its seed) and whether it is a conifer (1) or broadleaf (0): for a
@@ -781,12 +840,24 @@ const crownClusters = Fn(
  * ground mesh everywhere else, where the crowns are drawn by shading alone (past the
  * crown meshes, the same crowns painted in their places: see `painted`), and on the
  * crowns that stand on that ground around the camera (see crowns.ts).
+ *
+ * The plain ground needs `volume`, the noise volume (createNoise3Volume): the bend of its
+ * crowns' grid and the shades of its groups of crowns are read from it.
  */
 export function createCanopyMaterial(
   sunDirection: THREE.Vector3,
   sunColor: THREE.Color,
   light: SceneLight,
-  options: { ground?: boolean; hue?: FloatNode; under?: FloatNode; inner?: FloatNode; glow?: number; painted?: PaintedCanopy; crown?: CrownSkin } = {},
+  options: {
+    ground?: boolean;
+    volume?: THREE.Data3DTexture;
+    hue?: FloatNode;
+    under?: FloatNode;
+    inner?: FloatNode;
+    glow?: number;
+    painted?: PaintedCanopy;
+    crown?: CrownSkin;
+  } = {},
 ): THREE.MeshStandardNodeMaterial {
   const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.82, metalness: 0 });
   const key = foliageKey(light);
@@ -812,34 +883,45 @@ export function createCanopyMaterial(
   let paintedDepth: FloatNode | null = null;
   let paintedShare: FloatNode = float(0);
   if (options.ground) {
+    const volume = options.volume;
+    if (!volume) throw new Error("createCanopyMaterial: the plain ground needs the noise volume");
     // One crown per cell of a jittered grid: a dome, with a dark gap where it meets its
-    // neighbours. The grid is bent by noise so that no rows show.
-    const bend = vec3(noise3(p.mul(0.085)), 0, noise3(p.mul(0.085).add(31.7))).mul(3.4);
-    const cells = worley2Pair(p.add(bend).xz.div(CROWN_CELL));
-    const dome = clamp(float(1).sub(cells.x.mul(cells.x).mul(1.7)), 0, 1);
-    const gap = smoothstep(0, 0.85, cells.y.sub(cells.x));
-    // Lumps of foliage break the outline of each dome.
-    const lumps = noise3(p.mul(0.5)).mul(0.22);
-    const crown = clamp(dome.mul(mix(float(0.45), float(1), gap)).add(lumps), 0, 1);
+    // neighbours, its outline broken by lumps of foliage (see groundCrowns). The grid is bent
+    // by noise so that no rows show; the bend repeats every 190 m, the crowns do not.
+    const bendNoise = volumeNoise(volume, p.mul(0.085));
+    const bend = vec3(bendNoise.x, 0, bendNoise.y).mul(3.4);
+    // The fades below come out by the ground's own normal, before its relief is added (the
+    // relief is shaped by them; three works them out while it works out the relief, and uses
+    // them for the colour too). `alongShape` is `along` by that normal, worked out the same
+    // way, so that the crowns and the groups are worked out once for both, and wherever those
+    // fades let them show (with a hair to spare).
+    const alongShape = footprint.div(max(dot(normalViewGeometry.transformNormalByInverseViewMatrix(cameraViewMatrix), toCamera).abs(), 0.12));
+    const single = groundCrowns(p, p.add(bend), alongShape.mul(0.999));
+    const crown = single.x;
     // Crowns smaller than a pixel melt into an even tone.
-    const fade = float(1).sub(smoothstep(1.4, 6, along));
+    const fade = float(1).sub(smoothstep(1.4, CROWNS_MELTED, along));
     height = crown.mul(4.2).mul(fade);
     occlusion = mix(float(0.7), mix(float(0.5), float(1), smoothstep(0.08, 0.7, crown)), fade);
     // Each crown its own shade of green.
-    const shade = noise3(vec3(p.x.div(CROWN_CELL * 1.6), p.z.div(CROWN_CELL * 1.6), 3.7)).mul(0.5).add(0.5);
+    const shade = single.y;
     hue = mix(hue, shade, fade.mul(0.7));
     // Further off, where single crowns are too small to see, the forest still shows as groups
     // of crowns a few trees across, each a mound of leaves with deep shade around it: without
     // them the valley floor seen from a kilometre away reads as an even lawn. They take over
     // the relief and the shade as the crowns melt, and melt away in turn once a pixel spans a
     // good part of one.
-    const groupCells = worley2Pair(p.add(bend.mul(3)).xz.div(GROUP_CELL));
-    const groupDome = clamp(float(1).sub(groupCells.x.mul(groupCells.x).mul(1.3)), 0, 1);
-    const group = groupDome.mul(mix(float(0.3), float(1), smoothstep(0, 0.6, groupCells.y.sub(groupCells.x))));
-    const groups = float(1).sub(fade).mul(float(1).sub(smoothstep(9, 24, along)));
+    //
+    // They are worked out only where they show (see groundGroups): here once the single
+    // crowns begin to melt and until the groups melt in turn, and among the painted crowns
+    // (below) where those have melted and the groups have not.
+    const groupsHere = alongShape.greaterThan(1.4 * 0.999).and(alongShape.lessThan(GROUPS_MELTED * 1.001));
+    const groupsPainted = options.painted ? footprint.greaterThan(PAINTED_SEEN[0]).and(footprint.lessThan(GROUPS_MELTED)) : null;
+    const group = groundGroups(p.add(bend.mul(3)), float(groupsPainted ? groupsHere.or(groupsPainted) : groupsHere));
+    const groups = float(1).sub(fade).mul(float(1).sub(smoothstep(9, GROUPS_MELTED, along)));
     height = height.add(group.mul(9).mul(groups));
     occlusion = mix(occlusion, mix(float(0.42), float(1), smoothstep(0.05, 0.65, group)), groups);
-    const groupHue = noise3(vec3(p.x.div(GROUP_CELL * 1.3), p.z.div(GROUP_CELL * 1.3), 8.1)).mul(0.5).add(0.5);
+    // The groups' shades of green repeat every 700 m.
+    const groupHue = volumeNoise(volume, vec3(p.x.div(GROUP_CELL * 1.3), p.z.div(GROUP_CELL * 1.3), 8.1)).z.mul(0.5).add(0.5);
     hue = mix(hue, groupHue, groups.mul(0.5));
 
     if (options.painted) {
@@ -856,7 +938,7 @@ export function createCanopyMaterial(
       const crownDepth = mix(float(0.18), float(1), smoothstep(0.05, 0.7, crownShade));
       // Further off the groups of crowns take over, then an even tone: each as dark on average
       // as the crowns with their gaps, so the forest does not brighten into a lawn with distance.
-      const groupsSeen = float(1).sub(seen).mul(float(1).sub(smoothstep(9, 24, footprint)));
+      const groupsSeen = float(1).sub(seen).mul(float(1).sub(smoothstep(9, GROUPS_MELTED, footprint)));
       const groupDepth = mix(float(0.78), float(1.14), smoothstep(0.05, 0.65, group)).mul(PAINTED_MEAN);
       paintedDepth = mix(mix(float(PAINTED_MEAN), groupDepth, groupsSeen), crownDepth, seen);
       paintedShare = painted.share;

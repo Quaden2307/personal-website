@@ -1,10 +1,11 @@
 import * as THREE from "three/webgpu";
-import { Fn, dot, float, floor, int, min, max, mix, select, sqrt, uint, vec2, vec3 } from "three/tsl";
+import { Fn, dot, float, floor, int, min, max, mix, select, sqrt, texture3D, uint, vec2, vec3 } from "three/tsl";
 
 type FloatNode = THREE.Node<"float">;
 type UintNode = THREE.Node<"uint">;
 type Vec2Node = THREE.Node<"vec2">;
 type Vec3Node = THREE.Node<"vec3">;
+type Vec4Node = THREE.Node<"vec4">;
 
 /*
  * Cheap stand-ins for three's MaterialX noise (mx_noise_float, mx_noise_vec3,
@@ -339,3 +340,132 @@ export function worley3At(x: number, y: number, z: number): number {
   }
   return Math.sqrt(nearest);
 }
+
+/*
+ * The same Perlin noise read from a texture. noise3 costs a couple of hundred operations a
+ * call, and the rock's colour takes several at every pixel; one read of a small 3D texture
+ * gives four such noises at once for a fraction of that. The texture has to repeat, so it
+ * suits noise whose cells are large: VOLUME_PERIOD cells of the noise across before it
+ * repeats, which for cells tens of metres across is hundreds of metres, more than any wall.
+ */
+
+/** Cells of the noise across the volume before it repeats. */
+export const VOLUME_PERIOD = 16;
+/**
+ * Texels across a cell. The GPU blends between texels in straight lines where the noise
+ * curves: at eight a cell the blend stays within about 3% of the noise worked out in full
+ * (at four it is 12% off, which softens it).
+ */
+const VOLUME_DETAIL = 8;
+/** The straight-line blend also flattens the noise a little; this brings its spread back to noise3's. */
+const VOLUME_GAIN = 1.027;
+
+/**
+ * Builds the texture volumeNoise reads: four channels, each its own Perlin noise like noise3
+ * (the same twelve gradients, easing and scale), laid out with noise3's hash over corners
+ * that wrap at VOLUME_PERIOD so that it tiles. 128 texels a side, 8 MB; it takes a few
+ * hundred milliseconds while the world loads, handing control back now and then so the
+ * page stays responsive.
+ */
+export async function createNoise3Volume(): Promise<THREE.Data3DTexture> {
+  const period = VOLUME_PERIOD;
+  const detail = VOLUME_DETAIL;
+  const size = period * detail;
+  // gradient() as a vector for each of its sixteen codes: the dot product with it is the same.
+  const vectors = new Float32Array(16 * 3);
+  for (let h = 0; h < 16; h++) {
+    vectors[h * 3] = gradientAt(h, 1, 0, 0);
+    vectors[h * 3 + 1] = gradientAt(h, 0, 1, 0);
+    vectors[h * 3 + 2] = gradientAt(h, 0, 0, 1);
+  }
+  // Each channel's gradient code (four bits of the hash) at each corner of the lattice, which
+  // wraps at the period so that the volume tiles.
+  const codes = new Uint8Array(period * period * period * 4);
+  for (let z = 0; z < period; z++)
+    for (let y = 0; y < period; y++)
+      for (let x = 0; x < period; x++)
+        for (let channel = 0; channel < 4; channel++) {
+          const key = (Math.imul(x + OFFSET, AXIS_X) ^ Math.imul(y + OFFSET, AXIS_Y) ^ Math.imul(z + OFFSET, AXIS_Z) ^ Math.imul(channel + 1, PCG_MUL)) >>> 0;
+          codes[((z * period + y) * period + x) * 4 + channel] = finishBits(key) & 15;
+        }
+  // Where each texel's middle lies across its cell, and the easing there.
+  const across = Float32Array.from({ length: detail }, (_, i) => (i + 0.5) / detail);
+  const eased = across.map(fadeAt);
+  const data = new Uint8Array(size * size * size * 4);
+  // The current cell's eight corner gradients, x, y and z each.
+  const g = new Float32Array(24);
+  let started = performance.now();
+  for (let cz = 0; cz < period; cz++) {
+    for (let cy = 0; cy < period; cy++) {
+      if (performance.now() - started > 30) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        started = performance.now();
+      }
+      for (let cx = 0; cx < period; cx++) {
+        for (let channel = 0; channel < 4; channel++) {
+          for (let c = 0; c < 8; c++) {
+            const x = (cx + (c & 1)) % period;
+            const y = (cy + ((c >> 1) & 1)) % period;
+            const z = (cz + ((c >> 2) & 1)) % period;
+            const h = codes[((z * period + y) * period + x) * 4 + channel] * 3;
+            g[c * 3] = vectors[h];
+            g[c * 3 + 1] = vectors[h + 1];
+            g[c * 3 + 2] = vectors[h + 2];
+          }
+          for (let tz = 0; tz < detail; tz++) {
+            const fz = across[tz];
+            const w = eased[tz];
+            for (let ty = 0; ty < detail; ty++) {
+              const fy = across[ty];
+              const v = eased[ty];
+              let o = (((cz * detail + tz) * size + cy * detail + ty) * size + cx * detail) * 4 + channel;
+              for (let tx = 0; tx < detail; tx++, o += 4) {
+                const fx = across[tx];
+                const u = eased[tx];
+                const x1 = fx - 1;
+                const y1 = fy - 1;
+                const z1 = fz - 1;
+                const n0 = g[0] * fx + g[1] * fy + g[2] * fz;
+                const n1 = g[3] * x1 + g[4] * fy + g[5] * fz;
+                const n2 = g[6] * fx + g[7] * y1 + g[8] * fz;
+                const n3 = g[9] * x1 + g[10] * y1 + g[11] * fz;
+                const n4 = g[12] * fx + g[13] * fy + g[14] * z1;
+                const n5 = g[15] * x1 + g[16] * fy + g[17] * z1;
+                const n6 = g[18] * fx + g[19] * y1 + g[20] * z1;
+                const n7 = g[21] * x1 + g[22] * y1 + g[23] * z1;
+                const near = lerp(lerp(n0, n1, u), lerp(n2, n3, u), v);
+                const far = lerp(lerp(n4, n5, u), lerp(n6, n7, u), v);
+                const value = lerp(near, far, w) * 0.982;
+                data[o] = Math.max(0, Math.min(255, Math.round((value + 1) * 127.5)));
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  const texture = new THREE.Data3DTexture(data, size, size, size);
+  texture.format = THREE.RGBAFormat;
+  texture.type = THREE.UnsignedByteType;
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = false;
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.wrapR = THREE.RepeatWrapping;
+  texture.unpackAlignment = 1;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/**
+ * Four independent noises like noise3 at a point (in cells of the noise, as noise3 takes it),
+ * from a volume made by createNoise3Volume: about -1 to 1, with noise3's spread and look but
+ * its features in other places, repeating every VOLUME_PERIOD cells. Read at level 0, so it
+ * can be read inside a branch (the volume has no smaller levels anyway).
+ */
+export const volumeNoise = (volume: THREE.Data3DTexture, p: Vec3Node): Vec4Node =>
+  texture3D(volume, p.mul(1 / VOLUME_PERIOD))
+    .level(float(0))
+    .mul(2 * VOLUME_GAIN)
+    .sub(VOLUME_GAIN) as unknown as Vec4Node;
