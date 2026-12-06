@@ -27,7 +27,7 @@
  * direction from whatever lights the world has put in the scene.
  */
 import * as THREE from "three/webgpu";
-import { lights } from "three/tsl";
+import { lights, uniform } from "three/tsl";
 import type { CollisionField, QualityTier } from "../core/types";
 
 export interface VehicleLighting {
@@ -53,6 +53,20 @@ export interface VehicleLightingOptions {
 
 /** The layer the vehicle's parts are on as well as the default one, so its own shadow map can see them alone. */
 export const VEHICLE_LAYER = 5;
+
+/**
+ * The light around the vehicle, for shaders that light something no light in the scene reaches, such as the inside
+ * of the plane's cabin seen through its windows (sim/flight/cabin.ts): the brightness of the sky, of the ground and
+ * of the sun (dimmed in the shade of the scenery), and the direction toward the sun in world space. The sky and the
+ * ground are as bright as a surface they light fully; a surface facing the sun gets `sun` from it. Kept up to date
+ * by the vehicle lighting below.
+ */
+export const surroundings = {
+  sky: uniform(new THREE.Color(0.25, 0.3, 0.36)),
+  ground: uniform(new THREE.Color(0.12, 0.11, 0.09)),
+  sun: uniform(new THREE.Color(1, 0.95, 0.85)),
+  toSun: uniform(new THREE.Vector3(0.3, 0.6, 0.4).normalize()),
+};
 
 /** Size of the vehicle's own shadow map by quality, in texels a side (0: no shadows from the vehicle). */
 const SHADOW_MAP: Record<QualityTier, number> = { low: 0, medium: 1024, high: 2048, ultra: 2048 };
@@ -115,6 +129,7 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
   const lightsNode = sun ? lights([own]) : null;
   let shade = 1;
   let reach = 0;
+  const sunBrightness = new THREE.Color(1, 0.95, 0.85);
 
   function readSun(): void {
     if (!sun) return;
@@ -132,6 +147,9 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
     const skyColour = sky ? sky.color.clone().multiplyScalar(sky.intensity / Math.PI) : new THREE.Color(0.25, 0.3, 0.36);
     const groundColour = sky ? sky.groundColor.clone().multiplyScalar(sky.intensity / Math.PI) : new THREE.Color(0.12, 0.11, 0.09);
     const sunColour = sun ? sun.color.clone().multiplyScalar(sun.intensity / Math.PI) : new THREE.Color(1, 0.95, 0.85);
+    surroundings.sky.value.copy(skyColour);
+    surroundings.ground.value.copy(groundColour);
+    sunBrightness.copy(sunColour);
     // Overhead the sky is deeper; toward the horizon it is brighter and takes on a little of the sun's colour, as haze does.
     const zenith = skyColour.clone().multiplyScalar(0.8);
     const sunTint = sunColour.clone().multiplyScalar(1 / Math.max(1e-6, Math.max(sunColour.r, sunColour.g, sunColour.b)));
@@ -171,6 +189,8 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
 
   readSun();
   paint();
+  surroundings.sun.value.copy(sunBrightness);
+  surroundings.toSun.value.copy(sunDirection);
 
   return {
     applyTo(object) {
@@ -201,6 +221,8 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
       shade += (sunlit - shade) * (1 - Math.exp(-dt / SHADE_TIME));
       own.color.copy(sun.color);
       own.intensity = sun.intensity * shade;
+      surroundings.sun.value.copy(sunBrightness).multiplyScalar(shade);
+      surroundings.toSun.value.copy(sunDirection);
       // The shadow camera looks down the sun's rays at the vehicle, just wide and deep enough to hold it.
       const distance = radius + 20;
       own.position.copy(center).addScaledVector(sunDirection, distance);

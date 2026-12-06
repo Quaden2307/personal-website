@@ -14,8 +14,9 @@
  * nose turning in a cut-out behind the fixed surface, and they move with the
  * way the plane is turning (see `update`).
  *
- * The paint is glossy (a clear coat over a white base) and the windows are
- * dark glass, so they show the sky that sim/flight/lighting.ts gives them.
+ * The paint is glossy (a clear coat over a white base). The windows are glass
+ * that reflects the sky sim/flight/lighting.ts gives them, with the cabin and
+ * its pilot behind, drawn by sim/flight/cabin.ts.
  *
  * The nose points toward -Z, +Y is up and +X is the right wing.
  */
@@ -39,6 +40,7 @@ import {
   vec2,
   vec3,
 } from "three/tsl";
+import { cabinView } from "./cabin";
 import { TurnRate } from "./turn-rate";
 import type { VehicleMesh } from "./vehicle-mesh";
 
@@ -720,8 +722,10 @@ function createAirframeMaterial(): THREE.MeshPhysicalNodeMaterial {
   paint = mix(paint, dark, glare);
   paint = paint.mul(float(1).sub(belly.mul(0.12)));
   paint = paint.mul(float(1).sub(seams.mul(0.55)));
-  const glassColour = color(0x0b0f14);
+  // The glass is nearly black itself: what shows in it is its reflection, and the cabin behind it (sim/flight/cabin.ts).
+  const glassColour = color(0x040506);
   material.colorNode = mix(paint, glassColour, glass);
+  material.emissiveNode = cabinView(glass);
   // Glass is smooth; the anti-glare panel is matte; seams catch a little less light.
   material.roughnessNode = mix(mix(float(0.3), float(0.75), glare).add(seams.mul(0.2)), float(0.03), glass);
   material.clearcoatNode = mix(float(1), float(0.15), glare);
