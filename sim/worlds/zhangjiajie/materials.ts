@@ -25,6 +25,7 @@ import {
   normalView,
   normalWorld,
   normalize,
+  positionGeometry,
   positionLocal,
   positionView,
   positionWorld,
@@ -166,6 +167,15 @@ const BED_THIN = 2.1;
 const BED_THICK = 5.7;
 
 /**
+ * A far pillar's summit is painted as a cap of trees (see createRockMaterial) above this
+ * height in its shape (-1 at the foot, 1 at the top), and fades in as one pixel grows from
+ * the first to the second width, metres: as the coarse levels, which keep few of the trees
+ * on the summit, take over.
+ */
+const SUMMIT_CAP = 0.62;
+const SUMMIT_FAR = [0.3, 0.8] as const;
+
+/**
  * Sandstone: quartz sandstone that weathers from pale grey to warm tan. The beds
  * are thin, a couple of metres each, and every one has rounded off a little, so a
  * wall reads as a stack of blocks; joints run down the walls and step sideways
@@ -263,13 +273,29 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   const farPlants = smoothstep(0.55, 0.9, cover).mul(mix(strips, float(1), upward)).mul(smoothstep(0.4, 0.9, footprint));
   color = mix(color, mix(rgb(palette.leafDark), rgb(palette.leafMid), 0.6), farPlants.mul(0.9));
 
+  // From afar a pillar's summit reads as a cap of trees: those on its top and its highest
+  // ledges crowd together, and more hang down the walls in strips below. The coarse levels
+  // keep few of them (their summits simplify to points), so a far tower would show bare rock
+  // to its tip. There the top of the rock is painted as treetops: the top part of the
+  // pillar's height (the baked shapes run from -1 at the foot to 1 at the top), down to a
+  // ragged line that drops where a strip of trees runs down a wall, and every ledge or other
+  // upward face above the lowest third of the pillar.
+  const height = positionGeometry.y;
+  const capLine = float(SUMMIT_CAP).add(mx_noise_float(p.mul(0.035).add(5.1)).mul(0.08)).sub(strips.mul(0.25));
+  const summit = max(smoothstep(capLine, capLine.add(0.06), height), upward.mul(smoothstep(-0.4, -0.1, height))).mul(smoothstep(SUMMIT_FAR[0], SUMMIT_FAR[1], footprint));
+  // Each treetop lit on top and dark in the gaps between, a few metres across, in stands of lighter and darker green.
+  const treetops = smoothstep(0.15, 0.85, float(1).sub(mx_worley_noise_float(p.div(5.5), 1)));
+  const stand = mx_noise_float(p.mul(0.05).add(2.7)).mul(0.12);
+  const capColor = mix(rgb(palette.leafMid), rgb(palette.leafLight), clamp(treetops.mul(0.3).add(0.12).add(stand), 0, 1)).mul(mix(float(0.55), float(1), treetops));
+
   // The cliffs along the rim face into the valley, most of them away from the light, and are
   // only ever seen across a kilometre or more of hazy air, with the bright mist below them
   // lighting their feet: in shade they read as pale grey walls, not as dark cut-outs against
   // the hills. So there the shade and the dirt in the crevices are lifted.
   const rim = smoothstep(RIM_CLIFFS[0], RIM_CLIFFS[1], p.xz.length());
   // Dirt gathers in crevices.
-  material.colorNode = color.mul(mix(float(0.45), float(1), max(occlusion, rim.mul(0.6))));
+  // (The cap of trees on a far summit is not darkened so: its own gaps are its shade.)
+  material.colorNode = mix(color.mul(mix(float(0.45), float(1), max(occlusion, rim.mul(0.6)))), capColor, summit.mul(0.95));
   material.aoNode = mix(float(0.35), float(1), occlusion).mul(mix(float(0.5), float(1), sky)).mul(float(1).sub(rim.mul(0.55))).add(rim.mul(0.55));
   material.roughnessNode = float(0.93);
 
