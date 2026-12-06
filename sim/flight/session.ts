@@ -3,7 +3,7 @@
  * camera behind it, stepped and drawn by the simulator's frame loop. The page
  * around the canvas talks to this class and to nothing below it.
  */
-import { Sphere, Vector3 } from "three/webgpu";
+import { Sphere, Vector3, type Mesh, type Object3D } from "three/webgpu";
 import { ChaseCamera, type VehiclePose } from "../camera/chase";
 import { LookAround } from "../camera/look";
 import type { Pilot, Sim } from "../core/sim";
@@ -132,6 +132,24 @@ function loadProfile(defaults: VehicleProfile): VehicleProfile {
 
 const emptyPose = (): VehiclePose => ({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, speed: 0, shake: 0, time: 0 });
 
+/** A vehicle once built: its parts and its streaks, kept for the next time it is flown. */
+interface BuiltVehicle {
+  readonly mesh: VehicleMesh;
+  readonly trails: Trail[];
+}
+
+/** The vehicles being drawn out of sight once to get them ready (see `prepare`), and what was changed on them to do it. */
+interface Preparing {
+  readonly parts: { part: Object3D; position: Vector3; culled: Map<Mesh, boolean> }[];
+  /** Their streaks, which draw nothing until flown but still have shaders to compile. */
+  readonly trails: Trail[];
+  /** The renderer has drawn them. */
+  drawn: boolean;
+}
+
+/** How small the vehicles not being flown are drawn while their shaders are prepared (see `prepare`): out of sight. */
+const SHRUNK = 1e-5;
+
 export class FlightSession implements Pilot {
   readonly controls: Controls;
 
@@ -152,6 +170,10 @@ export class FlightSession implements Pilot {
   private readonly tip = new Vector3();
   private readonly motion: MeshMotion;
   private trails: Trail[] = [];
+  /** Every vehicle built so far, so that switching back to one costs nothing. */
+  private readonly built = new Map<string, BuiltVehicle>();
+  private preparing: Preparing | null = null;
+  private prepared = false;
   private currentOptions: FlightOptions;
   private currentProfile: VehicleProfile;
   private mesh: VehicleMesh;
@@ -227,6 +249,7 @@ export class FlightSession implements Pilot {
   }
 
   frame(blend: number, frameSeconds: number): void {
+    this.prepare();
     const s = this.state;
     const from = this.previous;
     const pose = this.pose;
@@ -282,11 +305,12 @@ export class FlightSession implements Pilot {
 
   /** While paused the vehicle hangs still, but the view can still be looked around. */
   whilePaused(frameSeconds: number): boolean {
+    const preparing = this.prepare();
     const input = this.controls.takeLook(this.lookInput);
     const moved = input.yaw !== 0 || input.pitch !== 0;
     this.look.apply(input);
     const swung = this.look.update(frameSeconds);
-    if (!moved && !swung) return false;
+    if (!moved && !swung) return preparing;
     this.chase.update(this.pose, this.currentProfile, frameSeconds, this.look);
     return true;
   }
@@ -308,7 +332,13 @@ export class FlightSession implements Pilot {
   dispose(): void {
     if (window.__sim?.flight) delete window.__sim.flight;
     this.controls.dispose();
+    this.finishPreparing();
     this.hideVehicle();
+    for (const { mesh, trails } of this.built.values()) {
+      for (const trail of trails) trail.dispose();
+      mesh.dispose();
+    }
+    this.built.clear();
     this.lighting?.dispose();
     this.lighting = null;
     this.listener = {};
@@ -336,6 +366,8 @@ export class FlightSession implements Pilot {
     this.currentOptions = { ...this.currentOptions, vehicle: id };
     save(OPTIONS_KEY, this.currentOptions);
     this.currentProfile = this.profiles[id];
+    // A vehicle still shrunk out of sight for its first drawing would be taken out of the scene after it.
+    this.finishPreparing();
     this.hideVehicle();
     this.mesh = this.showVehicle(id);
     // Carry on from the same place and heading, at a speed the new vehicle can fly.
@@ -409,11 +441,31 @@ export class FlightSession implements Pilot {
   }
 
   private showVehicle(id: string): VehicleMesh {
+    const { mesh, trails } = this.build(id);
+    this.sim.scene.add(mesh.object);
+    if (mesh.loose) this.sim.scene.add(mesh.loose);
+    for (const trail of trails) {
+      trail.clear();
+      this.sim.scene.add(trail.mesh);
+    }
+    this.trails = trails;
+    return mesh;
+  }
+
+  private hideVehicle(): void {
+    this.mesh.object.removeFromParent();
+    this.mesh.loose?.removeFromParent();
+    for (const trail of this.trails) trail.mesh.removeFromParent();
+    this.trails = [];
+  }
+
+  /** Builds a vehicle the first time it is wanted, and keeps it. */
+  private build(id: string): BuiltVehicle {
+    const known = this.built.get(id);
+    if (known) return known;
     const mesh = createVehicleMesh(id);
     // Yaw, then pitch, then roll: the order in which an aircraft's attitude is read.
     mesh.object.rotation.order = "YXZ";
-    this.sim.scene.add(mesh.object);
-    if (mesh.loose) this.sim.scene.add(mesh.loose);
     // The world has put its lights in the scene by now; the vehicle takes its sun and sky from them.
     this.lighting ??= createVehicleLighting(this.sim.scene, {
       renderer: this.sim.renderer,
@@ -424,15 +476,77 @@ export class FlightSession implements Pilot {
     this.lighting.applyTo(mesh.object);
     if (mesh.loose) this.lighting.applyTo(mesh.loose);
     const { tint, length, widthNear, widthFar, look } = mesh.streaks;
-    this.trails = mesh.streaks.points.map(() => new Trail(tint, length, widthNear, widthFar, look));
-    for (const trail of this.trails) this.sim.scene.add(trail.mesh);
-    return mesh;
+    const vehicle = { mesh, trails: mesh.streaks.points.map(() => new Trail(tint, length, widthNear, widthFar, look)) };
+    this.built.set(id, vehicle);
+    return vehicle;
   }
 
-  private hideVehicle(): void {
-    for (const trail of this.trails) trail.dispose();
-    this.trails = [];
-    this.mesh.dispose();
+  /**
+   * Gets the vehicles not being flown ready while the start screen is up, so the first switch to each one does not
+   * stall. Building a vehicle takes up to a tenth of a second, and the first frame that draws it waits while its
+   * shaders are compiled and its pictures sent to the graphics card. So on the first frame each of the others is
+   * built and drawn once, shrunk to nothing where the camera stands, where it cannot be seen; after that frame has
+   * been drawn they are taken out again. Returns true while a frame still has to be drawn for it.
+   */
+  private prepare(): boolean {
+    if (this.prepared) return false;
+    if (this.preparing) {
+      // They have not been drawn since they went in: wait for the next frame.
+      if (!this.preparing.drawn) return true;
+      this.finishPreparing();
+      return false;
+    }
+    const preparing: Preparing = { parts: [], trails: [], drawn: false };
+    // Called by the renderer after it draws a part. The whole frame has been drawn by the time `prepare` runs again.
+    const drawn = () => {
+      preparing.drawn = true;
+    };
+    for (const id of Object.keys(this.profiles)) {
+      if (id === this.currentProfile.id) continue;
+      const { mesh, trails } = this.build(id);
+      // Lay out the parts that move by themselves once, as the first flying frame would.
+      mesh.update(this.motion);
+      for (const trail of trails) {
+        trail.clear();
+        this.sim.scene.add(trail.mesh);
+        preparing.trails.push(trail);
+      }
+      for (const part of [mesh.object, mesh.loose]) {
+        if (!part) continue;
+        const culled = new Map<Mesh, boolean>();
+        // Drawn whatever the camera can see, so that every pass that would draw it compiles its shaders now.
+        part.traverse((child) => {
+          const solid = child as Mesh;
+          if (!solid.isMesh) return;
+          culled.set(solid, solid.frustumCulled);
+          solid.frustumCulled = false;
+          solid.onAfterRender = drawn;
+        });
+        preparing.parts.push({ part, position: part.position.clone(), culled });
+        part.position.copy(this.sim.camera.position);
+        part.scale.setScalar(SHRUNK);
+        this.sim.scene.add(part);
+      }
+    }
+    this.preparing = preparing;
+    return true;
+  }
+
+  private finishPreparing(): void {
+    if (!this.preparing) return;
+    for (const trail of this.preparing.trails) trail.mesh.removeFromParent();
+    for (const { part, position, culled } of this.preparing.parts) {
+      part.removeFromParent();
+      part.position.copy(position);
+      part.scale.setScalar(1);
+      for (const [solid, wasCulled] of culled) {
+        solid.frustumCulled = wasCulled;
+        // Back to the do-nothing callback every object inherits.
+        Reflect.deleteProperty(solid, "onAfterRender");
+      }
+    }
+    this.preparing = null;
+    this.prepared = true;
   }
 
   /** How visible the streaks are right now, 0 to 1. */
