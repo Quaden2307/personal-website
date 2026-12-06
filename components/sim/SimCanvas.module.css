@@ -10,9 +10,14 @@
   -webkit-user-select: none;
 }
 
-/* While the pointer steers, it shows as a crosshair. */
-.host[data-steering="true"] canvas {
-  cursor: crosshair;
+/* Over the view the pointer is an open hand, which closes while it holds the view to look around. */
+.host[data-look="ready"] canvas {
+  cursor: grab;
+}
+
+.host[data-look="held"],
+.host[data-look="held"] canvas {
+  cursor: grabbing;
 }
 
 .veil {

@@ -14,6 +14,8 @@ const vehicleIds = Object.keys(vehicles);
 
 /** How long the key hints stay up after flying starts or resumes (ms). */
 const HINT_TIME = 12000;
+/** How long the name of a newly chosen vehicle stays up (ms). */
+const VEHICLE_NAME_TIME = 1600;
 
 function Key({ children }: { children: string }) {
   return <kbd className={styles.key}>{children}</kbd>;
@@ -24,18 +26,20 @@ function ControlsList({ hovers }: { hovers: boolean }) {
     <dl className={styles.controls}>
       <dt>Steer</dt>
       <dd>
-        <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key> or the arrow keys. Or bring the pointer to the ring in the
-        middle of the screen, then move it the way you want to go: the further from the ring, the harder the turn.
+        <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key> or the arrow keys
       </dd>
+      <dt className={styles.pointerOnly}>Look around</dt>
+      <dd className={styles.pointerOnly}>Hold the left mouse button and move the mouse. Let go and the view swings back.</dd>
       <dt className={styles.touchOnly}>Touch</dt>
       <dd className={styles.touchOnly}>Drag a finger anywhere on the screen to steer.</dd>
       <dt>Faster</dt>
       <dd>
-        <Key>Shift</Key>, or hold the mouse button
+        <Key>Shift</Key>
       </dd>
       <dt>Slower</dt>
       <dd>
-        <Key>Space</Key>, or the right mouse button
+        <Key>Space</Key>
+        {hovers && ", all the way down to a hover"}
       </dd>
       {hovers && (
         <>
@@ -45,9 +49,13 @@ function ControlsList({ hovers }: { hovers: boolean }) {
           </dd>
         </>
       )}
+      <dt>Vehicle</dt>
+      <dd>
+        <Key>V</Key> switches between the plane, the magic carpet and the dragon
+      </dd>
       <dt>Also</dt>
       <dd>
-        <Key>Esc</Key> pause, <Key>R</Key> start again, <Key>V</Key> change vehicle, <Key>T</Key> tuning
+        <Key>Esc</Key> pause, <Key>R</Key> start again, <Key>T</Key> tuning
       </dd>
     </dl>
   );
@@ -64,6 +72,7 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
   const [options, setOptions] = useState<FlightOptions>(() => ({ ...flight.options }));
   const [tuningOpen, setTuningOpen] = useState(false);
   const [hintsShown, setHintsShown] = useState(false);
+  const [vehicleShown, setVehicleShown] = useState(0);
   const phaseRef = useRef<Phase>("start");
 
   const flashRef = useRef<HTMLDivElement>(null);
@@ -108,7 +117,10 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
         }
       },
       onEvent(event) {
-        if (event === "vehicle") setOptions({ ...flight.options });
+        if (event === "vehicle") {
+          setOptions({ ...flight.options });
+          setVehicleShown((count) => count + 1);
+        }
       },
     });
     return () => flight.listen({});
@@ -142,14 +154,6 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
     return () => document.removeEventListener("visibilitychange", onHide);
   }, [go]);
 
-  // The pointer becomes a crosshair while it steers.
-  useEffect(() => {
-    host.dataset.steering = String(phase === "flying" && options.pointerSteering);
-    return () => {
-      delete host.dataset.steering;
-    };
-  }, [host, phase, options.pointerSteering]);
-
   useEffect(() => {
     if (phase !== "flying") return;
     setHintsShown(true);
@@ -157,10 +161,17 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
     return () => window.clearTimeout(timer);
   }, [phase]);
 
-  // Speed, height, the crash fade and the pointer stick, once per frame and only when they change.
+  // The name of a vehicle chosen with V shows for a moment, so it is clear what changed.
+  useEffect(() => {
+    if (vehicleShown === 0) return;
+    const timer = window.setTimeout(() => setVehicleShown(0), VEHICLE_NAME_TIME);
+    return () => window.clearTimeout(timer);
+  }, [vehicleShown]);
+
+  // Speed, height, the crash fade, the pointer and a finger's stick, once per frame and only when they change.
   useEffect(() => {
     const readout: FlightReadout = { speed: 0, altitude: 0, heading: 0, throttle: 0, fade: 0, edge: 0 };
-    const shown = { speed: "", altitude: "", fade: -1, notice: false, stick: "off", ring: 0, origin: "", line: "" };
+    const shown = { speed: "", altitude: "", fade: -1, notice: false, stick: false, ring: 0, origin: "", line: "", look: "" };
     let handle = 0;
     const tick = () => {
       handle = requestAnimationFrame(tick);
@@ -187,17 +198,23 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
         shown.notice = notice;
       }
 
-      // The pointer stick: a ring where it rests, and a line to the pointer while it steers.
-      const stick = flight.pointerStick();
-      const state =
-        phaseRef.current !== "flying" || !stick.enabled ? "off" : stick.active ? "active" : stick.seeking ? "seeking" : "idle";
+      // The pointer: an open hand over the view, which closes while it holds the view to look around.
+      const look = phaseRef.current === "start" ? "off" : flight.controls.looking ? "held" : "ready";
+      if (look !== shown.look) {
+        host.dataset.look = look;
+        shown.look = look;
+      }
+
+      // A finger's stick: a ring where it rests, and a line to the finger.
+      const stick = flight.touchStick();
+      const active = phaseRef.current === "flying" && stick.active;
       const stickElement = stickRef.current;
       if (stickElement && lineRef.current) {
-        if (state !== shown.stick) {
-          stickElement.dataset.state = state;
-          shown.stick = state;
+        if (active !== shown.stick) {
+          stickElement.dataset.state = active ? "active" : "off";
+          shown.stick = active;
         }
-        if (state !== "off") {
+        if (active) {
           const ring = Math.round(stick.ring * 2);
           if (ring !== shown.ring) {
             stickElement.style.setProperty("--ring", `${ring}px`);
@@ -208,7 +225,7 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
             stickElement.style.transform = `translate(${origin})`;
             shown.origin = origin;
           }
-          const length = state === "active" ? Math.max(0, Math.hypot(stick.x, stick.y) - ring / 2) : 0;
+          const length = Math.max(0, Math.hypot(stick.x, stick.y) - ring / 2);
           const angle = Math.atan2(-stick.y, stick.x);
           const line = `${length.toFixed(0)} ${angle.toFixed(3)}`;
           if (line !== shown.line) {
@@ -220,8 +237,11 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
       }
     };
     handle = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(handle);
-  }, [flight]);
+    return () => {
+      cancelAnimationFrame(handle);
+      delete host.dataset.look;
+    };
+  }, [flight, host]);
 
   // After a click on a button or a slider the keys should fly again, not press the button again.
   const releaseFocus = (event: ReactPointerEvent) => {
@@ -241,12 +261,17 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
       <div ref={stickRef} className={styles.stick} data-state="off" data-sim-stick aria-hidden="true">
         <div className={styles.ring} />
         <div ref={lineRef} className={styles.line} />
-        <span className={styles.stickLabel}>Bring the pointer here to steer</span>
       </div>
 
       <p ref={noticeRef} className={styles.notice} aria-hidden="true">
         Turning back toward the valley
       </p>
+
+      {phase !== "start" && (
+        <p className={styles.vehicleName} data-on={vehicleShown > 0} data-sim-vehicle-name aria-live="polite">
+          {vehicles[options.vehicle]?.name}
+        </p>
+      )}
 
       {phase !== "start" && (
         <>
@@ -279,13 +304,17 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
       {phase === "flying" && (
         <p className={styles.hints} data-on={hintsShown} aria-hidden="true">
           <span>
-            <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key> to steer, or bring the pointer to the ring
+            <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key> steer
           </span>
+          <span className={styles.pointerOnly}>Drag to look around</span>
           <span>
             <Key>Shift</Key> faster
           </span>
           <span>
             <Key>Space</Key> slower
+          </span>
+          <span>
+            <Key>V</Key> vehicle
           </span>
           <span>
             <Key>Esc</Key> pause
@@ -349,14 +378,6 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
                 ))}
               </div>
             </div>
-            <label className={styles.check}>
-              <input
-                type="checkbox"
-                checked={options.pointerSteering}
-                onChange={(event) => change({ pointerSteering: event.target.checked })}
-              />
-              Steer with the mouse or trackpad
-            </label>
             <label className={styles.check}>
               <input
                 type="checkbox"

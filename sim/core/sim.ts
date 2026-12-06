@@ -22,6 +22,12 @@ export interface Pilot {
   step(dt: number): void;
   /** Runs before each drawn frame. `blend` says how far between the last two steps the frame falls. */
   frame(blend: number, frameSeconds: number): void;
+  /**
+   * Runs on every animation frame while the simulation is paused, for what
+   * still moves then, such as the view being looked around. Returns true if
+   * the picture changed and must be drawn again.
+   */
+  whilePaused?(frameSeconds: number): boolean;
   /** Extra lines for the debug overlay. */
   describe?(): string[];
   /** Extra values for window.__sim.info(). */
@@ -350,6 +356,8 @@ export class Sim {
         worldDt = Math.min(frameSeconds, 0.1);
         this.worldTime += worldDt;
       }
+    } else if (this.pilot?.whilePaused?.(frameSeconds)) {
+      this.stale = true;
     }
     this.drewLastFrame = this.shouldDraw(now);
     if (this.drewLastFrame) {

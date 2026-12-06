@@ -1,8 +1,8 @@
 /**
  * A vehicle is a set of numbers: how fast it goes, how it turns, how the
- * camera follows it. The plane and the carpet share one flight model and
- * differ only in these values. Angles are in degrees here because the values
- * are meant to be read and tuned by hand.
+ * camera follows it. The plane, the carpet and the dragon share one flight
+ * model and differ only in these values. Angles are in degrees here because
+ * the values are meant to be read and tuned by hand.
  */
 export interface VehicleProfile {
   id: string;
@@ -147,7 +147,54 @@ export const carpet: VehicleProfile = {
   cameraRoll: 0.3,
 };
 
-export const vehicles: Record<string, VehicleProfile> = { plane, carpet };
+/**
+ * A Chinese dragon: a long, wingless body that follows the head along the path
+ * it flies. Slower and more graceful than the plane, it can stop and hang in
+ * the air like the carpet. The camera rides above its back, behind the head,
+ * so you look along the body toward the head and its mane; in a turn the body
+ * swings out to the side and its curve comes into view.
+ */
+export const dragon: VehicleProfile = {
+  id: "dragon",
+  name: "Dragon",
+  radius: 3,
+
+  slowSpeed: 0,
+  cruiseSpeed: 34,
+  boostSpeed: 60,
+  minSpeed: 0,
+  maxSpeed: 72,
+  throttleResponse: 0.9,
+  energy: 0.5,
+
+  maxBank: 48,
+  rollTime: 0.34,
+  rollReturnTime: 0.5,
+  turnGain: 2.3,
+  hoverYawRate: 55,
+  slide: 8,
+
+  maxClimb: 38,
+  maxDive: 42,
+  pitchTime: 0.45,
+  pitchReturnTime: 1.0,
+  hoverClimb: 10,
+
+  avoidRadius: 55,
+  avoidStrength: 0.45,
+  grip: 0.16,
+
+  cameraDistance: 18,
+  cameraHeight: 6,
+  cameraLookAhead: 32,
+  cameraFov: 62,
+  cameraFovBoost: 10,
+  cameraLag: 0.3,
+  cameraRoll: 0.25,
+};
+
+/** Every vehicle, in the order V steps through them. */
+export const vehicles: Record<string, VehicleProfile> = { plane, carpet, dragon };
 
 /** The values of a profile that are numbers, which is all of them but its names. */
 export type TunableKey = Exclude<keyof VehicleProfile, "id" | "name">;

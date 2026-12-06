@@ -1,12 +1,15 @@
 /**
- * What the vehicles look like. Both are built here from a few simple shapes,
- * so the prototype needs no model files: a small high-wing plane, and a flying
- * carpet that ripples as it goes.
+ * What the vehicles look like. All three are built in code from simple
+ * shapes, so the prototype needs no model files: a small high-wing plane, a
+ * flying carpet that ripples as it goes, and a Chinese dragon (in
+ * sim/flight/dragon/, since it is much the largest).
  *
  * A vehicle's nose points toward -Z, +Y is up and +X is its right side.
  */
 import * as THREE from "three/webgpu";
 import { color, dot, float, mix, pow, smoothstep, uv, vec2 } from "three/tsl";
+import { createDragon } from "./dragon";
+import type { FlightPath } from "./path";
 
 /** The streaks a vehicle leaves in the air: where they start, in the vehicle's own coordinates, and how they look. */
 export interface Streaks {
@@ -19,11 +22,34 @@ export interface Streaks {
   readonly widthFar: number;
 }
 
+/** How the vehicle is moving this frame, for the parts that move by themselves. */
+export interface MeshMotion {
+  /** Seconds since the last drawn frame. */
+  dt: number;
+  /** Seconds flown. */
+  time: number;
+  /** Speed as a share of cruise speed. */
+  pace: number;
+  /** m/s */
+  speed: number;
+  /** 0 at cruise speed, 1 at full boost, below 0 when slower than cruise. */
+  boost: number;
+  /** Where the vehicle has flown lately, newest first. */
+  path: FlightPath;
+}
+
 export interface VehicleMesh {
+  /** Placed and turned to the vehicle's pose every frame. */
   readonly object: THREE.Object3D;
+  /**
+   * Parts drawn where they are in the world instead of riding on `object`,
+   * such as the dragon's body, which follows the flown path. Added to the
+   * scene beside `object`.
+   */
+  readonly loose?: THREE.Object3D;
   readonly streaks: Streaks;
-  /** Moves the parts that move by themselves. `pace` is the speed as a share of cruise speed. */
-  update(dt: number, time: number, pace: number): void;
+  /** Moves the parts that move by themselves. Called after `object` has been placed for the frame. */
+  update(motion: Readonly<MeshMotion>): void;
   dispose(): void;
 }
 
@@ -288,7 +314,7 @@ function createPlane(): VehicleMesh {
       widthNear: 0.05,
       widthFar: 0.26,
     },
-    update(dt, _time, pace) {
+    update({ dt, pace }) {
       // Not the real speed of the propeller, only what the eye would catch of it.
       disc.rotation.z -= dt * (5 + 6 * Math.min(pace, 2));
     },
@@ -447,7 +473,7 @@ function createCarpet(): VehicleMesh {
       widthNear: 0.05,
       widthFar: 0.14,
     },
-    update(dt, _time, pace) {
+    update({ dt, pace }) {
       phase += dt * (3.2 + 5 * Math.min(pace, 2));
       ripple(pace);
     },
@@ -461,5 +487,7 @@ function createCarpet(): VehicleMesh {
 }
 
 export function createVehicleMesh(id: string): VehicleMesh {
-  return id === "carpet" ? createCarpet() : createPlane();
+  if (id === "carpet") return createCarpet();
+  if (id === "dragon") return createDragon();
+  return createPlane();
 }

@@ -5,8 +5,10 @@
  */
 import { Vector3 } from "three/webgpu";
 import { ChaseCamera, type VehiclePose } from "../camera/chase";
+import { LookAround } from "../camera/look";
 import type { Pilot, Sim } from "../core/sim";
-import { Controls, type ControlAction, type ControlOptions, type PointerStick } from "../input/controls";
+import { Controls, type ControlAction, type ControlOptions, type LookInput, type TouchStick } from "../input/controls";
+import { PATH_LENGTH } from "./dragon/body";
 import {
   CRASH_FADE,
   EDGE_START,
@@ -19,9 +21,10 @@ import {
   type FlightStart,
   type FlightState,
 } from "./model";
+import { FlightPath, pullShare } from "./path";
 import { tunables, vehicles, type TunableKey, type VehicleProfile } from "./profile";
 import { Trail } from "./trails";
-import { createVehicleMesh, type VehicleMesh } from "./vehicle-mesh";
+import { createVehicleMesh, type MeshMotion, type VehicleMesh } from "./vehicle-mesh";
 
 export interface FlightOptions extends ControlOptions {
   /** Which vehicle is flown: a key of `vehicles`. */
@@ -54,15 +57,21 @@ export interface FlightReadout {
 
 /** Scripted flying, for checks and for the browser console: window.__sim.flight. */
 export interface FlightDebugHandle {
-  /** Position, attitude, speed and what the assists are doing. Angles in degrees. */
+  /** Position, attitude, speed, what the assists are doing and where the view is turned. Angles in degrees. */
   state(): Record<string, number>;
-  /** Flies with these controls instead of the keys and the pointer. Null hands control back. */
+  /** Flies with these controls instead of the keys and the finger. Null hands control back. */
   setInput(input: Partial<ControlInput> | null): void;
   /** Puts the vehicle somewhere, level, at cruise speed. Yaw in radians: 0 north, positive left. */
   place(x: number, y: number, z: number, yaw: number): void;
   reset(): void;
   setVehicle(id: string): void;
   setTuning(key: string, value: number): void;
+  /**
+   * Holds the view turned away from straight behind, as the mouse does: yaw
+   * in degrees, positive to the left; pitch in degrees, positive looking down
+   * from above. Null lets go, and the view swings back.
+   */
+  setLook(angles: { yaw: number; pitch: number } | null): void;
 }
 
 const OPTIONS_KEY = "fly:options";
@@ -95,13 +104,12 @@ function save(key: string, value: unknown): void {
 }
 
 function loadOptions(): FlightOptions {
-  const options: FlightOptions = { vehicle: "plane", invertPitch: false, pointerSteering: true };
+  const options: FlightOptions = { vehicle: "plane", invertPitch: false };
   const saved = load(OPTIONS_KEY);
   if (saved !== null && typeof saved === "object") {
     const record = saved as Record<string, unknown>;
     if (typeof record.vehicle === "string" && record.vehicle in vehicles) options.vehicle = record.vehicle;
     if (typeof record.invertPitch === "boolean") options.invertPitch = record.invertPitch;
-    if (typeof record.pointerSteering === "boolean") options.pointerSteering = record.pointerSteering;
   }
   return options;
 }
@@ -130,12 +138,17 @@ export class FlightSession implements Pilot {
   private readonly env: FlightEnvironment;
   private readonly state: FlightState;
   private readonly chase: ChaseCamera;
+  private readonly look = new LookAround();
+  private readonly lookInput: LookInput = { held: false, yaw: 0, pitch: 0 };
+  /** Where the vehicle has flown lately, which the dragon's body follows. Kept for every vehicle, so a switch to the dragon finds it ready. */
+  private readonly path = new FlightPath(PATH_LENGTH);
   private readonly profiles: Record<string, VehicleProfile> = {};
   private readonly input: ControlInput = { pitch: 0, turn: 0, throttle: 0, strafe: 0 };
   /** Where the vehicle was one step ago, and where it is drawn this frame. */
   private readonly previous = emptyPose();
   private readonly pose = emptyPose();
   private readonly tip = new Vector3();
+  private readonly motion: MeshMotion;
   private trails: Trail[] = [];
   private currentOptions: FlightOptions;
   private currentProfile: VehicleProfile;
@@ -168,6 +181,8 @@ export class FlightSession implements Pilot {
     this.controls = new Controls(host, this.currentOptions, (action) => this.listener.onAction?.(action));
     this.state = createFlightState(this.start, this.currentProfile);
     this.applySpawnSpeed();
+    this.path.reset(x, y, z, world.spawn.heading);
+    this.motion = { dt: 0, time: 0, pace: 0, speed: 0, boost: 0, path: this.path };
     this.mesh = this.showVehicle(this.currentProfile.id);
     const calm = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
     this.chase = new ChaseCamera(sim.camera, world.collision, calm);
@@ -185,10 +200,17 @@ export class FlightSession implements Pilot {
 
   step(dt: number): void {
     this.copyState(this.previous);
-    const events = stepFlight(this.state, this.controls.read(this.input), this.currentProfile, this.env, dt);
+    const s = this.state;
+    const events = stepFlight(s, this.controls.read(this.input), this.currentProfile, this.env, dt);
     if (events.respawned) {
       this.jumped = true;
+      this.path.reset(s.x, s.y, s.z, s.yaw);
       this.listener.onEvent?.("respawn");
+    } else {
+      this.path.record(s.x, s.y, s.z, s.yaw, s.pitch, s.roll);
+      // Slow or hovering, the vehicle drags its path round behind it, so the dragon's body swings after a turn on the spot.
+      const share = pullShare(s.speed, this.currentProfile.cruiseSpeed);
+      if (share > 0) this.path.pullBehind(s.x, s.y, s.z, s.yaw, s.pitch, s.roll, share, dt);
     }
     if (events.crashed) this.listener.onEvent?.("crash");
     if (events.grazed) this.listener.onEvent?.("graze");
@@ -201,6 +223,7 @@ export class FlightSession implements Pilot {
     if (this.jumped) {
       this.copyState(from);
       this.chase.snap();
+      this.look.reset();
       for (const trail of this.trails) trail.clear();
       this.jumped = false;
     }
@@ -215,20 +238,42 @@ export class FlightSession implements Pilot {
     pose.shake = s.shake;
     pose.time = s.time;
 
+    const p = this.currentProfile;
     const object = this.mesh.object;
     object.position.set(pose.x, pose.y, pose.z);
     object.rotation.set(pose.pitch, pose.yaw, -pose.roll);
-    this.mesh.update(frameSeconds, s.time, s.speed / Math.max(1, this.currentProfile.cruiseSpeed));
-    this.chase.update(pose, this.currentProfile, frameSeconds);
+    object.updateMatrixWorld();
+    const motion = this.motion;
+    motion.dt = frameSeconds;
+    motion.time = s.time;
+    motion.speed = s.speed;
+    motion.pace = s.speed / Math.max(1, p.cruiseSpeed);
+    motion.boost = clamp((s.speed - p.cruiseSpeed) / Math.max(1, p.boostSpeed - p.cruiseSpeed), -1, 1.5);
+    this.mesh.update(motion);
+
+    // The view: behind the vehicle, turned by however far the mouse has looked around.
+    this.look.apply(this.controls.takeLook(this.lookInput));
+    this.look.update(frameSeconds);
+    this.chase.update(pose, p, frameSeconds, this.look);
 
     // The streaks start where the tips are now, and turn to face the camera.
-    object.updateMatrixWorld();
     const strength = s.crash > 0 ? 0 : this.streakStrength(pose);
     const points = this.mesh.streaks.points;
     for (let i = 0; i < this.trails.length; i++) {
       this.tip.set(points[i][0], points[i][1], points[i][2]).applyMatrix4(object.matrixWorld);
       this.trails[i].update(this.tip, strength, s.time, this.sim.camera.position);
     }
+  }
+
+  /** While paused the vehicle hangs still, but the view can still be looked around. */
+  whilePaused(frameSeconds: number): boolean {
+    const input = this.controls.takeLook(this.lookInput);
+    const moved = input.yaw !== 0 || input.pitch !== 0;
+    this.look.apply(input);
+    const swung = this.look.update(frameSeconds);
+    if (!moved && !swung) return false;
+    this.chase.update(this.pose, this.currentProfile, frameSeconds, this.look);
+    return true;
   }
 
   describe(): string[] {
@@ -287,6 +332,7 @@ export class FlightSession implements Pilot {
   reset(): void {
     resetFlight(this.state, this.start, this.currentProfile);
     this.applySpawnSpeed();
+    this.path.reset(this.start.x, this.start.y, this.start.z, this.start.yaw);
     this.jumped = true;
     this.refresh();
     this.listener.onEvent?.("reset");
@@ -329,8 +375,8 @@ export class FlightSession implements Pilot {
     return out;
   }
 
-  pointerStick(): PointerStick {
-    return this.controls.pointerStick();
+  touchStick(): TouchStick {
+    return this.controls.touchStick();
   }
 
   // ----- Inside -----------------------------------------------------------------
@@ -350,6 +396,7 @@ export class FlightSession implements Pilot {
     // Yaw, then pitch, then roll: the order in which an aircraft's attitude is read.
     mesh.object.rotation.order = "YXZ";
     this.sim.scene.add(mesh.object);
+    if (mesh.loose) this.sim.scene.add(mesh.loose);
     const { tint, length, widthNear, widthFar } = mesh.streaks;
     this.trails = mesh.streaks.points.map(() => new Trail(tint, length, widthNear, widthFar));
     for (const trail of this.trails) this.sim.scene.add(trail.mesh);
@@ -420,6 +467,8 @@ export class FlightSession implements Pilot {
       crash: s.crash,
       shake: s.shake,
       time: s.time,
+      lookYaw: this.look.yaw * DEG,
+      lookPitch: this.look.pitch * DEG,
     };
   }
 
@@ -429,12 +478,18 @@ export class FlightSession implements Pilot {
       setInput: (input) => this.controls.setScripted(input),
       place: (x, y, z, yaw) => {
         resetFlight(this.state, { x, y, z, yaw }, this.currentProfile);
+        this.path.reset(x, y, z, yaw);
         this.jumped = true;
         this.refresh();
       },
       reset: () => this.reset(),
       setVehicle: (id) => this.setVehicle(id),
       setTuning: (key, value) => this.setTuning(key as TunableKey, value),
+      setLook: (angles) => {
+        this.look.pin(angles === null ? null : { yaw: angles.yaw / DEG, pitch: angles.pitch / DEG });
+        this.chase.update(this.pose, this.currentProfile, 0, this.look);
+        this.sim.requestFrame();
+      },
     };
   }
 }

@@ -16,7 +16,9 @@ import path from "node:path";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const load = (file) => import(path.join(root, file));
 const { createFlightState, stepFlight, resetFlight, NEUTRAL, CRASH_FADE } = await load("sim/flight/model.ts");
-const { plane, carpet } = await load("sim/flight/profile.ts");
+const { plane, carpet, dragon } = await load("sim/flight/profile.ts");
+const { FlightPath, pullShare, upVector } = await load("sim/flight/path.ts");
+const { BodyLine, PATH_LENGTH, RINGS, BODY_START, BODY_END } = await load("sim/flight/dragon/body.ts");
 const { buildLayout, createCollision, SPAWN } = await load("sim/worlds/greybox/layout.ts");
 const { createRng } = await load("sim/core/rng.ts");
 
@@ -320,6 +322,164 @@ check("The carpet can stop, turn on the spot, rise straight up and slide sideway
   const slid = Math.hypot(s.x - at.x, s.z - at.z) / 3;
   expect(slid > carpet.slide * 0.7, `slid at ${slid} m/s`);
   return `stops in under 8 s, turns ${fmt((turned * DEG) / 2, 0)}°/s on the spot, rises ${fmt(rise)} m/s, slides ${fmt(slid)} m/s`;
+});
+
+check("The dragon flies level hands off, and can stop, turn on the spot and rise like the carpet", () => {
+  const s = createFlightState(openAir.start, dragon);
+  fly(s, dragon, openAir, 8);
+  expect(Math.abs(s.y - 500) < 0.01 && Math.abs(s.yaw) < 1e-9, `drifted to ${s.y} m, heading ${s.yaw * DEG}°`);
+  expect(Math.abs(s.speed - dragon.cruiseSpeed) < 0.01, `cruising at ${s.speed} m/s`);
+  const cruising = s.speed;
+  fly(s, dragon, openAir, 8, hold({ throttle: -1 }));
+  expect(s.speed < 0.2, `still moving at ${s.speed} m/s`);
+  const yaw = s.yaw;
+  fly(s, dragon, openAir, 2, hold({ throttle: -1, turn: 1 }));
+  let turned = yaw - s.yaw;
+  if (turned < 0) turned += Math.PI * 2;
+  expect(Math.abs((turned * DEG) / 2 - dragon.hoverYawRate) < 12, `turned ${(turned * DEG) / 2}°/s on the spot`);
+  const before = s.y;
+  fly(s, dragon, openAir, 3, hold({ throttle: -1, pitch: 1 }));
+  const rise = (s.y - before) / 3;
+  expect(rise > dragon.hoverClimb * 0.7, `rose at ${rise} m/s`);
+  return `cruises level at ${fmt(cruising)} m/s, stops, turns ${fmt((turned * DEG) / 2, 0)}°/s on the spot, rises ${fmt(rise)} m/s`;
+});
+
+/**
+ * Flies the dragon as the page does: the flight model, the path it leaves
+ * (pulled round behind it when slow), and the body laid along that path.
+ */
+function flyDragon(legs, start = openAir.start) {
+  const s = createFlightState(start, dragon);
+  const path = new FlightPath(PATH_LENGTH);
+  path.reset(s.x, s.y, s.z, s.yaw);
+  const trail = [[s.x, s.y, s.z]];
+  for (const [seconds, input] of legs) {
+    const steps = Math.round(seconds / STEP);
+    for (let i = 0; i < steps; i++) {
+      stepFlight(s, { ...NEUTRAL, ...input }, dragon, openAir, STEP);
+      path.record(s.x, s.y, s.z, s.yaw, s.pitch, s.roll);
+      const share = pullShare(s.speed, dragon.cruiseSpeed);
+      if (share > 0) path.pullBehind(s.x, s.y, s.z, s.yaw, s.pitch, s.roll, share, STEP);
+      trail.push([s.x, s.y, s.z]);
+    }
+  }
+  const body = new BodyLine();
+  const up = upVector(s.yaw, s.pitch, s.roll, { x: 0, y: 1, z: 0 });
+  const head = {
+    x: s.x,
+    y: s.y,
+    z: s.z,
+    forwardX: -Math.sin(s.yaw) * Math.cos(s.pitch),
+    forwardY: Math.sin(s.pitch),
+    forwardZ: -Math.cos(s.yaw) * Math.cos(s.pitch),
+    upX: up.x,
+    upY: up.y,
+    upZ: up.z,
+  };
+  body.update(head, path, { dt: 1 / 60, speed: s.speed, boost: 0 });
+  return { s, path, body, head, trail };
+}
+
+/** The tightest bend along the body, as a share of the body's own radius there: below 1 the body would fold through itself. */
+function tightestBend(body) {
+  let tightest = Infinity;
+  let at = 0;
+  for (let i = 1; i < RINGS - 1; i++) {
+    const [a, b, c] = [(i - 1) * 3, i * 3, (i + 1) * 3];
+    const u = [0, 1, 2].map((k) => body.centre[b + k] - body.centre[a + k]);
+    const v = [0, 1, 2].map((k) => body.centre[c + k] - body.centre[b + k]);
+    const lu = Math.hypot(...u);
+    const lv = Math.hypot(...v);
+    const angle = Math.acos(Math.min(1, Math.max(-1, (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / lu / lv)));
+    const ratio = angle > 1e-9 ? (0.5 * (lu + lv)) / angle / body.radius[i] : Infinity;
+    if (ratio < tightest) {
+      tightest = ratio;
+      at = body.s[i];
+    }
+  }
+  return { ratio: tightest, at };
+}
+
+/** Distance from a point to the nearest stretch of a polyline. */
+function distanceToLine(point, line) {
+  let best = Infinity;
+  for (let i = 1; i < line.length; i++) {
+    const a = line[i - 1];
+    const b = line[i];
+    const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const ap = [point[0] - a[0], point[1] - a[1], point[2] - a[2]];
+    const t = Math.min(1, Math.max(0, (ab[0] * ap[0] + ab[1] * ap[1] + ab[2] * ap[2]) / Math.max(1e-12, ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2)));
+    best = Math.min(best, Math.hypot(ap[0] - ab[0] * t, ap[1] - ab[1] * t, ap[2] - ab[2] * t));
+  }
+  return best;
+}
+
+check("In flight the dragon's body lies along the path the head has flown, at its full length", () => {
+  // Straight, then a hard turn, then a climbing turn the other way: the body ends up across all three.
+  const { body, trail } = flyDragon([
+    [2, {}],
+    [1.5, { turn: 1 }],
+    [1.2, { turn: -1, pitch: 0.6 }],
+  ]);
+  let length = 0;
+  let farthest = 0;
+  for (let i = 0; i < RINGS; i++) {
+    const at = i * 3;
+    if (i > 0) length += Math.hypot(...[0, 1, 2].map((k) => body.onPath[at + k] - body.onPath[at - 3 + k]));
+    // Past the neck, where the body leaves the head's own line, the rings sit on the flown path itself.
+    if (body.s[i] > 5) farthest = Math.max(farthest, distanceToLine([body.onPath[at], body.onPath[at + 1], body.onPath[at + 2]], trail.slice(-1000)));
+  }
+  const wanted = BODY_END - BODY_START;
+  expect(Math.abs(length - wanted) < wanted * 0.01, `the body is ${length} m long along the path, not ${wanted} m`);
+  expect(farthest < 0.05, `a ring sits ${farthest} m off the flown path`);
+  // The wave moves the body about the path, but only by its own size.
+  let wave = 0;
+  for (let i = 0; i < RINGS; i++) {
+    const at = i * 3;
+    if (body.s[i] > 5) wave = Math.max(wave, Math.hypot(...[0, 1, 2].map((k) => body.centre[at + k] - body.onPath[at + k])));
+  }
+  expect(wave < 1.6, `the wave moves the body ${wave} m off the path`);
+  const bend = tightestBend(body);
+  expect(bend.ratio > 1.5, `the body bends to ${bend.ratio} times its radius at ${bend.at} m`);
+  return `${fmt(length, 2)} m along the path (of ${fmt(wanted, 2)}), rings within ${fmt(farthest * 100, 1)} cm of it, the wave within ${fmt(wave, 2)} m, tightest bend ${fmt(bend.ratio)}× the body's radius`;
+});
+
+check("Turning on the spot, rising or sliding, the dragon's body swings round behind its head without folding", () => {
+  const hover = [[2, {}], [6, { throttle: -1 }]];
+  const cases = [
+    ["half turn", [...hover, [3.4, { throttle: -1, turn: 1 }]]],
+    ["full spin for 20 s", [...hover, [20, { throttle: -1, turn: -1 }]]],
+    ["rise", [...hover, [3, { throttle: -1, pitch: 1 }]]],
+    ["slide", [...hover, [3, { throttle: -1, strafe: 1 }]]],
+    ["sink, slide and turn", [...hover, [3, { throttle: -1, pitch: -1, strafe: -1, turn: 0.5 }]]],
+  ];
+  const notes = [];
+  for (const [name, legs] of cases) {
+    const { body, head } = flyDragon(legs);
+    const bend = tightestBend(body);
+    expect(bend.ratio > 1.0, `${name}: the body bends to ${fmt(bend.ratio, 2)} times its radius at ${fmt(bend.at)} m`);
+    // Down the neck the body leads away behind the head, not back past it. (Further on it may coil round beside the head.)
+    const i = Math.round(((3 - BODY_START) / (BODY_END - BODY_START)) * (RINGS - 1));
+    const toward = [body.centre[i * 3] - head.x, body.centre[i * 3 + 1] - head.y, body.centre[i * 3 + 2] - head.z];
+    const behind = -(toward[0] * head.forwardX + toward[1] * head.forwardY + toward[2] * head.forwardZ) / Math.hypot(...toward);
+    expect(behind > 0.6, `${name}: 3 m down the neck the body points only ${fmt(behind, 2)} of the way back from the head`);
+    notes.push(`${name} ${fmt(bend.ratio)}×`);
+  }
+  return `neck leads away behind the head in every case; tightest bend as a share of the body's radius: ${notes.join(", ")}`;
+});
+
+check("Moved rather than flown, the dragon's body starts again straight behind its head", () => {
+  const { path } = flyDragon([[2, {}], [2, { turn: 1 }]]);
+  // A jump far away, as when the pilot starts again.
+  path.record(5000, 400, 5000, 0.5, 0, 0);
+  const point = { x: 0, y: 0, z: 0, upX: 0, upY: 0, upZ: 0 };
+  const last = path.point(path.count - 1, point);
+  const back = Math.hypot(last.x - 5000, last.y - 400, last.z - 5000);
+  const wanted = (path.count - 1) * path.spacing;
+  expect(Math.abs(back - wanted) < 1e-6, `the oldest point is ${back} m from the new spot, not ${wanted} m`);
+  const along = (last.x - 5000) * Math.sin(0.5) + (last.z - 5000) * Math.cos(0.5);
+  expect(Math.abs(along - wanted) < 1e-6, "the new path is not straight behind the new heading");
+  return `${path.count} points laid ${fmt(wanted, 2)} m straight back from the new spot`;
 });
 
 // ---------------------------------------------------------------------------

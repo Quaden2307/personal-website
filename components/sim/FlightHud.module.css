@@ -1,6 +1,7 @@
 /*
   Everything drawn over the view. The layer itself lets the pointer through to
-  the canvas, where it steers; only the panels (marked data-sim-ui) take clicks.
+  the canvas, where dragging looks around; only the panels (marked data-sim-ui)
+  take clicks.
 */
 .hud {
   --ink: #e8eef2;
@@ -34,7 +35,7 @@
   opacity: 0;
 }
 
-/* ----- The pointer as a stick: a ring where it rests, a line to where the pointer is ----- */
+/* ----- A finger's stick on a touch screen: a ring where it rests, a line to the finger ----- */
 
 .stick {
   --ring: 60px;
@@ -48,12 +49,6 @@
   transition: opacity 250ms ease-out;
 }
 
-/* Waiting to be picked up: there, but quiet. */
-.stick[data-state="idle"] {
-  opacity: 0.38;
-}
-
-.stick[data-state="seeking"],
 .stick[data-state="active"] {
   opacity: 1;
 }
@@ -80,37 +75,6 @@
   transform-origin: 0 50%;
   background: linear-gradient(90deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.85));
   box-shadow: 0 0 0 1px rgba(10, 14, 18, 0.14);
-  opacity: 0;
-}
-
-.stick[data-state="active"] .line {
-  opacity: 1;
-}
-
-.stickLabel {
-  position: absolute;
-  top: calc(var(--ring) / 2 + 0.6rem);
-  left: 0;
-  padding: 0.25rem 0.7rem;
-  border-radius: 999px;
-  background-color: var(--glass);
-  font-size: 0.8rem;
-  white-space: nowrap;
-  opacity: 0;
-  transform: translateX(-50%);
-  transition: opacity 250ms ease-out;
-}
-
-.stick[data-state="seeking"] .stickLabel {
-  opacity: 1;
-}
-
-/* A touch screen has no pointer to bring anywhere: the ring only shows under the finger. */
-@media (hover: none) {
-  .stick[data-state="idle"],
-  .stick[data-state="seeking"] {
-    opacity: 0;
-  }
 }
 
 /* ----- Small things around the edge -------------------------------------------- */
@@ -133,6 +97,33 @@
 }
 
 .notice[data-on="true"] {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* The name of the vehicle just chosen with V, for a moment. */
+.vehicleName {
+  position: absolute;
+  top: 3.4rem;
+  left: 50%;
+  margin: 0;
+  padding: 0.45rem 1.1rem;
+  border-radius: 999px;
+  background-color: var(--glass);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translate(-50%, -0.4rem);
+  transition:
+    opacity 300ms ease-out,
+    transform 300ms ease-out;
+}
+
+.vehicleName[data-on="true"] {
   opacity: 1;
   transform: translate(-50%, 0);
 }
@@ -349,7 +340,7 @@
   margin: 0;
 }
 
-/* Shown only where a finger is the pointer. */
+/* Shown only where a finger is the pointer, or only where there is a mouse or trackpad. */
 .touchOnly {
   display: none;
 }
@@ -357,6 +348,10 @@
 @media (hover: none) and (pointer: coarse) {
   .touchOnly {
     display: block;
+  }
+
+  .pointerOnly {
+    display: none;
   }
 }
 
@@ -568,8 +563,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .stick,
-  .stickLabel,
   .notice,
+  .vehicleName,
   .hints,
   .button,
   .small,
