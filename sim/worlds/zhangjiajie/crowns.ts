@@ -16,7 +16,6 @@ import {
   max,
   min,
   mix,
-  mx_noise_float,
   normalGeometry,
   normalLocal,
   normalWorld,
@@ -40,6 +39,7 @@ import {
 import type { PaintedCanopy, SceneLight } from "./materials";
 import { createCardMaterial, createLeafTexture } from "./leaves";
 import { createCanopyMaterial } from "./materials";
+import { noise3 } from "../../atmosphere/noise";
 import {
   BROAD_FLAT,
   BROAD_SCALE,
@@ -570,7 +570,7 @@ export class CrownField {
     // A broadleaf crown's outline is a run of rounded heads of leaves, not a smooth dome:
     // above its rim it is notched in by up to LUMPS_DEEP between them. Only ever in, so the
     // crown stays inside what the plane collides with (see crownLayout.ts).
-    const notch = smoothstep(0.1, 0.6, mx_noise_float(frame.add(seed.mul(97)).div(LUMPS_SIZE)));
+    const notch = smoothstep(0.1, 0.6, noise3(frame.add(seed.mul(97)).div(LUMPS_SIZE)));
     const drawnIn = conifer.select(float(0), notch.mul(LUMPS_DEEP).mul(smoothstep(-0.15, 0.15, unit.y)));
     const local = frame.mul(float(1).sub(drawnIn)).mul(keep).mul(float(1).sub(hollow));
     const flat = foot.add(vec3(local.x.mul(c).add(local.z.mul(s)), local.y, local.z.mul(c).sub(local.x.mul(s))));
@@ -689,7 +689,7 @@ export class CrownField {
     const height = conifer.select(level, y);
     const clumpLight = conifer.select(float(1), inClump.mul(0.5).add(0.5));
     const occlusion = hang.select(mix(float(0.3), float(0.12), drop), smoothstep(-0.15, 0.85, height).mul(0.75).add(0.1)).mul(clumpLight);
-    const stand = mx_noise_float(centre.mul(0.018)).mul(0.5).add(0.5);
+    const stand = noise3(centre.mul(0.018)).mul(0.5).add(0.5);
     const tone = clamp(crown.hue.mul(0.75).add(stand.mul(0.25)).add(clumpRandom(2).sub(0.5).mul(0.14)).add(random(3).sub(0.5).mul(0.1)).sub(0.05), 0, 1);
     return { centre, normal: worldNormal, width, spin: random(4).mul(Math.PI * 2), tone, occlusion, seed };
   }

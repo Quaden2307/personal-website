@@ -1,5 +1,5 @@
 import * as THREE from "three/webgpu";
-import { abs, attribute, cameraPosition, clamp, float, fract, hash, max, mix, mx_noise_float, pow, smoothstep, step, uint, uniform } from "three/tsl";
+import { abs, attribute, cameraPosition, clamp, float, fract, hash, max, mix, pow, smoothstep, step, uint, uniform } from "three/tsl";
 import type { WorldAssets } from "./assets";
 import {
   FULL_DENSITY,
@@ -16,6 +16,7 @@ import {
   type NearCover,
 } from "./leaves";
 import { canopyClumps, type SceneLight } from "./materials";
+import { noise3 } from "../../atmosphere/noise";
 
 /**
  * Sprays of leaves on the plants of the pillars around the camera, wherever it flies.
@@ -308,7 +309,7 @@ export class RockLeaves {
     const size = float(FULL_SIZE).mul(mix(float(0.75), float(1.25), cardData.x)).mul(pow(max(float(1), range.div(this.full)), NEAR_THINNING / 2));
     const normal = cardNormal.xyz;
     const seed = uint(cardData.w.mul(255)).add(uint(clamp(rank, 0, 1).mul(65535)).mul(uint(256)));
-    const stand = mx_noise_float(centre.mul(0.018)).mul(0.5).add(0.5);
+    const stand = noise3(centre.mul(0.018)).mul(0.5).add(0.5);
     this.material = createCardMaterial(
       {
         centre: centre.add(normal.mul(size.mul(PROUD))),

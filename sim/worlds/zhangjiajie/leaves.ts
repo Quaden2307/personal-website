@@ -12,7 +12,6 @@ import {
   max,
   min,
   mix,
-  mx_noise_float,
   normalize,
   positionGeometry,
   pow,
@@ -29,6 +28,7 @@ import {
 } from "three/tsl";
 import { palette } from "./look";
 import { FoliageLighting, canopyClumps, foliageKey, leafTransmission, type SceneLight } from "./materials";
+import { noise3 } from "../../atmosphere/noise";
 
 /**
  * Sprays of leaves on the crowns near the camera.
@@ -435,7 +435,7 @@ export class LeafCards {
     // Each tree and each clump its own shade, from the same range as the crown under it, a
     // little brighter, as the outer leaves are. Conifers (the lowest values of the baked
     // shade) stay dark.
-    const stand = mx_noise_float(cardCentre.mul(0.018)).mul(0.5).add(0.5);
+    const stand = noise3(cardCentre.mul(0.018)).mul(0.5).add(0.5);
     let width: FloatNode = cardData.x.mul(SIZE_LIMIT).mul(float(1).sub(smoothstep(HIDE_START, HIDE_END, range)));
     if (near) {
       // On the pillars, the cards around the camera take over wherever they are the denser:

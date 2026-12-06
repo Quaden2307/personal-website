@@ -20,34 +20,47 @@ import {
   min,
   mix,
   mx_noise_float,
-  mx_noise_vec3,
-  mx_worley_noise_float,
-  mx_worley_noise_vec2,
   modelWorldMatrix,
   modelWorldMatrixInverse,
   normalView,
   normalWorld,
+  normalWorldGeometry,
   normalize,
   positionGeometry,
   positionLocal,
   positionView,
   positionWorld,
   pow,
+  select,
   smoothstep,
   transformDirection,
   uint,
   uniform,
+  uniformFlow,
+  vec2,
   vec3,
   vec4,
 } from "three/tsl";
 import { PAINTED_SEEN, STREAM } from "./crownLayout";
+import { noise3, noise3v, worley2Pair, worley3, worley3Pair } from "../../atmosphere/noise";
 import { palette } from "./look";
 
 type FloatNode = THREE.Node<"float">;
+type Vec2Node = THREE.Node<"vec2">;
 type Vec3Node = THREE.Node<"vec3">;
+type Vec4Node = THREE.Node<"vec4">;
 type UintNode = THREE.Node<"uint">;
 
 const rgb = (value: readonly [number, number, number]) => vec3(value[0], value[1], value[2]);
+
+/**
+ * One of two values by a condition, worked out without a branch and held in a variable. A
+ * plain select() becomes an if-else in the shader, which costs more than both values when, as
+ * in a search over neighbouring cells, they are cheap.
+ */
+function choose<T extends THREE.Node>(condition: THREE.Node<"bool">, ifTrue: T, ifFalse: T): T {
+  return (uniformFlow(select(condition, ifTrue, ifFalse)) as any).toVar() as T;
+}
 
 /**
  * Bends the shading normal by a height field given in metres (Mikkelsen's
@@ -135,7 +148,7 @@ const LEAF_CLUSTER_SEEN = [0.1, 0.32] as const;
  * shade, or those over the gaps between clumps stand out as bright specks.
  */
 export function canopyClumps(p: Vec3Node): FloatNode {
-  return float(1).sub(mx_worley_noise_float(p.mul(0.43), 1));
+  return float(1).sub(worley3(p.mul(0.43)));
 }
 
 /** Baked vertex data. See tools/worldgen/lib/shape.mjs for what each channel holds. */
@@ -257,7 +270,7 @@ const closeRock = Fn(([p, close, steep, color]: [Vec3Node, FloatNode, FloatNode,
     // The block the point lies in: the nearest of the jittered cell middles around it, warped a
     // little so the blocks are of uneven sizes and their edges not all straight.
     const scale = vec3(BLOCK[0], BLOCK[1], BLOCK[0]);
-    const q = p.div(scale).add(mx_noise_vec3(p.mul(0.09).add(71.1)).mul(0.4));
+    const q = p.div(scale).add(noise3v(p.mul(0.09).add(71.1)).mul(0.4));
     const cell = floor(q);
     let nearest: FloatNode = float(64);
     let next: FloatNode = float(64);
@@ -275,10 +288,10 @@ const closeRock = Fn(([p, close, steep, color]: [Vec3Node, FloatNode, FloatNode,
           const away = q.sub(middle).mul(scale);
           const d = dot(away, away);
           const nearer = d.lessThan(nearest);
-          next = nearer.select(nearest, min(next, d));
-          offset = nearer.select(away, offset);
-          key = nearer.select(k, key);
-          nearest = min(nearest, d);
+          next = choose(nearer, nearest, min(next, d));
+          offset = choose(nearer, away, offset);
+          key = choose(nearer, k, key);
+          nearest = min(nearest, d).toVar();
         }
       }
     }
@@ -287,11 +300,11 @@ const closeRock = Fn(([p, close, steep, color]: [Vec3Node, FloatNode, FloatNode,
     const shade = hash(key.add(uint(STREAM))).mul(0.2).add(0.9);
     const lean = vec3(hash(key.add(uint(2 * STREAM))), hash(key.add(uint(3 * STREAM))), hash(key.add(uint(4 * STREAM)))).sub(0.5);
     // Not every joint has opened: where one has not, the blocks either side only differ in shade.
-    const opened = smoothstep(0.15, 0.5, mx_noise_float(p.mul(0.23).add(19.3)));
+    const opened = smoothstep(0.15, 0.5, noise3(p.mul(0.23).add(19.3)));
     const crack = float(1).sub(smoothstep(0.01, 0.06, toCrack)).mul(opened).mul(mix(float(0.4), float(1), steep));
     // Lichens, in patches from a hand's span to a few metres: pale grey crusts and dark grey films.
-    const crust = mx_noise_float(p.mul(0.6).add(31.7)).add(mx_noise_float(p.mul(1.9).add(13.1)).mul(0.5));
-    const film = mx_noise_float(p.mul(0.45).add(57.3)).add(mx_noise_float(p.mul(1.5).add(5.9)).mul(0.5));
+    const crust = noise3(p.mul(0.6).add(31.7)).add(noise3(p.mul(1.9).add(13.1)).mul(0.5));
+    const film = noise3(p.mul(0.45).add(57.3)).add(noise3(p.mul(1.5).add(5.9)).mul(0.5));
     const paleCrust = smoothstep(0.2, 0.5, crust).mul(close);
     const darkFilm = smoothstep(0.25, 0.55, film).mul(close);
     let near: Vec3Node = color.mul(mix(float(1), shade, close));
@@ -303,6 +316,111 @@ const closeRock = Fn(([p, close, steep, color]: [Vec3Node, FloatNode, FloatNode,
   });
   return result;
 });
+
+/*
+ * Much of the rock's detail fades out as a pixel grows (each term below is multiplied by a
+ * fade that reaches zero at some size of pixel), and the summit's cap of trees fades in. Each
+ * of these functions works its terms out only where they are not faded to nothing, so a pixel
+ * pays for the detail it shows rather than working all of it out and multiplying most of it
+ * by zero. They are functions of their own, with everything they need handed in, so that
+ * nothing they use is first worked out inside one of their branches (it would then be worked
+ * out again outside it).
+ */
+
+/** The weathered surface seen close, at a point of the rock and a size of pixel (metres): lumps, pits, grain and, from the bedding height, laminations, each faded out as in createRockMaterial. */
+const rockSurface = Fn(
+  ([p, bedY, footprint]: [Vec3Node, FloatNode, FloatNode]) => {
+    const detail = vec4(0, 0, 0, 0).toVar();
+    If(footprint.lessThan(1.6), () => {
+      detail.x.assign(noise3(p.mul(0.9)).mul(float(1).sub(smoothstep(0.3, 1.6, footprint))));
+      If(footprint.lessThan(0.7), () => {
+        detail.y.assign(noise3(p.mul(2.6).add(4.1)).mul(float(1).sub(smoothstep(0.12, 0.7, footprint))));
+        If(footprint.lessThan(0.5), () => {
+          detail.w.assign(noise3(vec3(p.x.mul(0.05), bedY.mul(2.4), p.z.mul(0.05))).mul(float(1).sub(smoothstep(0.1, 0.5, footprint))));
+          If(footprint.lessThan(0.3), () => {
+            detail.z.assign(noise3(p.mul(7.5)).mul(float(1).sub(smoothstep(0.05, 0.3, footprint))));
+          });
+        });
+      });
+    });
+    return detail;
+  },
+  { p: "vec3", bedY: "float", footprint: "float", return: "vec4" },
+);
+
+/**
+ * More of the rock's detail at a point and a size of pixel: whether each of the two sets of
+ * bedding lines is broken there (x and y, worked out only where the lines are sharp enough to
+ * show), the upright ribs between the runnels (z) and the broad relief (w), faded out as in
+ * createRockMaterial.
+ */
+const rockRelief = Fn(
+  ([p, footprint]: [Vec3Node, FloatNode]) => {
+    const detail = vec4(0, 0, 0, 0).toVar();
+    If(footprint.lessThan(2), () => {
+      detail.w.assign(noise3(p.mul(0.45)).mul(0.12).mul(float(1).sub(smoothstep(0.5, 2, footprint))));
+      If(footprint.lessThan(1.4), () => {
+        detail.z.assign(noise3(vec3(p.x.mul(0.85), p.y.mul(0.06), p.z.mul(0.85))).mul(float(1).sub(smoothstep(0.3, 1.4, footprint))));
+        If(footprint.lessThan(1.1), () => {
+          detail.x.assign(smoothstep(-0.2, 0.4, noise3(vec3(p.x.mul(0.07), p.y.mul(0.3), p.z.mul(0.07)))));
+          detail.y.assign(smoothstep(-0.35, 0.25, noise3(vec3(p.x.mul(0.05), p.y.mul(0.21), p.z.mul(0.05)).add(17.7))));
+        });
+      });
+    });
+    return detail;
+  },
+  { p: "vec3", footprint: "float", return: "vec4" },
+);
+
+/** The open joints at a point of the rock, as in createRockMaterial but before they are kept to the steep faces, faded out by the size of a pixel. */
+const rockJoints = Fn(
+  ([p, shift, footprint]: [Vec3Node, FloatNode, FloatNode]) => {
+    const joint = float(0).toVar();
+    If(footprint.lessThan(1.2), () => {
+      const cells = worley2Pair(p.xz.div(5.6).add(shift));
+      const toJoint = cells.y.sqrt().sub(cells.x.sqrt());
+      const open = smoothstep(0.05, 0.5, noise3(vec3(p.x.mul(0.11), p.y.mul(0.045), p.z.mul(0.11)).add(3.1)));
+      joint.assign(float(1).sub(smoothstep(0.012, 0.085, toJoint)).mul(open).mul(float(1).sub(smoothstep(0.3, 1.2, footprint))));
+    });
+    return joint;
+  },
+  { p: "vec3", shift: "float", footprint: "float", return: "float" },
+);
+
+/**
+ * What the far rock is painted with, worked out only where a pixel is large enough for any of
+ * it to show: the strips of plants down the walls (x), the noise of the summit cap's ragged
+ * line (y), and of the stands of trees on ledges (z, w).
+ */
+const rockFar = Fn(
+  ([p, footprint]: [Vec3Node, FloatNode]) => {
+    const far = vec4(0, 0, 0, 0).toVar();
+    If(footprint.greaterThan(SUMMIT_FAR[0]), () => {
+      far.assign(
+        vec4(
+          smoothstep(0.05, 0.55, noise3(vec3(p.x.mul(0.06), p.y.mul(0.007), p.z.mul(0.06)).add(41.3))),
+          noise3(p.mul(0.035).add(5.1)),
+          noise3(p.mul(0.045).add(3.3)),
+          noise3(p.mul(0.012).add(8.9)),
+        ),
+      );
+    });
+    return far;
+  },
+  { p: "vec3", footprint: "float", return: "vec4" },
+);
+
+/** The summit cap's treetops (x, lit on top and dark between) and stands of lighter and darker green (y), where a pixel is large enough for the cap to show. */
+const rockTreetops = Fn(
+  ([p, footprint]: [Vec3Node, FloatNode]) => {
+    const tops = vec2(0, 0).toVar();
+    If(footprint.greaterThan(SUMMIT_FAR[0]), () => {
+      tops.assign(vec2(smoothstep(0.15, 0.85, float(1).sub(worley3(p.div(5.5)))), noise3(p.mul(0.05).add(2.7)).mul(0.12)));
+    });
+    return tops;
+  },
+  { p: "vec3", footprint: "float", return: "vec2" },
+);
 
 /**
  * Sandstone: quartz sandstone that weathers from pale grey to warm tan. The beds
@@ -320,62 +438,65 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   const tint = attribute("tint", "float");
   const footprint = pixelFootprint();
   const steep = float(1).sub(smoothstep(0.25, 0.7, normalWorld.y.abs()));
+  // The same by the rock's own shape. normalWorld is the bumped normal, which needs all of the
+  // relief below: worked out inside the close rock's branch, it would be worked out there a
+  // second time.
+  const steepShape = float(1).sub(smoothstep(0.25, 0.7, normalWorldGeometry.y.abs()));
 
   // Bedding: beds of uneven thickness, each a slightly different tone, with a thin dark
   // line along some of the bedding planes. The planes undulate, and the lines come and go
   // along the wall, as they do where a bed is welded to the next.
-  const bedY = p.y.add(mx_noise_float(p.mul(0.021)).mul(2.6));
+  const bedY = p.y.add(noise3(p.mul(0.021)).mul(2.6));
   const bedA = bedY.div(BED_THIN);
   const bedB = bedY.div(BED_THICK).add(0.31);
   const bedTone = hash(floor(bedA).add(2000)).mul(0.04).add(hash(floor(bedB).add(5000)).mul(0.06)).add(0.95);
   const toPlaneA = fract(bedA).sub(0.5).abs().oneMinus().sub(0.5).mul(BED_THIN); // metres to the nearest plane
   const toPlaneB = fract(bedB).sub(0.5).abs().oneMinus().sub(0.5).mul(BED_THICK);
-  const broken = smoothstep(-0.2, 0.4, mx_noise_float(vec3(p.x.mul(0.07), p.y.mul(0.3), p.z.mul(0.07))));
+  const relieved = rockRelief(p, footprint);
+  const broken = relieved.x;
   const sharp = float(1).sub(smoothstep(0.25, 1.1, footprint));
-  const brokenToo = smoothstep(-0.35, 0.25, mx_noise_float(vec3(p.x.mul(0.05), p.y.mul(0.21), p.z.mul(0.05)).add(17.7)));
+  const brokenToo = relieved.y;
   const bedLine = max(float(1).sub(smoothstep(0.03, 0.2, toPlaneA)).mul(broken).mul(0.55), float(1).sub(smoothstep(0.05, 0.35, toPlaneB)).mul(brokenToo).mul(0.85)).mul(sharp);
   // Each thin bed bulges between its two planes: rounded, like a cushion.
   const cushion = fract(bedA).mul(fract(bedA).oneMinus()).mul(4).mul(steep).mul(sharp);
-  // Thinner laminations inside the beds.
-  const lamina = mx_noise_float(vec3(p.x.mul(0.05), bedY.mul(2.4), p.z.mul(0.05))).mul(float(1).sub(smoothstep(0.1, 0.5, footprint)));
+  // Thinner laminations inside the beds, and (see below) the weathered surface.
+  const surface = rockSurface(p, bedY, footprint);
+  const lamina = surface.w;
 
   // Joints: seen from above the rock is split into cells a few metres across, and the
   // edge of a cell runs straight down a wall as a crack. Every few beds the cells shift,
   // so a crack runs for a dozen metres and then steps sideways. Not every joint is open.
   const jointShift = hash(floor(bedB.div(3)).add(900)).mul(7.3);
-  const cells = mx_worley_noise_vec2(p.xz.div(5.6).add(jointShift), 1);
-  const toJoint = cells.y.sqrt().sub(cells.x.sqrt());
-  const open = smoothstep(0.05, 0.5, mx_noise_float(vec3(p.x.mul(0.11), p.y.mul(0.045), p.z.mul(0.11)).add(3.1)));
-  const joint = float(1).sub(smoothstep(0.012, 0.085, toJoint)).mul(steep).mul(open).mul(float(1).sub(smoothstep(0.3, 1.2, footprint)));
+  const joint = rockJoints(p, jointShift, footprint).mul(steep);
 
   // Water stains: dark streaks that run down the steep faces, narrow ones and broad ones.
   // They are the strongest pattern on a wall seen from afar, and they run up and down: the
   // walls read as upright, not as stacked layers.
-  const streak = smoothstep(0.05, 0.6, mx_noise_float(vec3(p.x.mul(0.42), p.y.mul(0.03), p.z.mul(0.42))));
-  const broad = smoothstep(0.1, 0.75, mx_noise_float(vec3(p.x.mul(0.11), p.y.mul(0.009), p.z.mul(0.11)).add(23.1)));
-  const wash = mx_noise_float(vec3(p.x.mul(0.13), p.y.mul(0.012), p.z.mul(0.13)).add(11.3)).mul(0.5).add(0.5);
+  const streak = smoothstep(0.05, 0.6, noise3(vec3(p.x.mul(0.42), p.y.mul(0.03), p.z.mul(0.42))));
+  const broad = smoothstep(0.1, 0.75, noise3(vec3(p.x.mul(0.11), p.y.mul(0.009), p.z.mul(0.11)).add(23.1)));
+  const wash = noise3(vec3(p.x.mul(0.13), p.y.mul(0.012), p.z.mul(0.13)).add(11.3)).mul(0.5).add(0.5);
 
   // The weathered surface, seen close: lumps a metre across, pits the size of a hand's
   // span, and grain. Each fades out where a pixel covers more than the feature.
-  const lumps = mx_noise_float(p.mul(0.9)).mul(float(1).sub(smoothstep(0.3, 1.6, footprint)));
-  const pits = mx_noise_float(p.mul(2.6).add(4.1)).mul(float(1).sub(smoothstep(0.12, 0.7, footprint)));
-  const grain = mx_noise_float(p.mul(7.5)).mul(float(1).sub(smoothstep(0.05, 0.3, footprint)));
+  const lumps = surface.x;
+  const pits = surface.y;
+  const grain = surface.z;
 
   // The colour of the stone: pale where it is freshly broken, tan where it has weathered,
   // in big blotches, in washes down the wall and in patches a few metres across.
-  const blotch = mx_noise_float(p.mul(0.033)).mul(0.5).add(0.5);
-  const patch = mx_noise_float(p.mul(0.3).add(9.7)).mul(0.5).add(0.5);
+  const blotch = noise3(p.mul(0.033)).mul(0.5).add(0.5);
+  const patch = noise3(p.mul(0.3).add(9.7)).mul(0.5).add(0.5);
   const fresh = clamp(blotch.mul(0.5).add(wash.mul(0.4)).add(patch.mul(0.4)).add(tint.sub(0.5).mul(0.5)).sub(0.15), 0, 1);
   let color: Vec3Node = mix(rgb(palette.rockDark), rgb(palette.rockLight), fresh);
   color = color.mul(bedTone).mul(lamina.mul(0.05).add(1)).mul(pits.mul(0.12).add(grain.mul(0.07)).add(1));
 
   // Rust-coloured patches where iron has leached out, here and there.
-  const iron = smoothstep(0.3, 0.8, mx_noise_float(p.mul(vec3(0.045, 0.02, 0.045)).add(7.3)));
+  const iron = smoothstep(0.3, 0.8, noise3(p.mul(vec3(0.045, 0.02, 0.045)).add(7.3)));
   color = mix(color, rgb(palette.rockIron), iron.mul(0.3));
 
   // Seen close, the blocks, their cracks and the lichens (see BLOCK).
   const close = float(1).sub(smoothstep(BLOCK_SEEN[0], BLOCK_SEEN[1], footprint));
-  const seenClose = closeRock(p, close, steep, color);
+  const seenClose = closeRock(p, close, steepShape, color);
   color = seenClose.xyz;
 
   // Water seeps out of a bedding crack and darkens the top of the bed below it, and the
@@ -403,7 +524,8 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   // the edge of the plants far down the walls, which would paint whole cliffs dark. And on the
   // walls only in strips that run down them: across the valley the photos show pale towers
   // with a cap of trees and streaks of green, not dark green towers.
-  const strips = smoothstep(0.05, 0.55, mx_noise_float(vec3(p.x.mul(0.06), p.y.mul(0.007), p.z.mul(0.06)).add(41.3)));
+  const far = rockFar(p, footprint);
+  const strips = far.x;
   const farPlants = smoothstep(0.55, 0.9, cover).mul(mix(strips, float(1), upward)).mul(smoothstep(0.4, 0.9, footprint));
   color = mix(color, mix(rgb(palette.leafDark), rgb(palette.leafMid), 0.6), farPlants.mul(0.9));
 
@@ -415,15 +537,16 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   // ragged line that drops where a strip of trees runs down a wall, and stands of trees on
   // the ledges and other upward faces above the lowest third of the pillar.
   const height = positionGeometry.y;
-  const capLine = float(SUMMIT_CAP).add(mx_noise_float(p.mul(0.035).add(5.1)).mul(0.08)).sub(strips.mul(0.25));
+  const capLine = float(SUMMIT_CAP).add(far.y.mul(0.08)).sub(strips.mul(0.25));
   // On the ledges the trees stand in stands with bare rock between, and their edge runs across
   // the faces of the coarse levels rather than along them: by face alone, whole triangles of a
   // far massif turned green.
-  const ledges = smoothstep(0.3, 0.75, normalWorld.y.add(mx_noise_float(p.mul(0.045).add(3.3)).mul(0.3))).mul(smoothstep(-0.25, 0.25, mx_noise_float(p.mul(0.012).add(8.9))));
+  const ledges = smoothstep(0.3, 0.75, normalWorld.y.add(far.z.mul(0.3))).mul(smoothstep(-0.25, 0.25, far.w));
   const summit = max(smoothstep(capLine, capLine.add(0.06), height), ledges.mul(smoothstep(-0.4, -0.1, height))).mul(smoothstep(SUMMIT_FAR[0], SUMMIT_FAR[1], footprint));
   // Each treetop lit on top and dark in the gaps between, a few metres across, in stands of lighter and darker green.
-  const treetops = smoothstep(0.15, 0.85, float(1).sub(mx_worley_noise_float(p.div(5.5), 1)));
-  const stand = mx_noise_float(p.mul(0.05).add(2.7)).mul(0.12);
+  const tops = rockTreetops(p, footprint);
+  const treetops = tops.x;
+  const stand = tops.y;
   const capColor = mix(rgb(palette.leafMid), rgb(palette.leafLight), clamp(treetops.mul(0.3).add(0.12).add(stand), 0, 1)).mul(mix(float(0.55), float(1), treetops));
 
   // The cliffs along the rim face into the valley, most of them away from the light, and are
@@ -439,7 +562,7 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
 
   // Relief: joints and bedding planes are grooves and each bed a cushion between them;
   // upright ribs between the runnels, fine ribs along the laminations, and grain.
-  const ribs = mx_noise_float(vec3(p.x.mul(0.85), p.y.mul(0.06), p.z.mul(0.85))).mul(steep).mul(float(1).sub(smoothstep(0.3, 1.4, footprint)));
+  const ribs = relieved.z.mul(steep);
   const relief = joint
     .mul(-0.4)
     .add(bedLine.mul(-0.1))
@@ -449,7 +572,7 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
     .add(lumps.mul(0.2))
     .add(pits.mul(0.085))
     .add(grain.mul(0.02))
-    .add(mx_noise_float(p.mul(0.45)).mul(0.12).mul(float(1).sub(smoothstep(0.5, 2, footprint))));
+    .add(relieved.w);
   material.normalNode = bumpNormal(relief.add(seenClose.w));
   return material;
 }
@@ -510,6 +633,105 @@ const PAINTED_GAP_GRAZING = 0.4;
 const UNDER_SHADE = [0.14, 0.28] as const;
 const UNDER_RELIEF = 0.6;
 
+/*
+ * As for the rock (see rockSurface), the canopy's detail that fades out with distance, and the
+ * shading of the far mountains, are worked out only where they show, in functions of their own
+ * that are handed everything they need.
+ */
+
+/** At a point of the canopy and a size of pixel (metres): its lumps of foliage (x) and its single sprays of leaves (y), each faded out as the pixel grows. */
+const canopyDetail = Fn(
+  ([p, footprint]: [Vec3Node, FloatNode]) => {
+    const detail = vec2(0, 0).toVar();
+    If(footprint.lessThan(1.4), () => {
+      detail.x.assign(noise3(p.mul(0.78).add(5.3)).mul(float(1).sub(smoothstep(0.3, 1.4, footprint))));
+      If(footprint.lessThan(0.6), () => {
+        detail.y.assign(noise3(p.mul(2.6)).mul(float(1).sub(smoothstep(0.12, 0.6, footprint))));
+      });
+    });
+    return detail;
+  },
+  { p: "vec3", footprint: "float", return: "vec2" },
+);
+
+/** The canopy's clumps of leaves (see canopyClumps) at a point, faded out as one pixel grows from 0.45 to 2 metres. */
+const fadingClumps = Fn(
+  ([p, footprint]: [Vec3Node, FloatNode]) => {
+    const clump = float(0).toVar();
+    If(footprint.lessThan(2), () => {
+      clump.assign(canopyClumps(p).mul(float(1).sub(smoothstep(0.45, 2.0, footprint))));
+    });
+    return clump;
+  },
+  { p: "vec3", footprint: "float", return: "float" },
+);
+
+/**
+ * The far mountains at a point of the ground (only past MOUNTAINS' first distance from the
+ * centre): the height of the spurs and gullies the mesh is too coarse for, and of the raised
+ * crests (x, metres), and the patches of darker and paler forest across them (y).
+ */
+const mountainDetail = Fn(
+  ([p]: [Vec3Node]) => {
+    const detail = vec2(0, 0).toVar();
+    If(p.xz.length().greaterThan(MOUNTAINS[0]), () => {
+      const far = smoothstep(MOUNTAINS[0], MOUNTAINS[1], p.xz.length());
+      detail.assign(
+        vec2(
+          noise3(p.mul(1 / 90)).mul(14).add(noise3(p.mul(1 / 35).add(4.1)).mul(5)).mul(far).add(mountainLift(p)),
+          noise3(p.mul(1 / 420)).mul(0.6).add(noise3(p.mul(1 / 130).add(17.3)).mul(0.4)),
+        ),
+      );
+    });
+    return detail;
+  },
+  { p: "vec3", return: "vec2" },
+);
+
+/**
+ * The shape of the skin of a crown near the camera (see CrownSkin), from a point in its own
+ * frame (`at`, offset by its seed) and whether it is a conifer (1) or broadleaf (0): for a
+ * broadleaf its head of clumps (x, 1 at a clump's middle) and how far a point is from the
+ * cleft between clumps (y); for a conifer where it is within a tier of branches (z). Each kind
+ * works out only its own.
+ */
+const crownShape = Fn(
+  ([at, frame, seed, conifer]: [Vec3Node, Vec3Node, FloatNode, FloatNode]) => {
+    const shape = vec3(0, 0, 0).toVar();
+    If(conifer.lessThan(0.5), () => {
+      // Broadleaf: a head of clumps (the noise gives squared distances, in clumps, to the
+      // nearest two clump middles: one less the nearest is a dome over each clump).
+      // The clumps are laid out on a bent grid, so that they come in all sizes and shapes rather
+      // than as an even honeycomb.
+      const cells = worley3Pair(at.add(noise3v(at.div(HEAD * 1.4)).mul(HEAD * 0.5)).div(HEAD));
+      shape.x.assign(float(1).sub(cells.x));
+      shape.y.assign(smoothstep(0, 0.6, cells.y.sub(cells.x)));
+    }).Else(() => {
+      // Conifer: tiers of branches, each a little higher on one side of the trunk than the
+      // other, so they do not read as rings. 0 at a tier's outer foot, rising to 1 just under
+      // the foot of the next tier up.
+      const toward = frame.xz.div(max(frame.xz.length(), 0.001));
+      const rise = frame.y.div(TIER).add(noise3(vec3(toward.x.mul(1.8), toward.y.mul(1.8), seed.mul(31).add(frame.y.mul(0.2)))).mul(0.7));
+      shape.z.assign(fract(rise));
+    });
+    return shape;
+  },
+  { at: "vec3", frame: "vec3", seed: "float", conifer: "float", return: "vec3" },
+);
+
+/** The clusters of leaves on a crown's skin (see LEAF_CLUSTER), from the point in its frame as for crownShape, worked out only where a pixel is small enough for them to show. */
+const crownClusters = Fn(
+  ([at, footprint]: [Vec3Node, FloatNode]) => {
+    const clusters = float(0).toVar();
+    If(footprint.lessThan(LEAF_CLUSTER_SEEN[1]), () => {
+      const leafAt = at.div(LEAF_CLUSTER);
+      clusters.assign(smoothstep(-0.25, 0.35, noise3(leafAt).mul(0.65).add(noise3(leafAt.mul(2.1).add(7.7)).mul(0.35))));
+    });
+    return clusters;
+  },
+  { at: "vec3", footprint: "float", return: "float" },
+);
+
 /**
  * Forest canopy. Used four ways: on the baked crowns of the trees that grow on the
  * pillars, on the detailed ground near the viewpoint, (with `ground`) on the plain
@@ -549,32 +771,32 @@ export function createCanopyMaterial(
   if (options.ground) {
     // One crown per cell of a jittered grid: a dome, with a dark gap where it meets its
     // neighbours. The grid is bent by noise so that no rows show.
-    const bend = vec3(mx_noise_float(p.mul(0.085)), 0, mx_noise_float(p.mul(0.085).add(31.7))).mul(3.4);
-    const cells = mx_worley_noise_vec2(p.add(bend).xz.div(CROWN_CELL), 1);
+    const bend = vec3(noise3(p.mul(0.085)), 0, noise3(p.mul(0.085).add(31.7))).mul(3.4);
+    const cells = worley2Pair(p.add(bend).xz.div(CROWN_CELL));
     const dome = clamp(float(1).sub(cells.x.mul(cells.x).mul(1.7)), 0, 1);
     const gap = smoothstep(0, 0.85, cells.y.sub(cells.x));
     // Lumps of foliage break the outline of each dome.
-    const lumps = mx_noise_float(p.mul(0.5)).mul(0.22);
+    const lumps = noise3(p.mul(0.5)).mul(0.22);
     const crown = clamp(dome.mul(mix(float(0.45), float(1), gap)).add(lumps), 0, 1);
     // Crowns smaller than a pixel melt into an even tone.
     const fade = float(1).sub(smoothstep(1.4, 6, along));
     height = crown.mul(4.2).mul(fade);
     occlusion = mix(float(0.7), mix(float(0.5), float(1), smoothstep(0.08, 0.7, crown)), fade);
     // Each crown its own shade of green.
-    const shade = mx_noise_float(vec3(p.x.div(CROWN_CELL * 1.6), p.z.div(CROWN_CELL * 1.6), 3.7)).mul(0.5).add(0.5);
+    const shade = noise3(vec3(p.x.div(CROWN_CELL * 1.6), p.z.div(CROWN_CELL * 1.6), 3.7)).mul(0.5).add(0.5);
     hue = mix(hue, shade, fade.mul(0.7));
     // Further off, where single crowns are too small to see, the forest still shows as groups
     // of crowns a few trees across, each a mound of leaves with deep shade around it: without
     // them the valley floor seen from a kilometre away reads as an even lawn. They take over
     // the relief and the shade as the crowns melt, and melt away in turn once a pixel spans a
     // good part of one.
-    const groupCells = mx_worley_noise_vec2(p.add(bend.mul(3)).xz.div(GROUP_CELL), 1);
+    const groupCells = worley2Pair(p.add(bend.mul(3)).xz.div(GROUP_CELL));
     const groupDome = clamp(float(1).sub(groupCells.x.mul(groupCells.x).mul(1.3)), 0, 1);
     const group = groupDome.mul(mix(float(0.3), float(1), smoothstep(0, 0.6, groupCells.y.sub(groupCells.x))));
     const groups = float(1).sub(fade).mul(float(1).sub(smoothstep(9, 24, along)));
     height = height.add(group.mul(9).mul(groups));
     occlusion = mix(occlusion, mix(float(0.42), float(1), smoothstep(0.05, 0.65, group)), groups);
-    const groupHue = mx_noise_float(vec3(p.x.div(GROUP_CELL * 1.3), p.z.div(GROUP_CELL * 1.3), 8.1)).mul(0.5).add(0.5);
+    const groupHue = noise3(vec3(p.x.div(GROUP_CELL * 1.3), p.z.div(GROUP_CELL * 1.3), 8.1)).mul(0.5).add(0.5);
     hue = mix(hue, groupHue, groups.mul(0.5));
 
     if (options.painted) {
@@ -620,16 +842,12 @@ export function createCanopyMaterial(
     // The clumps are laid out on a bent grid, so that they come in all sizes and shapes rather
     // than as an even honeycomb.
     const at = frame.add(seed.mul(vec3(97.3, 41.9, 61.7)));
-    const cells = mx_worley_noise_vec2(at.add(mx_noise_vec3(at.div(HEAD * 1.4)).mul(HEAD * 0.5)).div(HEAD), 1);
-    const head = float(1).sub(cells.x);
-    const apart = smoothstep(0, 0.6, cells.y.sub(cells.x));
+    // Broadleaf: a head of clumps. Conifer: tiers of branches (see crownShape).
+    const shape = crownShape(at, frame, seed, conifer);
+    const head = shape.x;
+    const apart = shape.y;
     const headSeen = float(1).sub(smoothstep(HEAD_SEEN[0], HEAD_SEEN[1], footprint));
-    // Conifer: tiers of branches, each a little higher on one side of the trunk than the
-    // other, so they do not read as rings.
-    const toward = frame.xz.div(max(frame.xz.length(), 0.001));
-    const rise = frame.y.div(TIER).add(mx_noise_float(vec3(toward.x.mul(1.8), toward.y.mul(1.8), seed.mul(31).add(frame.y.mul(0.2)))).mul(0.7));
-    // 0 at a tier's outer foot, rising to 1 just under the foot of the next tier up.
-    const tier = fract(rise);
+    const tier = shape.z;
     const tierSeen = float(1).sub(smoothstep(TIER_SEEN[0], TIER_SEEN[1], footprint));
     clump = mix(head, float(1).sub(tier), conifer).mul(clumpFade);
     relief = mix(head.mul(HEAD_BULGE).mul(headSeen), float(1).sub(tier).mul(TIER_STEP).mul(tierSeen), conifer);
@@ -637,19 +855,19 @@ export function createCanopyMaterial(
     // Over both, the clusters of leaves that the clumps and tiers are made of: lit, with shade in
     // the gaps between them, so that a crown seen from a hundred metres or so shows leaves
     // rather than a smooth skin. Two sizes of noise, so they are not all one size.
-    const leafAt = at.div(LEAF_CLUSTER);
-    const clusters = smoothstep(-0.25, 0.35, mx_noise_float(leafAt).mul(0.65).add(mx_noise_float(leafAt.mul(2.1).add(7.7)).mul(0.35)));
+    const clusters = crownClusters(at, footprint);
     const clustersSeen = float(1).sub(smoothstep(LEAF_CLUSTER_SEEN[0], LEAF_CLUSTER_SEEN[1], footprint));
     clusterShade = mix(float(1), mix(float(LEAF_CLUSTER_SHADE), float(1.12), clusters), clustersSeen);
     clusterRelief = clusters.mul(LEAF_CLUSTER_BULGE).mul(clustersSeen);
   } else {
-    clump = canopyClumps(p).mul(clumpFade);
+    clump = fadingClumps(p, footprint);
     relief = clump.mul(0.5);
   }
-  const lumps = mx_noise_float(p.mul(0.78).add(5.3)).mul(float(1).sub(smoothstep(0.3, 1.4, footprint)));
-  const leaf = mx_noise_float(p.mul(2.6)).mul(float(1).sub(smoothstep(0.12, 0.6, footprint)));
+  const fine = canopyDetail(p, footprint);
+  const lumps = fine.x;
+  const leaf = fine.y;
   // Patches of different species or age across the forest.
-  const stand = mx_noise_float(p.mul(0.018)).mul(0.5).add(0.5);
+  const stand = noise3(p.mul(0.018)).mul(0.5).add(0.5);
 
   const tone = clamp(hue.mul(0.62).add(stand.mul(0.26)).add(clump.sub(0.45).mul(0.42)).add(leaf.mul(0.14)), 0, 1);
   let color: Vec3Node = mix(rgb(palette.leafDark), rgb(palette.leafMid), smoothstep(0, 0.55, tone));
@@ -680,16 +898,17 @@ export function createCanopyMaterial(
   if (options.inner) color = color.mul(mix(float(1), float(0.16), inner));
   // The mountains beyond the rim (the ground mesh past MOUNTAINS metres from the centre).
   const far = options.ground ? smoothstep(MOUNTAINS[0], MOUNTAINS[1], p.xz.length()) : float(0);
-  if (options.ground) {
+  const mountains = options.ground ? mountainDetail(p) : null;
+  if (mountains) {
     // Spurs and gullies too small for the baked ground's mesh are shaded in, and the crests
     // raised out past where the plane flies (see mountainLift) are shaded as they stand.
-    height = height.add(mx_noise_float(p.mul(1 / 90)).mul(14).add(mx_noise_float(p.mul(1 / 35).add(4.1)).mul(5)).mul(far)).add(mountainLift(p));
+    height = height.add(mountains.x);
   }
   // Leaves tilt every way: roughen the normal at crown, clump and leaf scale. The baked
   // normals follow each crown as a whole, so the clumps here are what break up its light.
   const detail = float(1).sub(under.mul(0.7)).sub(inner.mul(0.5));
   const shading = bumpNormal(height.add(relief.add(lumps.mul(0.28)).add(leaf.mul(0.12)).add(clusterRelief).mul(detail)));
-  if (options.ground) {
+  if (mountains) {
     // They stand against the light, seen through miles of air. The light that brightens the
     // faces toward the camera in the valley (see lightAzimuth in the look) would show them as
     // sunlit meadow; instead their forest is shaded by the real sun low in the sky: slopes
@@ -699,7 +918,7 @@ export function createCanopyMaterial(
     const grey = dot(color, vec3(0.2126, 0.7152, 0.0722));
     // Seen from miles off a forested mountain is not one even colour: darker stands and
     // gullies, paler ridges and clearings, at the scale of a few hundred metres.
-    const patches = mx_noise_float(p.mul(1 / 420)).mul(0.6).add(mx_noise_float(p.mul(1 / 130).add(17.3)).mul(0.4));
+    const patches = mountains.y;
     color = mix(color, vec3(grey).mul(vec3(0.82, 1.0, 0.74)).mul(mix(float(0.24), float(0.9), sunward)).mul(patches.mul(0.32).add(1)), far.mul(0.9));
   }
   material.colorNode = color;

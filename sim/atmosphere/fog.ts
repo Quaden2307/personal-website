@@ -348,24 +348,39 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
       return sum.div(weight.max(1e-4));
     })();
 
+  /** The mist traced into a small image, once a frame, for apply() and glowSource() both. */
+  let small: THREE.TextureNode | null = null;
+  const smallMist = (sceneDepth: THREE.TextureNode) => (small ??= rtt(traceMist(sceneDepth), null, null, { type: THREE.HalfFloatType, resolutionScale }));
+
+  /** The scene behind the mist, faded by the haze over its own distance. The sky is left as it is: its colour already stands for the air in front of it. */
+  const hazedScene = (sceneColor: THREE.TextureNode, sceneDepth: THREE.TextureNode): Vec3Node => {
+    const { direction, surfaceDistance, isSky } = viewRay(sceneDepth);
+    const hazeDistance = isSky.select(float(0), surfaceDistance);
+    const through = hazeTransmittance(direction, hazeDistance);
+    return mix(hazeColorToward(direction), sceneColor.sample(screenUV).rgb, through);
+  };
+
   /** Scene colour seen through the mist and the haze. */
   const apply = (sceneColor: THREE.TextureNode, sceneDepth: THREE.TextureNode): Vec3Node => {
-    const small = rtt(traceMist(sceneDepth), null, null, { type: THREE.HalfFloatType, resolutionScale });
-    const enlarged = enlarge(small, sceneDepth);
-    return Fn(() => {
-      const { direction, surfaceDistance, isSky } = viewRay(sceneDepth);
-
-      // The scene behind the mist, faded by the haze over its own distance. The sky is left
-      // as it is: its colour already stands for the air in front of it.
-      const hazeDistance = isSky.select(float(0), surfaceDistance);
-      const through = hazeTransmittance(direction, hazeDistance);
-      const hazed = mix(hazeColorToward(direction), sceneColor.sample(screenUV).rgb, through);
-      return hazed.mul(enlarged.a).add(enlarged.rgb);
-    })();
+    const enlarged = enlarge(smallMist(sceneDepth), sceneDepth);
+    return Fn(() => hazedScene(sceneColor, sceneDepth).mul(enlarged.a).add(enlarged.rgb))();
   };
+
+  /**
+   * The same as apply(), but with the small mist image as it is rather than enlarged with care
+   * at the edges of things: for the bloom, which works at the small image's size and blurs what
+   * it takes. Enlarged again for it, the mist cost 27 depth reads a pixel a second time.
+   */
+  const glowSource = (sceneColor: THREE.TextureNode, sceneDepth: THREE.TextureNode): Vec3Node =>
+    Fn(() => {
+      const mist = smallMist(sceneDepth).sample(screenUV);
+      return hazedScene(sceneColor, sceneDepth).mul(mist.a).add(mist.rgb);
+    })();
+
   return {
     uniforms,
     apply,
+    glowSource,
     /** Moves the mist with the wind. `time` is the world clock in seconds. */
     update(time: number) {
       uniforms.drift.value.set(-mist.wind[0] * time, time * 0.6, -mist.wind[1] * time);

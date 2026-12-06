@@ -37,7 +37,9 @@ export function createAtmospherePipeline(ctx: SimContext, settings: AtmosphereSe
 
   const aired = fog.apply(sceneColor, sceneDepth);
   // Bloom from the sky and the sunlit mist only: the threshold is above anything on the ground.
-  const glare = bloom(vec4(aired, 1), 1, 0.7, 1.4);
+  // It takes the scene through the mist as fog.glowSource gives it, which is cheaper than the
+  // finished frame and as good for a glow worked out at half size and blurred.
+  const glare = bloom(vec4(fog.glowSource(sceneColor, sceneDepth), 1), 1, 0.7, 1.4);
   const lit: Vec3Node = aired.add(glare.rgb.mul(bloomStrength)).mul(exposure);
 
   // Tone mapping here, by hand, so that the grade can follow it.
