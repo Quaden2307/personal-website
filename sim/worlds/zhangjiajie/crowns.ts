@@ -376,7 +376,7 @@ export class CrownField {
    * @param sun        Toward the sun's place in the sky, and its colour, as for the other canopy.
    * @param light      The light on the scenery.
    * @param detail     false draws only the simple crowns, and only out to NEAR (for the lowest quality).
-   * @param castShadow Whether the crowns throw shadows (when the sun casts them at all).
+   * @param castShadow Whether the crowns within NEAR throw shadows (when the sun casts them at all).
    */
   constructor(
     map: CrownMap,
@@ -409,7 +409,10 @@ export class CrownField {
       const last = ring.outer === this.outer;
       const reach = last ? ring.outer : ring.outer * (1 + RING_SPREAD);
       const columns = Math.ceil((2 * reach) / CELL) + 2;
-      const list = new CellList(columns * columns, ring.inner * (1 - RING_SPREAD), reach, castShadow ? SHADOW_MARGIN : 0, 1, geometry);
+      // Past NEAR a crown's shadow is a few texels of the shadow map that nobody sees: only the
+      // nearer rings throw shadows.
+      const shadows = castShadow && ring.inner < NEAR;
+      const list = new CellList(columns * columns, ring.inner * (1 - RING_SPREAD), reach, shadows ? SHADOW_MARGIN : 0, 1, geometry);
       this.lists.push(list);
       geometry.instanceCount = 0;
       const nodes = this.crownNodes(list, ring.inner, ring.outer, last, options.sprays);
@@ -421,7 +424,7 @@ export class CrownField {
       mesh.name = `crowns-${ring.inner}`;
       // The grid moves with the camera on the GPU, so the mesh's own bounds mean nothing.
       mesh.frustumCulled = false;
-      mesh.castShadow = castShadow;
+      mesh.castShadow = shadows;
       mesh.receiveShadow = true;
       this.group.add(mesh);
       this.materials.push(material);

@@ -21,6 +21,10 @@ const TONE_MAPPING = {
 export function createAtmospherePipeline(ctx: SimContext, settings: AtmosphereSettings, fog: Fog): FramePipeline {
   const pipeline = new THREE.RenderPipeline(ctx.renderer);
   const scenePass = pass(ctx.scene, ctx.camera);
+  // Only the resolved colour is read after the scene is drawn, so the multisampled colour need
+  // not be written out to memory: on tile-based GPUs (Apple's) it then stays on the chip. The
+  // multisampled depth is kept, as the mist reads it.
+  scenePass.renderTarget.storeMultisampledColorBuffer = false;
   const sceneColor = scenePass.getTextureNode("output");
   const sceneDepth = scenePass.getTextureNode("depth");
 

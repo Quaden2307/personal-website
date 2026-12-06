@@ -456,9 +456,8 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
 
 /**
  * Where the crests of the mountains beyond the rim begin to be raised, and are raised in
- * full, metres from the world centre: past where the plane can fly (it is turned back about
- * 1,970 m out) and where the crowns around it stand (660 m further), which sit on the
- * ground as baked.
+ * full, metres from the world centre: past where the plane can fly (it is held inside 2,400 m
+ * of the centre) and where crowns grow (none past 2,420 m), which sit on the ground as baked.
  */
 const RUGGED = [2700, 3400] as const;
 

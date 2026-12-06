@@ -86,8 +86,9 @@ const createWorld: WorldFactory = () => {
     id: "zhangjiajie",
     name: "Zhangjiajie",
     spawn: { position: [40, 380, 1700], heading: 0 },
-    // The flight turns a vehicle back at 82% of this radius, about 1,970 m out: just inside
-    // the rim (2,080 m) and well outside the spawn, which is 1,700 m from the centre.
+    // The flight holds a vehicle inside this radius like a soft wall and tells the pilot to
+    // turn back from 85% of it, about 2,040 m out, near the rim (2,080 m) and well outside the
+    // spawn, which is 1,700 m from the centre.
     bounds: { center: [0, 0], radius: 2400, ceiling: 900 },
     bookmarks: [
       {
@@ -251,6 +252,7 @@ const createWorld: WorldFactory = () => {
       const forest = createCanopyMaterial(sunVector, sunColor, light, { ground: true, under: crowns.groundCover(), painted: crowns.paintedCanopy(foliageVector) });
       owned.push(forest);
       const ground = new THREE.Mesh(groundBaked.geometry, forest);
+      ground.name = "ground";
       ground.matrixAutoUpdate = false;
       ground.matrix.copy(groundBaked.matrix);
       ground.receiveShadow = true;
