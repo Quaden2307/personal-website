@@ -1,0 +1,729 @@
+/**
+ * The plane: a small high-wing light aircraft, built in code.
+ *
+ * Every surface is lofted from real cross-sections: the body from rounded
+ * squares that swell from the engine cowl to the cabin and taper to the tail,
+ * the wing and tail from NACA aerofoils, the struts and wheel fairings from
+ * streamlined ellipses. One material paints the whole airframe and draws its
+ * details where they are on the body rather than in geometry: the windows, a
+ * red and gold cheat line, the anti-glare panel in front of the windscreen,
+ * the door, the control surfaces and the seams between panels. So the details
+ * stay sharp however close the camera comes, for the cost of one draw.
+ *
+ * The paint is glossy (a clear coat over a white base) and the windows are
+ * dark glass, so they show the sky that sim/flight/lighting.ts gives them.
+ *
+ * The nose points toward -Z, +Y is up and +X is the right wing.
+ */
+import * as THREE from "three/webgpu";
+import {
+  abs,
+  attribute,
+  color,
+  dot,
+  float,
+  fwidth,
+  max,
+  min,
+  mix,
+  normalLocal,
+  positionLocal,
+  pow,
+  smoothstep,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+} from "three/tsl";
+import type { VehicleMesh } from "./vehicle-mesh";
+
+type Ring = [x: number, y: number, z: number][];
+
+/** What each piece of the airframe is, for the paint: read in the shader from the `part` attribute. */
+const PART = { body: 0, wing: 1, tailplane: 2, fin: 3, strut: 4, gear: 5 } as const;
+
+// ----- Building surfaces -------------------------------------------------------------
+
+/** Collects lofted surfaces into one geometry, with the part and a surface coordinate for each vertex. */
+class Builder {
+  readonly positions: number[] = [];
+  readonly surface: number[] = [];
+  readonly parts: number[] = [];
+  readonly indices: number[] = [];
+
+  private add(x: number, y: number, z: number, u: number, v: number, part: number): number {
+    this.positions.push(x, y, z);
+    this.surface.push(u, v);
+    this.parts.push(part);
+    return this.positions.length / 3 - 1;
+  }
+
+  /**
+   * A skin through closed rings of the same number of points, in order. `surface(ring, point)`
+   * gives each vertex its surface coordinate. The skin faces outward when each ring turns
+   * anticlockwise as seen from beyond the last ring looking back at the first; `flip` turns
+   * it the other way for rings that run clockwise.
+   */
+  loft(
+    rings: readonly Ring[],
+    part: number,
+    surface: (ring: number, point: number) => [number, number],
+    capStart = false,
+    capEnd = false,
+    flip = false,
+  ): void {
+    const count = rings[0].length;
+    const first = this.positions.length / 3;
+    rings.forEach((ring, r) => ring.forEach(([x, y, z], k) => this.add(x, y, z, ...surface(r, k), part)));
+    for (let r = 0; r < rings.length - 1; r++) {
+      for (let k = 0; k < count; k++) {
+        const a = first + r * count + k;
+        const b = first + r * count + ((k + 1) % count);
+        const c = first + (r + 1) * count + ((k + 1) % count);
+        const d = first + (r + 1) * count + k;
+        if (flip) this.indices.push(a, c, b, a, d, c);
+        else this.indices.push(a, b, c, a, c, d);
+      }
+    }
+    if (capStart) this.cap(rings[0], part, surface(0, 0), !flip);
+    if (capEnd) this.cap(rings[rings.length - 1], part, surface(rings.length - 1, 0), flip);
+  }
+
+  /** Closes a ring with a fan of its own vertices, so the cap shades flat against the skin. */
+  private cap(ring: Ring, part: number, [u, v]: [number, number], start: boolean): void {
+    let cx = 0;
+    let cy = 0;
+    let cz = 0;
+    for (const [x, y, z] of ring) {
+      cx += x;
+      cy += y;
+      cz += z;
+    }
+    const centre = this.add(cx / ring.length, cy / ring.length, cz / ring.length, u, v, part);
+    const first = this.positions.length / 3;
+    for (const [x, y, z] of ring) this.add(x, y, z, u, v, part);
+    for (let k = 0; k < ring.length; k++) {
+      const a = first + k;
+      const b = first + ((k + 1) % ring.length);
+      if (start) this.indices.push(centre, b, a);
+      else this.indices.push(centre, a, b);
+    }
+  }
+
+  geometry(): THREE.BufferGeometry {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.Float32BufferAttribute(this.positions, 3));
+    geometry.setAttribute("uv", new THREE.Float32BufferAttribute(this.surface, 2));
+    geometry.setAttribute("part", new THREE.Float32BufferAttribute(this.parts, 1));
+    geometry.setIndex(this.indices);
+    geometry.computeVertexNormals();
+    geometry.computeBoundingSphere();
+    return geometry;
+  }
+}
+
+/**
+ * A NACA four-digit aerofoil as a closed loop of points [along the chord 0 to 1, up], from the
+ * trailing edge over the top to the leading edge and back underneath. Points crowd toward the
+ * nose, where the curve is tightest.
+ */
+function aerofoil(code: string, count: number): [number, number][] {
+  const camber = Number(code[0]) / 100;
+  const at = Number(code[1]) / 10;
+  const thickness = Number(code.slice(2)) / 100;
+  const upper: [number, number][] = [];
+  const lower: [number, number][] = [];
+  for (let i = 0; i < count; i++) {
+    const x = (1 - Math.cos((Math.PI * i) / (count - 1))) / 2;
+    // Half-thickness, with the trailing edge closed.
+    const t = 5 * thickness * (0.2969 * Math.sqrt(x) - 0.126 * x - 0.3516 * x * x + 0.2843 * x ** 3 - 0.1036 * x ** 4);
+    let line = 0;
+    let slope = 0;
+    if (camber > 0) {
+      if (x < at) {
+        line = (camber / (at * at)) * (2 * at * x - x * x);
+        slope = ((2 * camber) / (at * at)) * (at - x);
+      } else {
+        line = (camber / ((1 - at) ** 2)) * (1 - 2 * at + 2 * at * x - x * x);
+        slope = ((2 * camber) / ((1 - at) ** 2)) * (at - x);
+      }
+    }
+    const angle = Math.atan(slope);
+    upper.push([x - t * Math.sin(angle), line + t * Math.cos(angle)]);
+    lower.push([x + t * Math.sin(angle), line - t * Math.cos(angle)]);
+  }
+  // Trailing edge, over the top to the nose, then back underneath (the nose and the tail once each).
+  return [...upper.reverse(), ...lower.slice(1, -1)];
+}
+
+/** A rounded square (a superellipse) across the body at one place along it. */
+function bodyRing(z: number, halfWidth: number, top: number, bottom: number, squareness: number, count: number): Ring {
+  const middle = (top + bottom) / 2;
+  const halfHeight = (top - bottom) / 2;
+  const power = 2 / squareness;
+  const ring: Ring = [];
+  for (let k = 0; k < count; k++) {
+    const angle = (2 * Math.PI * k) / count;
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    ring.push([halfWidth * Math.sign(c) * Math.abs(c) ** power, middle + halfHeight * Math.sign(s) * Math.abs(s) ** power, z]);
+  }
+  return ring;
+}
+
+/** A smooth curve through (position, value) pairs: cubic Hermite, each slope taken from the neighbouring points. */
+function smoothThrough(points: readonly (readonly [number, number])[], at: number): number {
+  if (at <= points[0][0]) return points[0][1];
+  const last = points[points.length - 1];
+  if (at >= last[0]) return last[1];
+  let i = 0;
+  while (points[i + 1][0] < at) i++;
+  const [x0, y0] = points[i];
+  const [x1, y1] = points[i + 1];
+  const slope = (j: number) => {
+    const a = points[Math.max(0, j - 1)];
+    const b = points[Math.min(points.length - 1, j + 1)];
+    return (b[1] - a[1]) / (b[0] - a[0]);
+  };
+  const h = x1 - x0;
+  const t = (at - x0) / h;
+  const m0 = slope(i) * h;
+  const m1 = slope(i + 1) * h;
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (2 * t3 - 3 * t2 + 1) * y0 + (t3 - 2 * t2 + t) * m0 + (-2 * t3 + 3 * t2) * y1 + (t3 - t2) * m1;
+}
+
+// The body, as [distance back from the nose (z), value] for each measure of its cross-section.
+const BODY_FRONT = -3.06;
+const BODY_BACK = 4.32;
+const HALF_WIDTH: [number, number][] = [
+  [-3.06, 0.37],
+  [-2.85, 0.5],
+  [-2.45, 0.58],
+  [-2.05, 0.62],
+  [-1.5, 0.66],
+  [-0.5, 0.68],
+  [0.6, 0.66],
+  [1.4, 0.54],
+  [2.3, 0.39],
+  [3.2, 0.24],
+  [3.95, 0.12],
+  [4.32, 0.05],
+];
+const TOP: [number, number][] = [
+  [-3.06, 0.31],
+  [-2.85, 0.44],
+  [-2.45, 0.54],
+  [-2.05, 0.6],
+  [-1.6, 0.85],
+  [-1.2, 1.05],
+  [-0.5, 1.09],
+  [0.55, 1.07],
+  [1.4, 0.84],
+  [2.3, 0.6],
+  [3.2, 0.46],
+  [3.95, 0.38],
+  [4.32, 0.33],
+];
+const BOTTOM: [number, number][] = [
+  [-3.06, -0.36],
+  [-2.85, -0.5],
+  [-2.45, -0.58],
+  [-2.05, -0.6],
+  [-1.0, -0.62],
+  [0.4, -0.59],
+  [1.4, -0.45],
+  [2.3, -0.26],
+  [3.2, -0.05],
+  [3.95, 0.11],
+  [4.32, 0.2],
+];
+const SQUARENESS: [number, number][] = [
+  [-3.06, 2.0],
+  [-2.45, 2.6],
+  [-2.05, 2.9],
+  [-1.2, 3.4],
+  [0.6, 3.3],
+  [2.3, 2.7],
+  [4.32, 2.2],
+];
+
+/** The wing's leading edge and chord at a distance out from the middle (m). */
+function wingPlan(out: number): { leading: number; chord: number } {
+  const constant = 2.55;
+  if (out <= constant) return { leading: -1.2, chord: 1.55 };
+  const share = (out - constant) / (5.15 - constant);
+  return { leading: -1.2 + 0.4 * share, chord: 1.55 - 0.42 * share };
+}
+const WING_SPAN = 5.3;
+const WING_ROOT_Y = 1.1;
+const DIHEDRAL = Math.tan((1.7 * Math.PI) / 180);
+
+function buildAirframe(): THREE.BufferGeometry {
+  const builder = new Builder();
+
+  // Body: rounded squares from the cowl to the tail.
+  const around = 64;
+  const stations = 96;
+  const bodyRings: Ring[] = [];
+  for (let i = 0; i < stations; i++) {
+    // Closer together at the nose, where the shape changes fastest.
+    const share = i / (stations - 1);
+    const z = BODY_FRONT + (BODY_BACK - BODY_FRONT) * (share * 0.75 + 0.25 * share * share);
+    bodyRings.push(
+      bodyRing(z, smoothThrough(HALF_WIDTH, z), smoothThrough(TOP, z), smoothThrough(BOTTOM, z), smoothThrough(SQUARENESS, z), around),
+    );
+  }
+  builder.loft(bodyRings, PART.body, (r, k) => [k / around, r / (stations - 1)], true, true);
+
+  // Wing: one piece from tip to tip across the cabin roof, with a little dihedral and washout.
+  const section = aerofoil("2412", 22);
+  const wingRings: Ring[] = [];
+  const spanStations: number[] = [];
+  for (let i = 0; i <= 28; i++) spanStations.push(-WING_SPAN + (2 * WING_SPAN * i) / 28);
+  const tipRounding = [
+    [5.2, 0.9, 0.75],
+    [5.26, 0.74, 0.42],
+    [5.3, 0.5, 0.12],
+  ];
+  const wingStations: { out: number; chordScale: number; thicknessScale: number }[] = [];
+  for (const [out, chordScale, thicknessScale] of [...tipRounding].reverse()) wingStations.push({ out: -out, chordScale, thicknessScale });
+  for (const out of spanStations) if (Math.abs(out) < 5.15 + 1e-6) wingStations.push({ out, chordScale: 1, thicknessScale: 1 });
+  for (const [out, chordScale, thicknessScale] of tipRounding) wingStations.push({ out, chordScale, thicknessScale });
+  for (const station of wingStations) {
+    const side = Math.abs(station.out);
+    const plan = wingPlan(Math.min(side, 5.15));
+    const chord = plan.chord * station.chordScale;
+    // A rounded tip: the chord shrinks about its middle.
+    const leading = plan.leading + (plan.chord - chord) * 0.5;
+    const twist = ((1.5 - (3 * Math.min(side, WING_SPAN)) / WING_SPAN) * Math.PI) / 180;
+    const height = WING_ROOT_Y + side * DIHEDRAL;
+    const pivot = leading + 0.25 * chord;
+    const ring: Ring = section.map(([along, up]) => {
+      const z = leading + along * chord;
+      const y = up * chord * station.thicknessScale;
+      // Twist about the quarter chord: positive lifts the leading edge.
+      const dz = z - pivot;
+      return [station.out, height + y * Math.cos(twist) + dz * Math.sin(twist), pivot + dz * Math.cos(twist) - y * Math.sin(twist)];
+    });
+    wingRings.push(ring);
+  }
+  const chordOf = (k: number) => {
+    // The surface coordinate across the wing: 0 at the leading edge, 1 at the trailing edge, on top and underneath.
+    const half = section.length / 2;
+    return k <= half ? 1 - k / half : (k - half) / half;
+  };
+  // Seen from the right tip, the aerofoil runs clockwise (trailing edge, top, nose, underneath), so the skin is flipped.
+  builder.loft(wingRings, PART.wing, (r, k) => [chordOf(k), wingStations[r].out / WING_SPAN], true, true, true);
+
+  // Tailplane, set into the tail cone.
+  const tailSection = aerofoil("0010", 16);
+  const tailRings: Ring[] = [];
+  const tailSpan = 1.78;
+  const tailStations = [-1.78, -1.74, -1.6, -1.2, -0.6, 0, 0.6, 1.2, 1.6, 1.74, 1.78];
+  for (const out of tailStations) {
+    const side = Math.abs(out) / tailSpan;
+    const tipScale = side > 0.95 ? 0.55 + 0.45 * (1 - (side - 0.95) / 0.05) : 1;
+    const chord = (1.02 - 0.38 * side) * tipScale;
+    const leading = 3.08 + 0.32 * side + (1.02 - 0.38 * side - chord) * 0.5;
+    tailRings.push(tailSection.map(([along, up]) => [out, 0.36 + up * chord * (side > 0.97 ? 0.5 : 1), leading + along * chord]));
+  }
+  const tailChord = (k: number) => {
+    const half = tailSection.length / 2;
+    return k <= half ? 1 - k / half : (k - half) / half;
+  };
+  builder.loft(tailRings, PART.tailplane, (r, k) => [tailChord(k), tailStations[r] / tailSpan], true, true, true);
+
+  // Fin: a long low fillet running into a swept fin.
+  const finSection = aerofoil("0009", 16);
+  const finStations = [
+    { y: 0.34, leading: 2.15, chord: 2.15, thick: 0.6 },
+    { y: 0.62, leading: 2.82, chord: 1.46, thick: 1 },
+    { y: 1.2, leading: 3.18, chord: 1.1, thick: 1 },
+    { y: 1.8, leading: 3.55, chord: 0.78, thick: 1 },
+    { y: 1.86, leading: 3.62, chord: 0.66, thick: 0.6 },
+  ];
+  const finRings: Ring[] = finStations.map(({ y, leading, chord, thick }) =>
+    finSection.map(([along, up]) => [up * chord * thick, y, leading + along * chord]),
+  );
+  builder.loft(finRings, PART.fin, (r, k) => [tailChord(k), (finStations[r].y - 0.34) / 1.52], false, true);
+
+  // Struts: streamlined, from low on the body to under the wing.
+  for (const side of [-1, 1]) {
+    const from = new THREE.Vector3(side * 0.6, -0.32, -0.62);
+    const to = new THREE.Vector3(side * 2.62, WING_ROOT_Y + 2.62 * DIHEDRAL - 0.06, -0.72);
+    builder.loft(streamlined(from, to, 0.055, 0.12, 14), PART.strut, (r) => [0.5, r], true, true, true);
+  }
+
+  // Main gear: sprung legs of flat steel, wheels in teardrop fairings.
+  for (const side of [-1, 1]) {
+    const hip = new THREE.Vector3(side * 0.42, -0.56, -0.38);
+    const axle = new THREE.Vector3(side * 1.2, -1.22, -0.36);
+    builder.loft(streamlined(hip, axle, 0.04, 0.1, 10), PART.gear, (r) => [0.5, r], true, true, true);
+    builder.loft(fairing(axle.x, axle.y, axle.z, 1.06, 0.125, 0.19, 0.27), PART.gear, (r) => [0.5, r], true, true);
+  }
+  // Nose gear: a strut into a smaller fairing.
+  builder.loft(streamlined(new THREE.Vector3(0, -0.5, -2.52), new THREE.Vector3(0, -1.2, -2.62), 0.05, 0.06, 10), PART.gear, (r) => [0.5, r], true, true, true);
+  builder.loft(fairing(0, -1.25, -2.62, 0.84, 0.1, 0.15, 0.21), PART.gear, (r) => [0.5, r], true, true);
+
+  return builder.geometry();
+}
+
+/** An elliptical tube between two points, its long axis along the direction of flight. */
+function streamlined(from: THREE.Vector3, to: THREE.Vector3, halfThick: number, halfLong: number, count: number): Ring[] {
+  const axis = to.clone().sub(from).normalize();
+  const forward = new THREE.Vector3(0, 0, -1);
+  const across = forward.clone().cross(axis).normalize();
+  const along = axis.clone().cross(across).normalize();
+  const rings: Ring[] = [];
+  for (const share of [0, 0.08, 0.92, 1]) {
+    const centre = from.clone().lerp(to, share);
+    const ring: Ring = [];
+    for (let k = 0; k < count; k++) {
+      const angle = (2 * Math.PI * k) / count;
+      // The leading side round, the trailing side drawn out a little.
+      const stretch = Math.cos(angle) < 0 ? 1.25 : 0.85;
+      const point = centre
+        .clone()
+        .addScaledVector(across, Math.sin(angle) * halfThick)
+        .addScaledVector(along, Math.cos(angle) * halfLong * stretch);
+      ring.push([point.x, point.y, point.z]);
+    }
+    rings.push(ring);
+  }
+  return rings;
+}
+
+/** A teardrop wheel fairing around an axle, round at the front and drawn out to a point behind. */
+function fairing(x: number, y: number, z: number, length: number, halfWidth: number, down: number, up: number): Ring[] {
+  const rings: Ring[] = [];
+  const steps = 18;
+  // The fairing is fullest a third of the way back and the axle a little behind that.
+  const fullest = 0.32;
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const fullness =
+      t < fullest ? Math.sqrt(Math.max(0, 1 - ((fullest - t) / fullest) ** 2)) : 1 - ((t - fullest) / (1 - fullest)) ** 1.6;
+    const size = Math.max(0.01, fullness);
+    const ring: Ring = [];
+    const count = 18;
+    for (let k = 0; k < count; k++) {
+      const angle = (2 * Math.PI * k) / count;
+      const c = Math.cos(angle);
+      const s = Math.sin(angle);
+      // The tail rises a little, as a fairing's does to clear the ground.
+      const lift = 0.06 * Math.max(0, t - fullest);
+      ring.push([x + c * halfWidth * size, y + 0.04 + lift + (s > 0 ? up : down) * s * size, z - length * 0.42 + length * t]);
+    }
+    rings.push(ring);
+  }
+  return rings;
+}
+
+// ----- Paint ------------------------------------------------------------------------
+
+type FloatNode = THREE.Node<"float">;
+
+/**
+ * A rounded rectangle's signed distance in the body's side view (z along, y up): negative inside.
+ * centre and half-size in metres, corner radius r.
+ */
+function roundedBox(z: FloatNode, y: FloatNode, cz: number, cy: number, hz: number, hy: number, r: number) {
+  const q = vec2(abs(z.sub(cz)).sub(hz - r), abs(y.sub(cy)).sub(hy - r));
+  return max(q, vec2(0, 0)).length().add(min(max(q.x, q.y), 0)).sub(r);
+}
+
+function createAirframeMaterial(): THREE.MeshPhysicalNodeMaterial {
+  const material = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.32, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.06 });
+  const p = positionLocal;
+  const part = attribute("part", "float");
+  const surface = uv();
+  const isPart = (id: number) => float(1).sub(smoothstep(0.25, 0.5, abs(part.sub(id))));
+  const body = isPart(PART.body);
+  const wing = isPart(PART.wing);
+  const tailplane = isPart(PART.tailplane);
+  const fin = isPart(PART.fin);
+
+  // An edge as wide as a pixel, so lines stay crisp near and fade cleanly far.
+  // (smoothstep is always called with its lower edge first: WGSL leaves the reverse undefined.)
+  const edge = (distance: FloatNode): FloatNode => {
+    const width = fwidth(distance).max(0.0005);
+    return smoothstep(width.negate(), width, distance).oneMinus();
+  };
+  const line = (distance: FloatNode, halfWidth: number): FloatNode => {
+    const width = fwidth(distance).max(0.0005);
+    // Thinner than a pixel far away: fade rather than flicker.
+    const fade = smoothstep(0.006, 0.02, width).oneMinus();
+    return smoothstep(float(halfWidth), width.add(halfWidth), abs(distance)).oneMinus().mul(fade);
+  };
+
+  const white = color(0xeceae4);
+  const red = color(0x8e1414);
+  const gold = color(0xc79a3a);
+  const dark = color(0x16181b);
+
+  // Windows: the windscreen, two side windows each side, and a small rear quarter window.
+  const z = p.z;
+  const y = p.y;
+  const side = smoothstep(0.25, 0.4, abs(p.x));
+  const screen = roundedBox(z, y, -1.6, 0.98, 0.42, 0.33, 0.08).max(abs(p.x).sub(0.58));
+  const door = roundedBox(z, y, -0.66, 0.7, 0.45, 0.27, 0.07);
+  const rear = roundedBox(z, y, 0.27, 0.7, 0.32, 0.25, 0.07);
+  const quarter = roundedBox(z, y, 0.98, 0.62, 0.18, 0.15, 0.08);
+  const sideGlass = edge(min(min(door, rear), quarter)).mul(side);
+  const glass = max(edge(screen), sideGlass).mul(body);
+
+  // Cheat line: red with a gold pinstripe above, running back from the cowl and rising toward the tail.
+  const rise = max(z.sub(0.4), 0).mul(0.075);
+  const stripeMiddle = rise.add(-0.06);
+  // On the flanks only, by which way the skin faces, so the line runs on to the tail cone where the body is narrow.
+  const flank = smoothstep(0.3, 0.55, abs(normalLocal.x));
+  const stripe = edge(abs(y.sub(stripeMiddle)).sub(float(0.085).sub(max(z.sub(2.6), 0).mul(0.02)))).mul(body).mul(flank);
+  const pin = line(y.sub(stripeMiddle.add(0.13)), 0.012).mul(body).mul(flank);
+
+  // Anti-glare panel on top of the cowl, in front of the windscreen.
+  const glare = edge(roundedBox(z, abs(p.x), -2.5, 0, 0.5, 0.3, 0.12)).mul(smoothstep(0.3, 0.45, y)).mul(body);
+
+  // Red tips on the wing, tailplane and fin.
+  const span = abs(surface.y);
+  const tips = max(max(edge(float(0.9).sub(span)).mul(wing), edge(float(0.86).sub(span)).mul(tailplane)), edge(float(0.72).sub(surface.y)).mul(fin));
+
+  // Seams and moving surfaces: drawn as fine dark lines.
+  const chord = surface.x;
+  const aileron = max(
+    line(chord.sub(0.74), 0.004).mul(edge(abs(span.sub(0.715)).sub(0.165))),
+    line(span.sub(0.55), 0.004).mul(edge(float(0.74).sub(chord))).max(line(span.sub(0.88), 0.004).mul(edge(float(0.74).sub(chord)))),
+  ).mul(wing);
+  const flap = max(
+    line(chord.sub(0.72), 0.004).mul(edge(abs(span.sub(0.305)).sub(0.225))),
+    line(span.sub(0.08), 0.004).mul(edge(float(0.72).sub(chord))).max(line(span.sub(0.53), 0.004).mul(edge(float(0.72).sub(chord)))),
+  ).mul(wing);
+  const elevator = line(chord.sub(0.62), 0.004).mul(tailplane);
+  const rudder = line(chord.sub(0.58), 0.004).mul(fin).mul(smoothstep(0.05, 0.12, surface.y));
+  const doorLine = line(roundedBox(z, y, -0.66, 0.44, 0.52, 0.62, 0.09), 0.004).mul(body).mul(side);
+  const cowlSeam = max(line(z.add(2.05), 0.004), line(y.sub(0.04), 0.003).mul(edge(z.add(2.05)))).mul(body);
+  const seams = max(max(max(aileron, flap), max(elevator, rudder)), max(doorLine, cowlSeam));
+
+  // A little grime along the belly, from the exhaust back.
+  const belly = smoothstep(-0.55, -0.3, y).oneMinus().mul(body).mul(smoothstep(-2.4, -1.8, z)).mul(smoothstep(0.2, 1.6, z).oneMinus());
+
+  let paint = mix(white, red, max(stripe, tips));
+  paint = mix(paint, gold, pin);
+  paint = mix(paint, dark, glare);
+  paint = paint.mul(float(1).sub(belly.mul(0.12)));
+  paint = paint.mul(float(1).sub(seams.mul(0.55)));
+  const glassColour = color(0x0b0f14);
+  material.colorNode = mix(paint, glassColour, glass);
+  // Glass is smooth; the anti-glare panel is matte; seams catch a little less light.
+  material.roughnessNode = mix(mix(float(0.3), float(0.75), glare).add(seams.mul(0.2)), float(0.03), glass);
+  material.clearcoatNode = mix(float(1), float(0.15), glare);
+  material.clearcoatRoughnessNode = float(0.06);
+  material.metalnessNode = float(0);
+  return material;
+}
+
+// ----- Small parts ------------------------------------------------------------------
+
+function tyre(x: number, y: number, z: number, radius: number, tube: number): THREE.BufferGeometry {
+  const geometry = new THREE.TorusGeometry(radius, tube, 12, 28);
+  geometry.rotateY(Math.PI / 2);
+  geometry.translate(x, y, z);
+  return geometry;
+}
+
+function hub(x: number, y: number, z: number, radius: number, width: number): THREE.BufferGeometry {
+  const geometry = new THREE.CylinderGeometry(radius, radius, width, 18);
+  geometry.rotateZ(Math.PI / 2);
+  geometry.translate(x, y, z);
+  return geometry;
+}
+
+/** One propeller blade along +Y from the hub, twisted from steep at the root to flat at the tip. */
+function blade(): THREE.BufferGeometry {
+  const builder = new Builder();
+  const section = aerofoil("4412", 12);
+  const rings: Ring[] = [];
+  const steps = 14;
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const radius = 0.16 + 0.8 * t;
+    const chord = (0.17 - 0.07 * t) * (t > 0.9 ? Math.sqrt(Math.max(0.05, 1 - (t - 0.9) / 0.1)) : 1);
+    const pitch = ((36 - 24 * t) * Math.PI) / 180;
+    rings.push(
+      section.map(([along, up]) => {
+        const a = (along - 0.35) * chord;
+        const b = up * chord * (1 - 0.4 * t);
+        // The blade turns in the propeller disc (x, z), its chord tilted by the pitch.
+        return [a * Math.cos(pitch) - b * Math.sin(pitch), radius, -(a * Math.sin(pitch) + b * Math.cos(pitch))];
+      }),
+    );
+  }
+  builder.loft(rings, 0, (r) => [0, r / steps], true, true);
+  return builder.geometry();
+}
+
+function spinner(): THREE.BufferGeometry {
+  const points: THREE.Vector2[] = [];
+  // From the tip back to the base, the order in which the lathe's skin faces outward.
+  for (let i = 16; i >= 0; i--) {
+    const t = i / 16;
+    points.push(new THREE.Vector2(0.3 * Math.sqrt(1 - t) + 0.001, -t * 0.58));
+  }
+  const geometry = new THREE.LatheGeometry(points, 32);
+  geometry.rotateX(Math.PI / 2);
+  geometry.translate(0, 0, -3.04);
+  return geometry;
+}
+
+// ----- The plane ------------------------------------------------------------------------
+
+/** The wing tips' trailing corners, where the streaks start. */
+const TIP_Y = WING_ROOT_Y + 5.25 * DIHEDRAL;
+
+export function createPlane(): VehicleMesh {
+  const object = new THREE.Group();
+  const owned: { dispose(): void }[] = [];
+  const keep = <T extends { dispose(): void }>(thing: T): T => {
+    owned.push(thing);
+    return thing;
+  };
+
+  const airframe = new THREE.Mesh(keep(buildAirframe()), keep(createAirframeMaterial()));
+  object.add(airframe);
+
+  // Tyres and the metal bits.
+  const rubber = keep(new THREE.MeshStandardNodeMaterial({ color: 0x141414, roughness: 0.88, metalness: 0 }));
+  const steel = keep(new THREE.MeshStandardNodeMaterial({ color: 0xb9bcc0, roughness: 0.28, metalness: 1 }));
+  for (const [x, y, z, radius, tube] of [
+    [-1.2, -1.22, -0.36, 0.19, 0.085],
+    [1.2, -1.22, -0.36, 0.19, 0.085],
+    [0, -1.25, -2.62, 0.15, 0.07],
+  ]) {
+    object.add(new THREE.Mesh(keep(tyre(x, y, z, radius, tube)), rubber));
+    object.add(new THREE.Mesh(keep(hub(x, y, z, radius * 0.62, tube * 1.6)), steel));
+  }
+  // Exhaust stub under the cowl.
+  const exhaust = new THREE.Mesh(keep(new THREE.CylinderGeometry(0.035, 0.04, 0.32, 10)), keep(new THREE.MeshStandardNodeMaterial({ color: 0x3b3430, roughness: 0.55, metalness: 0.8 })));
+  exhaust.rotation.x = Math.PI / 2 - 0.5;
+  exhaust.position.set(0.2, -0.6, -2.25);
+  object.add(exhaust);
+  // Cooling inlets either side of the spinner.
+  const inletMaterial = keep(new THREE.MeshStandardNodeMaterial({ color: 0x050505, roughness: 0.9, metalness: 0 }));
+  for (const side of [-1, 1]) {
+    const inlet = new THREE.Mesh(keep(new THREE.CircleGeometry(0.1, 20)), inletMaterial);
+    inlet.scale.set(1, 0.65, 1);
+    inlet.position.set(side * 0.24, 0.08, -3.07);
+    inlet.rotation.y = Math.PI;
+    object.add(inlet);
+  }
+
+  // Polished spinner, and the propeller turning behind it.
+  const polished = keep(new THREE.MeshStandardNodeMaterial({ color: 0xd8dadd, roughness: 0.14, metalness: 1 }));
+  object.add(new THREE.Mesh(keep(spinner()), polished));
+  const prop = new THREE.Group();
+  prop.position.set(0, 0, -3.18);
+  const bladeGeometry = keep(blade());
+  const bladeMaterial = keep(new THREE.MeshStandardNodeMaterial({ roughness: 0.6, metalness: 0.1, transparent: true, depthWrite: false }));
+  // Black blades with yellow tips, mostly a blur at speed.
+  const bladeRadius = positionLocal.y;
+  bladeMaterial.colorNode = mix(color(0x111111), color(0xe0b020), smoothstep(0.86, 0.88, bladeRadius));
+  const bladeOpacity = uniform(0.35);
+  bladeMaterial.opacityNode = bladeOpacity;
+  for (const turn of [0, Math.PI]) {
+    const one = new THREE.Mesh(bladeGeometry, bladeMaterial);
+    one.rotation.z = turn;
+    one.renderOrder = 2;
+    prop.add(one);
+  }
+  object.add(prop);
+
+  // The blur of the propeller: a faint disc, darker where the blades sweep, with a thin yellow ring at the tips.
+  const discGeometry = keep(new THREE.CircleGeometry(0.97, 48));
+  const discMaterial = keep(new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+  const fromHub = uv().sub(vec2(0.5, 0.5)).mul(2);
+  const radius = fromHub.length();
+  const sweep = pow(fromHub.x.mul(fromHub.x).div(dot(fromHub, fromHub).max(0.0001)), 6);
+  const rim = smoothstep(0.97, 1, radius).oneMinus();
+  const tipRing = smoothstep(0.86, 0.89, radius).mul(rim);
+  discMaterial.colorNode = mix(vec3(0.05, 0.05, 0.05), color(0xc9a640), tipRing);
+  discMaterial.opacityNode = mix(float(0.04), float(0.16), sweep).add(tipRing.mul(0.03)).mul(smoothstep(0.17, 0.25, radius)).mul(rim);
+  const disc = new THREE.Mesh(discGeometry, discMaterial);
+  disc.position.set(0, 0, -3.2);
+  disc.renderOrder = 3;
+  object.add(disc);
+
+  // Lights: red on the left tip, green on the right, white at the tail; white strobes on the tips and a red beacon on the fin.
+  const glowTexture = keep(glowSprite());
+  const lamp = (hex: number, x: number, y: number, z: number, size: number) => {
+    const material = keep(new THREE.SpriteNodeMaterial({ map: glowTexture, color: hex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+    const sprite = new THREE.Sprite(material);
+    sprite.position.set(x, y, z);
+    sprite.scale.setScalar(size);
+    sprite.renderOrder = 4;
+    object.add(sprite);
+    return { sprite, material };
+  };
+  lamp(0xff2a1a, -5.3, TIP_Y, -0.45, 0.55);
+  lamp(0x22ff66, 5.3, TIP_Y, -0.45, 0.55);
+  lamp(0xffffff, 0, 0.36, 4.36, 0.4);
+  const strobes = [lamp(0xffffff, -5.3, TIP_Y, -0.2, 3.2), lamp(0xffffff, 5.3, TIP_Y, -0.2, 3.2)];
+  const beacon = lamp(0xff2010, 0, 1.9, 3.95, 2.2);
+
+  return {
+    object,
+    streaks: {
+      points: [
+        [-5.28, TIP_Y, 0.25],
+        [5.28, TIP_Y, 0.25],
+      ],
+      tint: 0xffffff,
+      length: 13,
+      widthNear: 0.05,
+      widthFar: 0.26,
+    },
+    update({ dt, time, pace }) {
+      // Not the real speed of the propeller, only what the eye would catch of it.
+      prop.rotation.z -= dt * (31 + 10 * Math.min(pace, 2));
+      disc.rotation.z -= dt * (5 + 6 * Math.min(pace, 2));
+      bladeOpacity.value = 0.22;
+      // Strobes: two quick flashes every 1.4 s. Beacon: a slower red pulse.
+      const cycle = time % 1.4;
+      const flash = cycle < 0.05 || (cycle > 0.16 && cycle < 0.21) ? 1 : 0;
+      for (const strobe of strobes) strobe.sprite.visible = flash > 0;
+      const pulse = Math.max(0, Math.sin(time * 4.2)) ** 6;
+      beacon.sprite.visible = pulse > 0.02;
+      beacon.material.opacity = pulse;
+    },
+    dispose() {
+      object.removeFromParent();
+      for (const thing of owned) thing.dispose();
+    },
+  };
+}
+
+/** A soft round glow, white in the middle, for the lights. */
+function glowSprite(): THREE.DataTexture {
+  const size = 64;
+  const data = new Uint8Array(size * size * 4);
+  for (let j = 0; j < size; j++) {
+    for (let i = 0; i < size; i++) {
+      const dx = (i + 0.5) / size - 0.5;
+      const dy = (j + 0.5) / size - 0.5;
+      const r = Math.sqrt(dx * dx + dy * dy) * 2;
+      const core = Math.exp(-r * r * 60);
+      const halo = Math.exp(-r * 4.5) * (1 - Math.min(1, r));
+      const value = Math.min(1, core + halo * 0.55);
+      const k = (j * size + i) * 4;
+      data[k] = 255;
+      data[k + 1] = 255;
+      data[k + 2] = 255;
+      data[k + 3] = Math.round(value * 255);
+    }
+  }
+  const texture = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  texture.needsUpdate = true;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearFilter;
+  return texture;
+}

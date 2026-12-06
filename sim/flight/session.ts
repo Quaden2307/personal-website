@@ -25,6 +25,7 @@ import { FlightPath, pullShare } from "./path";
 import { tunables, vehicles, type TunableKey, type VehicleProfile } from "./profile";
 import { Trail } from "./trails";
 import { createVehicleMesh, type MeshMotion, type VehicleMesh } from "./vehicle-mesh";
+import { createVehicleLighting, type VehicleLighting } from "./lighting";
 
 export interface FlightOptions extends ControlOptions {
   /** Which vehicle is flown: a key of `vehicles`. */
@@ -153,6 +154,8 @@ export class FlightSession implements Pilot {
   private currentOptions: FlightOptions;
   private currentProfile: VehicleProfile;
   private mesh: VehicleMesh;
+  /** The sun and the sky's reflection on the vehicle, read from the world's lights. */
+  private lighting: VehicleLighting | null = null;
   private listener: FlightListener = {};
   /** The vehicle was moved by something other than flying, so nothing should be smoothed across the move. */
   private jumped = true;
@@ -250,6 +253,7 @@ export class FlightSession implements Pilot {
     motion.pace = s.speed / Math.max(1, p.cruiseSpeed);
     motion.boost = clamp((s.speed - p.cruiseSpeed) / Math.max(1, p.boostSpeed - p.cruiseSpeed), -1, 1.5);
     this.mesh.update(motion);
+    this.lighting?.update();
 
     // The view: behind the vehicle, turned by however far the mouse has looked around.
     this.look.apply(this.controls.takeLook(this.lookInput));
@@ -294,6 +298,8 @@ export class FlightSession implements Pilot {
     if (window.__sim?.flight) delete window.__sim.flight;
     this.controls.dispose();
     this.hideVehicle();
+    this.lighting?.dispose();
+    this.lighting = null;
     this.listener = {};
   }
 
@@ -397,6 +403,10 @@ export class FlightSession implements Pilot {
     mesh.object.rotation.order = "YXZ";
     this.sim.scene.add(mesh.object);
     if (mesh.loose) this.sim.scene.add(mesh.loose);
+    // The world has put its lights in the scene by now; the vehicle takes its sun and sky from them.
+    this.lighting ??= createVehicleLighting(this.sim.scene);
+    this.lighting.applyTo(mesh.object);
+    if (mesh.loose) this.lighting.applyTo(mesh.loose);
     const { tint, length, widthNear, widthFar } = mesh.streaks;
     this.trails = mesh.streaks.points.map(() => new Trail(tint, length, widthNear, widthFar));
     for (const trail of this.trails) this.sim.scene.add(trail.mesh);
