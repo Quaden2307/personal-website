@@ -23,6 +23,7 @@ import {
   vec3,
 } from "three/tsl";
 import { palette } from "./look";
+import { leafTransmission, type SceneLight } from "./materials";
 
 /**
  * Sprays of leaves on the crowns near the camera.
@@ -78,30 +79,34 @@ function coverAt(distance: number): { density: number; size: number } {
 const rgb = (value: readonly [number, number, number]) => vec3(value[0], value[1], value[2]);
 
 /**
- * A picture of a spray of leaves: a dozen pointed leaves fanned around a twig.
+ * A picture of a clump of leaves: a few dozen small pointed leaves, crowded toward the
+ * middle and thinning out toward the edge, each turned its own way. Seen from a little
+ * way off it reads as leafy texture with a ragged outline, not as one star of leaves.
  * Red holds each leaf's brightness, green is 1 where there is a leaf.
  */
 function createLeafTexture(random: () => number): THREE.DataTexture {
   const size = 128;
   const pixels = new Uint8Array(size * size * 4);
-  const leaves = 15;
+  const leaves = 46;
   for (let n = 0; n < leaves; n++) {
-    // Leaves start near the middle and point outward, the later ones over the earlier.
-    const angle = (n / leaves) * Math.PI * 2 + (random() - 0.5) * 0.9;
-    const start = 0.04 + random() * 0.16;
-    const length = 0.2 + random() * 0.13;
-    const width = length * (0.36 + random() * 0.14);
-    const cx = 0.5 + Math.cos(angle) * (start + length / 2);
-    const cy = 0.5 + Math.sin(angle) * (start + length / 2);
-    const turn = angle + (random() - 0.5) * 0.7;
+    // Where the leaf sits: most near the middle, a few out at the edge.
+    const reach = 0.4 * Math.sqrt(random()) * (0.55 + 0.45 * random());
+    const around = random() * Math.PI * 2;
+    const cx = 0.5 + Math.cos(around) * reach;
+    const cy = 0.5 + Math.sin(around) * reach;
+    const length = 0.09 + random() * 0.09;
+    const width = length * (0.38 + random() * 0.16);
+    // Leaves point roughly outward from the twig, with plenty of scatter.
+    const turn = around + (random() - 0.5) * 2.2;
     const ax = Math.cos(turn);
     const ay = Math.sin(turn);
-    const shade = 0.62 + random() * 0.38;
-    const reach = Math.ceil((length / 2 + 0.01) * size);
+    // Leaves drawn later lie on top: they are a little brighter, as the outer leaves of a clump are.
+    const shade = 0.5 + 0.3 * random() + 0.2 * (n / leaves);
+    const half = Math.ceil((length / 2 + 0.01) * size);
     const px = Math.round(cx * size);
     const py = Math.round(cy * size);
-    for (let y = Math.max(0, py - reach); y <= Math.min(size - 1, py + reach); y++) {
-      for (let x = Math.max(0, px - reach); x <= Math.min(size - 1, px + reach); x++) {
+    for (let y = Math.max(0, py - half); y <= Math.min(size - 1, py + half); y++) {
+      for (let x = Math.max(0, px - half); x <= Math.min(size - 1, px + half); x++) {
         const dx = (x + 0.5) / size - cx;
         const dy = (y + 0.5) / size - cy;
         // Along the leaf (-1 at the stalk, 1 at the tip) and across it.
@@ -109,12 +114,12 @@ function createLeafTexture(random: () => number): THREE.DataTexture {
         const across = (-dx * ay + dy * ax) / (width / 2);
         if (Math.abs(along) >= 1) continue;
         // Widest a little behind the middle, drawn out to a point at the tip.
-        const half = Math.pow(1 - along * along, 0.7) * (1 - 0.25 * along);
-        if (Math.abs(across) >= half) continue;
-        // A darker midrib, and a little lighter toward the edge on one side.
-        const rib = Math.abs(across) < 0.1 ? 0.82 : 1;
+        const edge = Math.pow(1 - along * along, 0.7) * (1 - 0.25 * along);
+        if (Math.abs(across) >= edge) continue;
+        // A darker midrib, and one half of the leaf a little lighter than the other.
+        const rib = Math.abs(across) < 0.12 ? 0.85 : 1;
         const i = (y * size + x) * 4;
-        pixels[i] = Math.round(255 * Math.min(1, shade * rib * (0.9 + 0.12 * across)));
+        pixels[i] = Math.round(255 * Math.min(1, shade * rib * (0.92 + 0.1 * Math.sign(across))));
         pixels[i + 1] = 255;
         pixels[i + 2] = 0;
         pixels[i + 3] = 255;
@@ -140,8 +145,9 @@ export class LeafCards {
    * @param sources The canopy meshes to cover.
    * @param centre  Where the cover is densest: the place the crowns are looked at from.
    * @param random  A seeded source of numbers in 0..1, so the same cards grow every time.
+   * @param light   The sun, for the light that comes through the leaves from behind.
    */
-  constructor(sources: LeafSource[], centre: THREE.Vector3, random: () => number) {
+  constructor(sources: LeafSource[], centre: THREE.Vector3, random: () => number, light: SceneLight) {
     const a = new THREE.Vector3();
     const b = new THREE.Vector3();
     const c = new THREE.Vector3();
@@ -251,14 +257,15 @@ export class LeafCards {
     const width = cardData.x.mul(SIZE_LIMIT).mul(float(1).sub(smoothstep(HIDE_START, HIDE_END, range)));
     material.positionNode = cardCentre.add(vec3(this.right).mul(turned.x).add(vec3(this.up).mul(turned.y)).mul(width));
 
-    // Lit as the crown under it, with each spray tilted its own way so that some catch
-    // the sun and some do not.
+    // Lit as the crown under it, which is lit on its side toward the light, with each clump
+    // tilted a little its own way.
     const tilt = vec3(hash(instanceIndex), hash(instanceIndex.add(7919)), hash(instanceIndex.add(104729))).sub(0.5);
-    const leaning = varying(normalize(cardNormal.add(tilt.mul(0.5)).add(vec3(0, 0.2, 0))));
+    const leaning = varying(normalize(cardNormal.add(tilt.mul(0.24)).add(vec3(0, 0.08, 0))));
     material.normalNode = transformDirection(leaning, cameraViewMatrix);
 
-    // Outer leaves are the bright ones, each tree and each spray its own shade. Conifers
-    // (the lowest values of the baked shade) stay dark.
+    // Each tree and each clump its own shade, from the same range as the crown under it, a
+    // little brighter, as the outer leaves are. Conifers (the lowest values of the baked
+    // shade) stay dark.
     const stand = mx_noise_float(cardCentre.mul(0.018)).mul(0.5).add(0.5);
     const tone = varying(clamp(cardData.z.mul(0.75).add(stand.mul(0.25)).add(hash(instanceIndex.add(31337)).sub(0.5).mul(0.16)).sub(0.05), 0, 1));
     // Down between two crowns little light arrives: the gaps go dark, which is what
@@ -268,6 +275,7 @@ export class LeafCards {
     const color = mix(rgb(palette.sprayShade), rgb(palette.sprayLit), smoothstep(0.15, 0.9, tone)).mul(leaf.r);
     material.colorNode = color.mul(mix(float(0.4), float(1), occlusion));
     material.aoNode = mix(float(0.4), float(1), occlusion);
+    material.emissiveNode = leafTransmission(color, leaning, light, occlusion);
     material.maskNode = leaf.g.greaterThan(0.35);
 
     this.mesh = new THREE.Mesh(geometry, material);

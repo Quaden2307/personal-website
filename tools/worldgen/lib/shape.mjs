@@ -8,9 +8,10 @@
  *   canopy  R ambient occlusion   G sky visibility   B per-tree hue       A unused (255)
  */
 import { createCanopy, findSites } from "./canopy.mjs";
+import { bakeDistanceGrid, bakeHeightMap } from "./collision.mjs";
 import { dropSmallParts, simplifyMesh } from "./lod.mjs";
 import { orientOutward, sampleGrid, sdfNormals, sdfOcclusion, skyVisibility, surfaceNets } from "./mesher.mjs";
-import { smoothstep } from "./noise.mjs";
+import { clamp, smoothstep } from "./noise.mjs";
 import { createPillar } from "./pillar.mjs";
 import { createRng, hashString, mix32 } from "./rng.mjs";
 
@@ -36,6 +37,8 @@ export async function buildShape(spec, seed, options) {
  * @param {{sdf: Function, bounds: {min: number[], max: number[]}, height: number, skirtTop: number}} pillar
  */
 export async function buildSolid(pillar, spec, seed, options) {
+  // A ground chunk's solid does not carry its spec; the tree settings are read from it.
+  if (!pillar.spec) pillar = { ...pillar, spec };
   const timings = {};
   let clock = Date.now();
   const lap = (name) => {
@@ -113,10 +116,30 @@ export async function buildSolid(pillar, spec, seed, options) {
 
   // --- Canopy ------------------------------------------------------------------------------
   const canopyLevels = [];
+  let canopyGrid = null;
   if (canopy.blobCount > 0) {
-    const canopyGrid = sampleGrid(canopy.sdf, canopy.bounds, options.canopyVoxel);
+    canopyGrid = sampleGrid(canopy.sdf, canopy.bounds, options.canopyVoxel);
     const canopyFull = surfaceNets(canopyGrid);
-    const canopyNormals = sdfNormals(canopy.sdf, canopyFull.positions, 0.35);
+    // Shading normals: on a big crown mostly those of the smooth crown, so that it is lit on
+    // the side toward the light and shaded on the other, with some of the leafy lumps mixed
+    // in. A small shrub is all leafy lumps: given a smooth crown's shading it reads as a
+    // green balloon. The material adds the finer clumps and sprays of leaves.
+    const lumpy = sdfNormals(canopy.sdf, canopyFull.positions, 0.35);
+    const canopyNormals = sdfNormals(canopy.smoothSdf, canopyFull.positions, 0.8);
+    const cp = canopyFull.positions;
+    for (let i = 0; i < canopyNormals.length; i += 3) {
+      canopy.smoothSdf(cp[i], cp[i + 1], cp[i + 2]);
+      const tree = canopy.lastNearestTree();
+      const r = tree >= 0 ? sites[tree].r : 2;
+      const smooth = clamp((r - 0.6) / 2.2, 0.2, 0.62);
+      const nx = canopyNormals[i] * smooth + lumpy[i] * (1 - smooth);
+      const ny = canopyNormals[i + 1] * smooth + lumpy[i + 1] * (1 - smooth);
+      const nz = canopyNormals[i + 2] * smooth + lumpy[i + 2] * (1 - smooth);
+      const length = Math.hypot(nx, ny, nz) || 1;
+      canopyNormals[i] = nx / length;
+      canopyNormals[i + 1] = ny / length;
+      canopyNormals[i + 2] = nz / length;
+    }
     orientOutward(canopyFull.positions, canopyFull.indices, canopyNormals);
     lap("canopyMesh");
     const canopyBlank = new Uint8Array((canopyFull.positions.length / 3) * 4).fill(255);
@@ -146,6 +169,14 @@ export async function buildSolid(pillar, spec, seed, options) {
     }
     lap("canopyLods");
   }
+
+  // --- Collision: a distance grid for a pillar, a height map for a ground chunk -------------
+  // Pillar grids are spaced by the shape's size: fine for the small heads near the viewpoint,
+  // coarse for the cliff blocks of the rim. See collision.mjs.
+  const collision = pillar.clip
+    ? { kind: "height", ...bakeHeightMap([rockLevels[0], canopyLevels[0]], pillar.clip, 2) }
+    : { kind: "grid", ...bakeDistanceGrid(grid, canopyGrid, Math.max(1.4, Math.min(5.8, 2.8 * (spec.voxelScale ?? 1)))) };
+  lap("collision");
 
   // --- Tree sites: where each tree stands, kept for `--sites` and for the tree counts ------
   const siteData = new Float32Array(sites.length * 8);
@@ -185,6 +216,7 @@ export async function buildSolid(pillar, spec, seed, options) {
     rock: rockLevels,
     canopy: canopyLevels,
     sites: siteData,
+    collision,
     timings,
   };
 }

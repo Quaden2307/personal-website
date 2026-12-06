@@ -19,6 +19,7 @@ Caden Sun's personal site (cadensun.com): Next.js App Router, React, TypeScript,
 - `npx tsc --noEmit` type-checks everything.
 - `npm run sim:flight-check` flies the flight model without a browser.
 - `npm run sim:verify -- --world greybox` captures a frame at each camera bookmark. It needs the site running and Playwright. A headless browser usually draws in software, so judge frame rate and the WebGPU path on a real GPU: add `--headed --channel chrome`.
+- After a rebake of the Zhangjiajie scenery, `node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tools/worldgen/check-collision.mjs` checks its collision data against the drawn rock and flies the plane through it.
 - `npm run build` must pass before a push.
 
 ## Rules

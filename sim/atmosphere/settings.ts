@@ -54,9 +54,10 @@ export interface AtmosphereSettings {
      * A bank of thicker haze across the middle distance: it starts `start` metres from the
      * camera, is complete by `end`, and adds `depth` to the optical depth (1 hides 63%).
      * It keeps what is near crisp and turns what is far into pale silhouettes, more sharply
-     * than even haze can.
+     * than even haze can. It lies in the valley: things that stand higher than `top` metres
+     * (the far mountains) are seen through the thin haze alone.
      */
-    bank?: { start: number; end: number; depth: number };
+    bank?: { start: number; end: number; depth: number; top?: number };
   };
   /** The thick mist that pools in the valley. */
   mist: {
@@ -77,19 +78,34 @@ export interface AtmosphereSettings {
     scaleLarge: number;
     scaleSmall: number;
     scaleDetail: number;
+    /** Size of the finest, smoky wisps, metres per repeat. Defaults to 0.3 of `scaleDetail`. */
+    scaleWisp?: number;
     /** How strongly the detail eats into the edges of the mist, 0 to 1. */
     erosion: number;
-    /** Colour of the mist in shade and extra light where the sun reaches it. */
+    /** How much of that detail is smoky wisps rather than knobbly heaps, 0 to 1 (0.35). */
+    wisps?: number;
+    /**
+     * Light the mist scatters toward the camera: `color` from the sky (it fills even the
+     * deepest shade, dimmed under mist that lies above), `sunColor` where the light reaches
+     * it through the mist in between, and `groundColor` bounced up from the forest onto
+     * its underside.
+     */
     color: readonly [number, number, number];
     sunColor: readonly [number, number, number];
+    groundColor?: readonly [number, number, number];
+    /** How darkly the mist shades itself: a multiple of its own extinction for light passing through it (1). */
+    shadow?: number;
+    /** How strongly the mist glows when the camera looks toward the sun, 0 to 1 (0.5). */
+    forward?: number;
     /** Drift in metres per second along x and z. */
     wind: readonly [number, number];
     /** Farthest distance the mist is traced to. Beyond it only the haze applies. */
     maxDistance: number;
     /**
-     * Banks: places where the mist stands higher than elsewhere and has no gaps, up to six of them.
+     * Banks: places where the mist stands higher than elsewhere and has no gaps, up to eight of them.
      * Each is [x, z, radius, rise]: centre and radius in metres, and how far the surface of
-     * the mist is lifted at the centre.
+     * the mist is lifted at the centre. A negative rise makes a dip instead, where the mist
+     * lies lower and thinner, to let something stand clear of it.
      */
     banks?: readonly (readonly [number, number, number, number])[];
   };

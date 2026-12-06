@@ -40,7 +40,18 @@ import { createNoise, clamp, lerp, smoothstep, smin } from "./noise.mjs";
  *                                  joints are welded shut: the columns make one block with a stepped top.
  * @property {number} [ribs]        Depth of the grooves along the bedding planes (1 = default).
  * @property {number} [beds]        Thickness of the beds between those grooves (1 = default).
+ * @property {number} [blocks]      Depth of the cracks that split the rock into blocks (1 = default).
+ * @property {[number, number]} [blockSize] Width and height of those blocks in metres ([6.5, 11]).
+ *                                  Tall blocks give the towers their upright, splintered grain; low,
+ *                                  irregular ones make a knobbly stack of boulders.
+ * @property {boolean} [slabs]     Break the rock into slabs instead: horizontal beds a block high, each split by
+ *                                  upright joints, every block standing in or out by its own amount with flat,
+ *                                  slightly tilted faces. This is how the bare heads in the photos look.
+ * @property {number} [lumps]       Scale of the soft weathering (lumps, flutes, roughness), 1 = default. Slabbed
+ *                                  rock wants little of it, or its faces turn to pillows.
+ * @property {number} [wallPlants]  How many shrubs grow on the walls, as a fraction of the usual number (1 = default).
  * @property {number} [treeScale]   Size of the trees that grow on the rock (1 = default): small shapes carry small trees.
+ * @property {number} [forestScale] Size of the forest trees on the talus skirt or on a ground chunk (1 = default).
  * @property {number} [voxelScale]  Grid spacing for this shape, as a multiple of the usual one.
  */
 
@@ -214,7 +225,7 @@ export function createPillar(spec, seed) {
   const skirtAspectV = rv / Math.max(ru, rv);
 
   const SMOOTH = 0.9;
-  const maxDisp = 3.0 * rough + 0.5 * Math.max(0, (spec.ribs ?? 1) - 1);
+  const maxDisp = 3.0 * rough + 0.5 * Math.max(0, (spec.ribs ?? 1) - 1) + 1.2 * (spec.blocks ?? 1) * (spec.slabs ? 1.6 : 1);
 
   /** The columns alone, without weathering. */
   function macro(x, y, z) {
@@ -291,7 +302,79 @@ export function createPillar(spec, seed) {
   const bedScale = spec.beds ?? 1;
   const ribA = (fine ? rng.range(1.7, 2.4) : rng.range(3.1, 4.2)) * bedScale;
   const ribB = (fine ? rng.range(3.6, 5.2) : rng.range(5.3, 7.1)) * bedScale;
-  const ribDepth = spec.ribs ?? 1;
+  const ribDepth = (spec.ribs ?? 1) * 0.45;
+  const blockDepth = spec.blocks ?? 1;
+  const [blockWidth, blockHeight] = spec.blockSize ?? [6.5, 11];
+  // A crack has to be a few grid cells wide to show at all.
+  const crackWidth = fine ? 0.75 : 1.5;
+  const cellOut = [0, 0];
+  const slabs = spec.slabs ?? false;
+  const lumps = spec.lumps ?? 1;
+  const edgeOut = [0, 0, 0, 0];
+  // Slab cracks are kept narrow, little more than a grid cell, so the blocks keep sharp edges.
+  const slabCrack = fine ? 0.36 : 0.8;
+  /** A random number for each slab bed, by its number. */
+  const bedHash = (n, salt) => {
+    const h = Math.sin(n * 91.7 + salt + o2) * 43758.5453;
+    return h - Math.floor(h);
+  };
+  // Slab beds have their own layering, of uneven thickness around the block height: a few
+  // thin beds, mostly middling ones, now and then a massive one.
+  const slabBeds = [];
+  const slabLookup = new Int16Array(slabs ? Math.ceil((H + 40 + DEPTH_BELOW_FOOT) / yStep) + 2 : 0);
+  if (slabs) {
+    let y = -DEPTH_BELOW_FOOT;
+    slabBeds.push(y);
+    while (y < H + 40) {
+      const r = rng();
+      y += (r < 0.3 ? rng.range(0.45, 0.8) : r < 0.82 ? rng.range(0.8, 1.4) : rng.range(1.4, 2.4)) * blockHeight;
+      slabBeds.push(y);
+    }
+    let k = 0;
+    for (let i = 0; i < slabLookup.length; i++) {
+      const yy = -DEPTH_BELOW_FOOT + i * yStep;
+      while (k < slabBeds.length - 2 && yy >= slabBeds[k + 1]) k++;
+      slabLookup[i] = k;
+    }
+  }
+
+  /**
+   * Slabs: the rock splits along horizontal beds about a block high, and each bed along
+   * upright joints of its own, so the joints of one bed do not line up with the next. Every
+   * block then stands in or out by its own amount and its face is tilted a little, which
+   * gives flat faces with sharp, stepped edges. The cracks between blocks are narrow and
+   * deep where they have opened.
+   */
+  function slab(x, y, z) {
+    // Bend beds and joints a little so that no crack is a ruled line.
+    const yb = y + 0.6 * noise.noise3(x / 17 + o1, y / 29, z / 17 + o2);
+    const bed = slabLookup[clamp(Math.floor((yb + DEPTH_BELOW_FOOT) / yStep), 0, slabLookup.length - 1)];
+    const lo = slabBeds[bed];
+    const hi = slabBeds[bed + 1];
+    const toBed = Math.min(Math.abs(yb - lo), Math.abs(hi - yb));
+    const bx = x + 0.9 * noise.noise3(x / 7 + o2, y / 9, z / 7);
+    const bz = z + 0.9 * noise.noise3(x / 7, y / 9 + o1, z / 7);
+    noise.edges2(bx / blockWidth + bed * 0.37, bz / blockWidth - bed * 0.61, bed & 1023, edgeOut);
+    const toJoint = edgeOut[0] * blockWidth;
+    const id = edgeOut[1];
+    // In or out by block, and a little by bed so that whole courses step back. The steps,
+    // more than the cracks, are what draw the blocks: they keep sharp corners.
+    let w = blockDepth * (0.75 * (id - 0.5) + 0.4 * (bedHash(bed, 3.1) - 0.5));
+    // Each face is tilted a little about its centre, so that neighbouring blocks catch the
+    // light differently. Three more random numbers come from the id.
+    const tx = (((id * 7.13) % 1) - 0.5) * 0.36;
+    const tz = (((id * 13.7) % 1) - 0.5) * 0.36;
+    const ty = (((id * 3.71) % 1) - 0.5) * 0.16;
+    w += blockDepth * (tx * edgeOut[2] * blockWidth + tz * edgeOut[3] * blockWidth + ty * (yb - (lo + hi) / 2));
+    // The cracks. Most bedding planes are hairlines, some have opened, a few are deep
+    // recesses; the joints open here and there along the wall.
+    const b = bedHash(bed, 9.7);
+    const bedOpen = b < 0.45 ? 0.12 : b < 0.85 ? 0.45 : 1.1;
+    const opened = smoothstep(-0.35, 0.35, noise.noise3(x / 8 + o3, y / 10 + o1, z / 8));
+    w += blockDepth * 0.6 * bedOpen * (1 - smoothstep(0, slabCrack * 1.1, toBed));
+    w += blockDepth * 0.45 * (0.25 + 0.8 * opened) * (1 - smoothstep(0, slabCrack, toJoint));
+    return w;
+  }
 
   /** How far a bedding plane has opened, 0 (welded shut) to about 1.4, by the plane's number. */
   const planeOpen = (plane, salt) => {
@@ -303,12 +386,12 @@ export function createPillar(spec, seed) {
   /** Weathering: how far the surface is pushed in (positive) or out (negative). */
   function weathering(x, y, z) {
     // Large lumps and hollows.
-    let w = 1.15 * noise.fbm3(x / 17 + o1, y / 23, z / 17, 3);
+    let w = 1.15 * lumps * noise.fbm3(x / 17 + o1, y / 23, z / 17, 3);
     // Vertical fluting: runnels that water has cut down the walls, in two widths. This is
     // the grain of these pillars: they read as bundles of upright ribs, not as stacked beds.
-    w += 0.72 * noise.noise3(x / 4.6 + o2, y / 52, z / 4.6) + 0.26 * noise.noise3(x / 2.1, y / 30 + o2, z / 2.1);
+    w += lumps * (0.72 * noise.noise3(x / 4.6 + o2, y / 52, z / 4.6) + 0.26 * noise.noise3(x / 2.1, y / 30 + o2, z / 2.1));
     // Medium roughness.
-    w += 0.42 * noise.fbm3(x / 3.4, y / 3.4 + o3, z / 3.4, 2);
+    w += 0.42 * lumps * noise.fbm3(x / 3.4, y / 3.4 + o3, z / 3.4, 2);
     // Bedding: shallow grooves along the bedding planes, slightly wavy.
     const wy = y + 1.3 * noise.noise3(x / 31 + o3, y / 19, z / 31);
     const fa = wy / ribA;
@@ -320,6 +403,19 @@ export function createPillar(spec, seed) {
     const openA = planeOpen(Math.round(fa), 17.3) * smoothstep(-0.35, 0.25, noise.noise3(x / 9 + o1, y / 6, z / 9));
     const openB = planeOpen(Math.round(fb), 71.9) * smoothstep(-0.45, 0.15, noise.noise3(x / 13, y / 8 + o2, z / 13));
     w += ribDepth * (fine ? 0.34 * openA * (1 - smoothstep(0, 0.5, ga)) + 0.5 * openB * (1 - smoothstep(0, 0.75, gb)) : 0.22 * openA * (1 - smoothstep(0, 0.75, ga)) + 0.36 * openB * (1 - smoothstep(0, 0.95, gb)));
+    // Fractures: the rock is broken into irregular blocks, and the cracks between them have
+    // opened here and there. The cells are bent by noise so that no crack is a flat plane.
+    if (slabs) {
+      w += slab(x, y, z);
+    } else if (blockDepth > 0) {
+      const bx = x + 2.4 * noise.noise3(x / 12 + o2, y / 15, z / 12);
+      const bz = z + 2.4 * noise.noise3(x / 12, y / 15 + o1, z / 12);
+      noise.cells3(bx / blockWidth + o1, y / blockHeight, bz / blockWidth + o3, cellOut);
+      // Roughly metres from the crack.
+      const toCrack = (cellOut[1] - cellOut[0]) * Math.min(blockWidth, blockHeight) * 0.5;
+      const opened = smoothstep(-0.3, 0.3, noise.noise3(x / 8 + o3, y / 10 + o1, z / 8));
+      w += blockDepth * (0.35 + 0.85 * opened) * (1 - smoothstep(0, crackWidth, toCrack));
+    }
     return w * rough;
   }
 

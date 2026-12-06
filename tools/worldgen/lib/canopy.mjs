@@ -29,7 +29,7 @@ const RING = Array.from({ length: 8 }, (_, i) => [Math.cos((i / 8) * Math.PI * 2
 
 /**
  * @param {{positions: Float32Array, indices: Uint32Array}} mesh  The full-detail rock mesh.
- * @param {{sdf: Function, skirtTop: number, height: number, spec?: {treeScale?: number}}} pillar
+ * @param {{sdf: Function, skirtTop: number, height: number, spec?: {treeScale?: number, wallPlants?: number, forestScale?: number}}} pillar
  * @param {ReturnType<import("./rng.mjs").createRng>} rng
  * @param {number} noiseSeed
  * @returns {Site[]}
@@ -38,6 +38,8 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
   const { positions, indices } = mesh;
   const noise = createNoise(noiseSeed);
   const treeScale = pillar.spec?.treeScale ?? 1;
+  const wallPlants = pillar.spec?.wallPlants ?? 1;
+  const forestScale = pillar.spec?.forestScale ?? 1;
   /** @type {Site[]} */
   const candidates = [];
 
@@ -64,13 +66,16 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
     // Flat ground gets trees; walls get the odd shrub rooted in a crack. The talus skirt is
     // forest all over, however steep.
     const skirt = yMid < pillar.skirtTop + 8;
-    const ground = up > 0.6 || (skirt && up > 0.3);
+    // On a shape with few wall plants (a bare head of rock), the steps down its walls are
+    // ledges like any other, not ground: only the top is.
+    const shelf = wallPlants < 1 && !skirt && yMid < pillar.height * 0.85;
+    const ground = (up > 0.6 && !shelf) || (skirt && up > 0.3);
     // Off the flat ground the densities are upper limits: each candidate is then kept or
     // dropped by how well its spot suits a shrub (see below).
     let density;
     if (ground) density = 0.2;
-    else if (up > 0.25) density = 0.2;
-    else if (up > -0.1) density = 0.14;
+    else if (up > 0.25) density = 0.26;
+    else if (up > -0.1) density = 0.2;
     else continue;
     let count = area * density;
     count = Math.floor(count) + (rng() < count - Math.floor(count) ? 1 : 0);
@@ -90,8 +95,10 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
         // in patches that run down the wall. Between the patches the rock is bare.
         const out = 2.2 / len;
         const cleft = 1 - smoothstep(0.7, 1.9, pillar.sdf(x + nx * out, y + ny * out, z + nz * out));
-        const patch = smoothstep(-0.1, 0.5, noise.noise3(x / 14 + 5.1, y / 26, z / 14));
-        const suits = Math.min(1, 0.1 + 0.5 * cleft + 0.55 * patch) * (up > 0.25 ? 1 : 0.6);
+        // Plants hang on the walls in long patches, as they do in the photos: whole strips of
+        // a tower are green, the rock between them bare.
+        const patch = smoothstep(-0.25, 0.3, noise.noise3(x / 14 + 5.1, y / 30, z / 14));
+        const suits = Math.min(1, 0.12 + 0.55 * cleft + 0.8 * patch) * (up > 0.25 ? 1 : 0.75) * wallPlants;
         if (rng() > suits) continue;
       }
 
@@ -103,15 +110,16 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
 
       // Bare patches: tops are mostly covered, but not completely.
       const patch = noise.noise3(x / 21, y / 30, z / 21);
-      if (ground && patch < -0.5 && !skirt) continue;
+      // A shape with few wall plants has a barer top too.
+      if (ground && patch < lerp(0.3, -0.5, wallPlants) && !skirt) continue;
 
       // Sizes: a forest is a mix of many middling crowns and a few big ones. On the rock the
       // trees are small: a summit carries a tuft of many little crowns, a ledge a shrub.
       let r;
-      if (ground && skirt) r = lerp(1.6, 3.6, Math.pow(support, 1.3)) * lerp(0.6, 1.15, Math.pow(rng(), 0.7));
+      if (ground && skirt) r = lerp(1.6, 3.6, Math.pow(support, 1.3)) * lerp(0.6, 1.15, Math.pow(rng(), 0.7)) * forestScale;
       else if (ground) r = lerp(1.5, 3.6, Math.pow(support, 1.3)) * rng.range(0.75, 1.25) * treeScale;
-      else if (up > 0.25) r = rng.range(1.2, 2.5) * treeScale;
-      else r = rng.range(0.8, 1.8) * treeScale;
+      else if (up > 0.25) r = rng.range(1.3, 2.8) * treeScale;
+      else r = rng.range(1.0, 2.2) * treeScale;
 
       // Conifers: dark, pointed trees. They take the exposed rims of the tops, where they
       // stand against the sky, and grow in stands here and there through the forest.
@@ -273,7 +281,8 @@ export function createCanopy(sites, noiseSeed, rng) {
   const FAR = 3;
   /** Distance to the canopy, and (through `nearest`) which tree is closest. */
   let nearestTree = -1;
-  function sdf(x, y, z) {
+  /** The crowns as smooth shapes, without the leafy lumps: what the light on a crown as a whole follows. */
+  function smoothSdf(x, y, z) {
     if (x < min[0] || y < min[1] || z < min[2] || x >= max[0] || y >= max[1] || z >= max[2]) {
       nearestTree = -1;
       return FAR;
@@ -298,16 +307,20 @@ export function createCanopy(sites, noiseSeed, rng) {
         best = di;
         nearestTree = btree[i];
       }
-      d = smin(d, di, 0.7);
+      d = smin(d, di, 0.55);
     }
+    return d;
+  }
+  function sdf(x, y, z) {
+    const d = smoothSdf(x, y, z);
     if (d > 2.4) return d;
     // Leafy lumps.
-    d += 0.5 * noise.fbm3(x / 2.7, y / 2.7, z / 2.7, 2) + 0.22 * noise.noise3(x / 1.15 + 9.1, y / 1.15, z / 1.15);
-    return d;
+    return d + 0.5 * noise.fbm3(x / 2.7, y / 2.7, z / 2.7, 2) + 0.22 * noise.noise3(x / 1.15 + 9.1, y / 1.15, z / 1.15);
   }
 
   return {
     sdf,
+    smoothSdf,
     /** The tree whose crown is closest to the last point passed to sdf(), or -1. */
     lastNearestTree: () => nearestTree,
     bounds: { min, max },

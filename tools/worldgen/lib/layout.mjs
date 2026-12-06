@@ -114,7 +114,9 @@ export function createLayout(shapes, terrain, seed) {
     ["spire-b", 1.8],
     ["spire-c", 2],
     ["spire-d", 2],
-    ["spire-e", 1.4],
+    ["spire-e", 1.8],
+    ["spire-f", 2.6],
+    ["spire-g", 2.2],
     ["cluster-a", 2.2],
     ["cluster-b", 2.2],
     ["wall-a", 1.8],
@@ -152,7 +154,7 @@ export function createLayout(shapes, terrain, seed) {
     // Stone forests and clearings.
     const forest = noise.fbm2(x / 520 + 9.3, z / 520, 3) + 0.25 * noise.noise2(x / 140, z / 140 + 5.5);
     // The far side of the valley, behind the heroes, is the dense wall of pillars in the photo.
-    const backdrop = Math.abs(az) < 48 && dist > 1010 ? 0.3 : 0;
+    const backdrop = Math.abs(az) < 48 && dist > 1010 ? 0.55 : 0;
     // Most pillars stand along the ridges, a few in the ravines as sheer towers.
     const crest = terrain.ridge(x, z);
     const density = clamp((forest + 0.02 + backdrop) * 2.2, 0, 1) * (0.22 + 0.78 * crest);
@@ -162,7 +164,8 @@ export function createLayout(shapes, terrain, seed) {
     const shape = shapes[index.get(id)];
     const scale = shapes[index.get(id)].kind === "massif" ? rng.range(0.5, 0.8) : rng.range(0.66, 1.22);
     const radius = shape.radius * scale;
-    const gap = 24 + (1 - density) * 80;
+    // Slim spires crowd closer together than the bulky ones.
+    const gap = (shape.radius < 26 ? 12 : 24) + (1 - density) * (shape.radius < 26 ? 55 : 80);
     let free = true;
     for (const other of taken) {
       const min = radius * 0.55 + other.r * 0.55 + gap;

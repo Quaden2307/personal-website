@@ -2,6 +2,7 @@ import * as THREE from "three/webgpu";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import type { SimContext } from "../../core/types";
+import type { CollisionInfo } from "./collision";
 
 /** One baked pillar shape, as listed in world.json. */
 export interface ShapeInfo {
@@ -17,6 +18,8 @@ export interface ShapeInfo {
   box?: number[];
   /** Ground chunks only: stretches the distances at which the chunk steps down in detail. */
   lodScale?: number;
+  /** Where the shape's collision data lies in collision.bin. Missing from bakes made before there was any. */
+  collision?: CollisionInfo;
 }
 
 /** world.json, written by tools/worldgen. */
@@ -41,6 +44,8 @@ export interface WorldAssets {
   data: WorldData;
   /** Meshes by name: rock_<shape>_lod<n>, canopy_<shape>_lod<n>, ground. */
   meshes: Map<string, BakedMesh>;
+  /** collision.bin, unpacked, or null if it could not be loaded (the world is then flown without collisions). */
+  collision: Uint8Array | null;
   dispose(): void;
 }
 
@@ -68,6 +73,8 @@ export async function loadWorldAssets(ctx: SimContext): Promise<WorldAssets> {
   const data = (await response.json()) as WorldData;
   ctx.reportProgress(0.1, "Loading the pillars");
 
+  // The collision data comes down alongside the meshes: the flight needs it from the first second.
+  const collision = loadCollision(ctx.assetUrl("zhangjiajie/collision.bin"));
   await loadMeshes(loader, ctx.assetUrl("zhangjiajie/pillars.glb"), meshes);
   ctx.reportProgress(0.7, "Loading the valley");
   await loadMeshes(loader, ctx.assetUrl("zhangjiajie/ground.glb"), meshes);
@@ -76,9 +83,31 @@ export async function loadWorldAssets(ctx: SimContext): Promise<WorldAssets> {
   return {
     data,
     meshes,
+    collision: await collision,
     dispose() {
       for (const mesh of meshes.values()) mesh.geometry.dispose();
       meshes.clear();
     },
   };
+}
+
+/**
+ * Fetches collision.bin and unpacks it. The bake gzips the file; a server may already have
+ * unpacked it on the way, so it is only unpacked if it still starts with gzip's signature.
+ * A missing or broken file is reported and leaves the world without collisions, rather than
+ * stopping it from loading.
+ */
+async function loadCollision(url: string): Promise<Uint8Array | null> {
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`status ${response.status}`);
+    const packed = await response.arrayBuffer();
+    const head = new Uint8Array(packed, 0, Math.min(2, packed.byteLength));
+    if (head[0] !== 0x1f || head[1] !== 0x8b) return new Uint8Array(packed);
+    const stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  } catch (error) {
+    console.warn(`Zhangjiajie: could not load the collision data (${(error as Error).message}); flying without collisions.`);
+    return null;
+  }
 }

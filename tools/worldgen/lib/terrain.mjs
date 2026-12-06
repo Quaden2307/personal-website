@@ -52,14 +52,15 @@ const MOUNDS = [
   { a: [27, 129, 279], b: [34.6, 128, 293], flat: 9, steep: 1.2 },
   { a: [34.6, 128, 293], b: [50, 150, 306], flat: 10, steep: 1.2 },
   // The hill under the central group, and the tree-covered knob that stands on its left end.
-  { a: [-6.2, 405, 181], b: [6.6, 414, 172], flat: 14, steep: 1.05 },
+  // Its sides are steep, so that the group rises out of the mist like an island.
+  { a: [-6.2, 405, 181], b: [6.6, 414, 172], flat: 14, steep: 1.45 },
   { a: [-6.2, 424, 238], flat: 6, steep: 2.2 },
   // The cone left of centre, the mass behind the central group, the spire behind right.
   { a: [-12.8, 560, 188], flat: 14, steep: 1.3 },
   { a: [-0.9, 560, 190], flat: 22, steep: 1.2 },
   { a: [4.8, 525, 185], flat: 10, steep: 1.3 },
-  // The promontory on the right.
-  { a: [16, 600, 196], b: [24, 720, 216], flat: 30, steep: 1.1 },
+  // The promontory on the right. Its near end is low, under the mist.
+  { a: [16, 600, 168], b: [24, 720, 216], flat: 26, steep: 1.35 },
   { a: [24, 720, 216], b: [31, 1000, 230], flat: 46, steep: 1.0 },
   // Further left.
   { a: [-17, 720, 150], b: [-22, 800, 156], flat: 16, steep: 1.15 },

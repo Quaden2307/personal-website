@@ -15,15 +15,19 @@ export const SHAPES = [
   { id: "spire-c", kind: "spire", height: 272, radiusU: 34, radiusV: 21, cell: 11, core: 0.55, shoulder: 0.65, fingers: 0.2, skirt: 0.22 },
   { id: "spire-d", kind: "spire", height: 205, radiusU: 32, radiusV: 29, cell: 12, core: 0.62, shoulder: 0.53, skirt: 0.22 },
   { id: "spire-e", kind: "spire", height: 228, radiusU: 16, radiusV: 14, cell: 9, core: 0.85, shoulder: 0.66, taper: 0.08, lean: [-0.02, 0.01], skirt: 0.22 },
+  // Slim spires, for the crowded stone forest across the valley: seen from afar, most of the
+  // pillars in the photos are this slender.
+  { id: "spire-f", kind: "spire", height: 246, radiusU: 13, radiusV: 11, cell: 8, core: 0.82, shoulder: 0.6, fingers: 0.12, taper: 0.1, lean: [0.012, 0.018], skirt: 0.18, budget: 0.8 },
+  { id: "spire-g", kind: "spire", jointAngle: 0.4, height: 262, radiusU: 19, radiusV: 9.5, cell: 8.5, core: 0.7, shoulder: 0.62, fingers: 0.16, taper: 0.12, skirt: 0.18, budget: 0.8 },
   // Needles: slim towers for the hand-placed groups, which stand on hills so that most of
   // their height shows.
-  { id: "needle-a", kind: "spire", height: 96, radiusU: 9, radiusV: 7.5, cell: 6, core: 0.9, shoulder: 0.6, taper: 0.16, ribs: 0.9, treeScale: 0.7, skirt: 0.1, voxelScale: 0.55, budget: 0.7 },
-  { id: "needle-b", kind: "spire", jointAngle: 0, height: 88, radiusU: 13, radiusV: 8, cell: 8.5, core: 0.6, shoulder: 0.6, fingers: 0.1, taper: 0.14, ribs: 0.9, treeScale: 0.75, lean: [0.015, 0.01], skirt: 0.1, voxelScale: 0.55, budget: 0.9 },
-  { id: "needle-c", kind: "spire", height: 80, radiusU: 11.5, radiusV: 10, cell: 8, core: 0.62, shoulder: 0.62, fingers: 0.08, taper: 0.18, ribs: 0.9, treeScale: 0.75, skirt: 0.1, voxelScale: 0.55, budget: 0.9 },
+  { id: "needle-a", kind: "spire", height: 96, radiusU: 9, radiusV: 7.5, cell: 6, core: 0.9, shoulder: 0.6, taper: 0.16, ribs: 0.9, treeScale: 0.8, wallPlants: 1.7, skirt: 0.1, voxelScale: 0.55, budget: 0.7 },
+  { id: "needle-b", kind: "spire", jointAngle: 0, height: 88, radiusU: 13, radiusV: 8, cell: 8.5, core: 0.6, shoulder: 0.6, fingers: 0.1, taper: 0.14, ribs: 0.9, treeScale: 0.85, wallPlants: 1.7, lean: [0.015, 0.01], skirt: 0.1, voxelScale: 0.55, budget: 0.9 },
+  { id: "needle-c", kind: "spire", height: 80, radiusU: 11.5, radiusV: 10, cell: 8, core: 0.62, shoulder: 0.62, fingers: 0.08, taper: 0.18, ribs: 0.9, treeScale: 0.85, wallPlants: 1.7, skirt: 0.1, voxelScale: 0.55, budget: 0.9 },
   // Rock heads: stubs that stand out of the trees close to the viewpoint. Their joints are
   // welded, so each is one block, with beds that have weathered into rounded courses.
-  { id: "head-a", kind: "stub", height: 46, radiusU: 8, radiusV: 6.5, cell: 5.4, clefts: 0, core: 0.95, shoulder: 0.7, taper: 0.22, rough: 1.2, ribs: 1.5, beds: 1.35, treeScale: 0.5, skirt: 0.05, voxelScale: 0.42, budget: 1.5 },
-  { id: "head-b", kind: "stub", height: 40, radiusU: 7, radiusV: 6, cell: 4.8, clefts: 0, core: 0.95, shoulder: 0.62, taper: 0.2, rough: 1.2, ribs: 1.5, beds: 1.35, treeScale: 0.5, lean: [0.03, -0.02], skirt: 0.05, voxelScale: 0.42, budget: 1.3 },
+  { id: "head-a", kind: "stub", height: 46, radiusU: 8, radiusV: 6.5, cell: 5.4, clefts: 0, core: 0.95, shoulder: 0.7, taper: 0.22, rough: 1.0, lumps: 0.35, ribs: 0, slabs: true, blocks: 1.4, blockSize: [5.2, 3.6], wallPlants: 0.3, treeScale: 0.5, skirt: 0.05, voxelScale: 0.42, budget: 1.5 },
+  { id: "head-b", kind: "stub", height: 40, radiusU: 7, radiusV: 6, cell: 4.8, clefts: 0, core: 0.95, shoulder: 0.62, taper: 0.2, rough: 1.0, lumps: 0.35, ribs: 0, slabs: true, blocks: 1.4, blockSize: [4.8, 3.3], wallPlants: 0.3, treeScale: 0.5, lean: [0.03, -0.02], skirt: 0.05, voxelScale: 0.42, budget: 1.3 },
   // Groups of towers on one base.
   { id: "cluster-a", kind: "cluster", height: 252, radiusU: 48, radiusV: 31, cell: 12, core: 0.4, shoulder: 0.65, fingers: 0.2, voxelScale: 1.25, budget: 1.5, skirt: 0.22 },
   { id: "cluster-b", kind: "cluster", height: 226, radiusU: 40, radiusV: 36, cell: 13, core: 0.45, shoulder: 0.60, fingers: 0.14, voxelScale: 1.25, budget: 1.5, skirt: 0.22 },

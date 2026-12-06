@@ -4,8 +4,9 @@ import { createNoiseVolume } from "../../atmosphere/noiseVolume";
 import { createAtmospherePipeline } from "../../atmosphere/pipeline";
 import { lightDirection, sunDirection } from "../../atmosphere/settings";
 import { createSky } from "../../atmosphere/sky";
-import type { QualityTier, SimContext, WorldFactory } from "../../core/types";
+import type { CollisionField, QualityTier, SimContext, WorldFactory } from "../../core/types";
 import { loadWorldAssets, type WorldAssets } from "./assets";
+import { createCollisionField, GroundMesh } from "./collision";
 import { LeafCards, type LeafSource } from "./leaves";
 import { atmosphere } from "./look";
 import { createCanopyMaterial, createRockMaterial } from "./materials";
@@ -18,11 +19,20 @@ const VIEWPOINT: readonly [number, number, number] = [37, 352, 1896];
 const MIST_STEPS: Record<QualityTier, number> = { low: 14, medium: 28, high: 48, ultra: 72 };
 /** The mist is traced on a smaller image and enlarged: the fraction of the frame's width and height. */
 const MIST_SCALE: Record<QualityTier, number> = { low: 0.34, medium: 0.5, high: 0.5, ultra: 0.75 };
+/** How often each lit step of the mist looks toward the light for its own shadow, and whether it looks up for the shade of the mist above. */
+const MIST_LIGHT: Record<QualityTier, { samples: number; sky: boolean }> = {
+  low: { samples: 1, sky: false },
+  medium: { samples: 2, sky: true },
+  high: { samples: 3, sky: true },
+  ultra: { samples: 4, sky: true },
+};
 const SHADOW_MAP: Record<QualityTier, number> = { low: 0, medium: 2048, high: 4096, ultra: 4096 };
 /** Pillars within this distance of the viewpoint get sprays of leaves on their trees, metres. */
 const LEAF_RANGE = 680;
 /** Half-width of the area around the camera that gets sun shadows, metres. */
 const SHADOW_REACH = 950;
+/** How far from the centre the ground is indexed for collisions: past the turn-back line with room to spare, metres. */
+const COLLISION_RADIUS = 3000;
 
 /**
  * Zhangjiajie: sandstone pillars in valley mist at golden hour. The scenery is
@@ -36,6 +46,7 @@ const createWorld: WorldFactory = () => {
   let leaves: LeafCards | null = null;
   let fog: Fog | null = null;
   let sun: THREE.DirectionalLight | null = null;
+  let collision: (CollisionField & { pillarCount: number }) | undefined;
   /** Toward the source of the direct light, and toward the sun's place in the sky (see the settings: they can differ). */
   const lightVector = new THREE.Vector3(...lightDirection(atmosphere));
   const sunVector = new THREE.Vector3(...sunDirection(atmosphere));
@@ -93,6 +104,10 @@ const createWorld: WorldFactory = () => {
       },
     ],
 
+    get collision() {
+      return collision;
+    },
+
     async init(ctx: SimContext) {
       context = ctx;
       const { scene, camera, renderer } = ctx;
@@ -136,8 +151,9 @@ const createWorld: WorldFactory = () => {
 
       // Scenery.
       const rock = createRockMaterial();
-      const canopy = createCanopyMaterial(sunVector, sunColor);
-      const forest = createCanopyMaterial(sunVector, sunColor, { ground: true });
+      const light = { direction: lightVector, color: sunColor, intensity: atmosphere.sun.intensity };
+      const canopy = createCanopyMaterial(sunVector, sunColor, light);
+      const forest = createCanopyMaterial(sunVector, sunColor, light, { ground: true });
       owned.push(rock, canopy, forest);
 
       pillars = new PillarField(assets, rock, canopy, shadowSize > 0);
@@ -162,7 +178,7 @@ const createWorld: WorldFactory = () => {
           }
           sources.push({ geometry: baked.geometry, matrix: matrix.multiply(baked.matrix) });
         }
-        leaves = new LeafCards(sources, viewpoint, ctx.rng("zhangjiajie/leaves"));
+        leaves = new LeafCards(sources, viewpoint, ctx.rng("zhangjiajie/leaves"), light);
         scene.add(leaves.mesh);
       }
 
@@ -176,10 +192,32 @@ const createWorld: WorldFactory = () => {
       scene.add(ground);
       added.push(ground);
 
+      // Collisions: the pillars from their baked distance grids, the ground from the mesh just
+      // drawn, so the plane meets the ground where it is seen.
+      if (assets.collision) {
+        const position = groundBaked.geometry.getAttribute("position");
+        const index = groundBaked.geometry.getIndex();
+        if (index) {
+          const point = new THREE.Vector3();
+          const positions = new Float32Array(position.count * 3);
+          for (let i = 0; i < position.count; i++) {
+            point.fromBufferAttribute(position, i).applyMatrix4(groundBaked.matrix);
+            positions.set([point.x, point.y, point.z], i * 3);
+          }
+          const groundMesh = new GroundMesh(positions, index.array, COLLISION_RADIUS);
+          collision = createCollisionField({ shapes: assets.data.shapes, instances: assets.data.instances, bytes: assets.collision, ground: groundMesh });
+        }
+      }
+
       // Air.
-      const noise = createNoiseVolume(ctx.rng("zhangjiajie/mist"));
+      const noise = await createNoiseVolume(ctx.rng("zhangjiajie/mist"));
       owned.push(noise);
-      fog = createFog(atmosphere, sky, noise, camera, { steps: MIST_STEPS[ctx.quality], resolutionScale: MIST_SCALE[ctx.quality] });
+      fog = createFog(atmosphere, sky, noise, camera, {
+        steps: MIST_STEPS[ctx.quality],
+        resolutionScale: MIST_SCALE[ctx.quality],
+        lightSamples: MIST_LIGHT[ctx.quality].samples,
+        skySample: MIST_LIGHT[ctx.quality].sky,
+      });
 
       if (ctx.debug) {
         const { x, z } = assets.data.viewpoint;
@@ -220,7 +258,12 @@ const createWorld: WorldFactory = () => {
     },
 
     debugInfo() {
-      return { ...(pillars?.info() ?? {}), leafCards: leaves?.count ?? 0, bake: assets?.data.quality ?? "none" };
+      return {
+        ...(pillars?.info() ?? {}),
+        leafCards: leaves?.count ?? 0,
+        bake: assets?.data.quality ?? "none",
+        collision: collision ? `${collision.pillarCount} pillars` : "off",
+      };
     },
 
     dispose() {
@@ -237,6 +280,7 @@ const createWorld: WorldFactory = () => {
       if (context) context.scene.backgroundNode = null;
       fog = null;
       sun = null;
+      collision = undefined;
       context = null;
     },
   };

@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-// Bakes the Zhangjiajie scenery into public/sim/zhangjiajie/.
+// Bakes the Zhangjiajie scenery into public/sim/zhangjiajie/: world.json (the layout),
+// pillars.glb (every shape's meshes), ground.glb, and collision.bin (a distance grid for
+// each shape and a height map for each ground chunk, gzipped; see lib/collision.mjs).
+// `node tools/worldgen/check-collision.mjs` checks the collision data afterwards.
 //
 //   node tools/worldgen/build.mjs            full quality (a few minutes)
 //   node tools/worldgen/build.mjs --draft    coarser meshes, for quick looks
@@ -18,6 +21,7 @@
 //   --jobs <n>         Worker threads (one per CPU core)
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { gzipSync } from "node:zlib";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,6 +61,8 @@ const chunks = [
     region: { x0: view.x - 210, x1: view.x + 210, z0: view.z - 292, z1: view.z + 30 },
     voxelScale: 2.4,
     canopyVoxelScale: 1.25,
+    // The trees nearest the viewpoint are big broadleaf crowns, ten metres across, as in the photo.
+    forestScale: 1.6,
     rockBudget: 1,
     budget: 5,
     lodScale: 1,
@@ -67,6 +73,7 @@ const chunks = [
     region: { x0: view.x - 200, x1: view.x + 150, z0: view.z - 660, z1: view.z - 292 },
     voxelScale: 2.4,
     canopyVoxelScale: 1.6,
+    forestScale: 1.45,
     rockBudget: 1,
     budget: 4,
     lodScale: 2.4,
@@ -160,6 +167,46 @@ async function bakeShapes() {
     }
   }
   if (args.sites) await writeFile(path.join(outDir, "trees.bin"), new Uint8Array(sites.buffer));
+
+  // --- Collision: one block per shape, the whole file gzipped -----------------------------------
+  // A distance grid is stored as the difference of each byte from the one before it along x
+  // (wrapping at 256): the values change slowly, so the differences are small numbers that
+  // compress far better. See lib/collision.mjs.
+  const collisionBlocks = [];
+  let collisionLength = 0;
+  shapes.forEach((shape, i) => {
+    const c = shape.collision;
+    let bytes;
+    if (c.kind === "grid") {
+      bytes = new Uint8Array(c.data.length);
+      const nx = c.dims[0];
+      for (let row = 0; row < c.data.length; row += nx) {
+        let previous = 0;
+        for (let x = 0; x < nx; x++) {
+          const value = c.data[row + x];
+          bytes[row + x] = (value - previous) & 255;
+          previous = value;
+        }
+      }
+    } else {
+      bytes = new Uint8Array(c.data.buffer, c.data.byteOffset, c.data.byteLength);
+    }
+    table[i].collision = { kind: c.kind, offset: collisionLength, origin: c.origin.map((v) => Math.round(v * 1000) / 1000), dims: c.dims, step: Math.round(c.step * 1e6) / 1e6 };
+    if (c.kind === "grid") Object.assign(table[i].collision, { stepY: Math.round(c.stepY * 1e6) / 1e6, squash: c.squash, boundary: c.boundary });
+    collisionBlocks.push(bytes);
+    collisionLength += Math.ceil(bytes.byteLength / 4) * 4;
+  });
+  const collisionData = new Uint8Array(collisionLength);
+  {
+    let o = 0;
+    for (const block of collisionBlocks) {
+      collisionData.set(block, o);
+      o += Math.ceil(block.byteLength / 4) * 4;
+    }
+  }
+  const collisionFile = gzipSync(collisionData, { level: 9 });
+  await writeFile(path.join(outDir, "collision.bin"), collisionFile);
+  console.log(`collision.bin ${(collisionFile.byteLength / 1024).toFixed(0)} KB (${(collisionLength / 1024).toFixed(0)} KB unpacked)`);
   console.log(`pillars.glb ${(glb.byteLength / 1024).toFixed(0)} KB, ${siteOffset} trees${args.sites ? `, trees.bin ${(sites.byteLength / 1024).toFixed(0)} KB` : ""}`);
 
   return table;

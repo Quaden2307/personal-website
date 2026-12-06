@@ -107,7 +107,108 @@ export function createNoise(seed) {
     return sum / norm;
   }
 
-  return { noise3, noise2, fbm3, fbm2, ridged3 };
+  /**
+   * Cellular noise: space is split into irregular cells around one random point per unit
+   * cube. Returns the distances to the nearest and the second-nearest point in `out`
+   * ([F1, F2]); F2 - F1 is 0 on the boundary between two cells. Used for fractures that
+   * split rock into blocks.
+   */
+  const cellSalt = perm[17] * 7919 + perm[101];
+  function cells3(x, y, z, out = [0, 0]) {
+    const xi = Math.floor(x);
+    const yi = Math.floor(y);
+    const zi = Math.floor(z);
+    let f1 = 1e9;
+    let f2 = 1e9;
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const cx = xi + dx;
+          const cy = yi + dy;
+          const cz = zi + dz;
+          const px = cx + hash3(cx, cy, cz, cellSalt) - x;
+          const py = cy + hash3(cx, cy, cz, cellSalt + 1) - y;
+          const pz = cz + hash3(cx, cy, cz, cellSalt + 2) - z;
+          const d = px * px + py * py + pz * pz;
+          if (d < f1) {
+            f2 = f1;
+            f1 = d;
+          } else if (d < f2) {
+            f2 = d;
+          }
+        }
+      }
+    }
+    out[0] = Math.sqrt(f1);
+    out[1] = Math.sqrt(f2);
+    return out;
+  }
+
+  /**
+   * Cellular noise in 2D, for joints that break rock into blocks. Fills `out` with: the
+   * distance to the nearest edge between cells (exact, so a crack drawn from it keeps its
+   * width), the nearest cell's own random number in [0, 1), and the offset from the point
+   * to that cell's centre. `salt` gives an independent pattern for each value.
+   */
+  function edges2(x, y, salt, out = [0, 0, 0, 0]) {
+    const xi = Math.floor(x);
+    const yi = Math.floor(y);
+    const fx = x - xi;
+    const fy = y - yi;
+    const s = cellSalt + 7 + salt * 5;
+    // First pass: the nearest centre.
+    let best = 1e9;
+    let gx = 0;
+    let gy = 0;
+    let rx = 0;
+    let ry = 0;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const px = dx + hash2(xi + dx, yi + dy, s) - fx;
+        const py = dy + hash2(xi + dx, yi + dy, s + 1) - fy;
+        const d = px * px + py * py;
+        if (d < best) {
+          best = d;
+          gx = dx;
+          gy = dy;
+          rx = px;
+          ry = py;
+        }
+      }
+    }
+    // Second pass: distance to the bisector between that centre and each neighbour.
+    let edge = 1e9;
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const cx = gx + dx;
+        const cy = gy + dy;
+        const px = cx + hash2(xi + cx, yi + cy, s) - fx;
+        const py = cy + hash2(xi + cx, yi + cy, s + 1) - fy;
+        const ex = px - rx;
+        const ey = py - ry;
+        const len2 = ex * ex + ey * ey;
+        if (len2 < 1e-6) continue;
+        const len = Math.sqrt(len2);
+        const d = ((rx + px) * 0.5 * ex + (ry + py) * 0.5 * ey) / len;
+        if (d < edge) edge = d;
+      }
+    }
+    out[0] = edge;
+    out[1] = hash2(xi + gx, yi + gy, s + 2);
+    out[2] = rx;
+    out[3] = ry;
+    return out;
+  }
+
+  return { noise3, noise2, fbm3, fbm2, ridged3, cells3, edges2 };
+}
+
+/** Deterministic hash of an integer lattice point in 3D to [0, 1). */
+export function hash3(ix, iy, iz, seed = 0) {
+  let h = Math.imul(ix | 0, 0x27d4eb2d) ^ Math.imul(iy | 0, 0x165667b1) ^ Math.imul(iz | 0, 0x1b873593) ^ Math.imul(seed | 0, 0x9e3779b1);
+  h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
 /** Deterministic hash of an integer lattice point to [0, 1). */

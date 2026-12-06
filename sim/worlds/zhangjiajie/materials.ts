@@ -55,6 +55,33 @@ const pixelFootprint = () => max(dFdx(positionView).length(), dFdy(positionView)
 /** Baked vertex data. See tools/worldgen/lib/shape.mjs for what each channel holds. */
 const baked = attribute("color", "vec4");
 
+/** The light that falls on the scenery: the sun's direction (toward it), colour and strength. */
+export interface SceneLight {
+  direction: THREE.Vector3;
+  color: THREE.Color;
+  intensity: number;
+}
+
+/**
+ * Share of the sunlight that comes through a crown to its shaded side. Leaves let a fair
+ * part of the light through, so a crown seen from its shaded side glows a dim yellow-green
+ * instead of going as dark as rock in shadow.
+ */
+const TRANSMISSION = 0.12;
+
+/**
+ * Light through the leaves, to add as emitted light. `normal` is the surface's world normal
+ * and `open` how freely the sun reaches the crown (0 deep in a gap, 1 out in the open).
+ */
+export function leafTransmission(albedo: Vec3Node, normal: Vec3Node, light: SceneLight, open: FloatNode): Vec3Node {
+  const away = smoothstep(-0.4, 0.6, dot(normal, uniform(light.direction)).negate());
+  return albedo
+    .mul(uniform(light.color))
+    .mul(light.intensity * TRANSMISSION)
+    .mul(away)
+    .mul(open);
+}
+
 /** Thickness of the thin beds and of the thick packages of them, metres. */
 const BED_THIN = 2.1;
 const BED_THICK = 5.7;
@@ -82,7 +109,7 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   const bedY = p.y.add(mx_noise_float(p.mul(0.021)).mul(2.6));
   const bedA = bedY.div(BED_THIN);
   const bedB = bedY.div(BED_THICK).add(0.31);
-  const bedTone = hash(floor(bedA).add(2000)).mul(0.08).add(hash(floor(bedB).add(5000)).mul(0.1)).add(0.91);
+  const bedTone = hash(floor(bedA).add(2000)).mul(0.04).add(hash(floor(bedB).add(5000)).mul(0.06)).add(0.95);
   const toPlaneA = fract(bedA).sub(0.5).abs().oneMinus().sub(0.5).mul(BED_THIN); // metres to the nearest plane
   const toPlaneB = fract(bedB).sub(0.5).abs().oneMinus().sub(0.5).mul(BED_THICK);
   const broken = smoothstep(-0.2, 0.4, mx_noise_float(vec3(p.x.mul(0.07), p.y.mul(0.3), p.z.mul(0.07))));
@@ -104,7 +131,10 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   const joint = float(1).sub(smoothstep(0.012, 0.085, toJoint)).mul(steep).mul(open).mul(float(1).sub(smoothstep(0.3, 1.2, footprint)));
 
   // Water stains: dark streaks that run down the steep faces, narrow ones and broad ones.
+  // They are the strongest pattern on a wall seen from afar, and they run up and down: the
+  // walls read as upright, not as stacked layers.
   const streak = smoothstep(0.05, 0.6, mx_noise_float(vec3(p.x.mul(0.42), p.y.mul(0.03), p.z.mul(0.42))));
+  const broad = smoothstep(0.1, 0.75, mx_noise_float(vec3(p.x.mul(0.11), p.y.mul(0.009), p.z.mul(0.11)).add(23.1)));
   const wash = mx_noise_float(vec3(p.x.mul(0.13), p.y.mul(0.012), p.z.mul(0.13)).add(11.3)).mul(0.5).add(0.5);
 
   // The weathered surface, seen close: lumps a metre across, pits the size of a hand's
@@ -121,19 +151,26 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   let color: Vec3Node = mix(rgb(palette.rockDark), rgb(palette.rockLight), fresh);
   color = color.mul(bedTone).mul(lamina.mul(0.05).add(1)).mul(pits.mul(0.12).add(grain.mul(0.07)).add(1));
 
-  // Rust-coloured patches where iron has leached out.
-  const iron = smoothstep(0.15, 0.7, mx_noise_float(p.mul(vec3(0.045, 0.02, 0.045)).add(7.3)));
-  color = mix(color, rgb(palette.rockIron), iron.mul(0.35));
+  // Rust-coloured patches where iron has leached out, here and there.
+  const iron = smoothstep(0.3, 0.8, mx_noise_float(p.mul(vec3(0.045, 0.02, 0.045)).add(7.3)));
+  color = mix(color, rgb(palette.rockIron), iron.mul(0.3));
 
   // Water seeps out of a bedding crack and darkens the top of the bed below it, and the
   // flat tops, where rain sits, weather to a darker grey.
   const seep = float(1).sub(smoothstep(0, 0.7, fract(bedA).oneMinus().mul(BED_THIN))).mul(broken).mul(steep).mul(sharp);
   const upward = smoothstep(0.35, 0.8, normalWorld.y);
-  const stain = streak.mul(steep).mul(0.4).add(bedLine.mul(0.5)).add(joint.mul(0.8)).add(seep.mul(streak.mul(0.45).add(0.08))).add(upward.mul(0.2));
-  color = mix(color, rgb(palette.rockStain), clamp(stain, 0, 0.88));
+  const stain = streak
+    .mul(0.3)
+    .add(broad.mul(0.18))
+    .mul(steep)
+    .add(bedLine.mul(0.16))
+    .add(joint.mul(0.8))
+    .add(seep.mul(streak.mul(0.3).add(0.04)))
+    .add(upward.mul(0.16));
+  color = mix(color, rgb(palette.rockStain), clamp(stain, 0, 0.85));
 
   // Moss and leaf litter near plants, on shaded upward-facing rock, and here and there in the joints.
-  const moss = clamp(cover.mul(0.85).add(upward.mul(float(1).sub(occlusion)).mul(cover.mul(0.7).add(0.12))).add(joint.mul(blotch).mul(0.4)), 0, 1);
+  const moss = clamp(cover.mul(0.6).add(upward.mul(float(1).sub(occlusion)).mul(cover.mul(0.7).add(0.12))).add(joint.mul(blotch).mul(0.4)), 0, 1);
   color = mix(color, rgb(palette.rockMoss), moss.mul(0.85));
 
   // Dirt gathers in crevices.
@@ -146,8 +183,8 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   const ribs = mx_noise_float(vec3(p.x.mul(0.85), p.y.mul(0.06), p.z.mul(0.85))).mul(steep).mul(float(1).sub(smoothstep(0.3, 1.4, footprint)));
   const relief = joint
     .mul(-0.4)
-    .add(bedLine.mul(-0.2))
-    .add(cushion.mul(0.14))
+    .add(bedLine.mul(-0.1))
+    .add(cushion.mul(0.05))
     .add(ribs.mul(0.12))
     .add(lamina.mul(0.03))
     .add(lumps.mul(0.2))
@@ -167,7 +204,12 @@ const CROWN_CELL = 8.5;
  * ground mesh everywhere else, where there is no tree geometry and the crowns are drawn
  * by shading alone.
  */
-export function createCanopyMaterial(sunDirection: THREE.Vector3, sunColor: THREE.Color, options: { ground?: boolean } = {}): THREE.MeshStandardNodeMaterial {
+export function createCanopyMaterial(
+  sunDirection: THREE.Vector3,
+  sunColor: THREE.Color,
+  light: SceneLight,
+  options: { ground?: boolean } = {},
+): THREE.MeshStandardNodeMaterial {
   const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.82, metalness: 0 });
   const p = positionWorld;
   const sky = baked.g;
@@ -198,9 +240,11 @@ export function createCanopyMaterial(sunDirection: THREE.Vector3, sunColor: THRE
     hue = mix(hue, shade, fade.mul(0.7));
   }
 
-  // Clumps of leaves (a couple of metres across) and single sprays of leaves.
+  // Clumps of leaves (a couple of metres across), the lumps they gather into, and single
+  // sprays of leaves. Each fades out where a pixel covers more than the feature.
   const clumpFade = float(1).sub(smoothstep(0.45, 2.0, footprint));
   const clump = float(1).sub(mx_worley_noise_float(p.mul(0.43), 1)).mul(clumpFade);
+  const lumps = mx_noise_float(p.mul(0.78).add(5.3)).mul(float(1).sub(smoothstep(0.3, 1.4, footprint)));
   const leaf = mx_noise_float(p.mul(2.6)).mul(float(1).sub(smoothstep(0.12, 0.6, footprint)));
   // Patches of different species or age across the forest.
   const stand = mx_noise_float(p.mul(0.018)).mul(0.5).add(0.5);
@@ -209,15 +253,24 @@ export function createCanopyMaterial(sunDirection: THREE.Vector3, sunColor: THRE
   let color: Vec3Node = mix(rgb(palette.leafDark), rgb(palette.leafMid), smoothstep(0, 0.55, tone));
   color = mix(color, rgb(palette.leafLight), smoothstep(0.5, 1, tone).mul(0.8));
   // The gaps between crowns, and between clumps of leaves, are dark all the way down.
-  const depth = mix(float(0.1), float(1), smoothstep(0.05, 0.75, occlusion)).mul(mix(float(1), smoothstep(0.1, 0.6, clump), clumpFade.mul(0.75)));
-  material.colorNode = color.mul(depth);
+  const depth = mix(float(0.18), float(1), smoothstep(0.05, 0.7, occlusion)).mul(mix(float(1), smoothstep(0.1, 0.6, clump), clumpFade.mul(0.6)));
+  color = color.mul(depth);
+  if (options.ground) {
+    // The far mountains beyond the rim are seen against the light, through miles of air:
+    // their forest reads dark and grey-green, not as the sunlit green of the valley.
+    const far = smoothstep(2300, 6500, p.xz.length());
+    const grey = dot(color, vec3(0.2126, 0.7152, 0.0722));
+    color = mix(color, vec3(grey).mul(vec3(0.95, 1.0, 1.0)).mul(0.62), far.mul(0.75));
+  }
+  material.colorNode = color;
   material.aoNode = mix(float(0.3), float(1), occlusion).mul(mix(float(0.5), float(1), sky));
   // Leaves are waxy: where they face between the sun and the eye they shine, and those
   // glints are the brightest, palest spots in a sunlit crown.
   material.roughnessNode = float(0.55);
 
-  // Leaves tilt every way: roughen the normal at crown, clump and leaf scale.
-  material.normalNode = bumpNormal(height.add(clump.mul(0.55)).add(leaf.mul(0.14)));
+  // Leaves tilt every way: roughen the normal at crown, clump and leaf scale. The baked
+  // normals follow each crown as a whole, so the clumps here are what break up its light.
+  material.normalNode = bumpNormal(height.add(clump.mul(0.5)).add(lumps.mul(0.28)).add(leaf.mul(0.12)));
 
   // Light through the leaves: bright yellow-green when the sun is behind the crown.
   const toCamera = normalize(cameraPosition.sub(p));
@@ -226,6 +279,7 @@ export function createCanopyMaterial(sunDirection: THREE.Vector3, sunColor: THRE
   const lit = smoothstep(0.2, 0.8, sky);
   material.emissiveNode = rgb(palette.leafLight)
     .mul(sunTint)
-    .mul(through.mul(rim.mul(0.8).add(0.2)).mul(lit).mul(options.ground ? 0.5 : 1.6));
+    .mul(through.mul(rim.mul(0.8).add(0.2)).mul(lit).mul(options.ground ? 0.5 : 1.6))
+    .add(leafTransmission(color, normalWorld, light, lit.mul(smoothstep(0.2, 0.8, occlusion))));
   return material;
 }
