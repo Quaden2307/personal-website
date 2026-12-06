@@ -403,6 +403,13 @@ const GROUP_CELL = 34;
  */
 const PAINTED_MEAN = 0.71;
 const PAINTED_GAP_GRAZING = 0.4;
+/**
+ * The ground between the crowns drawn around the camera, against open forest: seen at a low
+ * angle (first) and straight on (second); and how much of the forest's relief it keeps seen
+ * straight on. See `under` in createCanopyMaterial.
+ */
+const UNDER_SHADE = [0.14, 0.28] as const;
+const UNDER_RELIEF = 0.6;
 
 /**
  * Forest canopy. Used four ways: on the baked crowns of the trees that grow on the
@@ -546,11 +553,16 @@ export function createCanopyMaterial(
   color = color.mul(depth);
   // Where crowns stand on the ground around the camera (see crowns.ts), what shows of the
   // ground between them is the deep shade beneath a closed canopy, dark and smooth: lit as
-  // open ground it showed the crowns as bushes dotted over a lawn.
+  // open ground it showed the crowns as bushes dotted over a lawn. That holds where it is seen
+  // at a low angle, between crowns that hide all but slivers of it. Seen straight on (a slope
+  // facing the camera, or from overhead) whole gaps show, and black they read as holes in
+  // the forest: there it is the undergrowth in the crowns' shade, darker than they are but
+  // leafy, with some of the forest's relief.
   const under = options.under ?? float(0);
   if (options.under) {
-    color = color.mul(mix(float(1), float(0.14), under));
-    height = height.mul(float(1).sub(under));
+    const straightOn = smoothstep(0.35, 0.85, dot(normalWorld, toCamera).abs());
+    color = color.mul(mix(float(1), mix(float(UNDER_SHADE[0]), float(UNDER_SHADE[1]), straightOn), under));
+    height = height.mul(float(1).sub(under.mul(float(1).sub(straightOn.mul(UNDER_RELIEF)))));
   }
   // Where cards of leaves cover a crown (see crowns.ts), its skin is the dark foliage deep
   // inside, seen between the sprays: smoother and duller than the outside of a crown.

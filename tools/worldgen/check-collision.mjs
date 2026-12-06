@@ -160,7 +160,8 @@ await check("The field never says a point is further from a pillar than its draw
 
 /** A crown as the GPU draws it at full size where it grows (see crowns.ts): points on its surface every `spacing` metres or so, and its top. */
 function crownSurface(crown, spacing) {
-  const grow = crownMap.sample(crownMap.growth, crown.x, crown.z) * layout.edgeFade(crown.x, crown.z);
+  // How big it is drawn there: how fully it grows, and bigger on steep ground.
+  const grow = layout.drawnSize(crownMap, crown);
   if (grow <= 0) return null;
   const [sx, sy, sz] = crown.stretch;
   const foot = crownMap.sample(crownMap.foot, crown.x, crown.z) - layout.SINK + crown.lift * grow;
@@ -233,7 +234,7 @@ await check("The field never says a point is further from a crown than its drawn
     const crown = centre[0];
     const top = Math.max(...surface.map((s) => s.top));
     lidAbove.push(field.groundHeight(crown.x, crown.z) - top);
-    const reach = Math.max(crown.stretch[0], crown.stretch[2]) * 1.25 + 6;
+    const reach = Math.max(crown.stretch[0], crown.stretch[2]) * surface[0].grow * 1.25 + 6;
     for (let n = 0; n < 300; n++) {
       const px = crown.x + (rng() * 2 - 1) * reach;
       const pz = crown.z + (rng() * 2 - 1) * reach;

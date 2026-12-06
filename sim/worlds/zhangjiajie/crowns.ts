@@ -57,6 +57,7 @@ import {
   R,
   SINK,
   SKIRT_POLAR,
+  SLOPE_SPREAD,
   STAND,
   STAND_EDGE,
   STREAM,
@@ -258,7 +259,7 @@ function crownGeometry(segments: number, rings: number): THREE.InstancedBufferGe
 
 export class CrownField {
   readonly group = new THREE.Group();
-  /** The crown map (see CrownMap) as a texture: ground less MAP_BASE, growth and foot less MAP_BASE in red, green and blue. */
+  /** The crown map (see CrownMap) as a texture: ground less MAP_BASE, growth, foot less MAP_BASE and spread in red, green, blue and alpha. */
   private readonly map: THREE.DataTexture;
   /** How far from the camera crowns are drawn: FAR, or NEAR on the lowest quality. */
   private readonly outer: number;
@@ -376,8 +377,10 @@ export class CrownField {
     const lift = random(R.lift);
     const chance = float(CONIFER[0]).add(smoothstep(STAND_EDGE[0], STAND_EDGE[1], this.standNode(x, z)).mul(CONIFER[1] - CONIFER[0]));
     const conifer = random(R.kind).lessThan(chance);
-    // Many middling crowns and a few big ones, as in a real forest.
-    const radius = float(CELL / 2).mul(size.mul(size.sqrt()).mul(0.85).add(0.8));
+    const place = vec2(x, z);
+    const sample = texture(this.map, place.add(MAP_HALF).div(2 * MAP_HALF)).level(float(0));
+    // Many middling crowns and a few big ones, as in a real forest; bigger on steep ground (see SLOPE_SPREAD).
+    const radius = float(CELL / 2).mul(size.mul(size.sqrt()).mul(0.85).add(0.8)).mul(sample.a);
     // Broadleaf: round, a little oval, some lifted clear of the rest; the biggest are bigger still.
     const emergent = size.greaterThan(EMERGENT);
     const broad = radius.mul(emergent.select(float(1.25 * BROAD_SCALE), float(BROAD_SCALE)));
@@ -394,8 +397,6 @@ export class CrownField {
     const raise = conifer.select(float(0), broad.mul(lift.mul(lift).mul(lift)).mul(0.9));
     const turn = random(R.turn).mul(Math.PI * 2);
 
-    const place = vec2(x, z);
-    const sample = texture(this.map, place.add(MAP_HALF).div(2 * MAP_HALF)).level(float(0));
     const ground = sample.b.add(MAP_BASE - SINK);
     const grow = sample.g.mul(float(1).sub(smoothstep(EDGE_START, EDGE_END, place.length())));
     // Each crown its own shade of green: conifers dark, broadleaf crowns anywhere from fairly
@@ -644,7 +645,7 @@ export class CrownField {
             const x = cx.add(dx + 0.5).add(random(R.x).sub(0.5).mul(0.8)).mul(CELL);
             const z = cz.add(dz + 0.5).add(random(R.z).sub(0.5).mul(0.8)).mul(CELL);
             const size = random(R.size);
-            const reach = size.mul(size.sqrt()).mul(0.85).add(0.8).mul((CELL / 2) * BROAD_SCALE * 1.25 * PAINTED_REACH);
+            const reach = size.mul(size.sqrt()).mul(0.85).add(0.8).mul((CELL / 2) * BROAD_SCALE * 1.25 * PAINTED_REACH * (1 + SLOPE_SPREAD));
             If(p.xz.sub(vec2(x, z)).length().lessThan(reach), () => {
               const crown = this.crownOf(cx.add(dx), cz.add(dz));
               const width = crown.stretch.x.add(crown.stretch.z).mul(0.5).mul(crown.grow);

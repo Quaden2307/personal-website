@@ -32,6 +32,16 @@ const RELIEF = [32, 44] as const;
  */
 const SLOPE_SINK = 0.1;
 /**
+ * On steep ground the crowns grow up to SLOPE_SPREAD bigger (wider and taller), from no bigger
+ * on the first slope to the most on the second (rise over run: 31 to 58 degrees). The crowns
+ * stand on a level grid, so seen from across the valley a slope rises between one row of
+ * crowns and the next, 14 m at 57 degrees: crowns of the size that closes the canopy on level
+ * ground stood there in rows with bands of bare black ground between them, which read as
+ * holes in the forest. Trees on a slope spread their crowns out over the drop below them.
+ */
+export const SLOPE_SPREAD = 0.45;
+const STEEP = [0.6, 1.6] as const;
+/**
  * Past the crown meshes the crowns are painted onto the ground (see paintedCanopy in
  * crowns.ts) while one pixel covers less than the first width, and melt into the forest's
  * average tone by the second, metres: one crown is then three pixels across.
@@ -138,7 +148,9 @@ export class CrownMap {
   readonly foot: Float32Array;
   /** How fully a crown grows, 0 to 1: not at all in the chunks, on cliffs or at the map's edge. */
   readonly growth: Float32Array;
-  /** The ground less MAP_BASE, the growth and the foot less MAP_BASE in red, green and blue, as half floats (alpha 1). */
+  /** How much bigger a crown grows for the steepness of the ground, 1 to 1 + SLOPE_SPREAD. */
+  readonly spread: Float32Array;
+  /** The ground less MAP_BASE, the growth, the foot less MAP_BASE and the spread in red, green, blue and alpha, as half floats. */
   readonly data: Uint16Array;
 
   /**
@@ -185,19 +197,26 @@ export class CrownMap {
     this.ground = new Float32Array(size * size);
     this.foot = new Float32Array(size * size);
     this.growth = new Float32Array(size * size);
+    this.spread = new Float32Array(size * size);
     for (let j = 0; j < size; j++) {
       for (let i = 0; i < size; i++) {
         // The lowest and highest ground in the texels around: the foot goes part of the way down
-        // to the lowest, and no crown grows where they differ too much (the cliffs of the rim).
+        // to the lowest, and no crown grows where they differ too much (the cliffs of the rim);
+        // and the steepness of the ground, rise over run, from the texels on either side.
         let low = Infinity;
         let high = -Infinity;
+        let riseX = 0;
+        let riseZ = 0;
         for (let dj = -1; dj <= 1; dj++) {
           for (let di = -1; di <= 1; di++) {
             const h = heights[Math.min(size - 1, Math.max(0, j + dj)) * size + Math.min(size - 1, Math.max(0, i + di))];
             low = Math.min(low, h);
             high = Math.max(high, h);
+            if (dj === 0) riseX += di * h;
+            if (di === 0) riseZ += dj * h;
           }
         }
+        const steep = Math.hypot(riseX, riseZ) / (2 * texel);
         const k = j * size + i;
         const x = -MAP_HALF + (i + 0.5) * texel;
         const z = -MAP_HALF + (j + 0.5) * texel;
@@ -208,11 +227,12 @@ export class CrownMap {
         data[k * 4] = toHalf(heights[k] - MAP_BASE);
         data[k * 4 + 1] = toHalf(grow);
         data[k * 4 + 2] = toHalf(heights[k] + (low - heights[k]) * SLOPE_SINK - MAP_BASE);
-        data[k * 4 + 3] = toHalf(1);
+        data[k * 4 + 3] = toHalf(1 + SLOPE_SPREAD * smooth(STEEP[0], STEEP[1], steep));
         // Kept as the GPU will read them, so that the canopy is worked out where the crowns are drawn.
         this.ground[k] = fromHalf(data[k * 4]) + MAP_BASE;
         this.growth[k] = fromHalf(data[k * 4 + 1]);
         this.foot[k] = fromHalf(data[k * 4 + 2]) + MAP_BASE;
+        this.spread[k] = fromHalf(data[k * 4 + 3]);
       }
     }
     this.data = data;
@@ -331,6 +351,16 @@ export function edgeFade(x: number, z: number): number {
 }
 
 /**
+ * How big a crown is drawn where it grows, as a share of its size in crownsAt: how fully it
+ * grows there, toward the rim and on steep ground (see SLOPE_SPREAD). 0 where none grows.
+ * Its stretch and lift are both scaled by this.
+ */
+export function drawnSize(map: CrownMap, crown: Crown): number {
+  const grow = map.sample(map.growth, crown.x, crown.z) * edgeFade(crown.x, crown.z);
+  return grow > 0 ? grow * map.sample(map.spread, crown.x, crown.z) : 0;
+}
+
+/**
  * The highest a unit crown's surface stands at each distance from its centre or further, for
  * canopyGrid: PROFILE_STEPS steps out to 1.25 (past the widest lump), the dome's from its own
  * shape and the cone's from its curve.
@@ -390,16 +420,16 @@ export function canopyGrid(map: CrownMap): CanopyCells {
   for (let cz = -cells; cz < cells; cz++) {
     for (let cx = -cells; cx < cells; cx++) {
       for (const crown of crownsAt(cx, cz)) {
-        const grow = map.sample(map.growth, crown.x, crown.z) * edgeFade(crown.x, crown.z);
-        if (grow <= 0) continue;
+        const drawn = drawnSize(map, crown);
+        if (drawn <= 0) continue;
         const [sx, sy, sz] = crown.stretch;
         // A crown and its lumps reach at most this far from its middle; a dome's height at a
         // distance is read as if it were round at its widest.
-        const across = Math.max(sx, sz) * grow;
+        const across = Math.max(sx, sz) * drawn;
         const reach = across * (crown.conifer ? 1 : PROFILE_END);
         const profile = crown.conifer ? cone : dome;
-        const foot = map.sample(map.foot, crown.x, crown.z) - SINK + crown.lift * grow;
-        const height = sy * grow;
+        const foot = map.sample(map.foot, crown.x, crown.z) - SINK + crown.lift * drawn;
+        const height = sy * drawn;
         const i0 = Math.max(0, Math.floor((crown.x - reach - origin) / LID_STEP));
         const i1 = Math.min(size - 1, Math.floor((crown.x + reach - origin) / LID_STEP));
         const j0 = Math.max(0, Math.floor((crown.z - reach - origin) / LID_STEP));
