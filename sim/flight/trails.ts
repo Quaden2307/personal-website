@@ -2,9 +2,21 @@
  * The streak a wing tip leaves in the air: a ribbon that follows the tip,
  * always turned to face the camera, fading out behind. It shows the shape of
  * the path just flown, which is what makes a hard turn look like one.
+ *
+ * A streak has one of two looks:
+ * - "vapour": the white trail a wing tip pulls out of damp air in a hard
+ *   turn. It is soft at its edges and broken into wisps, as real vapour is,
+ *   rather than a ribbon with hard edges, which reads as a wire.
+ * - "sparkle": a magic vehicle's trail, a faint glow strewn with motes of
+ *   light that twinkle. It adds to the light behind it instead of covering it.
+ * Both patterns are laid out by the distance flown when each part of the
+ * ribbon was dropped, so they stay pinned to the air the vehicle passed
+ * through as the ribbon trails away, instead of sliding along with it.
  */
 import * as THREE from "three/webgpu";
-import { attribute } from "three/tsl";
+import { attribute, color, float, mix, mx_noise_float, smoothstep, uniform, vec2, vec3 } from "three/tsl";
+
+export type TrailLook = "vapour" | "sparkle";
 
 /**
  * The ribbon keeps this many points, and fades out over this time (s), so it
@@ -13,6 +25,14 @@ import { attribute } from "three/tsl";
  */
 const POINTS = 28;
 const LIFE = 0.7;
+/**
+ * The distance flown is handed to the shader modulo this many metres, so it
+ * stays small enough for single precision. Where it wraps round, one stretch
+ * of ribbon shows its pattern squeezed for a moment, once every few minutes.
+ */
+const WRAP = 8192;
+/** A tip that moves farther than this in one frame was put somewhere else, not flown there (m). */
+const JUMP = 60;
 
 const tangent = new THREE.Vector3();
 const toCamera = new THREE.Vector3();
@@ -25,11 +45,19 @@ export class Trail {
   private readonly material: THREE.MeshBasicNodeMaterial;
   private readonly position: THREE.BufferAttribute;
   private readonly alpha: THREE.BufferAttribute;
-  // The path, newest first: where each point is, how strong the streak was there, and when it was dropped.
+  private readonly mark: THREE.BufferAttribute;
+  private readonly clock = uniform(0);
+  // The path, newest first: where each point is, how strong the streak was there, when it was dropped, and how
+  // far the tip had flown by then.
   private readonly path = new Float32Array(POINTS * 3);
   private readonly strength = new Float32Array(POINTS);
   private readonly born = new Float32Array(POINTS);
+  private readonly flownAt = new Float64Array(POINTS);
   private count = 0;
+  /** How far the tip has flown, metres, and where it was last frame. */
+  private flown = 0;
+  private readonly last = new THREE.Vector3();
+  private hasLast = false;
 
   /** Points are dropped this far apart (m). */
   private readonly spacing: number;
@@ -41,12 +69,21 @@ export class Trail {
     /** Width of the ribbon where it leaves the vehicle, and where it ends (m). */
     private readonly widthNear: number,
     private readonly widthFar: number,
+    look: TrailLook = "vapour",
   ) {
     this.spacing = length / (POINTS - 6);
     this.position = new THREE.BufferAttribute(new Float32Array(POINTS * 2 * 3), 3);
     this.alpha = new THREE.BufferAttribute(new Float32Array(POINTS * 2), 1);
+    this.mark = new THREE.BufferAttribute(new Float32Array(POINTS * 2), 1);
+    // Which edge of the ribbon a vertex is on: +1 or -1, so the shader can soften the edges.
+    const edges = new Float32Array(POINTS * 2);
+    for (let i = 0; i < POINTS; i++) {
+      edges[i * 2] = 1;
+      edges[i * 2 + 1] = -1;
+    }
     this.position.setUsage(THREE.DynamicDrawUsage);
     this.alpha.setUsage(THREE.DynamicDrawUsage);
+    this.mark.setUsage(THREE.DynamicDrawUsage);
     const index: number[] = [];
     for (let i = 0; i < POINTS - 1; i++) {
       const a = i * 2;
@@ -54,16 +91,42 @@ export class Trail {
     }
     this.geometry.setAttribute("position", this.position);
     this.geometry.setAttribute("alpha", this.alpha);
+    this.geometry.setAttribute("mark", this.mark);
+    this.geometry.setAttribute("edge", new THREE.BufferAttribute(edges, 1));
     this.geometry.setIndex(index);
     this.geometry.setDrawRange(0, 0);
 
+    const sparkle = look === "sparkle";
     this.material = new THREE.MeshBasicNodeMaterial({
-      color: tint,
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
+      blending: sparkle ? THREE.AdditiveBlending : THREE.NormalBlending,
     });
-    this.material.opacityNode = attribute("alpha", "float");
+    const strength = attribute("alpha", "float");
+    const across = attribute("edge", "float");
+    const mark = attribute("mark", "float");
+    // Full in the middle of the ribbon, nothing at its edges.
+    const middle = across.mul(across).oneMinus().max(0);
+    const colour = color(tint);
+    if (sparkle) {
+      // A dim glow down the middle, and round motes that come and go as the noise drifts with time. The motes
+      // are thickest where the ribbon leaves the vehicle and thin out as it fades.
+      const glow = middle.mul(middle).mul(0.22);
+      const motes = mx_noise_float(vec3(mark.mul(15), across.mul(2.6), this.clock.mul(2.2)));
+      const threshold = strength.mul(-0.25).add(0.32);
+      const mote = smoothstep(threshold, threshold.add(0.3), motes).mul(middle.sqrt());
+      this.material.colorNode = colour.mul(glow.add(mote.mul(3)));
+      this.material.opacityNode = strength.min(1);
+    } else {
+      // The vapour thickens and thins along its length, and its edges fray.
+      const wisps = mx_noise_float(vec2(mark.mul(0.45), across.mul(0.6))).mul(0.5).add(0.5);
+      const fray = mx_noise_float(vec2(mark.mul(1.9), across.mul(2.4).add(7.3))).mul(0.5).add(0.5);
+      const body = mix(float(0.12), float(1), smoothstep(0.2, 0.85, wisps));
+      const edgeSoftness = mix(float(0.55), float(1), fray);
+      this.material.colorNode = colour;
+      this.material.opacityNode = strength.mul(1.8).mul(middle.pow(1.2)).mul(body).mul(edgeSoftness).min(1);
+    }
 
     this.mesh = new THREE.Mesh(this.geometry, this.material);
     // The ribbon is rebuilt in world space every frame, so its bounds are never worth computing.
@@ -74,6 +137,7 @@ export class Trail {
   /** Forgets the path, after the vehicle has been moved rather than flown. */
   clear(): void {
     this.count = 0;
+    this.hasLast = false;
     this.geometry.setDrawRange(0, 0);
   }
 
@@ -83,18 +147,24 @@ export class Trail {
    */
   update(tip: THREE.Vector3, strength: number, time: number, camera: THREE.Vector3): void {
     const path = this.path;
+    const step = this.hasLast ? tip.distanceTo(this.last) : 0;
+    this.last.copy(tip);
+    this.hasLast = true;
     // How far the tip is from the last point that was dropped.
     let moved = this.count < 2 ? this.spacing : Math.hypot(tip.x - path[3], tip.y - path[4], tip.z - path[5]);
-    if (moved > 60) {
+    if (moved > JUMP || step > JUMP) {
       // Too far for one frame of flying: the vehicle was put somewhere else.
       this.count = 0;
       moved = this.spacing;
+    } else {
+      this.flown += step;
     }
     if (moved >= this.spacing) {
       // Drop a new point: everything moves one place down the ribbon.
       path.copyWithin(3, 0, (POINTS - 1) * 3);
       this.strength.copyWithin(1, 0, POINTS - 1);
       this.born.copyWithin(1, 0, POINTS - 1);
+      this.flownAt.copyWithin(1, 0, POINTS - 1);
       this.count = Math.min(POINTS, this.count + 1);
     }
     // The first point always rides on the tip.
@@ -103,9 +173,12 @@ export class Trail {
     path[2] = tip.z;
     this.strength[0] = strength;
     this.born[0] = time;
+    this.flownAt[0] = this.flown;
+    this.clock.value = time;
 
     const position = this.position.array as Float32Array;
     const alpha = this.alpha.array as Float32Array;
+    const mark = this.mark.array as Float32Array;
     const count = this.count;
     let travelled = 0;
     for (let i = 0; i < count; i++) {
@@ -132,9 +205,11 @@ export class Trail {
       // The last point is always clear, so that the ribbon never stops dead.
       const fade = (1 - along) * (1 - along) * (1 - age) * (i === count - 1 ? 0 : 1);
       alpha[i * 2] = alpha[i * 2 + 1] = this.strength[i] * fade;
+      mark[i * 2] = mark[i * 2 + 1] = this.flownAt[i] % WRAP;
     }
     this.position.needsUpdate = true;
     this.alpha.needsUpdate = true;
+    this.mark.needsUpdate = true;
     this.geometry.setDrawRange(0, Math.max(0, count - 1) * 6);
   }
 

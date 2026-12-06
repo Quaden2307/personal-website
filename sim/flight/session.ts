@@ -423,8 +423,8 @@ export class FlightSession implements Pilot {
     });
     this.lighting.applyTo(mesh.object);
     if (mesh.loose) this.lighting.applyTo(mesh.loose);
-    const { tint, length, widthNear, widthFar } = mesh.streaks;
-    this.trails = mesh.streaks.points.map(() => new Trail(tint, length, widthNear, widthFar));
+    const { tint, length, widthNear, widthFar, look } = mesh.streaks;
+    this.trails = mesh.streaks.points.map(() => new Trail(tint, length, widthNear, widthFar, look));
     for (const trail of this.trails) this.sim.scene.add(trail.mesh);
     return mesh;
   }

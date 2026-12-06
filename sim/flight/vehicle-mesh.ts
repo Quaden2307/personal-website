@@ -11,6 +11,7 @@ import { createCarpet } from "./carpet";
 import { createDragon } from "./dragon";
 import { createPlane } from "./plane";
 import type { FlightPath } from "./path";
+import type { TrailLook } from "./trails";
 
 /** The streaks a vehicle leaves in the air: where they start, in the vehicle's own coordinates, and how they look. */
 export interface Streaks {
@@ -21,6 +22,8 @@ export interface Streaks {
   /** Width where the streak leaves the vehicle, and where it ends (m). */
   readonly widthNear: number;
   readonly widthFar: number;
+  /** White vapour that frays into wisps (the default), or a magic trail of twinkling motes of light. */
+  readonly look?: TrailLook;
 }
 
 /** How the vehicle is moving this frame, for the parts that move by themselves. */

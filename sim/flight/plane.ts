@@ -906,8 +906,8 @@ export function createPlane(): VehicleMesh {
       ],
       tint: 0xffffff,
       length: 13,
-      widthNear: 0.05,
-      widthFar: 0.26,
+      widthNear: 0.07,
+      widthFar: 0.34,
     },
     update({ dt, time, pace }) {
       // The control surfaces follow how the plane is turning, as if the pilot's hands were on the controls: the
