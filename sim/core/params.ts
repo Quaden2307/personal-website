@@ -29,6 +29,7 @@ export function readParams(search: string, isDevelopment: boolean): SimParams {
     forceWebGL: flag("gl"),
     flight: query.get("fly") !== "0" && query.get("fly") !== "false",
     perf: flag("perf"),
+    perfStudy: query.get("perf") === "study",
     antialias: query.get("aa") === null ? null : flag("aa"),
     pixelRatio: number("pr") !== null && number("pr")! > 0 ? number("pr") : null,
   };

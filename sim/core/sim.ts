@@ -4,6 +4,7 @@ import { installDebugHandle } from "./debug";
 import { FixedClock } from "./loop";
 import { createOverlay, type Overlay } from "./overlay";
 import { FrameProfiler, type DrawCount, type PerfReport } from "./perf";
+import { runPerfStudy } from "./perf-study";
 import { createRng } from "./rng";
 import { ResolutionGovernor } from "./resolution";
 import { keepColourOutOfShadows } from "./shadows";
@@ -157,6 +158,10 @@ export class Sim {
   private triangles = 0;
   /** With ?perf=1: times each part of every frame. */
   private readonly profiler: FrameProfiler | null;
+  /** While the frame study runs (?perf=study): every frame is drawn, and the governor leaves the pixel ratio alone. */
+  private holding = false;
+  /** The pixel ratio the frame study asks for, or null for the usual one. */
+  private studyRatio: number | null = null;
 
   private constructor(parts: SimParts) {
     this.host = parts.host;
@@ -245,6 +250,8 @@ export class Sim {
       started.placeCameraAtStart();
       ctx.reportProgress(1, "Ready");
       await renderer.setAnimationLoop((now: number) => started.frame(now));
+      // The study starts once the page has finished setting up (the flight, if any, is added after this returns).
+      if (params.perfStudy && started.profiler) setTimeout(() => void started.runStudy(), 1500);
       return started;
     } catch (error) {
       try {
@@ -394,7 +401,7 @@ export class Sim {
       this.lastDrawAt = now;
     }
     // Fewer pixels when the computer falls behind, more when it has time to spare (sim/core/resolution.ts).
-    if (!this.paused && this.drewLastFrame && this.governor?.update(frameSeconds, now)) this.resize();
+    if (!this.paused && !this.holding && this.drewLastFrame && this.governor?.update(frameSeconds, now)) this.resize();
 
     if (profiler && this.drewLastFrame) {
       profiler.add("frame", performance.now() - frameStart);
@@ -410,7 +417,7 @@ export class Sim {
 
   /** A running simulation draws every frame. A paused one draws while something has just changed, and now and then after that. */
   private shouldDraw(now: number): boolean {
-    if (!this.paused) return true;
+    if (!this.paused || this.holding) return true;
     if (this.stale) {
       this.stale = false;
       this.settleUntil = now + SETTLE_TIME;
@@ -449,14 +456,47 @@ export class Sim {
     if (this.disposed) return;
     const width = Math.max(1, Math.floor(this.host.clientWidth));
     const height = Math.max(1, Math.floor(this.host.clientHeight));
-    const fullRatio = Math.min(window.devicePixelRatio || 1, this.params.pixelRatio ?? pixelRatioCap[this.quality]);
+    const fullRatio = this.fullPixelRatio();
     this.governor?.setFullRatio(fullRatio);
-    this.renderer.setPixelRatio(fullRatio * (this.governor?.scale ?? 1));
+    this.renderer.setPixelRatio(this.studyRatio ?? fullRatio * (this.governor?.scale ?? 1));
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     // Changing the size clears the canvas.
     this.stale = true;
+  }
+
+  /** The most screen pixels per CSS pixel drawn, before the governor takes any away. */
+  private fullPixelRatio(): number {
+    return Math.min(window.devicePixelRatio || 1, this.params.pixelRatio ?? pixelRatioCap[this.quality]);
+  }
+
+  /** With ?perf=study: measures where the frame time goes, part by part, and shows the results. */
+  private async runStudy(): Promise<void> {
+    const profiler = this.profiler;
+    if (!profiler || this.disposed) return;
+    await runPerfStudy({
+      scene: this.scene,
+      host: this.host,
+      views: () => this.world.bookmarks.map((bookmark) => bookmark.name),
+      goto: (view) => this.gotoBookmark(view),
+      hold: (on) => {
+        this.holding = on;
+        this.governor?.restart(performance.now());
+      },
+      setPixelRatio: (ratio) => {
+        this.studyRatio = ratio;
+        this.resize();
+      },
+      pixelRatio: () => this.fullPixelRatio(),
+      report: () => profiler.report(),
+      resetReport: () => profiler.reset(),
+      describe: () => {
+        const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+        return `${this.backend}, ${this.gpu}, ${this.quality}, ${size.x}x${size.y}`;
+      },
+      disposed: () => this.disposed,
+    });
   }
 
   // ----- Read-outs --------------------------------------------------------

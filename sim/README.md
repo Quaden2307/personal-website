@@ -43,6 +43,7 @@ The simulator behind `/fly`: a small plane, a magic carpet or a Chinese dragon f
 | `aa=0`, `aa=1` | Multisampling off or on, whatever the quality tier says |
 | `pr=<ratio>` | Draw at most this many screen pixels per CSS pixel, in place of the quality tier's cap |
 | `perf=1` | Time every frame: the overlay shows the main thread's parts (flight, vehicle, world, render) and, on WebGPU where the browser offers timestamp queries, each render pass on the graphics chip. Turns on `debug`. See `sim/core/perf.ts` |
+| `perf=study` | Everything `perf=1` does, and a frame study the page runs by itself: at two camera bookmarks it measures the frame as drawn, then with each heavy part of the scenery hidden in turn, then with half the pixels, and shows the results with a button that copies them. Takes about a minute and a half on a computer that keeps up; add `fly=0` to leave the vehicle and panels out. See `sim/core/perf-study.ts` |
 
 ## Running it
 

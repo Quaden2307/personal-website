@@ -46,6 +46,8 @@ export interface SimParams {
   flight: boolean;
   /** Time each part of every frame, on the main thread and on the graphics chip (sim/core/perf.ts). Turns on debug. */
   perf: boolean;
+  /** With `perf=study`: measure where the frame time goes, part by part, and show the results (sim/core/perf-study.ts). */
+  perfStudy: boolean;
   /** Smooth edges with multisampling, or not; null leaves it to the quality tier. */
   antialias: boolean | null;
   /** The most screen pixels per CSS pixel to draw; null leaves it to the quality tier. */

@@ -126,6 +126,8 @@ interface TimestampPool {
 
 /** The sums a window of frames builds up. */
 class Window {
+  /** The first frame (by the renderer's count) whose graphics chip timings belong to this window. */
+  since = 0;
   frames = 0;
   frameTime = 0;
   cpu = new Map<string, number>();
@@ -253,6 +255,8 @@ export class FrameProfiler {
   /** Starts a new window. */
   reset(): void {
     this.window = new Window();
+    // Timings still on their way for frames drawn before now belong to the window before.
+    this.window.since = this.renderer.info.frame + 1;
   }
 
   report(): PerfReport {
@@ -295,6 +299,7 @@ export class FrameProfiler {
           this.namer.names.delete(uid);
           const frame = Number(uid.slice(uid.lastIndexOf(":f") + 2));
           for (const window of [this.window, this.second]) {
+            if (frame < window.since) continue;
             window.gpuFrames.add(frame);
             const sum = window.passes.get(name) ?? { ms: 0, calls: 0 };
             sum.ms += ms;
