@@ -92,11 +92,13 @@ interface SprayTier {
   perCrown: number;
   /** Clumps of leaves per broadleaf crown, which its cards are shared out among. */
   clumps: number;
+  /** How far a clump's cards spread from its middle, as a share of the crown's size. */
+  spread: number;
   size: number;
 }
 const SPRAYS: readonly SprayTier[] = [
-  { inner: 0, outer: 70, fade: 0, perCrown: 560, clumps: 24, size: 1.2 },
-  { inner: 70, outer: 170, fade: 50, perCrown: 48, clumps: 12, size: 2.4 },
+  { inner: 0, outer: 70, fade: 0, perCrown: 700, clumps: 30, spread: 0.27, size: 1.2 },
+  { inner: 70, outer: 170, fade: 50, perCrown: 112, clumps: 20, spread: 0.34, size: 2.4 },
 ];
 /**
  * Where one tier of cards meets the next, the crowns are handed over card by card across this
@@ -112,12 +114,24 @@ const HANDOVER_STEP = 8;
  * instead of in a ring that moves ahead of the camera.
  */
 const RING_SPREAD = 0.12;
-/**
- * A clump of leaves on a broadleaf crown: how far its cards spread from its middle, and how
- * far its middle stands out from the dome, both as shares of the crown's size.
- */
-const CLUMP_SPREAD = 0.27;
+/** How far the middle of a clump of leaves on a broadleaf crown stands out from the dome, as a share of the crown's size. */
 const CLUMP_BULGE = 0.12;
+/**
+ * The clumps run on their spiral from the top of the dome (1) down past its rim (RIM, as a
+ * share of the crown's height) to SKIRT_LOW: those below the rim hang on the skirt.
+ */
+const RIM = -0.1;
+const SKIRT_LOW = -0.45;
+/**
+ * Close to the camera, where the cards of leaves are many and small, a smooth dome under them
+ * shows between them as a mossy boulder: there the crown's skin is drawn this much smaller,
+ * a dark core inside a shell of leaves, as a real crown is. It is drawn so out to HOLLOW_NEAR
+ * metres and at full size again by HOLLOW_FAR, where the cards are fewer and larger and the
+ * skin is what keeps the crown from looking threadbare.
+ */
+const HOLLOW = 0.25;
+const HOLLOW_NEAR = 45;
+const HOLLOW_FAR = 90;
 
 /**
  * How brightly the crowns glow where the sun shines through them toward the camera: less than
@@ -269,7 +283,7 @@ export class CrownField {
       const reach = ring.outer === this.outer ? ring.outer : ring.outer * (1 + RING_SPREAD);
       const columns = Math.ceil((2 * reach) / CELL) + 2;
       geometry.instanceCount = columns * columns;
-      const nodes = this.crownNodes(columns, ring.inner, ring.outer, ring.outer === this.outer);
+      const nodes = this.crownNodes(columns, ring.inner, ring.outer, ring.outer === this.outer, options.sprays);
       // Within reach of the cards of leaves the crowns' skin is the shade between them.
       const sprayed = options.sprays ? float(1).sub(smoothstep(SPRAYS[1].outer - SPRAYS[1].fade, SPRAYS[1].outer, positionWorld.sub(this.viewer).length())) : undefined;
       const material = createCanopyMaterial(sun.direction, sun.color, light, { hue: nodes.hue, inner: sprayed, glow: CROWN_GLOW });
@@ -394,7 +408,7 @@ export class CrownField {
    * cone for a conifer. Crowns outside [inner, outer) metres of the camera, in the chunks, on
    * cliffs or past the rim shrink to nothing.
    */
-  private crownNodes(columns: number, inner: number, outer: number, fadeOut: boolean) {
+  private crownNodes(columns: number, inner: number, outer: number, fadeOut: boolean, sprays: boolean) {
     const { cx, cz } = this.cellOf(instanceIndex, columns);
     const crown = this.crownOf(cx, cz);
     const { conifer, stretch, turn } = crown;
@@ -413,7 +427,10 @@ export class CrownField {
       const out = unit.xz.div(max(unit.xz.length(), 1e-4));
       const taper = pow(float(1).sub(max(level, 0)), CONE_TAPER);
       const shaped = conifer.select(vec3(out.x.mul(taper), level, out.y.mul(taper)), unit);
-      const local = shaped.mul(stretch).mul(keep);
+      // Where the cards of leaves are thickest the crown's skin is drawn in under them (see
+      // HOLLOW), so that the leaves make its outline.
+      const hollow = sprays ? float(1).sub(smoothstep(HOLLOW_NEAR, HOLLOW_FAR, this.rangeOf(crown))).mul(HOLLOW) : float(0);
+      const local = shaped.mul(stretch).mul(keep).mul(float(1).sub(hollow));
       // Normals: the dome's take the inverse of the stretch; the cone's lean out by its slope.
       const domeNormal = normalGeometry.div(stretch);
       const coneNormal = vec3(out.x.mul(stretch.y), stretch.x, out.y.mul(stretch.y));
@@ -464,28 +481,34 @@ export class CrownField {
     const clumpSeed = crown.key.mul(uint(64)).add(clump);
     const clumpRandom = (stream: number): FloatNode => hash(clumpSeed.add(uint(stream * 536_870_912 + 268_435_456)));
 
-    // Broadleaf: the clumps spread evenly over the dome above its rim, on a spiral from the
+    // Broadleaf: the clumps spread evenly over the dome and its skirt, on a spiral from the
     // top down (each a step of the golden angle round from the last), turned and jostled a
-    // little on each crown; each card within CLUMP_SPREAD of its clump's middle, evenly.
+    // little on each crown; each card within the tier's spread of its clump's middle, evenly.
     const step = clump.toFloat();
     const crownTurn = hash(crown.key.add(uint(3_758_096_384))).mul(Math.PI * 2);
     const clumpAround = step.mul(2.39996).add(crownTurn).add(clumpRandom(0).sub(0.5).mul(0.5));
-    const clumpY = float(1).sub(step.add(0.5).add(clumpRandom(1).sub(0.5).mul(0.6)).div(tier.clumps).mul(0.95));
-    const spread = random(1).sqrt().mul(CLUMP_SPREAD);
+    const clumpY = float(1).sub(step.add(0.5).add(clumpRandom(1).sub(0.5).mul(0.6)).div(tier.clumps).mul(1 - SKIRT_LOW));
+    const spread = random(1).sqrt().mul(tier.spread);
     const angle = random(0).mul(Math.PI * 2);
     const clumpAcross = float(1).sub(clumpY.mul(clumpY)).max(0).sqrt();
     const around = clumpAround.add(cos(angle).mul(spread).div(clumpAcross.max(0.35)));
-    const y = clamp(clumpY.add(sin(angle).mul(spread)), -0.05, 1);
+    // Where the card falls on the spiral. Above the rim it lies on the dome; below it, it hangs
+    // on the skirt (see hang below) where that reaches down to lower ground, and otherwise it
+    // folds back up onto the low part of the dome.
+    const fall = clamp(clumpY.add(sin(angle).mul(spread)), SKIRT_LOW, 1);
+    const low = fall.lessThan(RIM);
+    const y = low.select(float(2 * RIM).sub(fall), fall);
     const across = float(1).sub(y.mul(y)).max(0).sqrt();
     // The lumps of domeLumps in crownLayout.ts, so that the cards lie on the drawn dome.
-    const lumps = float(1)
-      .add(cos(around.mul(3).add(1.3)).mul(float(1).sub(y)).mul(0.1))
-      .add(cos(around.mul(5).sub(0.4)).mul(across).mul(0.07))
-      .add(cos(y.mul(7).add(around.mul(2))).mul(0.05));
+    const lumpsAt = (height: FloatNode, out: FloatNode) =>
+      float(1)
+        .add(cos(around.mul(3).add(1.3)).mul(float(1).sub(height)).mul(0.1))
+        .add(cos(around.mul(5).sub(0.4)).mul(out).mul(0.07))
+        .add(cos(height.mul(7).add(around.mul(2))).mul(0.05));
     // Each clump a mound standing out from the dome: highest in its middle.
-    const inClump = float(1).sub(spread.div(CLUMP_SPREAD).pow(2));
+    const inClump = float(1).sub(spread.div(tier.spread).pow(2));
     const sphere = vec3(across.mul(cos(around)), y, across.mul(sin(around)));
-    const dome = sphere.mul(lumps.add(inClump.mul(CLUMP_BULGE)));
+    const dome = sphere.mul(lumpsAt(y, across).add(inClump.mul(CLUMP_BULGE)));
     // Conifer: anywhere on the cone, more toward its broad foot.
     const coneAround = random(0).mul(Math.PI * 2);
     const level = float(1).sub(random(1).sqrt());
@@ -499,15 +522,29 @@ export class CrownField {
     const s = sin(turn);
     const turned = (v: THREE.Node<"vec3">) => vec3(v.x.mul(c).add(v.z.mul(s)), v.y, v.z.mul(c).sub(v.x.mul(s)));
     const foot = vec3(crown.x, crown.ground.add(crown.raise.mul(crown.grow)), crown.z);
-    const width = random(2).mul(0.5).add(0.75).mul(tier.size).mul(keep);
+    // A broadleaf crown bigger than most carries bigger cards, so that it is as fully covered
+    // as a middling one rather than a bare dome with a few sprays on it.
+    const bigger = conifer.select(float(1), clamp(stretch.x.add(stretch.z).div(2 * 5.2), 0.85, 1.7));
+    const width = random(2).mul(0.5).add(0.75).mul(tier.size).mul(keep).mul(bigger);
     // The card stands a little proud of the crown, so its edge breaks the outline.
-    const worldNormal = turned(normal);
-    const centre = foot.add(turned(local)).add(worldNormal.mul(width.mul(0.18)));
+    let worldNormal: THREE.Node<"vec3"> = turned(normal);
+    let centre: THREE.Node<"vec3"> = foot.add(turned(local)).add(worldNormal.mul(width.mul(0.18)));
+    // On a slope, or under a crown lifted clear of the rest, the skirt reaches down to the
+    // ground (see crownNodes) and would show as a bare wall under the leaves: the cards that
+    // fall below the rim hang on it instead, from the rim down to the ground, facing out.
+    const rimOut = vec3(cos(around), 0, sin(around)).mul(lumpsAt(float(RIM), float(1)).mul(0.98));
+    const rim = foot.add(turned(rimOut.mul(stretch).mul(crown.grow))).add(vec3(0, stretch.y.mul(crown.grow).mul(RIM), 0));
+    const below = texture(this.map, rim.xz.add(MAP_HALF).div(2 * MAP_HALF)).level(float(0)).r.add(MAP_BASE - SINK);
+    const drop = float(RIM).sub(fall).div(RIM - SKIRT_LOW);
+    const hang = low.and(conifer.not()).and(below.lessThan(rim.y.sub(1)));
+    const sideNormal = turned(normalize(vec3(cos(around).div(stretch.x), 0, sin(around).div(stretch.z))));
+    worldNormal = hang.select(sideNormal, worldNormal);
+    centre = hang.select(vec3(rim.x, mix(rim.y, below.add(0.4), drop), rim.z).add(sideNormal.mul(width.mul(0.18))), centre);
     // Low on a crown little light arrives, as on the baked trees, and less at a clump's edge
-    // than on its top, which is what tells one clump from the next.
+    // than on its top, which is what tells one clump from the next; under the rim, least.
     const height = conifer.select(level, y);
     const clumpLight = conifer.select(float(1), inClump.mul(0.5).add(0.5));
-    const occlusion = smoothstep(-0.15, 0.85, height).mul(0.75).add(0.1).mul(clumpLight);
+    const occlusion = hang.select(mix(float(0.3), float(0.12), drop), smoothstep(-0.15, 0.85, height).mul(0.75).add(0.1)).mul(clumpLight);
     const stand = mx_noise_float(centre.mul(0.018)).mul(0.5).add(0.5);
     const tone = clamp(crown.hue.mul(0.75).add(stand.mul(0.25)).add(clumpRandom(2).sub(0.5).mul(0.14)).add(random(3).sub(0.5).mul(0.1)).sub(0.05), 0, 1);
     return { centre, normal: worldNormal, width, spin: random(4).mul(Math.PI * 2), tone, occlusion, seed };
