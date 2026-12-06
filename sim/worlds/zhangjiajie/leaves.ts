@@ -216,7 +216,12 @@ export function createCardMaterial(card: CardNodes, view: { right: Vec3Node; up:
   } else if (key) {
     material.setupLightingModel = () => new FoliageLighting(key);
   }
-  material.maskNode = leaf.g.greaterThan(0.35);
+  // The leaves' outline. With multisampling each pixel on an edge is covered in proportion
+  // to the soft edge of the picture, so the edges stay smooth as the cards move instead of
+  // crawling and sparkling; without it, a hard cut at the same place.
+  material.opacityNode = leaf.g;
+  material.alphaTest = 0.35;
+  material.alphaToCoverage = true;
   return material;
 }
 

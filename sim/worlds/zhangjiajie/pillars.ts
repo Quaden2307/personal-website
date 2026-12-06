@@ -1,4 +1,5 @@
 import * as THREE from "three/webgpu";
+import { attribute, interleavedGradientNoise, screenCoordinate } from "three/tsl";
 import type { BakedMesh, ShapeInfo, WorldAssets } from "./assets";
 
 /**
@@ -10,6 +11,36 @@ import type { BakedMesh, ShapeInfo, WorldAssets } from "./assets";
 const LOD_DISTANCES = [240, 450, 880];
 /** Pillars closer than this always stay in, so that they can cast shadows into view. */
 const SHADOW_RANGE = 900;
+/**
+ * How long a pillar in view takes to change from one detail level to the next, in seconds.
+ * Over that time the two are both drawn, each in a share of the pixels that moves from the
+ * old level to the new one, so the pillar dissolves from one into the other: swapped in a
+ * single frame, a wall of shrubs that the coarser level leaves out would vanish at once.
+ */
+const CROSSFADE = 0.4;
+/** A pillar changes level only once it is this share past the distance at which the levels meet, so one hovering near that distance does not flicker between them. */
+const HYSTERESIS = 0.04;
+/** A camera that moves further than this in one frame (m) has jumped: the pillars take their new levels at once. */
+const JUMP = 60;
+
+/** The detail level for a distance already scaled for the pillar's size and the view. */
+function levelAt(scaled: number): number {
+  return scaled < LOD_DISTANCES[0] ? 0 : scaled < LOD_DISTANCES[1] ? 1 : scaled < LOD_DISTANCES[2] ? 2 : 3;
+}
+
+/**
+ * The mask for the meshes that draw pillars changing level (see CROSSFADE). Their `fade`
+ * attribute is, for the level coming in, the share of the change done (0 to 1), and for the
+ * level going out, 1 plus that share. Each pixel draws one of the two, chosen by a fixed
+ * pattern of noise on the screen, so between them they cover the pillar once.
+ */
+export function crossfadeMask() {
+  const fade = attribute<"float">("fade", "float");
+  const noise = interleavedGradientNoise(screenCoordinate.xy);
+  // Coming in: the pixels whose noise is below the share done. Going out: the others.
+  const margin = fade.lessThan(1).select(fade.sub(noise), noise.sub(fade.sub(1)).add(1e-4));
+  return margin.greaterThan(0);
+}
 
 interface Instance {
   shape: number;
@@ -24,6 +55,13 @@ interface Instance {
   tint: number;
   /** Bigger pillars keep their detail for longer. */
   size: number;
+  /** The detail level drawn, or -1 when the pillar was left out last frame. */
+  shown: number;
+  /** While the pillar changes level (see CROSSFADE): the level it is changing from, and when the change began (ms); -1 otherwise. */
+  from: number;
+  since: number;
+  /** Whether it was in view last frame. */
+  seen: boolean;
 }
 
 interface Level {
@@ -31,6 +69,11 @@ interface Level {
   baked: BakedMesh;
   tint: THREE.InstancedBufferAttribute;
   count: number;
+  /** The same level for pillars changing to or from it, each drawn in its share of the pixels. */
+  fading: THREE.InstancedMesh;
+  fadingTint: THREE.InstancedBufferAttribute;
+  fade: THREE.InstancedBufferAttribute;
+  fadingCount: number;
 }
 
 /**
@@ -48,10 +91,22 @@ export class PillarField {
   private readonly scratch = new THREE.Matrix4();
   private readonly closest = new THREE.Vector3();
   private readonly axis = new THREE.Line3();
+  private readonly lastCamera = new THREE.Vector3(Infinity, 0, 0);
+  /**
+   * Frames left in which a hidden pillar is drawn by the fading meshes, so that their shaders
+   * are built while the world loads rather than in the middle of a flight, at the first change
+   * of level, where building them would stall the frame or leave the pillar out until done.
+   */
+  private warmFrames = 3;
   private drawn = 0;
+  private fadingDrawn = 0;
   private triangles = 0;
 
-  constructor(assets: WorldAssets, rock: THREE.Material, canopy: THREE.Material, castShadows: boolean) {
+  /**
+   * @param rock, canopy  The materials of the two parts.
+   * @param fading        The same materials masked with crossfadeMask(), for pillars changing level.
+   */
+  constructor(assets: WorldAssets, rock: THREE.Material, canopy: THREE.Material, fading: { rock: THREE.Material; canopy: THREE.Material }, castShadows: boolean) {
     const { data, meshes } = assets;
     const perShape = data.shapes.map(() => 0);
     const position = new THREE.Vector3();
@@ -78,6 +133,10 @@ export class PillarField {
           box,
           tint,
           size: shape.lodScale ?? 1,
+          shown: -1,
+          from: -1,
+          since: 0,
+          seen: false,
         });
         continue;
       }
@@ -91,14 +150,18 @@ export class PillarField {
         sphere: new THREE.Sphere(new THREE.Vector3(x, y + (shape.height * sy) / 2, z), radius),
         tint,
         size: Math.min(1.8, Math.max(1, (shape.radius * s) / 60)),
+        shown: -1,
+        from: -1,
+        since: 0,
+        seen: false,
       });
     }
 
     data.shapes.forEach((shape, shapeIndex) => {
       const parts: Level[][] = [];
-      for (const [part, material, lods] of [
-        ["rock", rock, shape.rockLods],
-        ["canopy", canopy, shape.canopyLods],
+      for (const [part, material, fadingMaterial, lods] of [
+        ["rock", rock, fading.rock, shape.rockLods],
+        ["canopy", canopy, fading.canopy, shape.canopyLods],
       ] as const) {
         const list: Level[] = [];
         for (let lod = 0; lod < lods; lod++) {
@@ -117,7 +180,26 @@ export class PillarField {
           mesh.castShadow = castShadows && lod < 3;
           mesh.receiveShadow = true;
           this.group.add(mesh);
-          list.push({ mesh, baked, tint, count: 0 });
+          // The fading copy shares the baked mesh's buffers and has instance data of its own.
+          const fadingGeometry = new THREE.BufferGeometry();
+          for (const [name, data] of Object.entries(baked.geometry.attributes)) if (name !== "tint") fadingGeometry.setAttribute(name, data);
+          fadingGeometry.setIndex(baked.geometry.getIndex());
+          const fadingTint = new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1);
+          const fade = new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1);
+          fadingTint.setUsage(THREE.DynamicDrawUsage);
+          fade.setUsage(THREE.DynamicDrawUsage);
+          fadingGeometry.setAttribute("tint", fadingTint);
+          fadingGeometry.setAttribute("fade", fade);
+          const fadingMesh = new THREE.InstancedMesh(fadingGeometry, fadingMaterial, capacity);
+          fadingMesh.name = `${part}_${shape.id}_lod${lod}_fading`;
+          fadingMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+          fadingMesh.count = 0;
+          fadingMesh.visible = false;
+          fadingMesh.frustumCulled = false;
+          fadingMesh.castShadow = mesh.castShadow;
+          fadingMesh.receiveShadow = true;
+          this.group.add(fadingMesh);
+          list.push({ mesh, baked, tint, count: 0, fading: fadingMesh, fadingTint, fade, fadingCount: 0 });
         }
         parts.push(list);
       }
@@ -133,9 +215,20 @@ export class PillarField {
     camera.updateMatrixWorld();
     this.projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     this.frustum.setFromProjectionMatrix(this.projection);
-    for (const parts of this.levels) for (const list of parts) for (const level of list) level.count = 0;
+    for (const parts of this.levels) {
+      for (const list of parts) {
+        for (const level of list) {
+          level.count = 0;
+          level.fadingCount = 0;
+        }
+      }
+    }
 
+    const now = performance.now();
+    const jumped = this.lastCamera.distanceTo(camera.position) > JUMP;
+    this.lastCamera.copy(camera.position);
     this.drawn = 0;
+    this.fadingDrawn = 0;
     const zoom = (Math.tan((camera.fov * Math.PI) / 360) / Math.tan(Math.PI / 6)) * (900 / Math.max(480, frameHeight));
     for (const instance of this.instances) {
       let distance: number;
@@ -147,19 +240,86 @@ export class PillarField {
         distance = this.closest.distanceTo(camera.position);
       }
       const inView = this.frustum.intersectsSphere(instance.sphere);
-      if (!inView && distance > SHADOW_RANGE + instance.sphere.radius) continue;
+      if (!inView && distance > SHADOW_RANGE + instance.sphere.radius) {
+        instance.shown = -1;
+        instance.from = -1;
+        instance.seen = false;
+        continue;
+      }
       const scaled = (distance * zoom) / instance.size;
-      let lod = scaled < LOD_DISTANCES[0] ? 0 : scaled < LOD_DISTANCES[1] ? 1 : scaled < LOD_DISTANCES[2] ? 2 : 3;
+      let lod = levelAt(scaled);
+      // Near the distance where two levels meet, keep the level drawn until a little past it.
+      if (instance.shown >= 0 && lod !== instance.shown && levelAt(lod > instance.shown ? scaled / (1 + HYSTERESIS) : scaled * (1 + HYSTERESIS)) === instance.shown) lod = instance.shown;
       // Out of view, a pillar is only there for the shadow it may cast into view: a coarse shape will do.
       if (!inView && lod < 2) lod = 2;
+
+      // A pillar coming into view, or seen from a camera that has jumped, takes its level at
+      // once; one in view changes level over CROSSFADE seconds.
+      if (instance.shown < 0 || !inView || !instance.seen || jumped) {
+        instance.shown = lod;
+        instance.from = -1;
+      } else if (lod !== instance.shown) {
+        if (instance.from === lod) {
+          // Turning back part way: the change runs backward from where it had got to.
+          const done = Math.min(1, (now - instance.since) / (CROSSFADE * 1000));
+          instance.since = now - (1 - done) * CROSSFADE * 1000;
+        } else {
+          instance.since = now;
+        }
+        instance.from = instance.shown;
+        instance.shown = lod;
+      }
+      instance.seen = inView;
+      let done = 1;
+      if (instance.from >= 0) {
+        done = (now - instance.since) / (CROSSFADE * 1000);
+        if (done >= 1) {
+          instance.from = -1;
+          done = 1;
+        }
+      }
+
       this.drawn++;
       for (const list of this.levels[instance.shape]) {
         if (list.length === 0) continue;
-        const level = list[Math.min(lod, list.length - 1)];
+        const level = list[Math.min(instance.shown, list.length - 1)];
+        const old = instance.from >= 0 ? list[Math.min(instance.from, list.length - 1)] : level;
+        if (old === level) {
+          this.scratch.multiplyMatrices(instance.matrix, level.baked.matrix);
+          level.mesh.setMatrixAt(level.count, this.scratch);
+          level.tint.array[level.count] = instance.tint;
+          level.count++;
+          continue;
+        }
+        // Changing level: the new level in the share of the pixels done so far, the old one in the rest.
+        for (const [into, fade] of [
+          [level, done],
+          [old, 1 + done],
+        ] as const) {
+          this.scratch.multiplyMatrices(instance.matrix, into.baked.matrix);
+          into.fading.setMatrixAt(into.fadingCount, this.scratch);
+          into.fadingTint.array[into.fadingCount] = instance.tint;
+          into.fade.array[into.fadingCount] = fade;
+          into.fadingCount++;
+        }
+        this.fadingDrawn++;
+      }
+    }
+
+    if (this.warmFrames > 0) {
+      this.warmFrames--;
+      // One pillar for each part (rock, canopy), coming in at the very start of its change, so
+      // every pixel is masked out.
+      for (let part = 0; part < 2; part++) {
+        const instance = this.instances.find((candidate) => this.levels[candidate.shape][part].length > 0);
+        if (!instance) continue;
+        const level = this.levels[instance.shape][part][0];
+        if (level.fadingCount >= level.fading.instanceMatrix.count) continue;
         this.scratch.multiplyMatrices(instance.matrix, level.baked.matrix);
-        level.mesh.setMatrixAt(level.count, this.scratch);
-        level.tint.array[level.count] = instance.tint;
-        level.count++;
+        level.fading.setMatrixAt(level.fadingCount, this.scratch);
+        level.fadingTint.array[level.fadingCount] = 0;
+        level.fade.array[level.fadingCount] = 0;
+        level.fadingCount++;
       }
     }
 
@@ -174,6 +334,14 @@ export class PillarField {
             level.tint.needsUpdate = true;
             this.triangles += level.count * level.baked.triangles;
           }
+          level.fading.count = level.fadingCount;
+          level.fading.visible = level.fadingCount > 0;
+          if (level.fadingCount > 0) {
+            level.fading.instanceMatrix.needsUpdate = true;
+            level.fadingTint.needsUpdate = true;
+            level.fade.needsUpdate = true;
+            this.triangles += level.fadingCount * level.baked.triangles;
+          }
         }
       }
     }
@@ -186,6 +354,7 @@ export class PillarField {
     return {
       pillars: this.instances.length,
       pillarsDrawn: this.drawn,
+      pillarPartsChangingLevel: this.fadingDrawn,
       pillarTriangles: Math.round(this.triangles),
       trianglesByLevel: byLevel.map((count) => Math.round(count / 1000)),
     };
@@ -193,6 +362,15 @@ export class PillarField {
 
   dispose(): void {
     this.group.removeFromParent();
-    for (const parts of this.levels) for (const list of parts) for (const level of list) level.mesh.dispose();
+    for (const parts of this.levels) {
+      for (const list of parts) {
+        for (const level of list) {
+          level.mesh.dispose();
+          level.fading.dispose();
+          // Its buffers are shared with the baked mesh, which goes with the assets straight after.
+          level.fading.geometry.dispose();
+        }
+      }
+    }
   }
 }

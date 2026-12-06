@@ -12,7 +12,7 @@ import { CrownField } from "./crowns";
 import { LeafCards, type LeafSource } from "./leaves";
 import { atmosphere } from "./look";
 import { createCanopyMaterial, createRockMaterial } from "./materials";
-import { PillarField } from "./pillars";
+import { crossfadeMask, PillarField } from "./pillars";
 
 /** The viewpoint on the spur of the south rim that the main reference photo is matched from. */
 const VIEWPOINT: readonly [number, number, number] = [37, 352, 1896];
@@ -56,7 +56,16 @@ const createWorld: WorldFactory = () => {
   const foliageVector = new THREE.Vector3(...foliageDirection(atmosphere));
   const forward = new THREE.Vector3();
   const frameSize = new THREE.Vector2();
+  const cssSize = new THREE.Vector2();
+  /** The frame height the pillars choose their detail for (see update), and the canvas height it was found at. */
+  let detailHeight = 0;
+  let detailCssHeight = -1;
   const focus = new THREE.Vector3();
+  /** Across and up the shadow map, as the sun's shadow camera sees the world (it looks along -lightVector with the world's up). */
+  const shadowAcross = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), lightVector).normalize();
+  const shadowUp = new THREE.Vector3().crossVectors(lightVector, shadowAcross);
+  /** The size of one texel of the shadow map, measured across the light, in metres; 0 without shadows. */
+  let shadowTexel = 0;
   const owned: { dispose(): void }[] = [];
   const added: THREE.Object3D[] = [];
 
@@ -134,6 +143,7 @@ const createWorld: WorldFactory = () => {
         renderer.shadowMap.enabled = true;
         sun.castShadow = true;
         sun.shadow.mapSize.set(shadowSize, shadowSize);
+        shadowTexel = (2 * SHADOW_REACH) / shadowSize;
         const shadowCamera = sun.shadow.camera;
         shadowCamera.left = -SHADOW_REACH;
         shadowCamera.right = SHADOW_REACH;
@@ -157,9 +167,13 @@ const createWorld: WorldFactory = () => {
       const rock = createRockMaterial();
       const light = { direction: lightVector, color: sunColor, intensity: atmosphere.sun.intensity, sun: sunVector, foliage: foliageVector };
       const canopy = createCanopyMaterial(sunVector, sunColor, light);
-      owned.push(rock, canopy);
+      // The same again for pillars part way through changing detail level, drawn in a share of the pixels.
+      const fading = { rock: createRockMaterial(), canopy: createCanopyMaterial(sunVector, sunColor, light) };
+      fading.rock.maskNode = crossfadeMask();
+      fading.canopy.maskNode = crossfadeMask();
+      owned.push(rock, canopy, fading.rock, fading.canopy);
 
-      pillars = new PillarField(assets, rock, canopy, shadowSize > 0);
+      pillars = new PillarField(assets, rock, canopy, fading, shadowSize > 0);
       scene.add(pillars.group);
 
       // Sprays of leaves on the crowns around the viewpoint: the ground there, and the
@@ -262,7 +276,14 @@ const createWorld: WorldFactory = () => {
       if (!context) return;
       const camera = context.camera;
       fog?.update(time);
-      pillars?.update(camera, context.renderer.getDrawingBufferSize(frameSize).y);
+      // The pillars choose their detail for the frame at its full resolution. When the sim draws
+      // fewer pixels for a while to keep up the frame rate, they keep it, rather than all
+      // stepping down a level at once and back up when the pixels return.
+      const canvasHeight = context.renderer.getSize(cssSize).y;
+      const drawnHeight = context.renderer.getDrawingBufferSize(frameSize).y;
+      detailHeight = canvasHeight === detailCssHeight ? Math.max(detailHeight, drawnHeight) : drawnHeight;
+      detailCssHeight = canvasHeight;
+      pillars?.update(camera, detailHeight);
       leaves?.update(camera);
       crowns?.update(camera);
 
@@ -273,10 +294,14 @@ const createWorld: WorldFactory = () => {
         if (forward.lengthSq() > 1e-6) forward.normalize();
         focus.copy(camera.position).addScaledVector(forward, SHADOW_REACH * 0.55);
         focus.y = 150;
-        // Move in whole steps, so shadow edges do not crawl as the camera moves.
-        const step = 16;
-        focus.x = Math.round(focus.x / step) * step;
-        focus.z = Math.round(focus.z / step) * step;
+        // Move only in whole texels of the shadow map, measured across and up the map, so that
+        // each shadow edge stays on the same texels as the camera moves instead of crawling or
+        // jumping. (Steps measured on the ground would not line up with the texels, which the
+        // slanting light lays out across the ground at an angle.)
+        const across = Math.round(focus.dot(shadowAcross) / shadowTexel) * shadowTexel;
+        const up = Math.round(focus.dot(shadowUp) / shadowTexel) * shadowTexel;
+        const along = focus.dot(lightVector);
+        focus.copy(shadowAcross).multiplyScalar(across).addScaledVector(shadowUp, up).addScaledVector(lightVector, along);
         sun.target.position.copy(focus);
         sun.position.copy(focus).addScaledVector(lightVector, 2600);
         sun.target.updateMatrixWorld();

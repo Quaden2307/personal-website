@@ -87,6 +87,7 @@ const FADE = 140;
 interface SprayTier {
   inner: number;
   outer: number;
+  /** Over how many metres before `outer` the last tier's cards shrink away. */
   fade: number;
   perCrown: number;
   /** Clumps of leaves per broadleaf crown, which its cards are shared out among. */
@@ -97,6 +98,20 @@ const SPRAYS: readonly SprayTier[] = [
   { inner: 0, outer: 70, fade: 0, perCrown: 560, clumps: 24, size: 1.2 },
   { inner: 70, outer: 170, fade: 50, perCrown: 48, clumps: 12, size: 2.4 },
 ];
+/**
+ * Where one tier of cards meets the next, the crowns are handed over card by card across this
+ * many metres short of the line, each card at its own distance, rather than all at once:
+ * otherwise a ring of crowns ahead of a low-flying plane would change their leaves in the
+ * same frame. Each card takes HANDOVER_STEP metres to shrink away or grow in.
+ */
+const HANDOVER = 30;
+const HANDOVER_STEP = 8;
+/**
+ * The rings of crown meshes meet at a different distance for each crown, up to this share of
+ * the distance either way, so that crowns change to a coarser mesh one by one, scattered,
+ * instead of in a ring that moves ahead of the camera.
+ */
+const RING_SPREAD = 0.12;
 /**
  * A clump of leaves on a broadleaf crown: how far its cards spread from its middle, and how
  * far its middle stands out from the dome, both as shares of the crown's size.
@@ -251,7 +266,8 @@ export class CrownField {
       : [{ inner: 0, outer: NEAR, segments: 6, rings: 2 }];
     for (const ring of rings) {
       const geometry = crownGeometry(ring.segments, ring.rings);
-      const columns = Math.ceil((2 * ring.outer) / CELL) + 2;
+      const reach = ring.outer === this.outer ? ring.outer : ring.outer * (1 + RING_SPREAD);
+      const columns = Math.ceil((2 * reach) / CELL) + 2;
       geometry.instanceCount = columns * columns;
       const nodes = this.crownNodes(columns, ring.inner, ring.outer, ring.outer === this.outer);
       // Within reach of the cards of leaves the crowns' skin is the shade between them.
@@ -275,11 +291,11 @@ export class CrownField {
       quad.setAttribute("position", new THREE.BufferAttribute(new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0]), 3));
       quad.setAttribute("uv", new THREE.BufferAttribute(new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), 2));
       quad.setIndex([0, 1, 2, 0, 2, 3]);
-      for (const tier of SPRAYS) {
+      for (const [index, tier] of SPRAYS.entries()) {
         const geometry = quad.clone();
         const columns = 2 * Math.ceil(tier.outer / CELL) + 2;
         geometry.instanceCount = columns * columns * tier.perCrown;
-        const material = createCardMaterial(this.sprayNodes(tier), { right: this.right, up: this.up }, this.leafTexture, light);
+        const material = createCardMaterial(this.sprayNodes(index), { right: this.right, up: this.up }, this.leafTexture, light);
         const mesh = new THREE.Mesh(geometry, material);
         mesh.name = `crown-sprays-${tier.inner}`;
         mesh.frustumCulled = false;
@@ -356,13 +372,19 @@ export class CrownField {
     return { cx: column.add(this.centre.x).sub(half), cz: row.add(this.centre.y).sub(half) };
   }
 
-  /** How fully a crown is drawn by the mesh that covers [inner, outer) metres from the camera, fading out over the last FADE if it is the last. */
-  private keepOf(crown: ReturnType<CrownField["crownOf"]>, inner: number, outer: number, fadeOut: boolean, fade = FADE): FloatNode {
-    // Chosen by distance from the camera in all three directions, so that from high up the
-    // forest is left to the painted ground, which is made to be seen from above.
-    const range = vec3(crown.x, crown.ground, crown.z).sub(this.viewer).length();
+  /** How far a crown is from the camera, in all three directions, so that from high up the forest is left to the painted ground, which is made to be seen from above. */
+  private rangeOf(crown: ReturnType<CrownField["crownOf"]>): FloatNode {
+    return vec3(crown.x, crown.ground, crown.z).sub(this.viewer).length();
+  }
+
+  /** How fully a crown is drawn by the mesh that covers [inner, outer) metres from the camera, fading out over the last `fade` metres if it is the last. */
+  private keepOf(crown: ReturnType<CrownField["crownOf"]>, inner: FloatNode | number, outer: FloatNode | number, fadeOut: boolean, fade = FADE): FloatNode {
+    const range = this.rangeOf(crown);
     let keep: FloatNode = crown.grow.mul(range.greaterThanEqual(inner).select(float(1), float(0))).mul(range.lessThan(outer).select(float(1), float(0)));
-    if (fadeOut) keep = keep.mul(float(1).sub(smoothstep(outer - fade, outer, range)));
+    if (fadeOut && fade > 0) {
+      const end = typeof outer === "number" ? float(outer) : outer;
+      keep = keep.mul(float(1).sub(smoothstep(end.sub(fade), end, range)));
+    }
     return keep;
   }
 
@@ -376,7 +398,9 @@ export class CrownField {
     const { cx, cz } = this.cellOf(instanceIndex, columns);
     const crown = this.crownOf(cx, cz);
     const { conifer, stretch, turn } = crown;
-    const keep = this.keepOf(crown, inner, outer, fadeOut);
+    // Where this ring meets the next, each crown crosses over at its own distance (see RING_SPREAD).
+    const spread = hash(crown.key.add(uint(2_684_354_560))).sub(0.5).mul(2 * RING_SPREAD).add(1);
+    const keep = this.keepOf(crown, inner > 0 ? spread.mul(inner) : 0, fadeOut ? outer : spread.mul(outer), fadeOut);
     const foot = vec3(crown.x, crown.ground.add(crown.raise.mul(keep)), crown.z);
 
     const c = cos(turn);
@@ -416,16 +440,26 @@ export class CrownField {
    * out from the dome, lit on top and dark at their edges, as the clusters of leaves on a
    * real crown are; on a conifer they cover the cone, more toward its broad foot.
    */
-  private sprayNodes(tier: SprayTier) {
+  private sprayNodes(index: number) {
+    const tier = SPRAYS[index];
+    const before = index > 0;
+    const after = index < SPRAYS.length - 1;
     const columns = 2 * Math.ceil(tier.outer / CELL) + 2;
     const card = instanceIndex.mod(uint(tier.perCrown));
     const { cx, cz } = this.cellOf(instanceIndex.div(uint(tier.perCrown)), columns);
     const crown = this.crownOf(cx, cz);
     const { conifer, stretch, turn } = crown;
-    const keep = this.keepOf(crown, tier.inner, tier.outer, true, tier.fade);
     // Numbers of the card's own, and of its clump: from its crown's cell and its number on the crown.
     const seed = crown.key.mul(uint(512)).add(card);
     const random = (stream: number): FloatNode => hash(seed.add(uint(stream * 536_870_912)));
+    let keep = this.keepOf(crown, before ? tier.inner - HANDOVER : tier.inner, tier.outer, !after, tier.fade);
+    // Handing the crowns over between tiers, each card at its own distance (see HANDOVER): the
+    // cards of the nearer tier shrink away as the camera draws back past their line, and those
+    // of the further tier grow in.
+    const range = this.rangeOf(crown);
+    const line = (edge: number) => float(edge).sub(random(5).mul(HANDOVER - HANDOVER_STEP));
+    if (after) keep = keep.mul(float(1).sub(smoothstep(line(tier.outer).sub(HANDOVER_STEP), line(tier.outer), range)));
+    if (before) keep = keep.mul(smoothstep(line(tier.inner).sub(HANDOVER_STEP), line(tier.inner), range));
     const clump = card.mod(uint(tier.clumps));
     const clumpSeed = crown.key.mul(uint(64)).add(clump);
     const clumpRandom = (stream: number): FloatNode => hash(clumpSeed.add(uint(stream * 536_870_912 + 268_435_456)));
