@@ -164,6 +164,8 @@ export class Sim {
   private readonly perfHidden = new Map<THREE.Object3D, number>();
   /** The pixel ratio the frame study asks for, or null for the usual one. */
   private studyRatio: number | null = null;
+  /** While the frame study times the screen's refresh: nothing is drawn, though the browser's frames still come. */
+  private idling = false;
 
   private constructor(parts: SimParts) {
     this.host = parts.host;
@@ -419,6 +421,7 @@ export class Sim {
 
   /** A running simulation draws every frame. A paused one draws while something has just changed, and now and then after that. */
   private shouldDraw(now: number): boolean {
+    if (this.idling) return false;
     if (!this.paused || this.holding) return true;
     if (this.stale) {
       this.stale = false;
@@ -489,6 +492,10 @@ export class Sim {
         this.holding = on;
         this.governor?.restart(performance.now());
       },
+      idle: (on) => {
+        this.idling = on;
+      },
+      multisampled: () => this.renderer.samples > 0,
       setPixelRatio: (ratio) => {
         this.studyRatio = ratio;
         this.resize();
