@@ -2,7 +2,7 @@ import * as THREE from "three/webgpu";
 import { createFog, type Fog } from "../../atmosphere/fog";
 import { createNoiseVolume } from "../../atmosphere/noiseVolume";
 import { createAtmospherePipeline } from "../../atmosphere/pipeline";
-import { lightDirection, sunDirection } from "../../atmosphere/settings";
+import { foliageDirection, lightDirection, sunDirection } from "../../atmosphere/settings";
 import { createSky } from "../../atmosphere/sky";
 import type { CollisionField, QualityTier, SimContext, WorldFactory } from "../../core/types";
 import { loadWorldAssets, type WorldAssets } from "./assets";
@@ -53,6 +53,7 @@ const createWorld: WorldFactory = () => {
   /** Toward the source of the direct light, and toward the sun's place in the sky (see the settings: they can differ). */
   const lightVector = new THREE.Vector3(...lightDirection(atmosphere));
   const sunVector = new THREE.Vector3(...sunDirection(atmosphere));
+  const foliageVector = new THREE.Vector3(...foliageDirection(atmosphere));
   const forward = new THREE.Vector3();
   const frameSize = new THREE.Vector2();
   const focus = new THREE.Vector3();
@@ -154,7 +155,7 @@ const createWorld: WorldFactory = () => {
 
       // Scenery.
       const rock = createRockMaterial();
-      const light = { direction: lightVector, color: sunColor, intensity: atmosphere.sun.intensity, sun: sunVector };
+      const light = { direction: lightVector, color: sunColor, intensity: atmosphere.sun.intensity, sun: sunVector, foliage: foliageVector };
       const canopy = createCanopyMaterial(sunVector, sunColor, light);
       owned.push(rock, canopy);
 

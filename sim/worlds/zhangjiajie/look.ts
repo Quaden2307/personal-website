@@ -18,6 +18,11 @@ export const atmosphere: AtmosphereSettings = {
     elevation: 14,
     lightAzimuth: -128,
     lightElevation: 42,
+    // Trees and shrubs take their light from a little further round to the side than the rock,
+    // so from the main viewpoint each crown shows a bright side and a shaded side, as the
+    // photo's forest does, instead of facing the light square on and reading as flat dots.
+    foliageAzimuth: -110,
+    foliageElevation: 40,
     color: [1.0, 0.88, 0.72],
     intensity: 5.4,
     discIntensity: 26,
@@ -104,8 +109,10 @@ export const palette = {
   rockMoss: [0.08, 0.1, 0.04],
   leafDark: [0.03, 0.05, 0.03],
   leafMid: [0.12, 0.18, 0.08],
-  leafLight: [0.4, 0.48, 0.24],
-  // The outer leaves, which the leaf cards draw: a little brighter than the crown behind them.
+  // Lit leaves are a fresh yellow green, as the photo's forest is in the low sun.
+  leafLight: [0.54, 0.62, 0.3],
+  // The outer leaves, which the leaf cards draw. They also glow where the sun shines through
+  // them, so they read a little brighter than the crown behind them.
   sprayShade: [0.06, 0.095, 0.045],
-  sprayLit: [0.36, 0.45, 0.22],
+  sprayLit: [0.5, 0.6, 0.28],
 } as const satisfies Record<string, readonly [number, number, number]>;

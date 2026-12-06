@@ -3,6 +3,7 @@ import {
   Fn,
   attribute,
   cameraPosition,
+  cameraViewMatrix,
   clamp,
   cross,
   dFdx,
@@ -24,6 +25,7 @@ import {
   positionWorld,
   pow,
   smoothstep,
+  transformDirection,
   uniform,
   vec3,
 } from "three/tsl";
@@ -66,6 +68,38 @@ export interface SceneLight {
    * light through them.
    */
   sun?: THREE.Vector3;
+  /** Toward where the direct light on leaves comes from, where that differs (see foliageAzimuth in the settings). */
+  foliage?: THREE.Vector3;
+}
+
+type DirectInput = Parameters<THREE.PhysicalLightingModel["direct"]>[0];
+type Builder = Parameters<THREE.PhysicalLightingModel["direct"]>[1];
+
+/**
+ * Lighting for leaves. The sun's direct light falls from `key` (a view-space direction, see
+ * foliageKey) instead of from where the light on rock comes from, and `through`, if given, is
+ * the share of the arriving sunlight that the leaves send on toward the eye. The arriving
+ * light already carries the shadow, so shade dims both.
+ */
+export class FoliageLighting extends THREE.PhysicalLightingModel {
+  private readonly key: Vec3Node | null;
+  private readonly through: Vec3Node | null;
+
+  constructor(key: Vec3Node | null, through: Vec3Node | null = null) {
+    super();
+    this.key = key;
+    this.through = through;
+  }
+
+  direct(input: DirectInput, builder: Builder) {
+    super.direct(this.key ? { ...input, lightDirection: this.key } : input, builder);
+    if (this.through) (input.reflectedLight.directDiffuse as Vec3Node).addAssign((input.lightColor as Vec3Node).mul(this.through));
+  }
+}
+
+/** Where the light on leaves comes from, in view space, for FoliageLighting; null to keep the light's own direction. */
+export function foliageKey(light: SceneLight): Vec3Node | null {
+  return light.foliage ? transformDirection(uniform(light.foliage), cameraViewMatrix) : null;
 }
 
 /**
@@ -80,7 +114,7 @@ const TRANSMISSION = 0.12;
  * and `open` how freely the sun reaches the crown (0 deep in a gap, 1 out in the open).
  */
 export function leafTransmission(albedo: Vec3Node, normal: Vec3Node, light: SceneLight, open: FloatNode): Vec3Node {
-  const away = smoothstep(-0.4, 0.6, dot(normal, uniform(light.direction)).negate());
+  const away = smoothstep(-0.4, 0.6, dot(normal, uniform(light.foliage ?? light.direction)).negate());
   return albedo
     .mul(uniform(light.color))
     .mul(light.intensity * TRANSMISSION)
@@ -224,6 +258,8 @@ export function createCanopyMaterial(
   options: { ground?: boolean; hue?: FloatNode; under?: FloatNode; inner?: FloatNode; glow?: number } = {},
 ): THREE.MeshStandardNodeMaterial {
   const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.82, metalness: 0 });
+  const key = foliageKey(light);
+  if (key) material.setupLightingModel = () => new FoliageLighting(key);
   const p = positionWorld;
   const sky = baked.g;
   const footprint = pixelFootprint();

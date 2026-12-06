@@ -21,6 +21,14 @@ export interface AtmosphereSettings {
      */
     lightAzimuth?: number;
     lightElevation?: number;
+    /**
+     * Where the direct light on leaves comes from, when that is not where the light on rock
+     * comes from. A canopy lit from behind the camera is evenly bright and reads as a carpet;
+     * lit from the side, each crown shows a bright side and a shaded side, and dark gaps
+     * between, as the forest in the photo does.
+     */
+    foliageAzimuth?: number;
+    foliageElevation?: number;
     /** Colour and strength of the direct light on surfaces. */
     color: readonly [number, number, number];
     intensity: number;
@@ -149,6 +157,12 @@ function skyDirection(azimuthDegrees: number, elevationDegrees: number): [number
 /** Unit vector toward the sun's place in the sky. */
 export function sunDirection(settings: AtmosphereSettings): [number, number, number] {
   return skyDirection(settings.sun.azimuth, settings.sun.elevation);
+}
+
+/** Unit vector toward the source of the direct light on leaves: the light on surfaces, unless the settings move it. */
+export function foliageDirection(settings: AtmosphereSettings): [number, number, number] {
+  const [azimuth, elevation] = [settings.sun.lightAzimuth ?? settings.sun.azimuth, settings.sun.lightElevation ?? settings.sun.elevation];
+  return skyDirection(settings.sun.foliageAzimuth ?? azimuth, settings.sun.foliageElevation ?? elevation);
 }
 
 /** Unit vector toward the source of the direct light on surfaces: the sun, unless the settings move it. */

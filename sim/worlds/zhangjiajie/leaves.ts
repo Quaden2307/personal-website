@@ -25,7 +25,7 @@ import {
   vec3,
 } from "three/tsl";
 import { palette } from "./look";
-import { leafTransmission, type SceneLight } from "./materials";
+import { FoliageLighting, foliageKey, leafTransmission, type SceneLight } from "./materials";
 
 /**
  * Sprays of leaves on the crowns near the camera.
@@ -83,35 +83,12 @@ function coverAt(distance: number): { density: number; size: number } {
 const rgb = (value: readonly [number, number, number]) => vec3(value[0], value[1], value[2]);
 
 /** How brightly the cards glow where the sun shines through them toward the camera: the outer ones most, the inner ones, in the shade of the rest, barely. */
-const CARD_GLOW = 3.4;
+const CARD_GLOW = 5.5;
+/** How much of that glow the leaves on the shaded side of a crown keep. */
+const GLOW_IN_SHADE = 0.15;
 
 type FloatNode = THREE.Node<"float">;
 type Vec3Node = THREE.Node<"vec3">;
-
-type DirectInput = Parameters<THREE.PhysicalLightingModel["direct"]>[0];
-type Builder = Parameters<THREE.PhysicalLightingModel["direct"]>[1];
-
-/**
- * The standard lighting, plus the sunlight that shines through a card toward the eye. It is
- * added to the direct light, which the sun's shadows have already dimmed, rather than as
- * emitted light: leaves on the shaded side of a pillar, or down in the shadow of a crown,
- * get no sun to let through and must not glow.
- */
-class SunThroughLighting extends THREE.PhysicalLightingModel {
-  /** The share of the arriving sunlight each card sends on toward the eye. */
-  private readonly through: Vec3Node;
-
-  constructor(through: Vec3Node) {
-    super();
-    this.through = through;
-  }
-
-  direct(input: DirectInput, builder: Builder) {
-    super.direct(input, builder);
-    const diffuse = input.reflectedLight.directDiffuse as Vec3Node;
-    diffuse.addAssign((input.lightColor as Vec3Node).mul(this.through));
-  }
-}
 
 /**
  * A picture of a clump of leaves: a few dozen small pointed leaves, crowded toward the
@@ -197,6 +174,7 @@ export interface CardNodes {
  */
 export function createCardMaterial(card: CardNodes, view: { right: Vec3Node; up: Vec3Node }, leafTexture: THREE.Texture, light: SceneLight): THREE.MeshStandardNodeMaterial {
   const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.5, metalness: 0 });
+  const key = foliageKey(light);
   const corner = positionGeometry.xy;
   const turned = vec2(corner.x.mul(cos(card.spin)).sub(corner.y.mul(sin(card.spin))), corner.x.mul(sin(card.spin)).add(corner.y.mul(cos(card.spin))));
   material.positionNode = card.centre.add(view.right.mul(turned.x).add(view.up.mul(turned.y)).mul(card.width));
@@ -222,11 +200,21 @@ export function createCardMaterial(card: CardNodes, view: { right: Vec3Node; up:
     const toCard = varying(normalize(card.centre.sub(cameraPosition)));
     const sun = uniform(light.sun);
     let toward: FloatNode = pow(clamp(dot(toCard, sun), 0, 1), 1.5);
-    // Leaves on a pillar wall have rock behind them: only those on a wall that faces the sun
-    // get any sun to let through.
+    // The light has to reach a leaf before it can come through it: only leaves on the side of
+    // a crown that faces the sun glow, and those on the side toward the eye, in the crown's own
+    // shade, barely. So each crown shows a glowing rim on its sunward side, as in the photo,
+    // instead of every leaf glowing alike. Leaves on a pillar wall have rock behind them: only
+    // those on a wall that faces the sun get any sun at all.
+    const sunward = smoothstep(-0.25, 0.55, dot(leaning, sun));
+    toward = toward.mul(mix(float(GLOW_IN_SHADE), float(1), sunward));
     if (card.onRock) toward = toward.mul(mix(float(1), smoothstep(-0.2, 0.5, dot(leaning, sun)), varying(card.onRock)));
     const through = rgb(palette.sprayLit).mul(toward.mul(occlusion).mul(occlusion).mul(CARD_GLOW / light.intensity)).mul(leaf.r);
-    material.setupLightingModel = () => new SunThroughLighting(through);
+    // Added to the direct light, which the sun's shadows have already dimmed, rather than as
+    // emitted light: leaves on the shaded side of a pillar, or down in the shadow of a crown,
+    // get no sun to let through and must not glow.
+    material.setupLightingModel = () => new FoliageLighting(key, through);
+  } else if (key) {
+    material.setupLightingModel = () => new FoliageLighting(key);
   }
   material.maskNode = leaf.g.greaterThan(0.35);
   return material;
