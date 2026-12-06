@@ -22,6 +22,18 @@ const CROSSFADE = 0.4;
 const HYSTERESIS = 0.04;
 /** A camera that moves further than this in one frame (m) has jumped: the pillars take their new levels at once. */
 const JUMP = 60;
+/**
+ * The layer of the meshes that draw pillars only into the sun's shadow map: pillars out of the
+ * frame whose shadows may still fall into it. The camera does not draw this layer, so they cost
+ * nothing in the frame itself; the sun's shadow camera draws it as well as the camera's own
+ * layers (see shadowLayers).
+ */
+export const SHADOW_ONLY_LAYER = 6;
+
+/** The layers the sun's shadow camera should draw for a camera: the camera's own, and the pillars drawn only for their shadows. */
+export function shadowLayers(camera: THREE.Camera): number {
+  return camera.layers.mask | (1 << SHADOW_ONLY_LAYER);
+}
 
 /** The detail level for a distance already scaled for the pillar's size and the view. */
 function levelAt(scaled: number): number {
@@ -42,6 +54,36 @@ export function crossfadeMask() {
   return margin.greaterThan(0);
 }
 
+/**
+ * The upright cylinder about a shape's axis that holds every level of its rock and its plants:
+ * the lowest and highest point (metres up the shape, before it is scaled where it stands) and how
+ * far any point lies from the axis, from the baked meshes themselves.
+ */
+function shapeBounds(shape: ShapeInfo, meshes: Map<string, BakedMesh>): { low: number; high: number; reach: number } {
+  let low = Infinity;
+  let high = -Infinity;
+  let reach = 0;
+  const point = new THREE.Vector3();
+  for (const [part, lods] of [
+    ["rock", shape.rockLods],
+    ["canopy", shape.canopyLods],
+  ] as const) {
+    for (let lod = 0; lod < lods; lod++) {
+      const baked = meshes.get(`${part}_${shape.id}_lod${lod}`);
+      if (!baked) continue;
+      const position = baked.geometry.getAttribute("position");
+      for (let i = 0; i < position.count; i++) {
+        point.fromBufferAttribute(position, i).applyMatrix4(baked.matrix);
+        if (point.y < low) low = point.y;
+        if (point.y > high) high = point.y;
+        reach = Math.max(reach, Math.hypot(point.x, point.z));
+      }
+    }
+  }
+  if (low > high) return { low: 0, high: shape.height, reach: shape.radius };
+  return { low, high, reach };
+}
+
 interface Instance {
   shape: number;
   /** Foot to object space, without the mesh's own quantization transform. */
@@ -50,6 +92,14 @@ interface Instance {
   foot: THREE.Vector3;
   top: THREE.Vector3;
   sphere: THREE.Sphere;
+  /**
+   * Pillars: the upright cylinder that holds every level of the rock and the plants, the lower
+   * and upper ends of its axis and its radius. Whether a pillar is in the frame is tested with
+   * it: the sphere, which also holds the pillar, reaches far past a tall, slender one.
+   */
+  low: THREE.Vector3;
+  high: THREE.Vector3;
+  reach: number;
   /** Ground chunks: the box they fill. Their distance is measured to it, not to an axis. */
   box?: THREE.Box3;
   tint: number;
@@ -74,6 +124,10 @@ interface Level {
   fadingTint: THREE.InstancedBufferAttribute;
   fade: THREE.InstancedBufferAttribute;
   fadingCount: number;
+  /** For levels that cast shadows: the same level for pillars out of the frame, drawn only into the sun's shadow map (see SHADOW_ONLY_LAYER). */
+  shadow: THREE.InstancedMesh | null;
+  shadowTint: THREE.InstancedBufferAttribute | null;
+  shadowCount: number;
 }
 
 /**
@@ -100,7 +154,9 @@ export class PillarField {
   private warmFrames = 3;
   private drawn = 0;
   private fadingDrawn = 0;
+  private shadowOnly = 0;
   private triangles = 0;
+  private shadowTriangles = 0;
 
   /**
    * @param rock, canopy  The materials of the two parts.
@@ -109,6 +165,7 @@ export class PillarField {
   constructor(assets: WorldAssets, rock: THREE.Material, canopy: THREE.Material, fading: { rock: THREE.Material; canopy: THREE.Material }, castShadows: boolean) {
     const { data, meshes } = assets;
     const perShape = data.shapes.map(() => 0);
+    const bounds = data.shapes.map((shape) => (shape.box ? null : shapeBounds(shape, meshes)));
     const position = new THREE.Vector3();
     const quaternion = new THREE.Quaternion();
     const scale = new THREE.Vector3();
@@ -130,6 +187,9 @@ export class PillarField {
           foot: centre,
           top: centre,
           sphere: box.getBoundingSphere(new THREE.Sphere()),
+          low: centre,
+          high: centre,
+          reach: 0,
           box,
           tint,
           size: shape.lodScale ?? 1,
@@ -142,12 +202,18 @@ export class PillarField {
       }
       const top = new THREE.Vector3(x, y + shape.height * sy, z);
       const radius = Math.hypot(shape.radius * s, (shape.height * sy) / 2) + 20;
+      // The shape turns about its upright axis and is scaled by s across and sy up (see `matrix`),
+      // so its cylinder only scales. A metre to spare all round.
+      const bound = bounds[shapeIndex]!;
       this.instances.push({
         shape: shapeIndex,
         matrix: new THREE.Matrix4().compose(position, quaternion, scale),
         foot: new THREE.Vector3(x, y, z),
         top,
         sphere: new THREE.Sphere(new THREE.Vector3(x, y + (shape.height * sy) / 2, z), radius),
+        low: new THREE.Vector3(x, y + bound.low * sy - 1, z),
+        high: new THREE.Vector3(x, y + bound.high * sy + 1, z),
+        reach: bound.reach * s + 1,
         tint,
         // The cliff blocks of the rim are seen across the valley from wherever the plane flies,
         // often side on: they keep their finer levels further out than other pillars, as their
@@ -202,7 +268,27 @@ export class PillarField {
           fadingMesh.castShadow = mesh.castShadow;
           fadingMesh.receiveShadow = true;
           this.group.add(fadingMesh);
-          list.push({ mesh, baked, tint, count: 0, fading: fadingMesh, fadingTint, fade, fadingCount: 0 });
+          // The shadow-only copy, likewise, for a level that casts shadows.
+          let shadow: THREE.InstancedMesh | null = null;
+          let shadowTint: THREE.InstancedBufferAttribute | null = null;
+          if (mesh.castShadow) {
+            const shadowGeometry = new THREE.BufferGeometry();
+            for (const [name, data] of Object.entries(baked.geometry.attributes)) if (name !== "tint") shadowGeometry.setAttribute(name, data);
+            shadowGeometry.setIndex(baked.geometry.getIndex());
+            shadowTint = new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1);
+            shadowTint.setUsage(THREE.DynamicDrawUsage);
+            shadowGeometry.setAttribute("tint", shadowTint);
+            shadow = new THREE.InstancedMesh(shadowGeometry, material, capacity);
+            shadow.name = `${part}_${shape.id}_lod${lod}_shadow`;
+            shadow.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+            shadow.count = 0;
+            shadow.visible = false;
+            shadow.frustumCulled = false;
+            shadow.castShadow = true;
+            shadow.layers.set(SHADOW_ONLY_LAYER);
+            this.group.add(shadow);
+          }
+          list.push({ mesh, baked, tint, count: 0, fading: fadingMesh, fadingTint, fade, fadingCount: 0, shadow, shadowTint, shadowCount: 0 });
         }
         parts.push(list);
       }
@@ -223,6 +309,7 @@ export class PillarField {
         for (const level of list) {
           level.count = 0;
           level.fadingCount = 0;
+          level.shadowCount = 0;
         }
       }
     }
@@ -232,6 +319,7 @@ export class PillarField {
     this.lastCamera.copy(camera.position);
     this.drawn = 0;
     this.fadingDrawn = 0;
+    this.shadowOnly = 0;
     const zoom = (Math.tan((camera.fov * Math.PI) / 360) / Math.tan(Math.PI / 6)) * (900 / Math.max(480, frameHeight));
     for (const instance of this.instances) {
       let distance: number;
@@ -282,16 +370,29 @@ export class PillarField {
         }
       }
 
-      this.drawn++;
+      // The sphere, which reaches well past a tall pillar, chooses the level as above, so that a
+      // pillar about to come into the frame has already settled on it. Whether the pillar is drawn
+      // in the frame goes by its tighter bound: one wholly out of the frame is drawn only into the
+      // sun's shadow map, where its shadow may still fall into the frame, and not at all at a level
+      // that casts no shadow. A pillar changing level is drawn as before.
+      const framed = inView && (instance.box ? this.frustum.intersectsBox(instance.box) : this.cylinderInView(instance));
+      if (framed || instance.from >= 0) this.drawn++;
+      else this.shadowOnly++;
       for (const list of this.levels[instance.shape]) {
         if (list.length === 0) continue;
         const level = list[Math.min(instance.shown, list.length - 1)];
         const old = instance.from >= 0 ? list[Math.min(instance.from, list.length - 1)] : level;
         if (old === level) {
           this.scratch.multiplyMatrices(instance.matrix, level.baked.matrix);
-          level.mesh.setMatrixAt(level.count, this.scratch);
-          level.tint.array[level.count] = instance.tint;
-          level.count++;
+          if (framed) {
+            level.mesh.setMatrixAt(level.count, this.scratch);
+            level.tint.array[level.count] = instance.tint;
+            level.count++;
+          } else if (level.shadow && level.shadowTint) {
+            level.shadow.setMatrixAt(level.shadowCount, this.scratch);
+            level.shadowTint.array[level.shadowCount] = instance.tint;
+            level.shadowCount++;
+          }
           continue;
         }
         // Changing level: the new level in the share of the pixels done so far, the old one in the rest.
@@ -327,6 +428,7 @@ export class PillarField {
     }
 
     this.triangles = 0;
+    this.shadowTriangles = 0;
     for (const parts of this.levels) {
       for (const list of parts) {
         for (const level of list) {
@@ -345,9 +447,30 @@ export class PillarField {
             level.fade.needsUpdate = true;
             this.triangles += level.fadingCount * level.baked.triangles;
           }
+          if (level.shadow && level.shadowTint) {
+            level.shadow.count = level.shadowCount;
+            level.shadow.visible = level.shadowCount > 0;
+            if (level.shadowCount > 0) {
+              level.shadow.instanceMatrix.needsUpdate = true;
+              level.shadowTint.needsUpdate = true;
+              this.shadowTriangles += level.shadowCount * level.baked.triangles;
+            }
+          }
         }
       }
     }
+  }
+
+  /** Whether any of a pillar's cylinder may lie in the view: no frustum plane has all of it on the outside. */
+  private cylinderInView(instance: Instance): boolean {
+    for (const plane of this.frustum.planes) {
+      const n = plane.normal;
+      // The furthest the cylinder reaches to the inside of the plane: from the nearer end of its
+      // axis, out across its round section.
+      const inside = Math.max(n.dot(instance.low), n.dot(instance.high)) + plane.constant + instance.reach * Math.hypot(n.x, n.z);
+      if (inside < 0) return false;
+    }
+    return true;
   }
 
   info(): Record<string, unknown> {
@@ -358,7 +481,9 @@ export class PillarField {
       pillars: this.instances.length,
       pillarsDrawn: this.drawn,
       pillarPartsChangingLevel: this.fadingDrawn,
+      pillarsShadowOnly: this.shadowOnly,
       pillarTriangles: Math.round(this.triangles),
+      pillarShadowOnlyTriangles: Math.round(this.shadowTriangles),
       trianglesByLevel: byLevel.map((count) => Math.round(count / 1000)),
     };
   }
@@ -372,6 +497,8 @@ export class PillarField {
           level.fading.dispose();
           // Its buffers are shared with the baked mesh, which goes with the assets straight after.
           level.fading.geometry.dispose();
+          level.shadow?.dispose();
+          level.shadow?.geometry.dispose();
         }
       }
     }

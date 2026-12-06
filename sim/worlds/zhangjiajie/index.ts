@@ -13,7 +13,7 @@ import { CrownField } from "./crowns";
 import { LeafCards, type LeafSource, type NearCover } from "./leaves";
 import { atmosphere } from "./look";
 import { createCanopyMaterial, createRockMaterial } from "./materials";
-import { crossfadeMask, PillarField } from "./pillars";
+import { crossfadeMask, PillarField, shadowLayers } from "./pillars";
 import { RockLeaves } from "./rockLeaves";
 
 /** The viewpoint on the spur of the south rim that the main reference photo is matched from. */
@@ -319,6 +319,8 @@ const createWorld: WorldFactory = () => {
 
       // Sun shadows follow the camera: the lit area sits a little ahead of it.
       if (sun?.castShadow) {
+        // Its shadow camera draws what the camera does, and the pillars drawn only for their shadows.
+        sun.shadow.camera.layers.mask = shadowLayers(camera);
         camera.getWorldDirection(forward);
         forward.y = 0;
         if (forward.lengthSq() > 1e-6) forward.normalize();
