@@ -217,6 +217,9 @@ const BRAKE_RESPONSE = 1.5;
 /** A hit counts as a crash when the vehicle flies into the surface more steeply than this (sine of the angle). */
 const CRASH_STEEPNESS = 0.5;
 
+/** A vehicle that can hover is turned along the rock by a graze only when that turns it by less than this (radians). */
+const HOVER_REAIM = Math.PI / 4;
+
 /** The steepest climb the nose may be held at now (radians): less when slow (no stall, the nose eases down instead) and near the ceiling. */
 function maxClimbNow(p: VehicleProfile, env: FlightEnvironment, s: FlightState): number {
   const lift = p.minSpeed > 0 ? smoothstep(p.minSpeed, p.slowSpeed, s.speed) : 1;
@@ -590,8 +593,17 @@ export function stepFlight(
         s.vz += normal.z * bounce;
       }
       const after = Math.hypot(s.vx, s.vy, s.vz);
-      if (after > 1) {
-        s.yaw = Math.atan2(-s.vx, -s.vz);
+      // Where the bounce sends the vehicle, and how fast along its nose.
+      const bounceYaw = Math.atan2(-s.vx, -s.vz);
+      const onward = Math.cos(s.pitch) * (-Math.sin(s.yaw) * s.vx - Math.cos(s.yaw) * s.vz) + Math.sin(s.pitch) * s.vy;
+      if (p.minSpeed === 0 && (hover > 0.5 || Math.abs(wrapAngle(bounceYaw - s.yaw)) > HOVER_REAIM)) {
+        // The carpet or the dragon bumping into rock slowly, or bounced well off its course (back the way it came, or
+        // up off a ledge with hardly any way on), keeps facing the way it faced and drifts off the rock, as something
+        // hovering would. Swung round to face where the bounce sent it, it turned up to half about in a fraction of a
+        // second, and the chase view whipped round with it.
+        s.speed = clamp(Math.max(0, onward) * 0.9, p.minSpeed, p.maxSpeed);
+      } else if (after > 1) {
+        s.yaw = bounceYaw;
         s.pitch = clamp(Math.asin(clamp(s.vy / after, -1, 1)), -maxDive, maxClimb);
         s.pitchVelocity = 0;
         s.speed = clamp(after * 0.9, p.minSpeed, p.maxSpeed);
