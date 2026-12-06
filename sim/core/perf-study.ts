@@ -1,5 +1,6 @@
 import type * as THREE from "three/webgpu";
 import { HIDDEN_LAYER, type PassTime, type PerfReport } from "./perf";
+import type { SpawnPoint, Vec3Tuple } from "./types";
 
 /**
  * A frame study the page runs by itself (`?perf=study`), so that one visit on any computer says where its frame
@@ -23,6 +24,12 @@ export interface StudySubject {
   views(): string[];
   /** Puts the camera at a bookmark. */
   goto(view: string): void;
+  /** Where a flight starts, for the flying measurement. */
+  spawn(): SpawnPoint;
+  /** Puts the camera anywhere. */
+  place(position: Vec3Tuple, target: Vec3Tuple, fov: number): void;
+  /** Lets the world's clock run (fading between detail levels, drifting mist), or stops it. */
+  run(on: boolean): void;
   /** While on, every frame is drawn, paused or not, and the governor leaves the pixel ratio alone. */
   hold(on: boolean): void;
   /** Draws with this pixel ratio, or as usual again with null. */
@@ -59,9 +66,22 @@ const MIN_FRAMES = 30;
 const MEASURE_MAX = 12000;
 /** A measurement is taken this many times at most while the tab is out of sight or a frame stalls. */
 const ATTEMPTS = 3;
+/**
+ * The flying measurement: the camera leaves the spawn point along its heading at the plane's cruise speed and
+ * field of view (sim/flight/profile.ts), with the world's clock running, so that what only happens in flight
+ * is counted too: pillars changing detail level, leaves filled in as pillars come near, the crowns' lists.
+ */
+const FLIGHT_SPEED = 50;
+const FLIGHT_FOV = 62;
+const FLIGHT_SETTLE = 2000;
+const FLIGHT_MEASURE = 8000;
 
 interface Measured {
   label: string;
+  report: PerfReport;
+}
+
+interface FlightResult {
   report: PerfReport;
 }
 
@@ -140,6 +160,19 @@ function viewLines(result: ViewResult): string[] {
   return lines;
 }
 
+function flightLines(report: PerfReport): string[] {
+  if (report.frames === 0) return ["flying: no frames were drawn while measuring"];
+  const timed = chipTimed(report);
+  const lines = [
+    `flying from the start at ${FLIGHT_SPEED} m/s: ${(1000 / report.frameMedianMs).toFixed(0)} fps (${report.frameMedianMs.toFixed(1)} ms between frames, ` +
+      `9 in 10 under ${report.frameP90Ms.toFixed(0)}, longest ${report.frameMaxMs.toFixed(0)}), ` +
+      (timed ? `graphics chip ${report.gpuMs.toFixed(1)} ms a frame` : "no graphics chip timings here") +
+      `, main thread ${report.cpuMs.toFixed(1)} ms`,
+  ];
+  if (timed) lines.push(`  passes: ${passSummary(report)}`);
+  return lines;
+}
+
 /** A measurement in a few numbers, for the copied results. */
 function brief(report: PerfReport | null) {
   if (!report) return null;
@@ -165,10 +198,11 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
   const views = PREFERRED_VIEWS.filter((view) => available.includes(view));
   if (views.length === 0) views.push(...available.slice(0, 2));
   const stepsPerView = 1 + PARTS.length + 2;
-  const steps = views.length * stepsPerView;
-  const seconds = Math.round((steps * (SETTLE + MEASURE) + FIRST_SETTLE * views.length) / 1000);
+  const steps = views.length * stepsPerView + 1;
+  const seconds = Math.round(((steps - 1) * (SETTLE + MEASURE) + FIRST_SETTLE * views.length + FLIGHT_SETTLE + FLIGHT_MEASURE) / 1000);
   let step = 0;
   const results: ViewResult[] = [];
+  let flight: FlightResult | null = null;
 
   // Out of sight, the browser stops drawing the tab: a measurement that overlaps that is taken again.
   let outOfSight = document.hidden;
@@ -177,7 +211,7 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
   };
   document.addEventListener("visibilitychange", onVisibility);
 
-  const measureOnce = async (what: string, settle: number, attempt: number): Promise<PerfReport | null> => {
+  const measureOnce = async (what: string, settle: number, attempt: number, length = MEASURE): Promise<PerfReport | null> => {
     const again = attempt > 1 ? ` (again: ${outOfSight ? "please keep this tab in front" : "a frame stalled"})` : "";
     panel.show([heading, `Measuring, step ${step} of ${steps}: ${what}${again}.`, `This takes about ${seconds} seconds in all.`]);
     outOfSight = document.hidden;
@@ -191,7 +225,7 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
       const report = subject.report();
       const elapsed = performance.now() - begun;
       const enough = report.frames >= MIN_FRAMES && (!report.gpuTimed || report.gpuFrames >= MIN_FRAMES / 2);
-      if ((elapsed >= MEASURE && enough) || elapsed >= MEASURE_MAX) return report;
+      if ((elapsed >= length && enough) || elapsed >= Math.max(length, MEASURE_MAX)) return report;
     }
   };
 
@@ -201,6 +235,39 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
     for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
       report = await measureOnce(what, attempt === 1 ? settle : SETTLE, attempt);
       if (!report || (!outOfSight && !stalled(report) && report.frames > 0)) break;
+    }
+    return report;
+  };
+
+  /**
+   * Flies the camera from the spawn point for the settling time and the measurement. Hitches are part of what
+   * flying costs, so a stall does not start it again; only the tab going out of sight does.
+   */
+  const measureFlight = async (): Promise<PerfReport | null> => {
+    step++;
+    const { position, heading } = subject.spawn();
+    const forward = [-Math.sin(heading), -Math.cos(heading)];
+    let report: PerfReport | null = null;
+    for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
+      const begun = performance.now();
+      let flying = true;
+      const move = () => {
+        if (!flying || subject.disposed()) return;
+        const along = ((performance.now() - begun) / 1000) * FLIGHT_SPEED;
+        const x = position[0] + forward[0] * along;
+        const z = position[2] + forward[1] * along;
+        subject.place([x, position[1], z], [x + forward[0] * 100, position[1] - 12, z + forward[1] * 100], FLIGHT_FOV);
+        requestAnimationFrame(move);
+      };
+      subject.run(true);
+      move();
+      try {
+        report = await measureOnce("flying from the start", FLIGHT_SETTLE, attempt, FLIGHT_MEASURE);
+      } finally {
+        flying = false;
+        subject.run(false);
+      }
+      if (!report || (!outOfSight && report.frames > 0)) break;
     }
     return report;
   };
@@ -252,6 +319,9 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
       if (!result.halfPixels) return;
       results.push(result);
     }
+    const flown = await measureFlight();
+    if (!flown) return;
+    flight = { report: flown };
   } finally {
     document.removeEventListener("visibilitychange", onVisibility);
     subject.setPixelRatio(null);
@@ -263,13 +333,17 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
     `at ${fullRatio.toFixed(2)} pixels per CSS pixel; times in ms: the graphics chip's busy time a frame, averaged, and the middle time between frames`,
   ];
   for (const result of results) lines.push(...viewLines(result));
-  const raw = results.map((result) => ({
-    view: result.view,
-    base: result.base,
-    hidden: Object.fromEntries(result.hidden.map(({ label, report }) => [label, brief(report)])),
-    bare: brief(result.bare),
-    halfPixels: brief(result.halfPixels),
-  }));
+  if (flight) lines.push(...flightLines(flight.report));
+  const raw = {
+    views: results.map((result) => ({
+      view: result.view,
+      base: result.base,
+      hidden: Object.fromEntries(result.hidden.map(({ label, report }) => [label, brief(report)])),
+      bare: brief(result.bare),
+      halfPixels: brief(result.halfPixels),
+    })),
+    flight: flight?.report ?? null,
+  };
   panel.show(lines, `${lines.join("\n")}\n\n${JSON.stringify(raw)}`);
 }
 

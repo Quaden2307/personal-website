@@ -482,6 +482,9 @@ export class Sim {
       host: this.host,
       views: () => this.world.bookmarks.map((bookmark) => bookmark.name),
       goto: (view) => this.gotoBookmark(view),
+      spawn: () => this.world.spawn,
+      place: (position, target, fov) => this.setCamera(position, target, fov),
+      run: (on) => (on ? this.resume() : this.pause()),
       hold: (on) => {
         this.holding = on;
         this.governor?.restart(performance.now());
