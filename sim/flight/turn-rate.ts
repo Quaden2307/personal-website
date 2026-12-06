@@ -7,6 +7,12 @@
 import * as THREE from "three/webgpu";
 
 const MAX_RATE = 3;
+/**
+ * A change of attitude bigger than this in one frame (radians) is a move, not a turn: a respawn, a reset or a
+ * vehicle placed by hand. No vehicle turns half a radian between two frames even at 10 frames a second.
+ */
+const MAX_TURN_PER_FRAME = 0.5;
+const MIN_W_FOR_TURN = Math.cos(MAX_TURN_PER_FRAME / 2);
 
 export class TurnRate {
   /**
@@ -25,10 +31,15 @@ export class TurnRate {
       // The turn since the last frame, seen from the vehicle: last⁻¹ · now. For a small turn its x, y, z are half
       // the angle about each axis.
       this.change.copy(this.last).invert().multiply(attitude);
-      const scale = (this.change.w < 0 ? -2 : 2) / dt;
-      const clamp = (value: number) => Math.min(MAX_RATE, Math.max(-MAX_RATE, value * scale));
-      this.sample.set(clamp(this.change.x), clamp(this.change.y), clamp(this.change.z));
-      this.rate.lerp(this.sample, 1 - Math.exp(-dt / Math.max(1e-3, smoothing)));
+      if (Math.abs(this.change.w) < MIN_W_FOR_TURN) {
+        // Moved, not turned: start again from rest rather than flick every moving part.
+        this.rate.set(0, 0, 0);
+      } else {
+        const scale = (this.change.w < 0 ? -2 : 2) / dt;
+        const clamp = (value: number) => Math.min(MAX_RATE, Math.max(-MAX_RATE, value * scale));
+        this.sample.set(clamp(this.change.x), clamp(this.change.y), clamp(this.change.z));
+        this.rate.lerp(this.sample, 1 - Math.exp(-dt / Math.max(1e-3, smoothing)));
+      }
     }
     this.last.copy(attitude);
     this.started = true;

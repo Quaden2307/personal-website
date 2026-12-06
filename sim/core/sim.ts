@@ -348,15 +348,18 @@ export class Sim {
       this.frameCost = frameSeconds * 1000;
     }
 
+    // Back from a hidden tab the first frame can be a minute long. Nothing that animates should try to catch up on
+    // all of it at once, so the vehicle's moving parts and the world's animation see at most a tenth of a second.
+    const animateSeconds = Math.min(frameSeconds, 0.1);
     let worldDt = 0;
     if (!this.paused) {
       const blend = this.clock.advance(frameSeconds, (dt) => this.pilot?.step(dt));
-      this.pilot?.frame(blend, frameSeconds);
+      this.pilot?.frame(blend, animateSeconds);
       if (this.fixedTime === null) {
-        worldDt = Math.min(frameSeconds, 0.1);
+        worldDt = animateSeconds;
         this.worldTime += worldDt;
       }
-    } else if (this.pilot?.whilePaused?.(frameSeconds)) {
+    } else if (this.pilot?.whilePaused?.(animateSeconds)) {
       this.stale = true;
     }
     this.drewLastFrame = this.shouldDraw(now);
