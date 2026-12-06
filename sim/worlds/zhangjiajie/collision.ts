@@ -109,6 +109,8 @@ export class GroundMesh {
   private readonly x0: number;
   private readonly z0: number;
   private readonly tri: Float64Array;
+  /** The highest corner of the triangles listed in each cell, metres (-Infinity where none). */
+  private readonly tops: Float64Array;
 
   /**
    * @param positions World-space vertex positions, three numbers each.
@@ -150,11 +152,40 @@ export class GroundMesh {
     this.cells = counts;
     this.items = new Int32Array(counts[counts.length - 1]);
     const fill = counts.slice(0, -1);
+    this.tops = new Float64Array(this.size * this.size).fill(-Infinity);
     for (let t = 0; t < triangles; t++) {
       const s = span(t);
       if (!s) continue;
-      for (let j = s[2]; j <= s[3]; j++) for (let i = s[0]; i <= s[1]; i++) this.items[fill[j * this.size + i]++] = t;
+      const top = Math.max(this.tri[t * 9 + 2], this.tri[t * 9 + 5], this.tri[t * 9 + 8]);
+      for (let j = s[2]; j <= s[3]; j++) {
+        for (let i = s[0]; i <= s[1]; i++) {
+          this.items[fill[j * this.size + i]++] = t;
+          this.tops[j * this.size + i] = Math.max(this.tops[j * this.size + i], top);
+        }
+      }
     }
+  }
+
+  /**
+   * The least the distance from (x, y, z) to the mesh can be, judging by heights alone: no
+   * triangle within a cell's width across reaches higher than the cells around the point.
+   * Over a steep triangle the slope estimate of the distance can be a small share of the
+   * truth well above it; this bounds it from below.
+   */
+  clearance(x: number, y: number, z: number): number {
+    const ci = Math.floor((x - this.x0) / this.cell);
+    const cj = Math.floor((z - this.z0) / this.cell);
+    // The 3 x 3 cells around the point reach at least one cell's width from it, the 5 x 5 at least two.
+    let near = -Infinity;
+    let wide = -Infinity;
+    for (let j = Math.max(0, cj - 2); j <= Math.min(this.size - 1, cj + 2); j++) {
+      for (let i = Math.max(0, ci - 2); i <= Math.min(this.size - 1, ci + 2); i++) {
+        const top = this.tops[j * this.size + i];
+        wide = Math.max(wide, top);
+        if (Math.abs(i - ci) <= 1 && Math.abs(j - cj) <= 1) near = Math.max(near, top);
+      }
+    }
+    return Math.max(0, Math.min(this.cell, y - near), Math.min(2 * this.cell, y - wide));
   }
 
   /**
@@ -229,6 +260,44 @@ interface HeightMap {
   nx: number;
   nz: number;
   step: number;
+  /** The highest the map reaches in blocks of cells, coarser and coarser (see blockTops). */
+  tops: BlockTops[];
+}
+
+/** The highest a height map reaches over each block of `cells` x `cells` of its cells, metres (-Infinity off the map). */
+interface BlockTops {
+  cells: number;
+  /** Width of a block, metres. */
+  size: number;
+  nbx: number;
+  nbz: number;
+  data: Float32Array;
+}
+
+/**
+ * Block sizes, in metres, for the height maps' block tops. Over a steep cell the slope estimate of
+ * the distance (height above times the upward part of the normal) can be a tiny share of the truth
+ * well above the cell: nothing within a block's width across is higher than the blocks around the
+ * point, which bounds the distance from below by the height above them.
+ */
+const TOP_BLOCKS = [8, 32, 64];
+
+function blockTops(data: Int16Array, nx: number, nz: number, step: number, size: number): BlockTops {
+  const cells = Math.max(1, Math.round(size / step));
+  const nbx = Math.ceil((nx - 1) / cells);
+  const nbz = Math.ceil((nz - 1) / cells);
+  const tops = new Float32Array(nbx * nbz).fill(-Infinity);
+  for (let bj = 0; bj < nbz; bj++) {
+    for (let bi = 0; bi < nbx; bi++) {
+      let top = -Infinity;
+      // A block's cells run from its first sample to the first sample of the next block, inclusive.
+      for (let j = bj * cells; j <= Math.min(nz - 1, (bj + 1) * cells); j++) {
+        for (let i = bi * cells; i <= Math.min(nx - 1, (bi + 1) * cells); i++) top = Math.max(top, data[j * nx + i] * HEIGHT_STEP);
+      }
+      tops[bj * nbx + bi] = top;
+    }
+  }
+  return { cells, size: cells * step, nbx, nbz, data: tops };
 }
 
 /** One pillar of the layout, ready for sampling. */
@@ -307,7 +376,7 @@ export function createCollisionField(source: CollisionSource): CollisionField & 
     if (info.kind === "height") {
       const [nx, nz] = info.dims;
       const data = new Int16Array(source.bytes.buffer, source.bytes.byteOffset + info.offset, nx * nz);
-      maps.push({ data, x0: info.origin[0], z0: info.origin[1], nx, nz, step: info.step });
+      maps.push({ data, x0: info.origin[0], z0: info.origin[1], nx, nz, step: info.step, tops: TOP_BLOCKS.map((size) => blockTops(data, nx, nz, info.step, size)) });
       return;
     }
     const [nx, ny, nz] = info.dims;
@@ -475,12 +544,58 @@ export function createCollisionField(source: CollisionSource): CollisionField & 
     return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
   };
 
+  /**
+   * The least the distance from a point `above` metres over a height map's surface at (x, z) can be:
+   * for each size of block, nothing within a block's width across is higher than the 3 x 3 blocks
+   * around the point, so the surface is at least as far as the lesser of that width and the height
+   * over them.
+   */
+  const clearOfTops = (map: HeightMap, x: number, y: number, z: number): number => {
+    let least = 0;
+    for (const level of map.tops) {
+      const bi = Math.floor((x - map.x0) / level.size);
+      const bj = Math.floor((z - map.z0) / level.size);
+      let top = -Infinity;
+      for (let j = Math.max(0, bj - 1); j <= Math.min(level.nbz - 1, bj + 1); j++) {
+        for (let i = Math.max(0, bi - 1); i <= Math.min(level.nbx - 1, bi + 1); i++) top = Math.max(top, level.data[j * level.nbx + i]);
+      }
+      least = Math.max(least, Math.min(level.size, y - top));
+    }
+    return least;
+  };
+
   const distance = (x: number, y: number, z: number): number => {
     let best = REACH;
-    groundAt(x, z, sample);
+    source.ground.sample(x, z, sample);
     if (sample[0] > -Infinity) {
       const above = y - sample[0];
-      best = Math.min(best, above > 0 ? above * sample[1] * GROUND_SAFETY : above);
+      let estimate = above > 0 ? above * sample[1] * GROUND_SAFETY : above;
+      if (above > 0 && estimate < best) estimate = Math.max(estimate, source.ground.clearance?.(x, y, z) ?? 0);
+      best = Math.min(best, estimate);
+    }
+    // Each chunk's tree tops on their own: the slope estimate over the point's cell, raised to what the blocks around allow.
+    for (const map of maps) {
+      const fx = (x - map.x0) / map.step;
+      const fz = (z - map.z0) / map.step;
+      if (fx < 0 || fz < 0 || fx > map.nx - 1 || fz > map.nz - 1) continue;
+      const i = Math.min(Math.floor(fx), map.nx - 2);
+      const j = Math.min(Math.floor(fz), map.nz - 2);
+      const u = fx - i;
+      const v = fz - j;
+      const a = map.data[j * map.nx + i] * HEIGHT_STEP;
+      const b = map.data[j * map.nx + i + 1] * HEIGHT_STEP;
+      const c = map.data[(j + 1) * map.nx + i] * HEIGHT_STEP;
+      const d = map.data[(j + 1) * map.nx + i + 1] * HEIGHT_STEP;
+      const above = y - (a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v);
+      if (above <= 0) {
+        best = Math.min(best, above);
+        continue;
+      }
+      const gx = (b - a + (a - b - c + d) * v) / map.step;
+      const gz = (c - a + (a - b - c + d) * u) / map.step;
+      let estimate = (above / Math.sqrt(1 + gx * gx + gz * gz)) * GROUND_SAFETY;
+      if (estimate < best) estimate = Math.max(estimate, clearOfTops(map, x, y, z));
+      best = Math.min(best, estimate);
     }
     best = canopyDistance(x, y, z, best);
     const i = Math.floor(x / INDEX_CELL) - ix0;
