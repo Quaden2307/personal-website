@@ -6,6 +6,7 @@ import { createOverlay, type Overlay } from "./overlay";
 import { FrameProfiler, type DrawCount, type PerfReport } from "./perf";
 import { createRng } from "./rng";
 import { ResolutionGovernor } from "./resolution";
+import { keepColourOutOfShadows } from "./shadows";
 import { FrameStats, type FrameSummary } from "./stats";
 import type {
   BackendKind,
@@ -207,6 +208,7 @@ export class Sim {
         trackTimestamp: params.perf,
       });
       await renderer.init();
+      keepColourOutOfShadows(renderer);
 
       const backend: BackendKind =
         (renderer.backend as unknown as { isWebGPUBackend?: boolean }).isWebGPUBackend === true ? "webgpu" : "webgl2";
