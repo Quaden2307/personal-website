@@ -240,19 +240,33 @@ export class CrownMap {
 
   /** Bilinear sample of one of the maps at (x, z), as the GPU samples the texture. */
   sample(channel: Float32Array, x: number, z: number): number {
+    return this.blend(channel, this.texelsAt(x, z));
+  }
+
+  /** Where (x, z) falls among the map's texels, for blend: the first of the four texels around it, and how far it lies across them. */
+  texelsAt(x: number, z: number): { k: number; u: number; v: number } {
     const size = MAP_SIZE;
     const fx = Math.min(size - 1, Math.max(0, ((x + MAP_HALF) / (2 * MAP_HALF)) * size - 0.5));
     const fz = Math.min(size - 1, Math.max(0, ((z + MAP_HALF) / (2 * MAP_HALF)) * size - 0.5));
     const i = Math.min(Math.floor(fx), size - 2);
     const j = Math.min(Math.floor(fz), size - 2);
-    const u = fx - i;
-    const v = fz - j;
-    const a = channel[j * size + i];
-    const b = channel[j * size + i + 1];
-    const c = channel[(j + 1) * size + i];
-    const d = channel[(j + 1) * size + i + 1];
+    this.at.k = j * size + i;
+    this.at.u = fx - i;
+    this.at.v = fz - j;
+    return this.at;
+  }
+
+  /** One of the maps blended across the four texels found by texelsAt. */
+  blend(channel: Float32Array, { k, u, v }: { k: number; u: number; v: number }): number {
+    const a = channel[k];
+    const b = channel[k + 1];
+    const c = channel[k + MAP_SIZE];
+    const d = channel[k + MAP_SIZE + 1];
     return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
   }
+
+  /** Reused by texelsAt, which is called for every crown. */
+  private readonly at = { k: 0, u: 0, v: 0 };
 }
 
 /** TSL's hash (PCG), in JavaScript: the same number for the same seed as on the GPU. */
@@ -343,6 +357,72 @@ export function crownsAt(cx: number, cz: number): Crown[] {
     out.push({ x, z, conifer: false, stretch: [broad * (1 + oval), height, broad * (1 - oval)], lift: broad * 0.9 * lift * lift * lift, turn });
   }
   return out;
+}
+
+/** The painted crowns' table (see paintedCrownTable) covers cells from -PAINTED_CELLS to PAINTED_CELLS - 1 along each axis: past EDGE_END and the cells around the last crowns. */
+export const PAINTED_CELLS = 271;
+
+/**
+ * Every crown as the ground paints it past the crown meshes (see paintedCanopy in crowns.ts),
+ * worked out once, so that the GPU reads each of the nine crowns around a pixel from a table
+ * instead of working it out from its cell's number at every pixel. The same numbers as
+ * crowns.ts works out on the GPU (crownOf), to a GPU's rounding. A row of cells per row of the
+ * table, two texels a cell, side by side:
+ * - its middle (x, z), its size before the ground scales it (0.8 to 1.65), and its foot's height;
+ * - its width and height as drawn (negative width for a conifer), how far it is lifted, and its
+ *   shade of green, plus 2 where it grows too little to be painted.
+ * Four numbers a texel, for a texture of 4 * PAINTED_CELLS by 2 * PAINTED_CELLS RGBA floats.
+ */
+export function paintedCrownTable(map: CrownMap): Float32Array {
+  const side = 2 * PAINTED_CELLS;
+  const table = new Float32Array(side * side * 8);
+  for (let j = 0; j < side; j++) {
+    const cz = j - PAINTED_CELLS;
+    for (let i = 0; i < side; i++) {
+      const cx = i - PAINTED_CELLS;
+      const key = cellKey(cx, cz);
+      const x = (cx + 0.5 + (pcg((key + R.x * STREAM) >>> 0) - 0.5) * 0.8) * CELL;
+      const z = (cz + 0.5 + (pcg((key + R.z * STREAM) >>> 0) - 0.5) * 0.8) * CELL;
+      const size = pcg((key + R.size * STREAM) >>> 0);
+      const base = 0.8 + 0.85 * size * Math.sqrt(size);
+      const k = (j * side + i) * 8;
+      const texels = map.texelsAt(x, z);
+      table[k] = x;
+      table[k + 1] = z;
+      table[k + 2] = base;
+      table[k + 3] = map.blend(map.foot, texels);
+      // Where no crown grows (outside the forest, in the chunks, on cliffs) it is drawn no size at all.
+      const grow = map.blend(map.growth, texels) * (1 - smooth(EDGE_START, EDGE_END, Math.sqrt(x * x + z * z)));
+      if (grow <= 0) {
+        table[k + 7] = 2;
+        continue;
+      }
+      const radius = (CELL / 2) * base * map.blend(map.spread, texels);
+      const random = (stream: number) => pcg((key + stream * STREAM) >>> 0);
+      const shape = random(R.shape);
+      const lift = random(R.lift);
+      // As the GPU decides it: a conifer where the random number falls below the chance.
+      const conifer = random(R.kind) < coniferChance(x, z);
+      let width: number;
+      let height: number;
+      let raise = 0;
+      if (conifer) {
+        width = radius * (0.5 + 0.25 * shape);
+        height = width * (CONIFER_HEIGHT[0] + (CONIFER_HEIGHT[1] - CONIFER_HEIGHT[0]) * lift);
+      } else {
+        const emergent = size > EMERGENT;
+        width = radius * BROAD_SCALE * (emergent ? 1.25 : 1);
+        height = width * (0.75 + 0.4 * shape) * BROAD_FLAT * (emergent ? 1.1 : 1);
+        raise = width * 0.9 * lift * lift * lift;
+      }
+      const hue = conifer ? random(R.hue) * 0.22 : random(R.hue) * 0.87 + 0.13;
+      table[k + 4] = (conifer ? -width : width) * grow;
+      table[k + 5] = height * grow;
+      table[k + 6] = raise * grow;
+      table[k + 7] = hue + (grow > 0.02 ? 0 : 2);
+    }
+  }
+  return table;
 }
 
 /** How fully crowns grow at (x, z) by distance from the world's centre: they fade out toward the rim. */

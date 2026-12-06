@@ -12,6 +12,7 @@ import {
   floor,
   hash,
   instanceIndex,
+  int,
   ivec2,
   max,
   min,
@@ -55,6 +56,7 @@ import {
   MAP_BASE,
   MAP_HALF,
   MAP_SIZE,
+  PAINTED_CELLS,
   PAINTED_SEEN,
   R,
   SINK,
@@ -64,6 +66,7 @@ import {
   STAND_EDGE,
   STREAM,
   domeLumps,
+  paintedCrownTable,
   type CrownMap,
 } from "./crownLayout";
 
@@ -370,6 +373,8 @@ export class CrownField {
   private readonly right = uniform(new THREE.Vector3(1, 0, 0));
   private readonly up = uniform(new THREE.Vector3(0, 1, 0));
   private leafTexture: THREE.DataTexture | null = null;
+  /** The painted crowns' table (see paintedCrownTable), made when the ground first asks for them. */
+  private paintedTable: THREE.DataTexture | null = null;
 
   /**
    * @param map        Where the crowns stand and how fully they grow.
@@ -709,7 +714,9 @@ export class CrownField {
   /**
    * The crowns past the meshes, painted onto the ground mesh (see createCanopyMaterial): at a
    * point of the ground, the crowns of its cell and of the eight around it, laid out as the
-   * meshes lay them out, and the highest of them there. So where a crown's mesh sinks away
+   * meshes lay them out, and the highest of them there. The crowns are read from a table made
+   * once on the CPU (paintedCrownTable), the same crowns as crownOf works out for the meshes,
+   * which at nine crowns a pixel cost far more to work out again. So where a crown's mesh sinks away
    * past FAR metres the same crown carries on, painted in its place, and from far off or high
    * up the forest still shows its crowns and the deep shade between them. The painted crowns
    * are round, a dome or a cone each: from where they are seen, too far for a crown's lumps
@@ -720,6 +727,12 @@ export class CrownField {
    * that can reach the point. `light` is the direction toward the light on leaves.
    */
   paintedCanopy(light: THREE.Vector3): PaintedCanopy {
+    const side = 2 * PAINTED_CELLS;
+    const table = (this.paintedTable ??= new THREE.DataTexture(paintedCrownTable(this.crownMap), 2 * side, side, THREE.RGBAFormat, THREE.FloatType));
+    table.minFilter = THREE.NearestFilter;
+    table.magFilter = THREE.NearestFilter;
+    table.generateMipmaps = false;
+    table.needsUpdate = true;
     const p = positionWorld;
     const toLight = uniform(light);
     const footprint = max(dFdx(positionView).length(), dFdy(positionView).length());
@@ -742,22 +755,22 @@ export class CrownField {
       const hue = float(0.5).toVar();
       const lit = float(1).toVar();
       If(wanted, () => {
-        const cx = floor(p.x.div(CELL));
-        const cz = floor(p.z.div(CELL));
+        // The point's cell in the table.
+        const column = int(floor(p.x.div(CELL))).add(PAINTED_CELLS).toVar();
+        const row = int(floor(p.z.div(CELL))).add(PAINTED_CELLS).toVar();
         for (let dz = -1; dz <= 1; dz++) {
           for (let dx = -1; dx <= 1; dx++) {
+            const i = column.add(dx).mul(2);
+            const j = row.add(dz);
             // First, cheaply, whether this cell's crown could reach the point at its biggest.
-            const key: UintNode = uint(cx.add(dx + CELL_OFFSET)).add(uint(cz.add(dz + CELL_OFFSET)).mul(uint(CELL_ROW)));
-            const random = (stream: number): FloatNode => hash(key.add(uint(stream * STREAM)));
-            const x = cx.add(dx + 0.5).add(random(R.x).sub(0.5).mul(0.8)).mul(CELL);
-            const z = cz.add(dz + 0.5).add(random(R.z).sub(0.5).mul(0.8)).mul(CELL);
-            const size = random(R.size);
-            const reach = size.mul(size.sqrt()).mul(0.85).add(0.8).mul((CELL / 2) * BROAD_SCALE * 1.25 * PAINTED_REACH * (1 + SLOPE_SPREAD));
-            If(p.xz.sub(vec2(x, z)).length().lessThan(reach), () => {
-              const crown = this.crownOf(cx.add(dx), cz.add(dz));
-              const width = crown.stretch.x.add(crown.stretch.z).mul(0.5).mul(crown.grow);
-              const tall = crown.stretch.y.mul(crown.grow);
-              const offset = p.sub(vec3(crown.x, crown.ground.add(SINK), crown.z));
+            const place = textureLoad(table, ivec2(i, j)).toVar();
+            const reach = place.z.mul((CELL / 2) * BROAD_SCALE * 1.25 * PAINTED_REACH * (1 + SLOPE_SPREAD));
+            If(p.xz.sub(place.xy).length().lessThan(reach), () => {
+              const crown = textureLoad(table, ivec2(i.add(1), j)).toVar();
+              const conifer = crown.x.lessThan(0);
+              const width = crown.x.abs();
+              const tall = crown.y;
+              const offset = p.sub(vec3(place.x, place.w, place.y));
               const ahead = dot(offset, view);
               const away = sqrt(max(dot(offset, offset).sub(float(1).sub(keepAhead).mul(ahead.mul(ahead))), 0));
               const out = away.div(max(width, 0.01));
@@ -765,17 +778,18 @@ export class CrownField {
               const dome = max(float(1).sub(out.mul(out)), 0);
               const coneOut = pow(min(out, 1), 1 / CONE_TAPER);
               const cone = max(float(1).sub(coneOut), 0);
-              const up = crown.conifer.select(cone, dome);
-              const height = crown.stretch.y.mul(up).add(crown.raise).mul(crown.grow);
-              If(out.lessThan(1).and(crown.grow.greaterThan(0.02)).and(height.greaterThan(top)), () => {
+              const up = conifer.select(cone, dome);
+              const height = tall.mul(up).add(crown.z);
+              // A crown that grows too little to paint has 2 added to its shade (see paintedCrownTable).
+              If(out.lessThan(1).and(crown.w.lessThan(1.5)).and(height.greaterThan(top)), () => {
                 // The crown's surface there leans out from its middle, steeper toward its rim:
                 // lit on the side toward the light, darker on the far side and down its sides,
                 // where its neighbours shade it.
-                const slope = crown.conifer.select(coneOut.div(max(out.mul(out), 0.0004)).mul(1 / CONE_TAPER), float(2)).mul(tall).div(max(width, 0.01));
+                const slope = conifer.select(coneOut.div(max(out.mul(out), 0.0004)).mul(1 / CONE_TAPER), float(2)).mul(tall).div(max(width, 0.01));
                 const lean = offset.xz.div(max(width, 0.01)).mul(slope);
                 const toward = smoothstep(-0.25, 0.75, dot(normalize(vec3(lean.x, 1, lean.y)), toLight));
                 top.assign(height);
-                hue.assign(crown.hue);
+                hue.assign(crown.w);
                 lit.assign(mix(float(PAINTED_RIM_SHADE), float(1), smoothstep(0, 0.8, up)).mul(mix(float(PAINTED_FAR_SIDE), float(1), toward)));
               });
               edge.assign(max(edge, width.sub(away)));
@@ -932,6 +946,7 @@ export class CrownField {
     for (const geometry of this.geometries) geometry.dispose();
     for (const list of this.lists) list.dispose();
     this.leafTexture?.dispose();
+    this.paintedTable?.dispose();
     this.map.dispose();
   }
 }
