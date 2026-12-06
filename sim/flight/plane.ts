@@ -895,6 +895,7 @@ const TIP_Y = WING_ROOT_Y + 5.25 * DIHEDRAL;
 
 export function createPlane(): VehicleMesh {
   const object = new THREE.Group();
+  object.name = "plane";
   const owned: { dispose(): void }[] = [];
   const keep = <T extends { dispose(): void }>(thing: T): T => {
     owned.push(thing);

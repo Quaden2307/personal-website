@@ -129,6 +129,7 @@ export class Trail {
     }
 
     this.mesh = new THREE.Mesh(this.geometry, this.material);
+    this.mesh.name = "trail";
     // The ribbon is rebuilt in world space every frame, so its bounds are never worth computing.
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 1;

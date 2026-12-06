@@ -130,6 +130,7 @@ function createBindingMaterial(): THREE.MeshPhysicalNodeMaterial {
 
 export function createCarpet(): VehicleMesh {
   const object = new THREE.Group();
+  object.name = "carpet";
   const columns = ACROSS + 1;
   const rows = ALONG + 1;
 
