@@ -2,7 +2,9 @@
  * How the dragon's surfaces are painted. The body's scales are drawn by a
  * shader rather than modelled: overlapping rows of round scales on the back,
  * broad golden plates down the belly, with a little relief so the light picks
- * out each scale. Everything else takes its colour from its vertices.
+ * out each scale, under a glossy coat so each scale catches its own glint of
+ * sun and sky. The head and legs take their colour from their vertices, with
+ * a hide of small domed scales drawn over the red and orange parts.
  */
 import * as THREE from "three/webgpu";
 import {
@@ -22,13 +24,16 @@ import {
   max,
   mix,
   mod,
+  mx_worley_noise_float,
   normalView,
+  positionLocal,
   positionView,
   select,
   sign,
   smoothstep,
   uv,
   vec2,
+  vec3,
   vertexColor,
 } from "three/tsl";
 
@@ -70,8 +75,8 @@ function bumped(height: Scalar): THREE.Node<"vec3"> {
  * spine, 0.5 along the belly) and uv.y along it, counted in widths of a scale,
  * so the scales keep their shape as the body narrows toward the tail.
  */
-export function createScaleMaterial(): THREE.MeshStandardNodeMaterial {
-  const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.45, metalness: 0.08 });
+export function createScaleMaterial(): THREE.MeshPhysicalNodeMaterial {
+  const material = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.45, metalness: 0.08, clearcoat: 0.55, clearcoatRoughness: 0.2 });
   const around = uv().x;
   const x = around.mul(SCALES_AROUND);
   const y = uv().y;
@@ -129,14 +134,39 @@ export function createScaleMaterial(): THREE.MeshStandardNodeMaterial {
   material.colorNode = mix(plain, detailed, detail);
 
   const height = mix(scaleHeight, plateHeight, onBelly).mul(detail).mul(RELIEF);
-  material.normalNode = bumped(height);
+  const relief = bumped(height);
+  material.normalNode = relief;
   material.roughnessNode = mix(mix(float(0.36), float(0.62), edge), float(0.5), onBelly);
+  // The coat follows each scale, so the glints break up scale by scale; the belly plates are less glossy.
+  material.clearcoatNormalNode = relief;
+  material.clearcoatNode = mix(float(0.55), float(0.3), onBelly);
   return material;
 }
 
-/** The head, legs, horns, teeth and claws: colours from the vertices, a little glossier than cloth. */
-export function createSkinMaterial(): THREE.MeshStandardNodeMaterial {
-  return new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.05 });
+/** Small scales on the head and legs, per metre of the model, and how high each one is domed (m). */
+const HIDE_SCALES = 30;
+const HIDE_RELIEF = 0.004;
+
+/**
+ * The head, legs, horns, teeth and claws: colours from the vertices. The red and orange hide is covered in small
+ * domed scales, darker in the cracks between them; horn, teeth and claws stay smooth.
+ */
+export function createSkinMaterial(): THREE.MeshPhysicalNodeMaterial {
+  const material = new THREE.MeshPhysicalNodeMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.05, clearcoat: 0.3, clearcoatRoughness: 0.3 });
+  const tint = vertexColor();
+  // Reds and oranges are hide; pale horn and teeth, and the dark mouth, are not.
+  const hide = smoothstep(0.16, 0.32, tint.r.sub(tint.b)) as Scalar;
+  const where = positionLocal.mul(HIDE_SCALES);
+  // Distance to the nearest scale's middle: 0 there, about 1 in the cracks between scales.
+  const cell = mx_worley_noise_float(where) as unknown as Scalar;
+  const pixel = max(fwidth(where.x), fwidth(where.y));
+  const detail = float(1).sub(smoothstep(0.25, 0.7, pixel)).mul(hide);
+  const dome = float(1).sub(smoothstep(0.05, 0.75, cell));
+  material.normalNode = bumped(dome.mul(detail).mul(HIDE_RELIEF));
+  // The vertex colour is multiplied in after this (vertexColors), so this is only the shading of the scales.
+  material.colorNode = vec3(1, 1, 1).mul(mix(float(1), dome.mul(0.25).add(0.75), detail));
+  material.roughnessNode = mix(float(0.5), float(0.42), hide);
+  return material;
 }
 
 /**

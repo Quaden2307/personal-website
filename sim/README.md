@@ -8,7 +8,7 @@ The simulator behind `/fly`: a small plane, a magic carpet or a Chinese dragon f
 | --- | --- |
 | `sim/index.ts` | The front door: `startSim()` starts the simulator and, unless the page was opened with `bm=` or `fly=0`, a flight |
 | `sim/core/` | Start-up, the renderer, the frame loop, URL options, debug hooks, and `types.ts`, the contract every other part is written against |
-| `sim/flight/` | The flight model (`model.ts`), the vehicles as sets of numbers (`profile.ts`), what they look like (`vehicle-mesh.ts`, and the dragon in `dragon/`), the path flown lately (`path.ts`), which the dragon's body follows, and `session.ts`, which ties one flight together |
+| `sim/flight/` | The flight model (`model.ts`), the vehicles as sets of numbers (`profile.ts`), what they look like (`vehicle-mesh.ts`, the plane in `plane.ts`, the dragon in `dragon/`), how they are lit (`lighting.ts`), the path flown lately (`path.ts`), which the dragon's body follows, and `session.ts`, which ties one flight together |
 | `sim/input/` | Keyboard, mouse, trackpad and touch |
 | `sim/camera/` | The chase camera, and looking around with the mouse (`look.ts`) |
 | `components/sim/` | The page around the canvas: loading, the start card, speed and height, the pause menu and the tuning panel |
@@ -24,6 +24,7 @@ The simulator behind `/fly`: a small plane, a magic carpet or a Chinese dragon f
 - Import three.js from `three/webgpu` and shader nodes from `three/tsl`. Do not import plain `three` under `sim/`.
 - Nothing calls `Math.random()`. Random numbers come from `ctx.rng(label)`, which is derived from the seed, so any frame can be reproduced.
 - A world adds everything it shows to the scene itself, lights and sky included, and exposes a distance field if the plane can collide with it. See `WorldModule` in `sim/core/types.ts`.
+- The vehicle takes its light from the world's first directional light (the sun) and first hemisphere light (the sky). It has a sun of its own that copies the world's, casts the vehicle's shadow onto itself from a small shadow map, and dims where the world's distance field puts rock between the vehicle and the sun (`sim/flight/lighting.ts`). The vehicle's parts are on layer 5 as well as layer 0, so keep layer 5 free in worlds.
 - A paused view is not drawn over and over. It is drawn for half a second after something changes (the camera, the clock, the window's size, the vehicle), and about once a second after that, less often where a frame is expensive. Code that changes the picture while the simulation is paused calls `sim.requestFrame()`. A pilot that keeps moving the camera while paused (looking around does) does it in `Pilot.whilePaused()`, which returns true when the view changed.
 - Reference photos are stock images. They are never committed.
 

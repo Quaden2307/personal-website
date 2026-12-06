@@ -192,6 +192,9 @@ function limbStrands(): StrandSpec[] {
 
 // ----- The dragon -------------------------------------------------------------------------------
 
+/** How far the mane, legs and spines reach out from the line through the head and the body's rings, metres. */
+const BOUNDS_ROOM = 3;
+
 export function createDragon(): VehicleMesh {
   const scaleMaterial = createScaleMaterial();
   const skinMaterial = createSkinMaterial();
@@ -519,6 +522,26 @@ export function createDragon(): VehicleMesh {
       writeLegs(time, pace, Math.max(0, boost));
       frameAt(TAIL_TUFT, frames[TAIL_FRAME]);
       strands.update(frames, { time, pace });
+    },
+    bounds(sphere) {
+      // Round the head and every ring of the body, with room for the mane, the legs and the spines.
+      let minX = headPose.x;
+      let minY = headPose.y;
+      let minZ = headPose.z;
+      let maxX = minX;
+      let maxY = minY;
+      let maxZ = minZ;
+      const centre = line.centre;
+      for (let i = 0; i < centre.length; i += 3) {
+        minX = Math.min(minX, centre[i]);
+        maxX = Math.max(maxX, centre[i]);
+        minY = Math.min(minY, centre[i + 1]);
+        maxY = Math.max(maxY, centre[i + 1]);
+        minZ = Math.min(minZ, centre[i + 2]);
+        maxZ = Math.max(maxZ, centre[i + 2]);
+      }
+      sphere.center.set((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2);
+      sphere.radius = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) / 2 + BOUNDS_ROOM;
     },
     dispose() {
       object.removeFromParent();
