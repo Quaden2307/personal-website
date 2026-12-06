@@ -1,5 +1,5 @@
 import type * as THREE from "three/webgpu";
-import type { PassTime, PerfReport } from "./perf";
+import { HIDDEN_LAYER, type PassTime, type PerfReport } from "./perf";
 
 /**
  * A frame study the page runs by itself (`?perf=study`), so that one visit on any computer says where its frame
@@ -9,7 +9,10 @@ import type { PassTime, PerfReport } from "./perf";
  * size of the picture. The results stay on screen, with a button that copies them as text.
  *
  * While it runs the picture is drawn every frame at a fixed number of pixels: the resolution governor is held
- * off, so it cannot change the size of the picture between measurements.
+ * off, so it cannot change the size of the picture between measurements. A part is hidden by moving its meshes
+ * onto a layer no camera draws, not by `visible`, which the scenery sets again every frame on some of its meshes.
+ * A measurement is taken again if the tab was out of sight while it ran, or if one frame took far longer than
+ * the rest (a shader being compiled, say), since either says nothing about how fast the view draws.
  */
 
 /** What the study needs from the simulator. */
@@ -54,6 +57,8 @@ const FIRST_SETTLE = 4000;
 /** A measurement goes on past MEASURE until it has this many frames, up to MEASURE_MAX (ms). */
 const MIN_FRAMES = 30;
 const MEASURE_MAX = 12000;
+/** A measurement is taken this many times at most while the tab is out of sight or a frame stalls. */
+const ATTEMPTS = 3;
 
 interface Measured {
   label: string;
@@ -64,14 +69,26 @@ interface ViewResult {
   view: string;
   base: PerfReport;
   hidden: Measured[];
+  /** With every part hidden at once: what the rest of the frame costs (the sky, the mist, the glow, the output). */
+  bare: PerfReport | null;
   halfPixels: PerfReport | null;
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/** Whether the graphics chip timed the frames of a measurement. */
+function chipTimed(report: PerfReport): boolean {
+  return report.gpuTimed && report.gpuFrames > 0;
+}
+
 /** The time of a frame as the study counts it: the graphics chip's when it is timed, else the time between frames. */
 function frameCost(report: PerfReport): number {
-  return report.gpuTimed && report.gpuFrames > 0 ? report.gpuMs : report.frameMs;
+  return chipTimed(report) ? report.gpuMs : report.frameMedianMs;
+}
+
+/** A frame far longer than the rest: the measurement says more about a stall than about the view. */
+function stalled(report: PerfReport): boolean {
+  return report.frameMaxMs > 500 && report.frameMaxMs > 4 * report.frameMedianMs;
 }
 
 /** Sorts render passes into the parts of the frame a reader knows. */
@@ -86,7 +103,7 @@ function passGroup(pass: PassTime): string {
 }
 
 function passSummary(report: PerfReport): string {
-  if (!report.gpuTimed || report.gpuFrames === 0) return "no graphics chip timings here";
+  if (!chipTimed(report)) return "no graphics chip timings here";
   const groups = new Map<string, number>();
   for (const pass of report.passes) {
     const group = passGroup(pass);
@@ -98,22 +115,42 @@ function passSummary(report: PerfReport): string {
     .join(", ");
 }
 
+/** What hiding a part saved, or why there is no number. */
+function saving(base: PerfReport, report: PerfReport): string {
+  if (report.frames === 0) return "not measured (no frames)";
+  if (chipTimed(base) !== chipTimed(report)) return "not measured (no chip timings)";
+  return (frameCost(base) - frameCost(report)).toFixed(1) + (stalled(report) ? " (unsteady)" : "");
+}
+
 function viewLines(result: ViewResult): string[] {
-  const base = frameCost(result.base);
-  const timed = result.base.gpuTimed && result.base.gpuFrames > 0;
-  if (result.base.frames === 0) return [`${result.view}: no frames were drawn while measuring`];
+  const { base } = result;
+  const timed = chipTimed(base);
+  if (base.frames === 0) return [`${result.view}: no frames were drawn while measuring`];
+  const between = base.frameMedianMs;
   const lines = [
-    `${result.view}: ${(1000 / result.base.frameMs).toFixed(0)} fps, ` +
-      `${base.toFixed(1)} ms a frame ${timed ? "on the graphics chip" : "between frames (no graphics chip timings here)"}` +
-      `, main thread ${result.base.cpuMs.toFixed(1)} ms`,
+    `${result.view}: ${(1000 / between).toFixed(0)} fps (${between.toFixed(1)} ms between frames, longest ${base.frameMaxMs.toFixed(0)}), ` +
+      (timed ? `graphics chip ${base.gpuMs.toFixed(1)} ms a frame` : "no graphics chip timings here") +
+      `, main thread ${base.cpuMs.toFixed(1)} ms${stalled(base) ? " (unsteady)" : ""}`,
   ];
-  if (timed) lines.push(`  passes: ${passSummary(result.base)}`);
-  const savings = result.hidden
-    .map(({ label, report }) => `${label} ${(base - frameCost(report)).toFixed(1)}`)
-    .join(", ");
-  if (savings) lines.push(`  saved by hiding: ${savings}`);
+  if (timed) lines.push(`  passes: ${passSummary(base)}`);
+  const savings = result.hidden.map(({ label, report }) => `${label} ${saving(base, report)}`);
+  if (result.bare) savings.push(`all of them ${saving(base, result.bare)}`);
+  if (savings.length > 0) lines.push(`  saved by hiding: ${savings.join(", ")}`);
   if (result.halfPixels) lines.push(`  with half the pixels: ${frameCost(result.halfPixels).toFixed(1)} ms`);
   return lines;
+}
+
+/** A measurement in a few numbers, for the copied results. */
+function brief(report: PerfReport | null) {
+  if (!report) return null;
+  const round = (value: number) => Math.round(value * 100) / 100;
+  return {
+    gpuMs: round(report.gpuMs),
+    frameMedianMs: round(report.frameMedianMs),
+    frameMaxMs: round(report.frameMaxMs),
+    frames: report.frames,
+    gpuFrames: report.gpuFrames,
+  };
 }
 
 /** Runs the study and shows its results. Returns once the results are on screen (or the simulator is gone). */
@@ -127,15 +164,23 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
   const available = subject.views();
   const views = PREFERRED_VIEWS.filter((view) => available.includes(view));
   if (views.length === 0) views.push(...available.slice(0, 2));
-  const stepsPerView = 1 + PARTS.length + 1;
+  const stepsPerView = 1 + PARTS.length + 2;
   const steps = views.length * stepsPerView;
   const seconds = Math.round((steps * (SETTLE + MEASURE) + FIRST_SETTLE * views.length) / 1000);
   let step = 0;
   const results: ViewResult[] = [];
 
-  const measure = async (what: string, settle = SETTLE): Promise<PerfReport | null> => {
-    step++;
-    panel.show([heading, `Measuring, step ${step} of ${steps}: ${what}.`, `This takes about ${seconds} seconds in all.`]);
+  // Out of sight, the browser stops drawing the tab: a measurement that overlaps that is taken again.
+  let outOfSight = document.hidden;
+  const onVisibility = () => {
+    if (document.hidden) outOfSight = true;
+  };
+  document.addEventListener("visibilitychange", onVisibility);
+
+  const measureOnce = async (what: string, settle: number, attempt: number): Promise<PerfReport | null> => {
+    const again = attempt > 1 ? ` (again: ${outOfSight ? "please keep this tab in front" : "a frame stalled"})` : "";
+    panel.show([heading, `Measuring, step ${step} of ${steps}: ${what}${again}.`, `This takes about ${seconds} seconds in all.`]);
+    outOfSight = document.hidden;
     await sleep(settle);
     if (subject.disposed()) return null;
     subject.resetReport();
@@ -150,15 +195,32 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
     }
   };
 
-  const setHidden = (match: string, hidden: boolean): number => {
-    const exact = match.startsWith("=") ? match.slice(1) : null;
-    let changed = 0;
+  const measure = async (what: string, settle = SETTLE): Promise<PerfReport | null> => {
+    step++;
+    let report: PerfReport | null = null;
+    for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
+      report = await measureOnce(what, attempt === 1 ? settle : SETTLE, attempt);
+      if (!report || (!outOfSight && !stalled(report) && report.frames > 0)) break;
+    }
+    return report;
+  };
+
+  /** Moves every mesh of the parts matching `match` onto the hidden layer; returns how to put them back, or null if none matched. */
+  const hide = (matches: readonly string[]): (() => void) | null => {
+    const saved = new Map<THREE.Object3D, number>();
     subject.scene.traverse((object) => {
-      if (exact !== null ? object.name !== exact : !object.name.includes(match)) return;
-      object.visible = !hidden;
-      changed++;
+      const named = matches.some((match) => (match.startsWith("=") ? object.name === match.slice(1) : object.name.includes(match)));
+      if (!named) return;
+      object.traverse((part) => {
+        if (saved.has(part)) return;
+        saved.set(part, part.layers.mask);
+        part.layers.set(HIDDEN_LAYER);
+      });
     });
-    return changed;
+    if (saved.size === 0) return null;
+    return () => {
+      for (const [part, mask] of saved) part.layers.mask = mask;
+    };
   };
 
   try {
@@ -166,17 +228,24 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
       subject.goto(view);
       const base = await measure(`the ${view} view as drawn`, FIRST_SETTLE);
       if (!base) return;
-      const result: ViewResult = { view, base, hidden: [], halfPixels: null };
+      const result: ViewResult = { view, base, hidden: [], bare: null, halfPixels: null };
       for (const part of PARTS) {
-        if (setHidden(part.match, true) === 0) {
+        const show = hide([part.match]);
+        if (!show) {
           step++;
           continue;
         }
         const report = await measure(`the ${view} view without the ${part.label}`);
-        setHidden(part.match, false);
+        show();
         if (!report) return;
         result.hidden.push({ label: part.label, report });
       }
+      const showAll = hide(PARTS.map((part) => part.match));
+      if (showAll) {
+        result.bare = await measure(`the ${view} view without any of them`);
+        showAll();
+        if (!result.bare) return;
+      } else step++;
       subject.setPixelRatio(fullRatio * Math.SQRT1_2);
       result.halfPixels = await measure(`the ${view} view with half the pixels`);
       subject.setPixelRatio(fullRatio);
@@ -184,17 +253,22 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
       results.push(result);
     }
   } finally {
+    document.removeEventListener("visibilitychange", onVisibility);
     subject.setPixelRatio(null);
     subject.hold(false);
   }
 
-  const lines = [heading, `at ${fullRatio.toFixed(2)} pixels per CSS pixel; times are averages, in ms`];
+  const lines = [
+    heading,
+    `at ${fullRatio.toFixed(2)} pixels per CSS pixel; times in ms: the graphics chip's busy time a frame, averaged, and the middle time between frames`,
+  ];
   for (const result of results) lines.push(...viewLines(result));
   const raw = results.map((result) => ({
     view: result.view,
     base: result.base,
-    hidden: Object.fromEntries(result.hidden.map(({ label, report }) => [label, frameCost(report)])),
-    halfPixels: result.halfPixels ? frameCost(result.halfPixels) : null,
+    hidden: Object.fromEntries(result.hidden.map(({ label, report }) => [label, brief(report)])),
+    bare: brief(result.bare),
+    halfPixels: brief(result.halfPixels),
   }));
   panel.show(lines, `${lines.join("\n")}\n\n${JSON.stringify(raw)}`);
 }

@@ -3,7 +3,7 @@ import { worlds } from "../worlds";
 import { installDebugHandle } from "./debug";
 import { FixedClock } from "./loop";
 import { createOverlay, type Overlay } from "./overlay";
-import { FrameProfiler, type DrawCount, type PerfReport } from "./perf";
+import { FrameProfiler, HIDDEN_LAYER, type DrawCount, type PerfReport } from "./perf";
 import { runPerfStudy } from "./perf-study";
 import { createRng } from "./rng";
 import { ResolutionGovernor } from "./resolution";
@@ -160,6 +160,8 @@ export class Sim {
   private readonly profiler: FrameProfiler | null;
   /** While the frame study runs (?perf=study): every frame is drawn, and the governor leaves the pixel ratio alone. */
   private holding = false;
+  /** Objects perfSet has hidden, with the layers they had. */
+  private readonly perfHidden = new Map<THREE.Object3D, number>();
   /** The pixel ratio the frame study asks for, or null for the usual one. */
   private studyRatio: number | null = null;
 
@@ -568,7 +570,21 @@ export class Sim {
     const changed: string[] = [];
     this.scene.traverse((object) => {
       if (!object.name.includes(pattern)) return;
-      if (change.visible !== undefined) object.visible = change.visible;
+      // Hidden by moving onto a layer no camera draws (see HIDDEN_LAYER), with each mesh's layers kept to put back.
+      if (change.visible === false) {
+        object.traverse((part) => {
+          if (this.perfHidden.has(part)) return;
+          this.perfHidden.set(part, part.layers.mask);
+          part.layers.set(HIDDEN_LAYER);
+        });
+      } else if (change.visible === true) {
+        object.traverse((part) => {
+          const mask = this.perfHidden.get(part);
+          if (mask === undefined) return;
+          part.layers.mask = mask;
+          this.perfHidden.delete(part);
+        });
+      }
       if (change.castShadow !== undefined) object.castShadow = change.castShadow;
       changed.push(object.name);
     });
