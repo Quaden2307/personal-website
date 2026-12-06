@@ -3,6 +3,7 @@ import { worlds } from "../worlds";
 import { installDebugHandle } from "./debug";
 import { FixedClock } from "./loop";
 import { createOverlay, type Overlay } from "./overlay";
+import { FrameProfiler, type DrawCount, type PerfReport } from "./perf";
 import { createRng } from "./rng";
 import { ResolutionGovernor } from "./resolution";
 import { FrameStats, type FrameSummary } from "./stats";
@@ -153,6 +154,8 @@ export class Sim {
   private readonly governor: ResolutionGovernor | null;
   private drawCalls = 0;
   private triangles = 0;
+  /** With ?perf=1: times each part of every frame. */
+  private readonly profiler: FrameProfiler | null;
 
   private constructor(parts: SimParts) {
     this.host = parts.host;
@@ -173,6 +176,7 @@ export class Sim {
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(this.host);
     this.overlay = this.ctx.debug ? createOverlay(this.host) : null;
+    this.profiler = this.params.perf ? new FrameProfiler(this.renderer) : null;
     this.uninstallDebug = this.ctx.debug ? installDebugHandle(this) : null;
   }
 
@@ -197,9 +201,10 @@ export class Sim {
     try {
       renderer = new THREE.WebGPURenderer({
         canvas,
-        antialias: quality === "high" || quality === "ultra",
+        antialias: params.antialias ?? (quality === "high" || quality === "ultra"),
         forceWebGL: params.forceWebGL,
         powerPreference: "high-performance",
+        trackTimestamp: params.perf,
       });
       await renderer.init();
 
@@ -345,6 +350,8 @@ export class Sim {
 
   private frame(now: number): void {
     if (this.disposed) return;
+    const profiler = this.profiler;
+    const frameStart = profiler ? performance.now() : 0;
     const frameSeconds = this.lastFrameAt === null ? 0 : Math.max(0, (now - this.lastFrameAt) / 1000);
     this.lastFrameAt = now;
     // Only the time a drawn frame took says anything about the frame rate.
@@ -358,8 +365,11 @@ export class Sim {
     const animateSeconds = Math.min(frameSeconds, 0.1);
     let worldDt = 0;
     if (!this.paused) {
-      const blend = this.clock.advance(frameSeconds, (dt) => this.pilot?.step(dt));
-      this.pilot?.frame(blend, animateSeconds);
+      const blend = profiler
+        ? profiler.time("flight", () => this.clock.advance(frameSeconds, (dt) => this.pilot?.step(dt)))
+        : this.clock.advance(frameSeconds, (dt) => this.pilot?.step(dt));
+      if (profiler) profiler.time("vehicle", () => this.pilot?.frame(blend, animateSeconds));
+      else this.pilot?.frame(blend, animateSeconds);
       if (this.fixedTime === null) {
         worldDt = animateSeconds;
         this.worldTime += worldDt;
@@ -369,12 +379,22 @@ export class Sim {
     }
     this.drewLastFrame = this.shouldDraw(now);
     if (this.drewLastFrame) {
-      this.world.update(worldDt, this.fixedTime ?? this.worldTime);
-      this.draw();
+      if (profiler) {
+        profiler.time("world", () => this.world.update(worldDt, this.fixedTime ?? this.worldTime));
+        profiler.time("render", () => this.draw());
+      } else {
+        this.world.update(worldDt, this.fixedTime ?? this.worldTime);
+        this.draw();
+      }
       this.lastDrawAt = now;
     }
     // Fewer pixels when the computer falls behind, more when it has time to spare (sim/core/resolution.ts).
     if (!this.paused && this.drewLastFrame && this.governor?.update(frameSeconds, now)) this.resize();
+
+    if (profiler && this.drewLastFrame) {
+      profiler.add("frame", performance.now() - frameStart);
+      profiler.endFrame(frameSeconds);
+    }
 
     if (this.overlay && now - this.lastOverlayAt > 250) {
       this.lastOverlayAt = now;
@@ -424,7 +444,7 @@ export class Sim {
     if (this.disposed) return;
     const width = Math.max(1, Math.floor(this.host.clientWidth));
     const height = Math.max(1, Math.floor(this.host.clientHeight));
-    const fullRatio = Math.min(window.devicePixelRatio || 1, pixelRatioCap[this.quality]);
+    const fullRatio = Math.min(window.devicePixelRatio || 1, this.params.pixelRatio ?? pixelRatioCap[this.quality]);
     this.governor?.setFullRatio(fullRatio);
     this.renderer.setPixelRatio(fullRatio * (this.governor?.scale ?? 1));
     this.renderer.setSize(width, height, false);
@@ -476,7 +496,41 @@ export class Sim {
       `${this.backend}   ${this.gpu}`,
       `${this.world.id}   seed ${this.params.seed}   ${this.quality}   ${Math.round(size.x * ratio)}x${Math.round(size.y * ratio)}`,
       ...(this.pilot?.describe?.() ?? []),
+      ...(this.profiler?.lines() ?? []),
     ];
+  }
+
+  /** With ?perf=1: where the frames' time went since `perfReset`. */
+  perfReport(): PerfReport | null {
+    return this.profiler?.report() ?? null;
+  }
+
+  perfReset(): void {
+    this.profiler?.reset();
+  }
+
+  /**
+   * With ?perf=1: hides (or shows again) every object whose name contains `pattern`, or only stops (or starts)
+   * them casting shadows, to measure what they cost. Returns the names of the objects changed.
+   */
+  perfSet(pattern: string, change: { visible?: boolean; castShadow?: boolean }): string[] | null {
+    if (!this.profiler) return null;
+    const changed: string[] = [];
+    this.scene.traverse((object) => {
+      if (!object.name.includes(pattern)) return;
+      if (change.visible !== undefined) object.visible = change.visible;
+      if (change.castShadow !== undefined) object.castShadow = change.castShadow;
+      changed.push(object.name);
+    });
+    this.stale = true;
+    return changed;
+  }
+
+  /** With ?perf=1: the draw calls and triangles of the next frame, by pass and object. */
+  perfDraws(): Promise<DrawCount[]> | null {
+    if (!this.profiler) return null;
+    this.stale = true;
+    return this.profiler.countDraws();
   }
 
   dispose(): void {

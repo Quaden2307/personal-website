@@ -40,6 +40,9 @@ The simulator behind `/fly`: a small plane, a magic carpet or a Chinese dragon f
 | `q=low\|medium\|high\|ultra` | Force a quality tier |
 | `debug=1` | Show the debug overlay and expose `window.__sim` (always on in development) |
 | `gl=1` | Use the WebGL 2 backend even where WebGPU is available |
+| `aa=0`, `aa=1` | Multisampling off or on, whatever the quality tier says |
+| `pr=<ratio>` | Draw at most this many screen pixels per CSS pixel, in place of the quality tier's cap |
+| `perf=1` | Time every frame: the overlay shows the main thread's parts (flight, vehicle, world, render) and, on WebGPU where the browser offers timestamp queries, each render pass on the graphics chip. Turns on `debug`. See `sim/core/perf.ts` |
 
 ## Running it
 
@@ -101,6 +104,9 @@ Available in development and with `?debug=1`, for scripts and for the browser co
 | `__sim.pause()`, `__sim.resume()` | Stops and restarts the simulation |
 | `__sim.setTime(seconds)` | Freezes the world clock; `null` lets it run |
 | `__sim.step(seconds)` | Advances the simulation by an exact amount, in fixed steps |
+| `__sim.perf()`, `__sim.perfReset()` | With `perf=1`: average milliseconds a frame since the last reset, on the main thread by part and on the graphics chip by render pass |
+| `__sim.perfSet(pattern, { visible, castShadow })` | With `perf=1`: hides or shows every object whose name contains `pattern`, or stops or starts it casting shadows, to measure what it costs. Returns the names changed |
+| `await __sim.perfDraws()` | With `perf=1`: the draw calls and triangles of the next frame, by render pass and object, most triangles first |
 | `await __sim.renderOnce()` | Draws one frame now and waits until it is on screen. From then until `resume()`, a paused view is drawn only when asked or when something changes, so a script gets exactly the frames it asks for |
 
 With a flight in progress there is also `__sim.flight`, for flying by script:

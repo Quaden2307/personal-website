@@ -44,6 +44,12 @@ export interface SimParams {
   forceWebGL: boolean;
   /** False shows the world with no vehicle and no panels, for looking at it and for capturing frames. */
   flight: boolean;
+  /** Time each part of every frame, on the main thread and on the graphics chip (sim/core/perf.ts). Turns on debug. */
+  perf: boolean;
+  /** Smooth edges with multisampling, or not; null leaves it to the quality tier. */
+  antialias: boolean | null;
+  /** The most screen pixels per CSS pixel to draw; null leaves it to the quality tier. */
+  pixelRatio: number | null;
 }
 
 /** What the simulator hands to a world. */

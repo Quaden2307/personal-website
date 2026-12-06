@@ -1,4 +1,5 @@
 import type { FlightDebugHandle } from "../flight/session";
+import type { DrawCount, PerfReport } from "./perf";
 import type { Sim, SimInfo } from "./sim";
 import type { CameraBookmark, Vec3Tuple } from "./types";
 
@@ -24,6 +25,14 @@ export interface SimDebugHandle {
   step(seconds: number): void;
   /** Draws one frame with the current state and waits until it is on screen. */
   renderOnce(): Promise<void>;
+  /** With ?perf=1: where the frames' time went since `perfReset` (or since the start), on the main thread and the graphics chip. */
+  perf(): PerfReport | null;
+  /** Starts a new window for `perf`. */
+  perfReset(): void;
+  /** With ?perf=1: hides or shows every object whose name contains `pattern`, or stops or starts it casting shadows. Returns the names changed. */
+  perfSet(pattern: string, change: { visible?: boolean; castShadow?: boolean }): string[] | null;
+  /** With ?perf=1: the draw calls and triangles of the next frame drawn, by pass and object, most triangles first. */
+  perfDraws(): Promise<DrawCount[]> | null;
   /** Scripted flying. Present while a vehicle is being flown: always, unless the page was opened with bm= or fly=0. */
   flight?: FlightDebugHandle;
 }
@@ -46,6 +55,10 @@ export function installDebugHandle(sim: Sim): () => void {
     setTime: (seconds) => sim.setTime(seconds),
     step: (seconds) => sim.step(seconds),
     renderOnce: () => sim.renderOnce(),
+    perf: () => sim.perfReport(),
+    perfReset: () => sim.perfReset(),
+    perfDraws: () => sim.perfDraws(),
+    perfSet: (pattern, change) => sim.perfSet(pattern, change),
   };
   window.__sim = handle;
   return () => {
