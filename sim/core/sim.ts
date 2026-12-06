@@ -492,11 +492,16 @@ export class Sim {
     const frame = this.stats.summary();
     const size = this.renderer.getSize(new THREE.Vector2());
     const ratio = this.renderer.getPixelRatio();
+    // How many pixels are drawn, against the screen's own: the governor's share shows when it is drawing fewer to keep up.
+    const screen = window.devicePixelRatio || 1;
+    const scale = this.governor?.scale ?? 1;
+    const lowered = scale < 0.999 ? `, lowered to ${Math.round(scale * 100)}% to keep up` : "";
     return [
       `${frame.fps.toFixed(0)} fps   ${frame.averageMs.toFixed(1)} ms avg   ${frame.p95Ms.toFixed(1)} ms p95${this.paused ? "   (paused)" : ""}`,
       `${this.drawCalls} draws   ${(this.triangles / 1000).toFixed(0)}k triangles`,
       `${this.backend}   ${this.gpu}`,
       `${this.world.id}   seed ${this.params.seed}   ${this.quality}   ${Math.round(size.x * ratio)}x${Math.round(size.y * ratio)}`,
+      `pixel ratio ${ratio.toFixed(2)} (screen ${screen.toFixed(2)}${lowered})`,
       ...(this.pilot?.describe?.() ?? []),
       ...(this.profiler?.lines() ?? []),
     ];
