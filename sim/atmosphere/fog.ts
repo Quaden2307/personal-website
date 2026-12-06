@@ -86,6 +86,8 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
     mistScaleWisp: uniform(mist.scaleWisp ?? mist.scaleDetail * 0.3),
     mistErosion: uniform(mist.erosion),
     mistWisps: uniform(mist.wisps ?? 0.35),
+    mistHeaps: uniform(mist.heaps ?? 0),
+    mistBankTop: uniform(mist.bankTop ?? 0.55),
     hazeColor: uniform(new THREE.Vector3(...settings.haze.color)),
     hazeSunColor: uniform(new THREE.Vector3(...settings.haze.sunColor)),
     hazeBankStart: uniform(settings.haze.bank?.start ?? 0),
@@ -111,8 +113,14 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
   const cameraPosition = uniform(camera.position);
 
   // Banks of mist: up to eight places where the surface stands higher.
-  const banks = (mist.banks ?? []).slice(0, 8).map((bank) => uniform(new THREE.Vector4(bank[0], bank[1], bank[2], bank[3])));
-  const highestBank = Math.max(0, ...(mist.banks ?? []).slice(0, 8).map((bank) => bank[3]));
+  const bankList = (mist.banks ?? []).slice(0, 8);
+  const banks = bankList.map((bank) => uniform(new THREE.Vector4(bank[0], bank[1], bank[2], bank[3])));
+  // The most the banks lift the mist anywhere. Where banks overlap their lifts add up, and a
+  // sum of such bumps peaks close to one of their centres, so trying each centre is enough.
+  const highestBank = Math.max(
+    0,
+    ...bankList.map(([x, z]) => bankList.reduce((sum, [bx, bz, radius, rise]) => sum + Math.max(0, rise) * Math.exp(-((x - bx) ** 2 + (z - bz) ** 2) / (radius * radius)), 0)),
+  );
 
   /** How far the banks lift the surface of the mist above a position. */
   const bankRise = (position: Vec3Node): FloatNode => {
@@ -137,13 +145,16 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
     const large = sample(p, uniforms.mistScaleLarge, vec3(1, 1.7, 1)).r;
     // Heaps, taller than they are wide, pushed around a little by the swells.
     const heaps = sample(p.add(large.mul(uniforms.mistScaleSmall).mul(0.4)), uniforms.mistScaleSmall, vec3(1, 0.62, 1)).r;
-    // The surface of the solid mist rises and falls with the large noise.
+    // The surface of the solid mist rises and falls with the large noise, and with the heaps
+    // on it, so that even where the layer is solid its top is heaped cloud, not a sheet.
     const swell = large.mul(2).sub(1).mul(uniforms.mistBillow);
-    const surface = uniforms.mistLevel.add(swell).add(rise);
+    const lift = heaps.sub(0.5).mul(uniforms.mistHeaps);
+    const surface = uniforms.mistLevel.add(swell).add(rise).add(lift);
     // Cover: 1 inside the solid layer, falling to 0 at the top of the wisps.
     // Inside a bank the layer is solid, whatever its cover elsewhere.
     const solid = mix(uniforms.mistCover, float(1), clamp(rise.div(60), 0, 1));
-    const cover = float(1).sub(smoothstep(surface.sub(30), uniforms.mistTop.add(swell.mul(0.6)).add(rise.mul(0.55)), position.y)).mul(solid);
+    const topLine = uniforms.mistTop.add(swell.mul(0.6)).add(rise.mul(uniforms.mistBankTop)).add(lift.mul(0.5));
+    const cover = float(1).sub(smoothstep(surface.sub(30), topLine, position.y)).mul(solid);
     // The noise is stretched to the full range from empty to full, so that there are
     // real gaps to see through as well as solid white.
     const shape = clamp(large.mul(0.4).add(heaps.mul(0.6)).sub(0.5).mul(2.3).add(0.5), 0, 1);
@@ -159,8 +170,8 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
    */
   const mistAmount = (position: Vec3Node, body: FloatNode): FloatNode => {
     const p = position.add(uniforms.drift);
-    const knobs = sample(p, uniforms.mistScaleDetail, vec3(1, 0.7, 1)).g;
-    const wisps = sample(p, uniforms.mistScaleWisp, vec3(1, 0.45, 1)).b;
+    const knobs = sample(p, uniforms.mistScaleDetail, vec3(1, 1, 1)).g;
+    const wisps = sample(p, uniforms.mistScaleWisp, vec3(1, 0.8, 1)).b;
     const erosion = mix(knobs, wisps, uniforms.mistWisps);
     return clamp(body.sub(erosion.mul(uniforms.mistErosion)).div(float(1).sub(uniforms.mistErosion)), 0, 1);
   };
@@ -248,7 +259,7 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
       // March the part of the ray that lies inside the mist layer.
       const dirY = direction.y.greaterThanEqual(0).select(max(direction.y, 1e-5), min(direction.y, -1e-5));
       const tBottom = float(-40).sub(cameraPosition.y).div(dirY);
-      const tTop = uniforms.mistTop.add(uniforms.mistBillow.mul(0.6)).add(highestBank * 0.55).sub(cameraPosition.y).div(dirY);
+      const tTop = uniforms.mistTop.add(uniforms.mistBillow.mul(0.6)).add(uniforms.mistBankTop.mul(highestBank)).add(uniforms.mistHeaps.mul(0.25)).sub(cameraPosition.y).div(dirY);
       const reachLimit = isSky.select(uniforms.mistMaxDistance, min(surfaceDistance, uniforms.mistMaxDistance));
       const tStart = max(min(tBottom, tTop), 0);
       const tEnd = min(max(tBottom, tTop), reachLimit);
@@ -300,7 +311,11 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
     Fn(() => {
       const depthAt = (uv: THREE.Node<"vec2">) => getViewPosition(uv, sceneDepth.sample(uv).r, projectionInverse).z.negate().max(0.001);
       const centreDepth = depthAt(screenUV);
-      const texel = fwidth(screenUV).div(resolutionScale);
+      // Far off the mist is all soft shapes, while the grain of its jittered steps is at its
+      // worst there (long steps, rays grazing the top of the layer): the taps spread further
+      // apart, which blurs the grain away and costs nothing.
+      const spread = mix(float(1), float(1.6), smoothstep(700, 2200, centreDepth));
+      const texel = fwidth(screenUV).div(resolutionScale).mul(spread);
       const sum = vec4(0).toVar();
       const weight = float(0).toVar();
       for (let y = -2; y <= 2; y++) {

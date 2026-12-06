@@ -74,6 +74,11 @@ export interface AtmosphereSettings {
     cover: number;
     /** How far the surface of the mist billows up and down, metres. */
     billow: number;
+    /**
+     * How tall the heaps on top of the mist stand, metres (0). The top of the layer rises and
+     * falls with them, so that even a solid bank is topped with heaped cloud, not a flat sheet.
+     */
+    heaps?: number;
     /** Size of the swells, the billows and the ragged detail on them, metres per repeat of the noise. */
     scaleLarge: number;
     scaleSmall: number;
@@ -108,6 +113,8 @@ export interface AtmosphereSettings {
      * lies lower and thinner, to let something stand clear of it.
      */
     banks?: readonly (readonly [number, number, number, number])[];
+    /** How much of a bank's lift raises the top of the wisps as well as the solid surface, 0 to 1 (0.55). */
+    bankTop?: number;
   };
   grade: {
     /** The curve that squeezes bright light into what a screen can show. */
