@@ -1,5 +1,5 @@
 import * as THREE from "three/webgpu";
-import { Fn, dot, float, floor, int, min, max, mix, select, sqrt, texture3D, uint, vec2, vec3 } from "three/tsl";
+import { Fn, If, dot, float, floor, int, min, max, mix, select, sqrt, step, texture3D, uint, vec2, vec3 } from "three/tsl";
 
 type FloatNode = THREE.Node<"float">;
 type UintNode = THREE.Node<"uint">;
@@ -168,11 +168,81 @@ function eachCell3(p: Vec3Node, visit: (squared: FloatNode) => void): void {
   }
 }
 
-/** 3D Worley noise: the distance to the nearest cell's point, 0 to about 1.2. A stand-in for mx_worley_noise_float(p, 1). */
+/**
+ * For worley3, the 27 cells around a point's own, each as a choice along the three axes: 0 for
+ * the point's own row, 1 for the neighbour on the side of the point's cell it lies nearer to,
+ * 2 for the neighbour on the far side. First the eight with no far neighbour in them (the point's
+ * own cell and the seven that share its nearest corner), then the other nineteen, those with
+ * fewest far steps (then fewest near steps) first, which are the nearest.
+ */
+const OWN_SIDE: number[][] = [];
+const FAR_SIDE: number[][] = [];
+for (let x = 0; x < 3; x++)
+  for (let y = 0; y < 3; y++) for (let z = 0; z < 3; z++) (x < 2 && y < 2 && z < 2 ? OWN_SIDE : FAR_SIDE).push([x, y, z]);
+const count = (cell: number[], choice: number) => cell.filter((c) => c === choice).length;
+FAR_SIDE.sort((a, b) => count(a, 2) - count(b, 2) || count(a, 1) - count(b, 1));
+
+/**
+ * 3D Worley noise: the distance to the nearest cell's point, 0 to about 1.2. A stand-in for
+ * mx_worley_noise_float(p, 1), with the same 27 cells and points as eachCell3.
+ *
+ * As worley3At does on the CPU, a cell whose nearest edge is further from the point than the
+ * nearest point found so far is passed over without hashing: it cannot hold a nearer point, so
+ * the answer is the same as from all 27, for far less work. The eight cells on the point's side
+ * of its cell along every axis are always visited. Each of the other nineteen lies past the far
+ * side of the point's cell along at least one axis, at least half a cell away, which is usually
+ * further than a point among the first eight, so most pixels visit none of them.
+ */
 export const worley3 = Fn(
   ([p]: [Vec3Node]) => {
+    const cell = floor(p).toVar();
+    const f = p.sub(cell).toVar();
+    const axes = [
+      [cell.x, f.x],
+      [cell.y, f.y],
+      [cell.z, f.z],
+    ].map(([c, along]) => {
+      // 1 where the point lies in the upper half of its cell, and toward which neighbour (+1 or -1).
+      const upper = step(0.5, along).toVar();
+      const side = upper.mul(2).sub(1).toVar();
+      const own = cellBits(c).mul(U(PCG_MUL)).add(U(PCG_ADD)).toVar();
+      // What a step of `side` cells adds to the cell's number after PCG's first step (see STEP).
+      const shift = uint(int(side)).mul(U(PCG_MUL)).toVar();
+      const nearGap = along.sub(upper);
+      const farGap = along.add(upper).sub(1);
+      return {
+        bits: [own, own.add(shift).toVar(), own.sub(shift).toVar()] as UintNode[],
+        offset: [null, side, side.negate()] as (FloatNode | null)[],
+        // The squared gap from the point to the row of cells: its own (none), the near and the far.
+        gap: [null, nearGap.mul(nearGap).toVar(), farGap.mul(farGap).toVar()] as (FloatNode | null)[],
+      };
+    });
     const nearest = float(8).toVar();
-    eachCell3(p, (squared) => nearest.assign(min(nearest, squared)));
+    const visit = (choice: number[]) => {
+      const [x, y, z] = choice.map((c, i) => axes[i].bits[c]);
+      // The rest of PCG3D, as in eachCell3.
+      const a = x.add(y.mul(z)).toVar();
+      const b = y.add(z.mul(a)).toVar();
+      const c = z.add(a.mul(b)).toVar();
+      const a2 = a.bitXor(a.shiftRight(U(16))).toVar();
+      const b2 = b.bitXor(b.shiftRight(U(16))).toVar();
+      const c2 = c.bitXor(c.shiftRight(U(16))).toVar();
+      const a3 = a2.add(b2.mul(c2)).toVar();
+      const b3 = b2.add(c2.mul(a3)).toVar();
+      const c3 = c2.add(a3.mul(b3));
+      const [ox, oy, oz] = choice.map((c, i) => axes[i].offset[c]);
+      const along = (bits: UintNode, offset: FloatNode | null) => (offset ? unit(bits).add(offset) : unit(bits));
+      const d = vec3(along(a3, ox), along(b3, oy), along(c3, oz)).sub(f);
+      nearest.assign(min(nearest, dot(d, d)));
+    };
+    for (const choice of OWN_SIDE) visit(choice);
+    If(min(axes[0].gap[2]!, axes[1].gap[2]!, axes[2].gap[2]!).lessThan(nearest), () => {
+      for (const choice of FAR_SIDE) {
+        const gaps = choice.map((c, i) => axes[i].gap[c]).filter((g): g is FloatNode => g !== null);
+        const gap = gaps.slice(1).reduce<FloatNode>((sum, g) => sum.add(g), gaps[0]);
+        If(gap.lessThan(nearest), () => visit(choice));
+      }
+    });
     return sqrt(nearest);
   },
   { p: "vec3", return: "float" },
