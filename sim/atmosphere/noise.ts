@@ -223,3 +223,119 @@ export const worley2Pair = Fn(
   },
   { p: "vec2", return: "vec2" },
 );
+
+/*
+ * The same noise worked out on the CPU, for values that belong to a whole object rather than
+ * to each pixel or corner of it. A card of leaves, for one, takes one shade for all four of its
+ * corners: worked out once when the card is made, that costs a fraction of a microsecond,
+ * where the shader would work it out again at every corner, every frame. These give the
+ * shader versions' values to within float rounding.
+ */
+
+/** finish() on the CPU. */
+function finishBits(key: number): number {
+  const a = Math.imul(key ^ (key >>> 16), 0x7feb352d) >>> 0;
+  const b = Math.imul(a ^ (a >>> 15), 0x846ca68b) >>> 0;
+  return (b ^ (b >>> 16)) >>> 0;
+}
+
+/** gradient() on the CPU. */
+function gradientAt(bits: number, x: number, y: number, z: number): number {
+  const h = bits & 15;
+  const u = h < 8 ? x : y;
+  const v = h < 4 ? y : h === 12 || h === 14 ? x : z;
+  return ((h & 1) === 0 ? u : -u) + ((h & 2) === 0 ? v : -v);
+}
+
+const fadeAt = (t: number) => t * t * t * (t * (t * 6 - 15) + 10);
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
+/** noise3 at a point, on the CPU. */
+export function noise3At(x: number, y: number, z: number): number {
+  const cx = Math.floor(x);
+  const cy = Math.floor(y);
+  const cz = Math.floor(z);
+  const fx = x - cx;
+  const fy = y - cy;
+  const fz = z - cz;
+  const x0 = Math.imul((cx + OFFSET) >>> 0, AXIS_X) >>> 0;
+  const y0 = Math.imul((cy + OFFSET) >>> 0, AXIS_Y) >>> 0;
+  const z0 = Math.imul((cz + OFFSET) >>> 0, AXIS_Z) >>> 0;
+  const x1 = (x0 + AXIS_X) >>> 0;
+  const y1 = (y0 + AXIS_Y) >>> 0;
+  const z1 = (z0 + AXIS_Z) >>> 0;
+  const u = fadeAt(fx);
+  const v = fadeAt(fy);
+  const w = fadeAt(fz);
+  const near = lerp(
+    lerp(gradientAt(finishBits(x0 ^ y0 ^ z0), fx, fy, fz), gradientAt(finishBits(x1 ^ y0 ^ z0), fx - 1, fy, fz), u),
+    lerp(gradientAt(finishBits(x0 ^ y1 ^ z0), fx, fy - 1, fz), gradientAt(finishBits(x1 ^ y1 ^ z0), fx - 1, fy - 1, fz), u),
+    v,
+  );
+  const far = lerp(
+    lerp(gradientAt(finishBits(x0 ^ y0 ^ z1), fx, fy, fz - 1), gradientAt(finishBits(x1 ^ y0 ^ z1), fx - 1, fy, fz - 1), u),
+    lerp(gradientAt(finishBits(x0 ^ y1 ^ z1), fx, fy - 1, fz - 1), gradientAt(finishBits(x1 ^ y1 ^ z1), fx - 1, fy - 1, fz - 1), u),
+    v,
+  );
+  return lerp(near, far, w) * 0.982;
+}
+
+/** The 27 cells around a point's own as offsets, nearest kinds first: its own, then those across a face, an edge and a corner. */
+const CELLS_NEAREST_FIRST = Int8Array.from(
+  [0, 1, 2, 3].flatMap((steps) => {
+    const cells: number[] = [];
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) === steps) cells.push(dx, dy, dz);
+    return cells;
+  }),
+);
+
+/**
+ * worley3 at a point, on the CPU. A cell whose nearest edge is already further away than the
+ * nearest point found cannot hold a nearer one, so it is passed over without hashing: the
+ * same answer, in about three quarters of the time.
+ */
+export function worley3At(x: number, y: number, z: number): number {
+  const cx = Math.floor(x);
+  const cy = Math.floor(y);
+  const cz = Math.floor(z);
+  const fx = x - cx;
+  const fy = y - cy;
+  const fz = z - cz;
+  const bx = (Math.imul((cx + OFFSET) >>> 0, PCG_MUL) + PCG_ADD) >>> 0;
+  const by = (Math.imul((cy + OFFSET) >>> 0, PCG_MUL) + PCG_ADD) >>> 0;
+  const bz = (Math.imul((cz + OFFSET) >>> 0, PCG_MUL) + PCG_ADD) >>> 0;
+  // The squared gap from the point to the cells below and above its own, along each axis.
+  const lowX = fx * fx;
+  const highX = (1 - fx) * (1 - fx);
+  const lowY = fy * fy;
+  const highY = (1 - fy) * (1 - fy);
+  const lowZ = fz * fz;
+  const highZ = (1 - fz) * (1 - fz);
+  let nearest = 8;
+  for (let i = 0; i < CELLS_NEAREST_FIRST.length; i += 3) {
+    const dx = CELLS_NEAREST_FIRST[i];
+    const dy = CELLS_NEAREST_FIRST[i + 1];
+    const dz = CELLS_NEAREST_FIRST[i + 2];
+    const gap = (dx < 0 ? lowX : dx > 0 ? highX : 0) + (dy < 0 ? lowY : dy > 0 ? highY : 0) + (dz < 0 ? lowZ : dz > 0 ? highZ : 0);
+    if (gap >= nearest) continue;
+    const X = (bx + STEP[dx + 1]) >>> 0;
+    const Y = (by + STEP[dy + 1]) >>> 0;
+    const Z = (bz + STEP[dz + 1]) >>> 0;
+    const a = (X + Math.imul(Y, Z)) >>> 0;
+    const b = (Y + Math.imul(Z, a)) >>> 0;
+    const c = (Z + Math.imul(a, b)) >>> 0;
+    const a2 = (a ^ (a >>> 16)) >>> 0;
+    const b2 = (b ^ (b >>> 16)) >>> 0;
+    const c2 = (c ^ (c >>> 16)) >>> 0;
+    const a3 = (a2 + Math.imul(b2, c2)) >>> 0;
+    const b3 = (b2 + Math.imul(c2, a3)) >>> 0;
+    const c3 = (c2 + Math.imul(a3, b3)) >>> 0;
+    const ex = (a3 >>> 8) / 16777216 + dx - fx;
+    const ey = (b3 >>> 8) / 16777216 + dy - fy;
+    const ez = (c3 >>> 8) / 16777216 + dz - fz;
+    const squared = ex * ex + ey * ey + ez * ez;
+    if (squared < nearest) nearest = squared;
+  }
+  return Math.sqrt(nearest);
+}

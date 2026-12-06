@@ -220,7 +220,7 @@ const createWorld: WorldFactory = () => {
           scene.add(rockLeaves.mesh);
         }
         leaves = new LeafCards(sources, viewpoint, ctx.rng("zhangjiajie/leaves"), light, rockLeaves && near ? { full: rockLeaves.full, range: near.cover.range } : undefined);
-        scene.add(leaves.mesh);
+        scene.add(leaves.group);
       }
 
       const groundBaked = assets.meshes.get("ground");

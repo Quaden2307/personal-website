@@ -20,6 +20,7 @@ import {
   step,
   texture,
   transformDirection,
+  uint,
   uniform,
   uv,
   varying,
@@ -27,8 +28,7 @@ import {
   vec3,
 } from "three/tsl";
 import { palette } from "./look";
-import { FoliageLighting, canopyClumps, foliageKey, leafTransmission, type SceneLight } from "./materials";
-import { noise3 } from "../../atmosphere/noise";
+import { FoliageLighting, canopyClumpsAt, foliageKey, forestShadeAt, leafTransmission, type SceneLight } from "./materials";
 
 /**
  * Sprays of leaves on the crowns near the camera.
@@ -71,6 +71,13 @@ const MAX_CARDS = 300_000;
 /** Seen from further away than this, the cards shrink to nothing. */
 const HIDE_START = 760;
 const HIDE_END = 900;
+/**
+ * The cards are drawn in square tiles this many metres across, each with its own bounds, so
+ * that the tiles out of view or past HIDE_END are skipped whole rather than every corner of
+ * every card worked out only to be thrown away. Most of the cards lie ahead of the viewpoint:
+ * flying anywhere else, the camera often has none in view.
+ */
+const TILE = 256;
 
 /** Cards per square metre, and their width in metres, where the cover is full. */
 export const FULL_DENSITY = COVER[0].density;
@@ -160,6 +167,28 @@ const GLOW_IN_SHADE = 0.15;
 
 type FloatNode = THREE.Node<"float">;
 type Vec3Node = THREE.Node<"vec3">;
+type Vec4Node = THREE.Node<"vec4">;
+
+/**
+ * A card's place in the forest's patches of shade and in the canopy's clumps of leaves (see
+ * forestShade and canopyClumps in materials.ts). Both are the same at all four corners of a
+ * card, so they are worked out once, on the CPU, when the card is made, and kept in two bytes
+ * of a four-byte attribute (vertex data comes in whole words). Worked out in the shader, they
+ * cost a Perlin and a 27-cell Worley noise at every corner of every card, every frame.
+ */
+export function writeCardShade(target: Uint8Array, offset: number, x: number, y: number, z: number): void {
+  target[offset] = Math.round(forestShadeAt(x, y, z) * 255);
+  const clumps = (canopyClumpsAt(x, y, z) - CLUMPS_LOW) / (1 - CLUMPS_LOW);
+  target[offset + 1] = Math.round(Math.min(1, Math.max(0, clumps)) * 255);
+}
+
+/** The forest's shade and the clumps back from such an attribute, read as 0 to 1 a byte. */
+export function cardShade(shade: Vec4Node): { forest: FloatNode; clumps: FloatNode } {
+  return { forest: shade.x, clumps: shade.y.mul(1 - CLUMPS_LOW).add(CLUMPS_LOW) };
+}
+
+/** canopyClumps dips a little below 0 in the far corners of its cells: the byte holds it from here up to 1. */
+const CLUMPS_LOW = -0.25;
 
 /**
  * A picture of a clump of leaves: a few dozen small pointed leaves, crowded toward the
@@ -311,12 +340,14 @@ export function createCardMaterial(card: CardNodes, view: { right: Vec3Node; up:
 }
 
 export class LeafCards {
-  readonly mesh: THREE.Mesh;
+  /** The tiles of cards (see TILE), each a mesh. */
+  readonly group = new THREE.Group();
   readonly count: number;
+  private readonly tiles: { mesh: THREE.Mesh; centre: THREE.Vector3; radius: number }[] = [];
+  private readonly material: THREE.MeshStandardNodeMaterial;
   private readonly right = uniform(new THREE.Vector3(1, 0, 0));
   private readonly up = uniform(new THREE.Vector3(0, 1, 0));
   private readonly leafTexture: THREE.DataTexture;
-  private readonly centre: THREE.Vector3;
   private readonly camera = new THREE.Vector3();
 
   /**
@@ -329,7 +360,6 @@ export class LeafCards {
    *                cards here on the pillars give way to it.
    */
   constructor(sources: LeafSource[], centre: THREE.Vector3, random: () => number, light: SceneLight, near?: { full: FloatNode; range: number }) {
-    this.centre = centre.clone();
     const a = new THREE.Vector3();
     const b = new THREE.Vector3();
     const c = new THREE.Vector3();
@@ -372,6 +402,7 @@ export class LeafCards {
     const centres = new Float32Array(capacity * 3);
     const normals = new Int8Array(capacity * 4);
     const data = new Uint8Array(capacity * 4);
+    const shades = new Uint8Array(capacity * 4);
     let count = 0;
     eachTriangle((source, ia, ib, ic, area, density) => {
       const expected = area * density * thin;
@@ -410,39 +441,68 @@ export class LeafCards {
         data[count * 4 + 1] = Math.round(Math.min(1, Math.max(0, occlusion)) * 255);
         data[count * 4 + 2] = Math.round(Math.min(1, Math.max(0, hue)) * 255);
         data[count * 4 + 3] = Math.floor(random() * 256);
+        writeCardShade(shades, count * 4, mid.x, mid.y, mid.z);
         count++;
       }
     });
     this.count = count;
 
-    const geometry = new THREE.InstancedBufferGeometry();
-    geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0]), 3));
-    geometry.setAttribute("uv", new THREE.BufferAttribute(new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), 2));
-    geometry.setIndex([0, 1, 2, 0, 2, 3]);
-    geometry.setAttribute("cardCentre", new THREE.InstancedBufferAttribute(centres.subarray(0, count * 3), 3));
-    geometry.setAttribute("cardNormal", new THREE.InstancedBufferAttribute(normals.subarray(0, count * 4), 4, true));
-    geometry.setAttribute("cardData", new THREE.InstancedBufferAttribute(data.subarray(0, count * 4), 4, true));
-    geometry.instanceCount = count;
-    // The quad itself says nothing about where the cards are: they lie within FAR of the centre.
-    geometry.boundingSphere = new THREE.Sphere(centre.clone(), FAR + SIZE_LIMIT);
+    // The cards by tile: each card's tile, then the cards of each tile side by side (a
+    // counting sort, so within a tile they keep the order they were made in).
+    const tileOf = new Uint32Array(count);
+    const tileNumbers = new Map<number, number>();
+    for (let i = 0; i < count; i++) {
+      const tx = Math.floor((centres[i * 3] - centre.x) / TILE) + 512;
+      const tz = Math.floor((centres[i * 3 + 2] - centre.z) / TILE) + 512;
+      const key = tz * 1024 + tx;
+      let number = tileNumbers.get(key);
+      if (number === undefined) {
+        number = tileNumbers.size;
+        tileNumbers.set(key, number);
+      }
+      tileOf[i] = number;
+    }
+    const tileCount = tileNumbers.size;
+    const starts = new Uint32Array(tileCount + 1);
+    for (let i = 0; i < count; i++) starts[tileOf[i] + 1]++;
+    for (let t = 0; t < tileCount; t++) starts[t + 1] += starts[t];
+    const next = starts.slice(0, tileCount);
+    const order = new Uint32Array(count);
+    for (let i = 0; i < count; i++) order[next[tileOf[i]]++] = i;
+    const sortedCentres = new Float32Array(count * 3);
+    const sortedNormals = new Int8Array(count * 4);
+    const sortedData = new Uint8Array(count * 4);
+    const sortedShades = new Uint8Array(count * 4);
+    // Each card keeps the number it was made with, for its own random numbers, wherever its tile puts it.
+    const seeds = new Float32Array(count);
+    for (let k = 0; k < count; k++) {
+      const i = order[k];
+      sortedCentres.set(centres.subarray(i * 3, i * 3 + 3), k * 3);
+      sortedNormals.set(normals.subarray(i * 4, i * 4 + 4), k * 4);
+      sortedData.set(data.subarray(i * 4, i * 4 + 4), k * 4);
+      sortedShades.set(shades.subarray(i * 4, i * 4 + 4), k * 4);
+      seeds[k] = i;
+    }
 
     this.leafTexture = createLeafTexture(random);
     const cardCentre = attribute("cardCentre", "vec3");
     // The skin's normal under the card, and in w whether the leaves grow on rock.
     const cardNormal = attribute("cardNormal", "vec4");
     const cardData = attribute("cardData", "vec4");
+    const shade = cardShade(attribute("cardShade", "vec4"));
+    const seed = uint(attribute("cardSeed", "float"));
     const range = cardCentre.sub(cameraPosition).length();
     // Each tree and each clump its own shade, from the same range as the crown under it, a
     // little brighter, as the outer leaves are. Conifers (the lowest values of the baked
     // shade) stay dark.
-    const stand = noise3(cardCentre.mul(0.018)).mul(0.5).add(0.5);
+    const stand = shade.forest;
     let width: FloatNode = cardData.x.mul(SIZE_LIMIT).mul(float(1).sub(smoothstep(HIDE_START, HIDE_END, range)));
     if (near) {
       // On the pillars, the cards around the camera take over wherever they are the denser:
       // close to a pillar far from here, where these are few and large.
       const ours = coverDensityNode(cardCentre.sub(uniform(centre.clone())).length());
-      const theirs = nearDensityNode(range, near.full, near.range, hash(instanceIndex.add(977)));
-      width = width.mul(mix(float(1), viewpointCoverWins(ours, theirs, hash(instanceIndex.add(4242))), cardNormal.w));
+      const theirs = nearDensityNode(range, near.full, near.range, hash(seed.add(977)));
+      width = width.mul(mix(float(1), viewpointCoverWins(ours, theirs, hash(seed.add(4242))), cardNormal.w));
     }
     const material = createCardMaterial(
       {
@@ -450,35 +510,71 @@ export class LeafCards {
         normal: cardNormal.xyz,
         width,
         spin: cardData.w.mul(Math.PI * 2),
-        tone: clamp(cardData.z.mul(0.75).add(stand.mul(0.25)).add(hash(instanceIndex.add(31337)).sub(0.5).mul(0.16)).sub(0.05), 0, 1),
+        tone: clamp(cardData.z.mul(0.75).add(stand.mul(0.25)).add(hash(seed.add(31337)).sub(0.5).mul(0.16)).sub(0.05), 0, 1),
         occlusion: smoothstep(0.15, 0.8, cardData.y),
         onRock: cardNormal.w,
-        clumps: canopyClumps(cardCentre),
+        seed,
+        clumps: shade.clumps,
       },
       { right: this.right, up: this.up },
       this.leafTexture,
       light,
     );
+    this.material = material;
 
-    this.mesh = new THREE.Mesh(geometry, material);
-    this.mesh.name = "leaf-cards";
-    this.mesh.receiveShadow = true;
-    this.mesh.castShadow = false;
+    // One mesh a tile, all drawing the same card from the same material.
+    const position = new THREE.BufferAttribute(new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0]), 3);
+    const uvs = new THREE.BufferAttribute(new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), 2);
+    const corners = new THREE.BufferAttribute(new Uint16Array([0, 1, 2, 0, 2, 3]), 1);
+    const low = new THREE.Vector3();
+    const high = new THREE.Vector3();
+    for (let t = 0; t < tileCount; t++) {
+      const from = starts[t];
+      const to = starts[t + 1];
+      const geometry = new THREE.InstancedBufferGeometry();
+      geometry.setAttribute("position", position);
+      geometry.setAttribute("uv", uvs);
+      geometry.setIndex(corners);
+      geometry.setAttribute("cardCentre", new THREE.InstancedBufferAttribute(sortedCentres.subarray(from * 3, to * 3), 3));
+      geometry.setAttribute("cardNormal", new THREE.InstancedBufferAttribute(sortedNormals.subarray(from * 4, to * 4), 4, true));
+      geometry.setAttribute("cardData", new THREE.InstancedBufferAttribute(sortedData.subarray(from * 4, to * 4), 4, true));
+      geometry.setAttribute("cardShade", new THREE.InstancedBufferAttribute(sortedShades.subarray(from * 4, to * 4), 4, true));
+      geometry.setAttribute("cardSeed", new THREE.InstancedBufferAttribute(seeds.subarray(from, to), 1));
+      geometry.instanceCount = to - from;
+      // The quad itself says nothing about where the cards are: the tile's bounds do.
+      low.set(Infinity, Infinity, Infinity);
+      high.set(-Infinity, -Infinity, -Infinity);
+      for (let k = from; k < to; k++) {
+        low.min(mid.fromArray(sortedCentres, k * 3));
+        high.max(mid);
+      }
+      const sphere = new THREE.Sphere(low.clone().add(high).multiplyScalar(0.5), low.distanceTo(high) / 2 + SIZE_LIMIT);
+      geometry.boundingSphere = sphere;
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.name = "leaf-card-tile";
+      mesh.receiveShadow = true;
+      mesh.castShadow = false;
+      this.group.add(mesh);
+      this.tiles.push({ mesh, centre: sphere.center, radius: sphere.radius });
+    }
+    this.group.name = "leaf-cards";
   }
 
   /** Turns the cards to face the camera. Call once a frame. */
   update(camera: THREE.Camera): void {
     this.right.value.setFromMatrixColumn(camera.matrixWorld, 0);
     this.up.value.setFromMatrixColumn(camera.matrixWorld, 1);
-    // All the cards lie within FAR of the centre and shrink to nothing HIDE_END from the
-    // camera: from further away than both, skip them rather than work out each one to hide it.
-    this.mesh.visible = this.camera.setFromMatrixPosition(camera.matrixWorld).distanceTo(this.centre) < FAR + HIDE_END + SIZE_LIMIT;
+    // The cards shrink to nothing HIDE_END from the camera: a tile all further away than that
+    // is skipped rather than each of its cards worked out to hide it. (Tiles out of view are
+    // skipped by their bounds.)
+    this.camera.setFromMatrixPosition(camera.matrixWorld);
+    for (const tile of this.tiles) tile.mesh.visible = this.camera.distanceTo(tile.centre) < tile.radius + HIDE_END;
   }
 
   dispose(): void {
-    this.mesh.removeFromParent();
-    this.mesh.geometry.dispose();
-    (this.mesh.material as THREE.Material).dispose();
+    this.group.removeFromParent();
+    for (const tile of this.tiles) tile.mesh.geometry.dispose();
+    this.material.dispose();
     this.leafTexture.dispose();
   }
 }

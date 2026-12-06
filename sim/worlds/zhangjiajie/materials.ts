@@ -42,7 +42,7 @@ import {
   vec4,
 } from "three/tsl";
 import { PAINTED_SEEN, STREAM } from "./crownLayout";
-import { noise3, noise3v, worley2Pair, worley3, worley3Pair } from "../../atmosphere/noise";
+import { noise3, noise3At, noise3v, worley2Pair, worley3, worley3At, worley3Pair } from "../../atmosphere/noise";
 import { palette } from "./look";
 
 type FloatNode = THREE.Node<"float">;
@@ -141,6 +141,11 @@ const LEAF_CLUSTER_SHADE = 0.42;
 const LEAF_CLUSTER_BULGE = 0.35;
 const LEAF_CLUSTER_SEEN = [0.1, 0.32] as const;
 
+/** How finely the canopy's clumps of leaves are laid out: Worley cells about 2.3 m across. */
+const CLUMP_SCALE = 0.43;
+/** And the forest's patches of different trees (see forestShade): about 55 m across. */
+const FOREST_SHADE_SCALE = 0.018;
+
 /**
  * The clumps of leaves on the baked canopy (the plants on the pillars and the trees on the
  * chunks), at a point of it, world metres: 1 in the middle of a clump, falling to 0 in the
@@ -148,7 +153,26 @@ const LEAF_CLUSTER_SEEN = [0.1, 0.32] as const;
  * shade, or those over the gaps between clumps stand out as bright specks.
  */
 export function canopyClumps(p: Vec3Node): FloatNode {
-  return float(1).sub(worley3(p.mul(0.43)));
+  return float(1).sub(worley3(p.mul(CLUMP_SCALE)));
+}
+
+/** canopyClumps at a point, worked out on the CPU: for a card of leaves, once when it is made. */
+export function canopyClumpsAt(x: number, y: number, z: number): number {
+  return 1 - worley3At(x * CLUMP_SCALE, y * CLUMP_SCALE, z * CLUMP_SCALE);
+}
+
+/**
+ * Patches of different species or age across the forest, at a point, world metres: a smooth
+ * pattern about 55 m across, 0 to 1, that lightens or darkens the green of the canopy and of
+ * the cards of leaves on it alike.
+ */
+export function forestShade(p: Vec3Node): FloatNode {
+  return noise3(p.mul(FOREST_SHADE_SCALE)).mul(0.5).add(0.5);
+}
+
+/** forestShade at a point, worked out on the CPU. */
+export function forestShadeAt(x: number, y: number, z: number): number {
+  return noise3At(x * FOREST_SHADE_SCALE, y * FOREST_SHADE_SCALE, z * FOREST_SHADE_SCALE) * 0.5 + 0.5;
 }
 
 /** Baked vertex data. See tools/worldgen/lib/shape.mjs for what each channel holds. */
@@ -867,7 +891,7 @@ export function createCanopyMaterial(
   const lumps = fine.x;
   const leaf = fine.y;
   // Patches of different species or age across the forest.
-  const stand = noise3(p.mul(0.018)).mul(0.5).add(0.5);
+  const stand = forestShade(p);
 
   const tone = clamp(hue.mul(0.62).add(stand.mul(0.26)).add(clump.sub(0.45).mul(0.42)).add(leaf.mul(0.14)), 0, 1);
   let color: Vec3Node = mix(rgb(palette.leafDark), rgb(palette.leafMid), smoothstep(0, 0.55, tone));

@@ -7,16 +7,17 @@ import {
   NEAR_HANDOVER,
   NEAR_STEP,
   NEAR_THINNING,
+  cardShade,
   coverDensityNode,
   createCardMaterial,
   createLeafTexture,
   nearDensityNode,
   nearShare,
   viewpointCoverWins,
+  writeCardShade,
   type NearCover,
 } from "./leaves";
-import { canopyClumps, type SceneLight } from "./materials";
-import { noise3 } from "../../atmosphere/noise";
+import type { SceneLight } from "./materials";
 
 /**
  * Sprays of leaves on the plants of the pillars around the camera, wherever it flies.
@@ -43,8 +44,20 @@ const BLOCK = 8;
 const AHEAD = 10;
 /** And taken back only once the camera is this much further away again, so that a patch at the edge does not change hands every frame. */
 const LINGER = 10;
-/** At most this many cards are worked out in one frame, unless the camera has jumped. */
-const FILL_BUDGET = 12_000;
+/**
+ * At most about this long, milliseconds, goes on working out new cards in a frame, unless the
+ * camera has jumped: first for the patches already short of cards that should show, then for
+ * those AHEAD, nearest first in each; the rest wait a frame.
+ */
+const FILL_TIME = 1.5;
+/**
+ * A pillar whose plants are all further than this from the camera, metres, is looked at only
+ * one frame in SELDOM, each pillar on a frame of its own so that the work is spread evenly:
+ * that far off its patches want new cards only slowly, and AHEAD covers the few metres the
+ * camera moves in between.
+ */
+const EVERY_FRAME = 80;
+const SELDOM = 4;
 /** A move of more than this many metres between frames is a jump (a bookmark, a restart): everything in reach is filled at once. */
 const JUMP = 60;
 /**
@@ -109,6 +122,8 @@ interface Pillar {
   /** Per patch, the blocks it holds, in order: block k holds its cards k * BLOCK to (k + 1) * BLOCK - 1. */
   blocks: (number[] | undefined)[];
   held: number;
+  /** The blocks its patches wanted when it was last looked at. */
+  demand: number;
 }
 
 /** A well-mixed 32-bit hash. */
@@ -190,9 +205,11 @@ export class RockLeaves {
   private readonly centres: Float32Array;
   private readonly normals: Int8Array;
   private readonly data: Uint8Array;
+  private readonly shades: Uint8Array;
   private readonly centreAttribute: THREE.InstancedBufferAttribute;
   private readonly normalAttribute: THREE.InstancedBufferAttribute;
   private readonly dataAttribute: THREE.InstancedBufferAttribute;
+  private readonly shadeAttribute: THREE.InstancedBufferAttribute;
   private readonly free: FreeBlocks;
   private readonly inUse: Uint8Array;
   /** One past the last block in use: the buffer is drawn up to here. */
@@ -208,6 +225,8 @@ export class RockLeaves {
   private readonly seed: number;
   /** Patches that wanted more cards than there was room for, last frame. */
   private short = 0;
+  /** Frames since the start, to spread the far pillars over frames (see SELDOM). */
+  private frame = 0;
 
   /**
    * @param assets   The baked world: its pillar shapes, their plants and where the pillars stand.
@@ -235,6 +254,7 @@ export class RockLeaves {
     for (let i = 3; i < this.centres.length; i += 4) this.centres[i] = EMPTY;
     this.normals = new Int8Array(slots * 4);
     this.data = new Uint8Array(slots * 4);
+    this.shades = new Uint8Array(slots * 4);
     this.free = new FreeBlocks(blocks);
     this.inUse = new Uint8Array(blocks);
     this.seed = Math.floor(random() * 4294967296);
@@ -263,8 +283,12 @@ export class RockLeaves {
         counts: null,
         blocks: [],
         held: 0,
+        demand: 0,
       });
     });
+    // Each pillar shape's plants are cut into patches now, while the world loads, rather than
+    // the first time a pillar of that shape comes in reach, which held up that frame.
+    for (const pillar of this.pillars) if (this.shapes[pillar.shape] === undefined) this.shapes[pillar.shape] = this.build(pillar.shape);
 
     const geometry = new THREE.InstancedBufferGeometry();
     geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0]), 3));
@@ -273,9 +297,11 @@ export class RockLeaves {
     this.centreAttribute = new THREE.InstancedBufferAttribute(this.centres, 4).setUsage(THREE.DynamicDrawUsage);
     this.normalAttribute = new THREE.InstancedBufferAttribute(this.normals, 4, true).setUsage(THREE.DynamicDrawUsage);
     this.dataAttribute = new THREE.InstancedBufferAttribute(this.data, 4, true).setUsage(THREE.DynamicDrawUsage);
+    this.shadeAttribute = new THREE.InstancedBufferAttribute(this.shades, 4, true).setUsage(THREE.DynamicDrawUsage);
     geometry.setAttribute("rockCardCentre", this.centreAttribute);
     geometry.setAttribute("rockCardNormal", this.normalAttribute);
     geometry.setAttribute("rockCardData", this.dataAttribute);
+    geometry.setAttribute("rockCardShade", this.shadeAttribute);
     // One block is always drawn, empty at first, so the shader is ready before the first card is.
     geometry.instanceCount = BLOCK;
     this.geometry = geometry;
@@ -284,6 +310,7 @@ export class RockLeaves {
     const cardCentre = attribute("rockCardCentre", "vec4");
     const cardNormal = attribute("rockCardNormal", "vec4");
     const cardData = attribute("rockCardData", "vec4");
+    const shade = cardShade(attribute("rockCardShade", "vec4"));
     const centre = cardCentre.xyz;
     // A card's rank: its place in its patch's order, as a share of the patch's cards.
     const rank = cardCentre.w;
@@ -309,7 +336,7 @@ export class RockLeaves {
     const size = float(FULL_SIZE).mul(mix(float(0.75), float(1.25), cardData.x)).mul(pow(max(float(1), range.div(this.full)), NEAR_THINNING / 2));
     const normal = cardNormal.xyz;
     const seed = uint(cardData.w.mul(255)).add(uint(clamp(rank, 0, 1).mul(65535)).mul(uint(256)));
-    const stand = noise3(centre.mul(0.018)).mul(0.5).add(0.5);
+    const stand = shade.forest;
     this.material = createCardMaterial(
       {
         centre: centre.add(normal.mul(size.mul(PROUD))),
@@ -320,7 +347,7 @@ export class RockLeaves {
         occlusion: smoothstep(0.15, 0.8, cardData.y),
         onRock: float(1),
         seed,
-        clumps: canopyClumps(centre),
+        clumps: shade.clumps,
       },
       { right: this.right, up: this.up },
       this.leafTexture,
@@ -360,18 +387,19 @@ export class RockLeaves {
     const jumped = !this.started || position.distanceTo(this.last) > JUMP;
     this.started = true;
     this.last.copy(position);
-    let budget = jumped ? Infinity : FILL_BUDGET;
-    let builds = jumped ? Infinity : 1;
     const reach = this.cover.range + AHEAD;
     const cover = { full: this.fullNow, range: this.cover.range };
     /** Blocks wanted by all the patches in reach. */
     let demand = 0;
+    this.frame++;
 
-    const wanted: { pillar: Pillar; patch: number; distance: number; blocks: number }[] = [];
-    for (const pillar of this.pillars) {
+    const wanted: { pillar: Pillar; patch: number; distance: number; blocks: number; late: boolean }[] = [];
+    for (let i = 0; i < this.pillars.length; i++) {
+      const pillar = this.pillars[i];
       const away = position.distanceTo(pillar.centre) - pillar.radius;
       if (away > reach + LINGER) {
         if (pillar.held > 0) for (let p = 0; p < pillar.blocks.length; p++) this.shrink(pillar, p, 0);
+        pillar.demand = 0;
         // Far enough that it will not be back soon: its patches are worked out again if it is.
         if (away > reach + 400) {
           pillar.patches = null;
@@ -379,16 +407,16 @@ export class RockLeaves {
         }
         continue;
       }
-      let plants = this.shapes[pillar.shape];
-      if (plants === undefined) {
-        if (builds <= 0) continue;
-        builds--;
-        plants = this.shapes[pillar.shape] = this.build(pillar.shape);
-      }
+      const plants = this.shapes[pillar.shape];
       if (!plants) continue;
+      if (!jumped && away > EVERY_FRAME && pillar.patches && (i + this.frame) % SELDOM !== 0) {
+        demand += pillar.demand;
+        continue;
+      }
       if (!pillar.patches || !pillar.counts) this.place(pillar, plants);
       const patches = pillar.patches as Float32Array;
       const counts = pillar.counts as Uint32Array;
+      let pillarDemand = 0;
       for (let p = 0; p < counts.length; p++) {
         const count = counts[p];
         if (count === 0) continue;
@@ -398,25 +426,30 @@ export class RockLeaves {
         const distance = Math.sqrt(dx * dx + dy * dy + dz * dz) - patches[p * 4 + 3];
         const held = pillar.blocks[p]?.length ?? 0;
         const need = Math.ceil((count * nearShare(distance - AHEAD, cover)) / BLOCK);
-        demand += need;
-        if (need > held) wanted.push({ pillar, patch: p, distance, blocks: need });
+        pillarDemand += need;
+        if (need > held) wanted.push({ pillar, patch: p, distance, blocks: need, late: held < Math.ceil((count * nearShare(distance, cover)) / BLOCK) });
         else if (held > 0) {
           const keep = Math.ceil((count * nearShare(distance - AHEAD - LINGER, cover)) / BLOCK);
           if (held > keep) this.shrink(pillar, p, keep);
         }
       }
+      pillar.demand = pillarDemand;
+      demand += pillarDemand;
     }
 
-    // Nearest first, so that if the frame's budget or the buffer runs out, it is the far
-    // patches, whose cards are few and small on screen, that wait.
-    wanted.sort((a, b) => a.distance - b.distance);
+    // The patches short of cards that should already show first, then nearest first, so that
+    // if the frame's time or the buffer runs out, it is the far patches, whose cards are few
+    // and small on screen, that wait.
+    wanted.sort((a, b) => (a.late === b.late ? a.distance - b.distance : a.late ? -1 : 1));
     this.short = 0;
-    for (const want of wanted) {
-      if (budget <= 0 || this.free.size === 0) {
+    const started = performance.now();
+    for (let i = 0; i < wanted.length; i++) {
+      const want = wanted[i];
+      if (this.free.size === 0 || (!jumped && i > 0 && performance.now() - started > FILL_TIME)) {
         this.short++;
         continue;
       }
-      budget -= this.grow(want.pillar, want.patch, want.blocks);
+      this.grow(want.pillar, want.patch, want.blocks);
     }
     this.flush();
 
@@ -439,23 +472,46 @@ export class RockLeaves {
     const positions = new Float32Array(count * 3);
     const normals = new Float32Array(count * 3);
     const shade = new Float32Array(count * 2);
-    const v = new THREE.Vector3();
+    const e = baked.matrix.elements;
     for (let i = 0; i < count; i++) {
-      v.fromBufferAttribute(position, i).applyMatrix4(baked.matrix);
-      positions.set([v.x, v.y, v.z], i * 3);
-      if (normal) v.fromBufferAttribute(normal, i).transformDirection(baked.matrix);
-      else v.set(0, 1, 0);
-      normals.set([v.x, v.y, v.z], i * 3);
+      const x = position.getX(i);
+      const y = position.getY(i);
+      const z = position.getZ(i);
+      positions[i * 3] = e[0] * x + e[4] * y + e[8] * z + e[12];
+      positions[i * 3 + 1] = e[1] * x + e[5] * y + e[9] * z + e[13];
+      positions[i * 3 + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
+      // Normals turned by the matrix and made unit length again (as Vector3.transformDirection).
+      let nx = 0;
+      let ny = 1;
+      let nz = 0;
+      if (normal) {
+        const ax = normal.getX(i);
+        const ay = normal.getY(i);
+        const az = normal.getZ(i);
+        nx = e[0] * ax + e[4] * ay + e[8] * az;
+        ny = e[1] * ax + e[5] * ay + e[9] * az;
+        nz = e[2] * ax + e[6] * ay + e[10] * az;
+        const length = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+        nx /= length;
+        ny /= length;
+        nz /= length;
+      }
+      normals[i * 3] = nx;
+      normals[i * 3 + 1] = ny;
+      normals[i * 3 + 2] = nz;
       // Baked vertex colours: ambient occlusion in red, the tree's own shade of green in blue.
       shade[i * 2] = color ? color.getX(i) : 1;
       shade[i * 2 + 1] = color ? color.getZ(i) : 0.5;
     }
     const index = new Uint32Array(indexAttribute.count);
-    for (let i = 0; i < index.length; i++) index[i] = indexAttribute.getX(i);
+    const source = indexAttribute.array;
+    for (let i = 0; i < index.length; i++) index[i] = source[i];
 
-    // Triangles by the patch their middle falls in.
-    const cells = new Map<number, number[]>();
+    // Each triangle's patch: the PATCH-metre cell its middle falls in, numbered in the order
+    // the cells are first met.
     const triangles = index.length / 3;
+    const patchOf = new Uint32Array(triangles);
+    const numbers = new Map<number, number>();
     for (let t = 0; t < triangles; t++) {
       const a = index[t * 3] * 3;
       const b = index[t * 3 + 1] * 3;
@@ -464,19 +520,36 @@ export class RockLeaves {
       const iy = Math.floor((positions[a + 1] + positions[b + 1] + positions[c + 1]) / 3 / PATCH) + 1024;
       const iz = Math.floor((positions[a + 2] + positions[b + 2] + positions[c + 2]) / 3 / PATCH) + 1024;
       const key = (iz * 2048 + iy) * 2048 + ix;
-      const list = cells.get(key);
-      if (list) list.push(t);
-      else cells.set(key, [t]);
+      let number = numbers.get(key);
+      if (number === undefined) {
+        number = numbers.size;
+        numbers.set(key, number);
+      }
+      patchOf[t] = number;
     }
+    // Each patch's triangles side by side, in the order of the index.
+    const cellCount = numbers.size;
+    const starts = new Uint32Array(cellCount + 1);
+    for (let t = 0; t < triangles; t++) starts[patchOf[t] + 1]++;
+    for (let p = 0; p < cellCount; p++) starts[p + 1] += starts[p];
+    const next = starts.slice(0, cellCount);
+    const sorted = new Uint32Array(triangles);
+    for (let t = 0; t < triangles; t++) sorted[next[patchOf[t]]++] = t;
 
     const patches: Patch[] = [];
-    for (const list of cells.values()) {
+    for (let p = 0; p < cellCount; p++) {
+      const list = sorted.subarray(starts[p], starts[p + 1]);
       const cumulative = new Float32Array(list.length);
       let area = 0;
       let flat = 0;
-      const min = [Infinity, Infinity, Infinity];
-      const max = [-Infinity, -Infinity, -Infinity];
-      list.forEach((t, n) => {
+      let minX = Infinity;
+      let minY = Infinity;
+      let minZ = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      let maxZ = -Infinity;
+      for (let n = 0; n < list.length; n++) {
+        const t = list[n];
         const a = index[t * 3] * 3;
         const b = index[t * 3 + 1] * 3;
         const c = index[t * 3 + 2] * 3;
@@ -489,27 +562,26 @@ export class RockLeaves {
         const nx = aby * acz - abz * acy;
         const ny = abz * acx - abx * acz;
         const nz = abx * acy - aby * acx;
-        const twice = Math.sqrt(nx * nx + ny * ny + nz * nz);
-        area += twice / 2;
+        area += Math.sqrt(nx * nx + ny * ny + nz * nz) / 2;
         flat += Math.abs(ny) / 2;
         cumulative[n] = area;
-        for (const corner of [a, b, c]) {
-          for (let k = 0; k < 3; k++) {
-            min[k] = Math.min(min[k], positions[corner + k]);
-            max[k] = Math.max(max[k], positions[corner + k]);
-          }
-        }
-      });
+        minX = Math.min(minX, positions[a], positions[b], positions[c]);
+        minY = Math.min(minY, positions[a + 1], positions[b + 1], positions[c + 1]);
+        minZ = Math.min(minZ, positions[a + 2], positions[b + 2], positions[c + 2]);
+        maxX = Math.max(maxX, positions[a], positions[b], positions[c]);
+        maxY = Math.max(maxY, positions[a + 1], positions[b + 1], positions[c + 1]);
+        maxZ = Math.max(maxZ, positions[a + 2], positions[b + 2], positions[c + 2]);
+      }
       if (area <= 0) continue;
       patches.push({
-        triangles: Uint32Array.from(list),
+        triangles: list,
         cumulative,
         area,
         flat: flat / area,
-        x: (min[0] + max[0]) / 2,
-        y: (min[1] + max[1]) / 2,
-        z: (min[2] + max[2]) / 2,
-        radius: Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]) / 2,
+        x: (minX + maxX) / 2,
+        y: (minY + maxY) / 2,
+        z: (minZ + maxZ) / 2,
+        radius: Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) / 2,
       });
     }
     return { positions, normals, shade, index, patches, seed: mix32(this.seed ^ mix32(shapeIndex + 7)) };
@@ -611,14 +683,18 @@ export class RockLeaves {
       const ny = normals[ia * 3 + 1] * w + normals[ib * 3 + 1] * u + normals[ic * 3 + 1] * v;
       const nz = normals[ia * 3 + 2] * w + normals[ib * 3 + 2] * u + normals[ic * 3 + 2] * v;
       // Into the world.
-      this.centres[c] = m[0] * x + m[4] * y + m[8] * z + m[12];
-      this.centres[c + 1] = m[1] * x + m[5] * y + m[9] * z + m[13];
-      this.centres[c + 2] = m[2] * x + m[6] * y + m[10] * z + m[14];
+      const cx = m[0] * x + m[4] * y + m[8] * z + m[12];
+      const cy = m[1] * x + m[5] * y + m[9] * z + m[13];
+      const cz = m[2] * x + m[6] * y + m[10] * z + m[14];
+      this.centres[c] = cx;
+      this.centres[c + 1] = cy;
+      this.centres[c + 2] = cz;
       this.centres[c + 3] = card / count;
+      writeCardShade(this.shades, c, cx, cy, cz);
       const wx = n[0] * nx + n[3] * ny + n[6] * nz;
       const wy = n[1] * nx + n[4] * ny + n[7] * nz;
       const wz = n[2] * nx + n[5] * ny + n[8] * nz;
-      const length = Math.hypot(wx, wy, wz) || 1;
+      const length = Math.sqrt(wx * wx + wy * wy + wz * wz) || 1;
       this.normals[c] = Math.round((wx / length) * 127);
       this.normals[c + 1] = Math.round((wy / length) * 127);
       this.normals[c + 2] = Math.round((wz / length) * 127);
@@ -645,6 +721,7 @@ export class RockLeaves {
       this.centreAttribute.addUpdateRange(first, length);
       this.normalAttribute.addUpdateRange(first, length);
       this.dataAttribute.addUpdateRange(first, length);
+      this.shadeAttribute.addUpdateRange(first, length);
     };
     for (let i = 1; i < blocks.length; i++) {
       if (blocks[i] === end + 1) {
@@ -658,6 +735,7 @@ export class RockLeaves {
     this.centreAttribute.needsUpdate = true;
     this.normalAttribute.needsUpdate = true;
     this.dataAttribute.needsUpdate = true;
+    this.shadeAttribute.needsUpdate = true;
   }
 
   dispose(): void {
