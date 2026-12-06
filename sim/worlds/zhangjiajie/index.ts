@@ -9,10 +9,11 @@ import { loadWorldAssets, type WorldAssets } from "./assets";
 import { createCollisionField, GroundMesh } from "./collision";
 import { CrownMap, canopyGrid, type ChunkArea } from "./crownLayout";
 import { CrownField } from "./crowns";
-import { LeafCards, type LeafSource } from "./leaves";
+import { LeafCards, type LeafSource, type NearCover } from "./leaves";
 import { atmosphere } from "./look";
 import { createCanopyMaterial, createRockMaterial } from "./materials";
 import { crossfadeMask, PillarField } from "./pillars";
+import { RockLeaves } from "./rockLeaves";
 
 /** The viewpoint on the spur of the south rim that the main reference photo is matched from. */
 const VIEWPOINT: readonly [number, number, number] = [37, 352, 1896];
@@ -31,6 +32,17 @@ const MIST_LIGHT: Record<QualityTier, { samples: number; sky: boolean }> = {
 const SHADOW_MAP: Record<QualityTier, number> = { low: 0, medium: 2048, high: 4096, ultra: 4096 };
 /** Pillars within this distance of the viewpoint get sprays of leaves on their trees, metres. */
 const LEAF_RANGE = 680;
+/**
+ * Sprays of leaves that follow the camera over the plants of every pillar (see rockLeaves.ts):
+ * full out to `full` metres, thinning to nothing at `range`; and how many cards the buffer
+ * for them holds. None on the lowest quality.
+ */
+const NEAR_LEAVES: Record<QualityTier, { cover: NearCover; capacity: number } | null> = {
+  low: null,
+  medium: { cover: { full: 35, range: 120 }, capacity: 98_304 },
+  high: { cover: { full: 50, range: 260 }, capacity: 262_144 },
+  ultra: { cover: { full: 65, range: 320 }, capacity: 393_216 },
+};
 /** Half-width of the area around the camera that gets sun shadows, metres. */
 const SHADOW_REACH = 950;
 /** How far from the centre the ground is indexed for collisions: past the turn-back line with room to spare, metres. */
@@ -46,6 +58,7 @@ const createWorld: WorldFactory = () => {
   let assets: WorldAssets | null = null;
   let pillars: PillarField | null = null;
   let leaves: LeafCards | null = null;
+  let rockLeaves: RockLeaves | null = null;
   let crowns: CrownField | null = null;
   let fog: Fog | null = null;
   let sun: THREE.DirectionalLight | null = null;
@@ -179,11 +192,14 @@ const createWorld: WorldFactory = () => {
       // Sprays of leaves on the crowns around the viewpoint: the ground there, and the
       // pillars that stand in it. The cliff blocks of the rim are left out: they are mostly
       // behind the viewpoint. Skipped on the lowest quality.
+      const near = NEAR_LEAVES[ctx.quality];
       if (ctx.quality !== "low") {
         const viewpoint = new THREE.Vector3(...VIEWPOINT);
         const sources: LeafSource[] = [];
+        /** The pillars, by their number in world.json, that get these cards. */
+        const covered = new Set<number>();
         const up = new THREE.Vector3(0, 1, 0);
-        for (const [shapeIndex, x, y, z, turn, s, sy] of assets.data.instances) {
+        for (const [index, [shapeIndex, x, y, z, turn, s, sy]] of assets.data.instances.entries()) {
           const shape = assets.data.shapes[shapeIndex];
           if (shape.kind === "massif") continue;
           const baked = assets.meshes.get(`canopy_${shape.id}_lod0`);
@@ -192,10 +208,17 @@ const createWorld: WorldFactory = () => {
           if (!shape.box) {
             if (Math.hypot(x - viewpoint.x, z - viewpoint.z) > LEAF_RANGE) continue;
             matrix.compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromAxisAngle(up, turn), new THREE.Vector3(s, sy, s));
+            covered.add(index);
           }
           sources.push({ geometry: baked.geometry, matrix: matrix.multiply(baked.matrix), onRock: !shape.box });
         }
-        leaves = new LeafCards(sources, viewpoint, ctx.rng("zhangjiajie/leaves"), light);
+        // And on the plants of every pillar near the camera, wherever it flies: flying past
+        // a wall, the baked shrubs alone show as faceted lumps.
+        if (near) {
+          rockLeaves = new RockLeaves(assets, near.cover, near.capacity, (index) => covered.has(index), viewpoint, ctx.rng("zhangjiajie/rock-leaves"), light);
+          scene.add(rockLeaves.mesh);
+        }
+        leaves = new LeafCards(sources, viewpoint, ctx.rng("zhangjiajie/leaves"), light, rockLeaves && near ? { full: rockLeaves.full, range: near.cover.range } : undefined);
         scene.add(leaves.mesh);
       }
 
@@ -285,6 +308,7 @@ const createWorld: WorldFactory = () => {
       detailCssHeight = canvasHeight;
       pillars?.update(camera, detailHeight);
       leaves?.update(camera);
+      rockLeaves?.update(camera);
       crowns?.update(camera);
 
       // Sun shadows follow the camera: the lit area sits a little ahead of it.
@@ -312,6 +336,9 @@ const createWorld: WorldFactory = () => {
       return {
         ...(pillars?.info() ?? {}),
         leafCards: leaves?.count ?? 0,
+        rockLeafCards: rockLeaves?.count ?? 0,
+        rockLeafPatchesShort: rockLeaves?.shortOfRoom ?? 0,
+        rockLeafFull: rockLeaves ? Math.round(rockLeaves.fullDistance) : 0,
         crowns: crowns ? "on" : "off",
         bake: assets?.data.quality ?? "none",
         collision: collision ? `${collision.pillarCount} pillars` : "off",
@@ -325,6 +352,8 @@ const createWorld: WorldFactory = () => {
       pillars = null;
       leaves?.dispose();
       leaves = null;
+      rockLeaves?.dispose();
+      rockLeaves = null;
       crowns = null;
       for (const item of owned) item.dispose();
       owned.length = 0;

@@ -9,6 +9,8 @@ import {
   float,
   hash,
   instanceIndex,
+  max,
+  min,
   mix,
   mx_noise_float,
   normalize,
@@ -16,6 +18,7 @@ import {
   pow,
   sin,
   smoothstep,
+  step,
   texture,
   transformDirection,
   uniform,
@@ -68,6 +71,74 @@ const MAX_CARDS = 300_000;
 /** Seen from further away than this, the cards shrink to nothing. */
 const HIDE_START = 760;
 const HIDE_END = 900;
+
+/** Cards per square metre, and their width in metres, where the cover is full. */
+export const FULL_DENSITY = COVER[0].density;
+export const FULL_SIZE = COVER[0].size;
+
+/** COVER's density at a distance from the centre, as a node: piecewise straight, 0 past the last distance. */
+export function coverDensityNode(distance: FloatNode): FloatNode {
+  let density: FloatNode = float(COVER[0].density);
+  for (let i = 1; i < COVER.length; i++) {
+    const from = COVER[i - 1];
+    const to = COVER[i];
+    density = density.add(clamp(distance.sub(from.distance).div(to.distance - from.distance), 0, 1).mul(to.density - from.density));
+  }
+  return density.mul(float(1).sub(step(FAR, distance)));
+}
+
+/**
+ * The cover that follows the camera over the pillars' plants (see rockLeaves.ts): full
+ * density out to `full` metres, then thinning with distance (see NEAR_THINNING) while the
+ * cards grow to keep the plants covered; none past `range`.
+ */
+export interface NearCover {
+  full: number;
+  range: number;
+}
+/**
+ * Toward the edge of a near cover the last cards shrink away one by one, each at its own
+ * distance within this many metres short of it, over NEAR_STEP metres each, so that no ring
+ * of cards changes at once ahead of the camera.
+ */
+export const NEAR_HANDOVER = 30;
+export const NEAR_STEP = 8;
+/**
+ * Past a near cover's `full` distance its density falls as (full / distance) to this power,
+ * and its cards widen as (distance / full) to half of it, so that they cover the plants as
+ * fully as close up. At 2 each card would stay the same size on screen; a little less keeps
+ * the far plants finer grained, as the cards around the viewpoint are (COVER), for a few more cards.
+ */
+export const NEAR_THINNING = 1.5;
+
+/** The share of its cards that a patch of plants whose nearest point is this far away needs, 0 to 1. */
+export function nearShare(distance: number, cover: NearCover): number {
+  if (distance > cover.range) return 0;
+  if (distance <= cover.full) return 1;
+  return (cover.full / distance) ** NEAR_THINNING;
+}
+
+/**
+ * A near cover's density at a distance from the camera, as a node. `full` is a node, as the
+ * cover can draw it in when its cards run short (see RockLeaves); `jitter` (0 to 1) moves the
+ * card's own edge in from the cover's edge.
+ */
+export function nearDensityNode(distance: FloatNode, full: FloatNode, range: number, jitter: FloatNode): FloatNode {
+  const edge = float(range).sub(jitter.mul(NEAR_HANDOVER));
+  const share = min(float(1), pow(full.div(max(distance, 0.001)), NEAR_THINNING));
+  return share.mul(FULL_DENSITY).mul(float(1).sub(smoothstep(edge.sub(NEAR_STEP), edge, distance)));
+}
+
+/**
+ * Where the cards around the viewpoint and those of a near cover meet on a pillar, each card
+ * is drawn only where its own cover is the denser, with the line between them a little
+ * different for each card (`spread`, 0 to 1) so that the change is a scatter, not an edge:
+ * 1 where the viewpoint's cards should be drawn, 0 where the near cover's should.
+ */
+export function viewpointCoverWins(viewpointDensity: FloatNode, nearDensity: FloatNode, spread: FloatNode): FloatNode {
+  const line = viewpointDensity.mul(spread.mul(0.5).add(1));
+  return float(1).sub(smoothstep(line, line.mul(1.2).add(0.0001), nearDensity));
+}
 
 /** Density and size at a distance from the centre, read off COVER. */
 function coverAt(distance: number): { density: number; size: number } {
@@ -236,14 +307,20 @@ export class LeafCards {
   private readonly right = uniform(new THREE.Vector3(1, 0, 0));
   private readonly up = uniform(new THREE.Vector3(0, 1, 0));
   private readonly leafTexture: THREE.DataTexture;
+  private readonly centre: THREE.Vector3;
+  private readonly camera = new THREE.Vector3();
 
   /**
    * @param sources The canopy meshes to cover.
    * @param centre  Where the cover is densest: the place the crowns are looked at from.
    * @param random  A seeded source of numbers in 0..1, so the same cards grow every time.
    * @param light   The sun, for the light that comes through the leaves from behind.
+   * @param near    The cover that follows the camera over the pillars (see rockLeaves.ts), if
+   *                there is one, with its full distance as a node: where it is the denser, the
+   *                cards here on the pillars give way to it.
    */
-  constructor(sources: LeafSource[], centre: THREE.Vector3, random: () => number, light: SceneLight) {
+  constructor(sources: LeafSource[], centre: THREE.Vector3, random: () => number, light: SceneLight, near?: { full: FloatNode; range: number }) {
+    this.centre = centre.clone();
     const a = new THREE.Vector3();
     const b = new THREE.Vector3();
     const c = new THREE.Vector3();
@@ -350,11 +427,19 @@ export class LeafCards {
     // little brighter, as the outer leaves are. Conifers (the lowest values of the baked
     // shade) stay dark.
     const stand = mx_noise_float(cardCentre.mul(0.018)).mul(0.5).add(0.5);
+    let width: FloatNode = cardData.x.mul(SIZE_LIMIT).mul(float(1).sub(smoothstep(HIDE_START, HIDE_END, range)));
+    if (near) {
+      // On the pillars, the cards around the camera take over wherever they are the denser:
+      // close to a pillar far from here, where these are few and large.
+      const ours = coverDensityNode(cardCentre.sub(uniform(centre.clone())).length());
+      const theirs = nearDensityNode(range, near.full, near.range, hash(instanceIndex.add(977)));
+      width = width.mul(mix(float(1), viewpointCoverWins(ours, theirs, hash(instanceIndex.add(4242))), cardNormal.w));
+    }
     const material = createCardMaterial(
       {
         centre: cardCentre,
         normal: cardNormal.xyz,
-        width: cardData.x.mul(SIZE_LIMIT).mul(float(1).sub(smoothstep(HIDE_START, HIDE_END, range))),
+        width,
         spin: cardData.w.mul(Math.PI * 2),
         tone: clamp(cardData.z.mul(0.75).add(stand.mul(0.25)).add(hash(instanceIndex.add(31337)).sub(0.5).mul(0.16)).sub(0.05), 0, 1),
         occlusion: smoothstep(0.15, 0.8, cardData.y),
@@ -375,6 +460,9 @@ export class LeafCards {
   update(camera: THREE.Camera): void {
     this.right.value.setFromMatrixColumn(camera.matrixWorld, 0);
     this.up.value.setFromMatrixColumn(camera.matrixWorld, 1);
+    // All the cards lie within FAR of the centre and shrink to nothing HIDE_END from the
+    // camera: from further away than both, skip them rather than work out each one to hide it.
+    this.mesh.visible = this.camera.setFromMatrixPosition(camera.matrixWorld).distanceTo(this.centre) < FAR + HIDE_END + SIZE_LIMIT;
   }
 
   dispose(): void {
