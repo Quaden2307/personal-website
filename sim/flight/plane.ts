@@ -829,6 +829,21 @@ function hub(x: number, y: number, z: number, radius: number, width: number): TH
   return geometry;
 }
 
+/** A radio antenna's blade standing up from its base: `height` tall, `chord` long at the base, narrowing and swept back toward the tip. */
+function antennaBlade(height: number, chord: number): THREE.BufferGeometry {
+  const geometry = new THREE.BoxGeometry(0.03, height, chord);
+  const position = geometry.getAttribute("position") as THREE.BufferAttribute;
+  for (let i = 0; i < position.count; i++) {
+    const up = position.getY(i) / height + 0.5;
+    position.setY(i, up * height);
+    // Narrower and swept back toward the tip, and thinner there too.
+    position.setZ(i, position.getZ(i) * (1 - 0.55 * up) + up * chord * 0.55);
+    position.setX(i, position.getX(i) * (1 - 0.5 * up));
+  }
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
 /** One propeller blade along +Y from the hub, twisted from steep at the root to flat at the tip. */
 function blade(): THREE.BufferGeometry {
   const builder = new Builder();
@@ -918,6 +933,28 @@ export function createPlane(): VehicleMesh {
   exhaust.rotation.x = Math.PI / 2 - 0.5;
   exhaust.position.set(0.2, -0.6, -2.25);
   object.add(exhaust);
+  // Radio antennas: a swept blade on the spine behind the wing and another under the belly. Thick enough to stay
+  // wider than a pixel edge-on from the chase view, so they do not flicker.
+  const antennaMaterial = keep(new THREE.MeshStandardNodeMaterial({ color: 0x1b1d20, roughness: 0.5, metalness: 0.2 }));
+  const top = new THREE.Mesh(keep(antennaBlade(0.26, 0.13)), antennaMaterial);
+  top.position.set(0, 0.95, 1.0);
+  object.add(top);
+  const belly = new THREE.Mesh(keep(antennaBlade(0.17, 0.1)), antennaMaterial);
+  belly.rotation.z = Math.PI;
+  belly.position.set(0, -0.55, 0.75);
+  object.add(belly);
+  // The pitot tube under the left wing, well out past the strut: a short mast and a tube pointing into the airflow
+  // just ahead of the leading edge.
+  const pitotOut = 4.0;
+  const pitotWing = wingPlan(pitotOut);
+  const pitotHeight = WING_ROOT_Y + pitotOut * DIHEDRAL;
+  const mast = new THREE.Mesh(keep(new THREE.CylinderGeometry(0.008, 0.012, 0.12, 8)), steel);
+  mast.position.set(-pitotOut, pitotHeight - 0.11, pitotWing.leading + 0.14);
+  object.add(mast);
+  const pitot = new THREE.Mesh(keep(new THREE.CylinderGeometry(0.011, 0.013, 0.36, 10)), steel);
+  pitot.rotation.x = Math.PI / 2;
+  pitot.position.set(-pitotOut, pitotHeight - 0.16, pitotWing.leading - 0.02);
+  object.add(pitot);
   // Cooling inlets either side of the spinner.
   const inletMaterial = keep(new THREE.MeshStandardNodeMaterial({ color: 0x050505, roughness: 0.9, metalness: 0 }));
   for (const side of [-1, 1]) {

@@ -22,6 +22,8 @@ export const RINGS = 118;
 /** How much flown path the body needs, with some to spare (m). */
 export const PATH_LENGTH = BODY_END + 6;
 
+/** The body nearer the head than this is the neck, which always lies behind the head along the view (m). */
+const SIGHT_FROM = 3.2;
 /** Over this stretch behind the head the neck bends from the head's own line onto the flown path (m). */
 const NECK_START = BODY_START;
 const NECK_END = 4.8;
@@ -119,6 +121,11 @@ export class BodyLine {
 
   /** How far the wave has travelled down the body, in radians of its cycle. */
   private phase = 0;
+  // Scratch for hides(): per stretch of the body near the line of sight, where it lies across the view, half the
+  // width it fills, and how much of the camera's step reaches it.
+  private readonly sightAcross = new Float64Array(RINGS);
+  private readonly sightClear = new Float64Array(RINGS);
+  private readonly sightShare = new Float64Array(RINGS);
   // The polyline the body is laid along: the head, then the flown path behind it.
   private readonly lineX = new Float64Array(512);
   private readonly lineY = new Float64Array(512);
@@ -219,6 +226,101 @@ export class BodyLine {
     if (move <= 0) return 0;
     point.y += side * move;
     return side;
+  }
+
+  /**
+   * How far the chase camera at `from` must step aside, along the unit vector `across` (level, square to the view),
+   * for the body not to hide `to` (the top of the head as the camera sees it): every stretch of the body must then lie
+   * at least its radius plus `margin` from the line of sight. Stepping aside swings that line about the head, so a
+   * stretch close to the head needs a longer step than one close to the camera. Steps to `side` (1 along `across`,
+   * -1 against it) or, given 0, to whichever side needs the shorter step, and writes the step (m, 0 when nothing
+   * hides the head) and the side into `aside`. The neck is left out: it always lies behind the head.
+   */
+  hides(
+    from: { x: number; y: number; z: number },
+    to: { x: number; y: number; z: number },
+    margin: number,
+    across: { x: number; y: number; z: number },
+    side: number,
+    aside: { step: number; side: number },
+  ): void {
+    const { centre, radius, s, sightAcross, sightClear, sightShare } = this;
+    aside.step = 0;
+    aside.side = side;
+    // The line of sight, from the camera (u = 0) to the head (u = 1).
+    const d1x = to.x - from.x;
+    const d1y = to.y - from.y;
+    const d1z = to.z - from.z;
+    const a = d1x * d1x + d1y * d1y + d1z * d1z;
+    if (a < 1e-6) return;
+    let count = 0;
+    for (let i = 0; i < RINGS - 1; i++) {
+      if (s[i] < SIGHT_FROM) continue;
+      // The closest points between the line of sight and this stretch of the body's line.
+      const at = i * 3;
+      const px = centre[at];
+      const py = centre[at + 1];
+      const pz = centre[at + 2];
+      const d2x = centre[at + 3] - px;
+      const d2y = centre[at + 4] - py;
+      const d2z = centre[at + 5] - pz;
+      const rx = from.x - px;
+      const ry = from.y - py;
+      const rz = from.z - pz;
+      const e = d2x * d2x + d2y * d2y + d2z * d2z;
+      const f = d2x * rx + d2y * ry + d2z * rz;
+      const c = d1x * rx + d1y * ry + d1z * rz;
+      const b = d1x * d2x + d1y * d2y + d1z * d2z;
+      const denominator = a * e - b * b;
+      let u = denominator > 1e-9 ? clamp((b * f - c * e) / denominator, 0, 1) : 0;
+      let t = e > 1e-12 ? (b * u + f) / e : 0;
+      if (t < 0) {
+        t = 0;
+        u = clamp(-c / a, 0, 1);
+      } else if (t > 1) {
+        t = 1;
+        u = clamp((b - c) / a, 0, 1);
+      }
+      // From the line of sight to the body: across the view, and the rest.
+      const gapX = px + d2x * t - (from.x + d1x * u);
+      const gapY = py + d2y * t - (from.y + d1y * u);
+      const gapZ = pz + d2z * t - (from.z + d1z * u);
+      const gapAcross = gapX * across.x + gapY * across.y + gapZ * across.z;
+      const rest2 = gapX * gapX + gapY * gapY + gapZ * gapZ - gapAcross * gapAcross;
+      const reach = radius[i] + (radius[i + 1] - radius[i]) * t + margin;
+      // Far enough off the line the other way that no step across can bring the stretch into it.
+      if (rest2 >= reach * reach || u >= 0.999) continue;
+      sightAcross[count] = gapAcross;
+      // Half the width of the band across the view that this stretch fills, where the line passes it.
+      sightClear[count] = Math.sqrt(reach * reach - rest2);
+      // How much of a step at the camera reaches the line where it passes this stretch.
+      sightShare[count] = 1 - u;
+      count++;
+    }
+    if (count === 0) return;
+    const stepTo = (direction: number): number => {
+      let step = 0;
+      // A step that clears one stretch can carry the line into another: step on past that one too.
+      for (let pass = 0; pass < 6; pass++) {
+        let most = step;
+        for (let k = 0; k < count; k++) {
+          const offset = direction * sightAcross[k] - step * sightShare[k];
+          if (Math.abs(offset) < sightClear[k]) most = Math.max(most, (direction * sightAcross[k] + sightClear[k]) / sightShare[k]);
+        }
+        if (most <= step) break;
+        step = most;
+      }
+      return step;
+    };
+    if (side !== 0) {
+      aside.step = stepTo(side);
+      return;
+    }
+    const right = stepTo(1);
+    const left = stepTo(-1);
+    if (right === 0 && left === 0) return;
+    aside.side = right <= left ? 1 : -1;
+    aside.step = Math.min(right, left);
   }
 
   /** If the point is within the margin of the body, the side of the body it is on (1 above, -1 below); else 0. */

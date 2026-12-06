@@ -126,7 +126,10 @@ function installOffscreenCanvas() {
   GPUCanvasContext.prototype.getConfiguration = function () {
     return configs.get(this) ?? null;
   };
+  // Counts the frames drawn, so a frame is read only once the page has drawn a few with the vehicle just chosen.
+  window.__framesDrawn = 0;
   GPUCanvasContext.prototype.getCurrentTexture = function () {
+    window.__framesDrawn++;
     const config = configs.get(this);
     const w = Math.max(1, this.canvas.width);
     const h = Math.max(1, this.canvas.height);
@@ -221,7 +224,14 @@ try {
       problems.push(`switching to the ${vehicle} threw: ${String(error).split("\n")[0]}`);
       continue;
     }
+    const drawnBefore = await page.evaluate(() => window.__framesDrawn);
     await page.waitForTimeout(wait);
+    // A software renderer can take longer than the wait to draw the first frames with a vehicle it has just built.
+    try {
+      await page.waitForFunction((before) => window.__framesDrawn >= before + 3, drawnBefore, { timeout });
+    } catch {
+      problems.push(`the page drew fewer than 3 frames with the ${vehicle} in ${timeout / 1000} s`);
+    }
     const state = await page.evaluate(() => window.__sim.flight.state());
     const broken = Object.entries(state).filter(([, value]) => typeof value === "number" && !Number.isFinite(value));
     if (broken.length) problems.push(`the ${vehicle}'s flight state is not finite: ${broken.map(([key]) => key).join(", ")}`);
