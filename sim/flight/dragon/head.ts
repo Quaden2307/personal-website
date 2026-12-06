@@ -389,12 +389,13 @@ export function headStrands(): StrandSpec[] {
     }
   }
 
-  // Whiskers: long and thin, from beside the nose out to the side and back along the body.
+  // Whiskers: long and thin, from beside the nose out to the side and back along the body. Each starts inside the
+  // nose, so it grows out of the skin rather than starting in the air beside it.
   for (const side of [-1, 1]) {
     strands.push({
       anchor: HEAD_FRAME,
       points: [
-        [side * 0.36, 0.1, -2.3],
+        [side * 0.24, 0.11, -2.32],
         [side * 0.8, 0.16, -2.4],
         [side * 1.3, 0.08, -1.9],
         [side * 1.72, -0.08, -0.8],
@@ -403,7 +404,7 @@ export function headStrands(): StrandSpec[] {
       ],
       radius: 0.06,
       rings: 26,
-      sides: 6,
+      sides: 10,
       shape: "whisker",
       colours: [WHISKER_ROOT, rgb(0xf7dc8e), WHISKER_TIP],
       sway: 0.42,
