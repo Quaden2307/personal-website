@@ -67,6 +67,16 @@ export interface AtmosphereSettings {
      */
     bank?: { start: number; end: number; depth: number; top?: number };
     /**
+     * Haze over the long distances, at any height: from `start` metres to `end` it adds up to
+     * `depth` to the optical depth, so that land kilometres away (the mountains around the
+     * plateau, the cliffs of the rim seen across the valley) fades into layers of paler air,
+     * each ridge lighter than the one in front, rather than standing out in its own colours.
+     * It starts beyond the middle distance, so the near and middle scenery keep their depth.
+     * Like the bank it lies below a `top` (metres, default: no top), counted by the share of
+     * each ray below it, so that from high above the land does not all fade into the haze.
+     */
+    far?: { start: number; end: number; depth: number; top?: number };
+    /**
      * Close around a low sun the haze is far brighter than the wide glow of `sunColor`: its
      * droplets scatter most light only a little off its path. Far things on the sun's side,
      * seen through a lot of haze, burn out to the colour of the sky, while nearer things,

@@ -149,7 +149,10 @@ export class PillarField {
         top,
         sphere: new THREE.Sphere(new THREE.Vector3(x, y + (shape.height * sy) / 2, z), radius),
         tint,
-        size: Math.min(1.8, Math.max(1, (shape.radius * s) / 60)),
+        // The cliff blocks of the rim are seen across the valley from wherever the plane flies,
+        // often side on: they keep their finer levels further out than other pillars, as their
+        // coarsest ones turn into angular blobs.
+        size: Math.min(shape.kind === "massif" ? 3 : 1.8, Math.max(1, (shape.radius * s) / 60)),
         shown: -1,
         from: -1,
         since: 0,

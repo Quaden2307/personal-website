@@ -94,6 +94,10 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
     hazeBankEnd: uniform(settings.haze.bank?.end ?? 1),
     hazeBankDepth: uniform(settings.haze.bank?.depth ?? 0),
     hazeBankTop: uniform(settings.haze.bank?.top ?? 1e5),
+    hazeFarStart: uniform(settings.haze.far?.start ?? 0),
+    hazeFarEnd: uniform(settings.haze.far?.end ?? 1),
+    hazeFarDepth: uniform(settings.haze.far?.depth ?? 0),
+    hazeFarTop: uniform(settings.haze.far?.top ?? 1e5),
     mistColor: uniform(new THREE.Vector3(...mist.color)),
     mistSunColor: uniform(new THREE.Vector3(...mist.sunColor)),
     mistGroundColor: uniform(new THREE.Vector3(...(mist.groundColor ?? [0, 0, 0]))),
@@ -234,7 +238,11 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
     const high = max(cameraPosition.y, height);
     const inBank = clamp(uniforms.hazeBankTop.add(90).sub(low).div(high.sub(low).add(180)), 0, 1);
     const bank = uniforms.hazeBankDepth.mul(smoothstep(uniforms.hazeBankStart, uniforms.hazeBankEnd, distance)).mul(inBank);
-    return exp(thin.add(bank).negate());
+    // And the long distances (see haze.far in the settings), counted the same way below their
+    // own, higher top: seen from high above, the land kilometres off fades less.
+    const inFar = clamp(uniforms.hazeFarTop.add(90).sub(low).div(high.sub(low).add(180)), 0, 1);
+    const far = uniforms.hazeFarDepth.mul(smoothstep(uniforms.hazeFarStart, uniforms.hazeFarEnd, distance)).mul(inFar);
+    return exp(thin.add(bank).add(far).negate());
   };
 
   /** The colour things fade toward in a direction: the haze glows toward the sun. */

@@ -1,9 +1,11 @@
 import * as THREE from "three/webgpu";
 import {
   Fn,
+  abs,
   attribute,
   cameraPosition,
   cameraViewMatrix,
+  cameraWorldMatrix,
   clamp,
   cross,
   dFdx,
@@ -18,9 +20,12 @@ import {
   mx_noise_float,
   mx_worley_noise_float,
   mx_worley_noise_vec2,
+  modelWorldMatrix,
+  modelWorldMatrixInverse,
   normalView,
   normalWorld,
   normalize,
+  positionLocal,
   positionView,
   positionWorld,
   pow,
@@ -28,6 +33,7 @@ import {
   transformDirection,
   uniform,
   vec3,
+  vec4,
 } from "three/tsl";
 import { palette } from "./look";
 
@@ -230,12 +236,19 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   // From afar the coarse levels of a pillar's plants leave out the small shrubs on its walls
   // (see tools/worldgen), and the rock where they grew would show bare. There the plants'
   // cover is painted on as dark foliage instead, so a far tower keeps its streaks of green.
-  const farPlants = cover.mul(smoothstep(0.4, 0.9, footprint));
+  // Only where the cover is thick: the coarse levels' large triangles spread the thin cover at
+  // the edge of the plants far down the walls, which would paint whole cliffs dark.
+  const farPlants = smoothstep(0.45, 0.85, cover).mul(smoothstep(0.4, 0.9, footprint));
   color = mix(color, mix(rgb(palette.leafDark), rgb(palette.leafMid), 0.6), farPlants.mul(0.9));
 
+  // The cliffs along the rim face into the valley, most of them away from the light, and are
+  // only ever seen across a kilometre or more of hazy air, with the bright mist below them
+  // lighting their feet: in shade they read as pale grey walls, not as dark cut-outs against
+  // the hills. So there the shade and the dirt in the crevices are lifted.
+  const rim = smoothstep(RIM_CLIFFS[0], RIM_CLIFFS[1], p.xz.length());
   // Dirt gathers in crevices.
-  material.colorNode = color.mul(mix(float(0.45), float(1), occlusion));
-  material.aoNode = mix(float(0.35), float(1), occlusion).mul(mix(float(0.5), float(1), sky));
+  material.colorNode = color.mul(mix(float(0.45), float(1), max(occlusion, rim.mul(0.6))));
+  material.aoNode = mix(float(0.35), float(1), occlusion).mul(mix(float(0.5), float(1), sky)).mul(float(1).sub(rim.mul(0.55))).add(rim.mul(0.55));
   material.roughnessNode = float(0.93);
 
   // Relief: joints and bedding planes are grooves and each bed a cushion between them;
@@ -254,6 +267,33 @@ export function createRockMaterial(): THREE.MeshStandardNodeMaterial {
   material.normalNode = bumpNormal(relief);
   return material;
 }
+
+/**
+ * Where the crests of the mountains beyond the rim begin to be raised, and are raised in
+ * full, metres from the world centre: past where the plane can fly (it is turned back about
+ * 1,970 m out) and where the crowns around it stand (660 m further), which sit on the
+ * ground as baked.
+ */
+const RUGGED = [2700, 3400] as const;
+
+/**
+ * How far the ground is raised at a point (only its x and z count), metres: sharp-crested
+ * ridges a few hundred metres apart, notched by saddles, larger further out where the
+ * ground's mesh is coarser. Zero inside RUGGED's first distance.
+ */
+function mountainLift(world: Vec3Node): FloatNode {
+  const r = world.xz.length();
+  const ridge = (scale: number, offset: number) => {
+    const n = float(1).sub(abs(mx_noise_float(vec3(world.x.div(scale), offset, world.z.div(scale)))));
+    return n.mul(n);
+  };
+  const near = ridge(280, 0.5).mul(70).add(mx_noise_float(vec3(world.x.div(110), 7.7, world.z.div(110))).mul(12));
+  const wide = ridge(900, 3.1).mul(150);
+  return near.add(wide.mul(smoothstep(4000, 8000, r))).sub(28).mul(smoothstep(RUGGED[0], RUGGED[1], r));
+}
+
+/** Where the cliff blocks of the rim begin, and stand in full, metres from the world centre (the rim line is about 2080 m out). */
+const RIM_CLIFFS = [1700, 1950] as const;
 
 /**
  * Where the mountains beyond the rim begin and are complete, metres from the world centre:
@@ -290,6 +330,11 @@ export function createCanopyMaterial(
   // Each tree's own shade of green: baked, or given (the crowns around the camera pick theirs on the GPU).
   let hue: FloatNode = options.hue ?? baked.b;
   let height: FloatNode = float(0);
+  const toCamera = normalize(cameraPosition.sub(p));
+  // How much ground one pixel spans along the line of sight: across a plain seen at a low
+  // angle each pixel covers a long strip, and features shorter than that must melt away or
+  // they alias into rows of dots.
+  const along = footprint.div(max(dot(normalWorld, toCamera).abs(), 0.12));
 
   if (options.ground) {
     // One crown per cell of a jittered grid: a dome, with a dark gap where it meets its
@@ -302,7 +347,7 @@ export function createCanopyMaterial(
     const lumps = mx_noise_float(p.mul(0.5)).mul(0.22);
     const crown = clamp(dome.mul(mix(float(0.45), float(1), gap)).add(lumps), 0, 1);
     // Crowns smaller than a pixel melt into an even tone.
-    const fade = float(1).sub(smoothstep(1.4, 6, footprint));
+    const fade = float(1).sub(smoothstep(1.4, 6, along));
     height = crown.mul(4.2).mul(fade);
     occlusion = mix(float(0.7), mix(float(0.5), float(1), smoothstep(0.08, 0.7, crown)), fade);
     // Each crown its own shade of green.
@@ -339,28 +384,44 @@ export function createCanopyMaterial(
   // The mountains beyond the rim (the ground mesh past MOUNTAINS metres from the centre).
   const far = options.ground ? smoothstep(MOUNTAINS[0], MOUNTAINS[1], p.xz.length()) : float(0);
   if (options.ground) {
+    // Spurs and gullies too small for the baked ground's mesh are shaded in, and the crests
+    // raised out past where the plane flies (see mountainLift) are shaded as they stand.
+    height = height.add(mx_noise_float(p.mul(1 / 90)).mul(14).add(mx_noise_float(p.mul(1 / 35).add(4.1)).mul(5)).mul(far)).add(mountainLift(p));
+  }
+  // Leaves tilt every way: roughen the normal at crown, clump and leaf scale. The baked
+  // normals follow each crown as a whole, so the clumps here are what break up its light.
+  const shading = bumpNormal(height.add(clump.mul(0.5)).add(lumps.mul(0.28)).add(leaf.mul(0.12)));
+  if (options.ground) {
     // They stand against the light, seen through miles of air. The light that brightens the
     // faces toward the camera in the valley (see lightAzimuth in the look) would show them as
     // sunlit meadow; instead their forest is shaded by the real sun low in the sky: slopes
     // turned away from it read dark and grey-green, and the faces toward it catch the light,
     // which is what shows their ridges and spurs.
-    const sunward = clamp(dot(normalWorld, sun), 0, 1);
+    const sunward = clamp(dot(transformDirection(shading, cameraWorldMatrix), sun), 0, 1);
     const grey = dot(color, vec3(0.2126, 0.7152, 0.0722));
-    color = mix(color, vec3(grey).mul(vec3(0.82, 1.0, 0.74)).mul(mix(float(0.24), float(0.9), sunward)), far.mul(0.9));
+    // Seen from miles off a forested mountain is not one even colour: darker stands and
+    // gullies, paler ridges and clearings, at the scale of a few hundred metres.
+    const patches = mx_noise_float(p.mul(1 / 420)).mul(0.6).add(mx_noise_float(p.mul(1 / 130).add(17.3)).mul(0.4));
+    color = mix(color, vec3(grey).mul(vec3(0.82, 1.0, 0.74)).mul(mix(float(0.24), float(0.9), sunward)).mul(patches.mul(0.32).add(1)), far.mul(0.9));
   }
   material.colorNode = color;
   material.aoNode = mix(float(0.3), float(1), occlusion).mul(mix(float(0.5), float(1), sky));
   // Leaves are waxy: where they face between the sun and the eye they shine, and those
-  // glints are the brightest, palest spots in a sunlit crown.
-  material.roughnessNode = float(0.55);
+  // glints are the brightest, palest spots in a sunlit crown. On the ground drawn by shading
+  // alone, crowns too small to see would each still catch a glint, in rows of white dots:
+  // there the forest turns matt as its crowns melt away.
+  material.roughnessNode = options.ground ? mix(float(0.55), float(0.92), smoothstep(1, 4, along)) : float(0.55);
 
-  // Leaves tilt every way: roughen the normal at crown, clump and leaf scale. The baked
-  // normals follow each crown as a whole, so the clumps here are what break up its light.
-  material.normalNode = bumpNormal(height.add(clump.mul(0.5)).add(lumps.mul(0.28)).add(leaf.mul(0.12)));
+  material.normalNode = shading;
+  if (options.ground) {
+    // Out past where the plane can fly, the mountains' crests are raised into ridges and
+    // notched by saddles (see mountainLift), so the skyline is broken, not smooth.
+    material.positionNode = positionLocal.add(modelWorldMatrixInverse.mul(vec4(0, mountainLift(modelWorldMatrix.mul(vec4(positionLocal, 1)).xyz), 0, 0)).xyz);
+  }
 
-  // Light through the leaves: bright yellow-green when the sun is behind the crown.
-  const toCamera = normalize(cameraPosition.sub(p));
-  const through = pow(clamp(dot(toCamera.negate(), sun), 0, 1), 2);
+  // Light through the leaves: bright yellow-green when the sun is behind the crown. On the
+  // plain ground it belongs to the crowns drawn there, and goes as they melt away.
+  const through = pow(clamp(dot(toCamera.negate(), sun), 0, 1), 2).mul(options.ground ? float(1).sub(smoothstep(1.5, 6, along)) : float(1));
   const rim = float(1).sub(clamp(dot(normalWorld, toCamera), 0, 1));
   const lit = smoothstep(0.2, 0.8, sky);
   material.emissiveNode = rgb(palette.leafLight)

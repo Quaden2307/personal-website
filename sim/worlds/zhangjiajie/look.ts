@@ -48,6 +48,10 @@ export const atmosphere: AtmosphereSettings = {
     // row of pillars stands paler than the one in front, as in the photo. It reaches up over the
     // far mountains too, which the photo shows as pale silhouettes, not dark ridges.
     bank: { start: 350, end: 2000, depth: 1.1, top: 650 },
+    // Past the valley the land is kilometres away: the mountains around the plateau and the
+    // rim's cliffs seen across the valley turn to pale layers of air, as in the photos. It lies
+    // low, so that climbing high above the plateau the land around shows through it again.
+    far: { start: 1600, end: 6000, depth: 1.4, top: 700 },
     // Toward the low sun, just out of the frame at the top left, the far ridge and the far end
     // of the valley burn out to the colour of the sky.
     glow: { color: [2.8, 2.6, 2.2], power: 14 },
