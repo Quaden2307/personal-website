@@ -319,6 +319,19 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
     })();
 
   /**
+   * How far the scene is from the camera at a point of the screen, along the view, metres:
+   * from the depth buffer's value alone, as a perspective camera's depth depends on nothing
+   * else (with the ordinary depth buffer the sim draws with, near at 0 and far at 1). The
+   * same as the z of getViewPosition, without its matrix product, which enlarge() worked
+   * out 26 times a pixel.
+   */
+  const nearTimesFar = uniform(0).onRenderUpdate(() => camera.near * camera.far);
+  const farLessNear = uniform(0).onRenderUpdate(() => camera.far - camera.near);
+  const far = uniform(0).onRenderUpdate(() => camera.far);
+  const viewDepth = (sceneDepth: THREE.TextureNode, uv: THREE.Node<"vec2">): FloatNode =>
+    nearTimesFar.div(far.sub(farLessNear.mul(sceneDepth.sample(uv).r))).max(0.001);
+
+  /**
    * Enlarges the small mist image to the full frame. Each pixel takes its mist from the
    * small image's pixels around it, but only from those at a similar depth, so that the
    * mist behind a pillar does not bleed over the pillar's edge (joint bilateral upsampling).
@@ -326,7 +339,7 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
    */
   const enlarge = (small: THREE.TextureNode, sceneDepth: THREE.TextureNode): Vec4Node =>
     Fn(() => {
-      const depthAt = (uv: THREE.Node<"vec2">) => getViewPosition(uv, sceneDepth.sample(uv).r, projectionInverse).z.negate().max(0.001);
+      const depthAt = (uv: THREE.Node<"vec2">) => viewDepth(sceneDepth, uv);
       const centreDepth = depthAt(screenUV);
       // Far off the mist is all soft shapes, while the grain of its jittered steps is at its
       // worst there (long steps, rays grazing the top of the layer): the taps spread further
@@ -369,7 +382,7 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
   /**
    * The same as apply(), but with the small mist image as it is rather than enlarged with care
    * at the edges of things: for the bloom, which works at the small image's size and blurs what
-   * it takes. Enlarged again for it, the mist cost 27 depth reads a pixel a second time.
+   * it takes. Enlarged again for it, the mist's 25 taps would be read a second time.
    */
   const glowSource = (sceneColor: THREE.TextureNode, sceneDepth: THREE.TextureNode): Vec3Node =>
     Fn(() => {
