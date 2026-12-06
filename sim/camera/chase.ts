@@ -44,6 +44,14 @@ const LOOK_PITCH_SHARE = 0.55;
 const CLEARANCE = 2.5;
 /** How far the camera keeps from the vehicle's own body, where it is long enough to swing through the view (m). */
 const BODY_CLEARANCE = 1.5;
+/**
+ * The head shows past the body when the line of sight to the top of the head passes at least this far outside the
+ * body (m), and the top of the head is this far above its centre as the camera sees it (m).
+ */
+const SIGHT_MARGIN = 0.3;
+const HEAD_TOP = 0.9;
+/** The furthest the camera steps aside to see the head past the body, as a share of its distance behind (about 29°). */
+const MOST_ASIDE = 0.55;
 /** Windows narrower than this still see this much from side to side (radians). */
 const MIN_HORIZONTAL_VIEW = (68 * Math.PI) / 180;
 const DEG = Math.PI / 180;
@@ -68,10 +76,25 @@ const offset = { x: 0, y: 0, z: 0 };
 const aim = { x: 0, y: 0, z: 0 };
 const up = { x: 0, y: 1, z: 0 };
 const spot = { x: 0, y: 0, z: 0 };
+const eye = { x: 0, y: 0, z: 0 };
+const headTop = { x: 0, y: 0, z: 0 };
+const across = { x: 0, y: 0, z: 0 };
+const sight = { step: 0, side: 0 };
 
-/** Something besides rock that the camera keeps out of: a vehicle's own long body (VehicleMesh.keepOut). */
+/**
+ * A vehicle's own long body (the dragon's), which the camera keeps out of (VehicleMesh.keepOut) and steps aside
+ * from when it hides the head (VehicleMesh.hides).
+ */
 export interface KeepOut {
   keepOut?(point: { x: number; y: number; z: number }, margin: number, side: number): number;
+  hides?(
+    from: { x: number; y: number; z: number },
+    to: { x: number; y: number; z: number },
+    margin: number,
+    across: { x: number; y: number; z: number },
+    side: number,
+    aside: { step: number; side: number },
+  ): void;
 }
 
 /**
@@ -108,6 +131,9 @@ export class ChaseCamera {
   private bodySide = 0;
   /** How far the camera is moved up (or down) to keep clear of that body, eased so a body that whips past does not jerk the view. */
   private bodyLift = 0;
+  /** How far the camera has stepped aside so the body does not hide the head (m), and to which side: 1 right, -1 left. */
+  private aside = 0;
+  private asideSide = 0;
   private settled = false;
 
   constructor(
@@ -139,6 +165,8 @@ export class ChaseCamera {
       this.room = 1;
       this.bodySide = 0;
       this.bodyLift = 0;
+      this.aside = 0;
+      this.asideSide = 0;
       this.settled = true;
     } else {
       this.yaw = wrapAngle(this.yaw + wrapAngle(pose.yaw - this.yaw) * toward(p.cameraLag));
@@ -200,6 +228,62 @@ export class ChaseCamera {
     let y = pose.y + offsetY;
     let z = pose.z + offsetZ;
     if (field?.groundHeight) y = Math.max(y, field.groundHeight(x, z) + 1.5);
+
+    // In a steep dive the dragon's body rises behind its head straight toward the camera, and from behind it hides the
+    // head. Step aside, level and across the view, just far enough for the line of sight to pass beside the body, to
+    // whichever side needs the shorter step, and keep to that side until the view is clear again. Worked out from
+    // where the camera would be, not where it is, so stepping aside never feeds back into how far to step.
+    let asideWanted = 0;
+    const toX = pose.x - x;
+    const toY = pose.y - y;
+    const toZ = pose.z - z;
+    const reach = Math.hypot(toX, toY, toZ);
+    const level = Math.hypot(toX, toZ);
+    const levelEnough = reach > 1 && level > 0.05 * reach;
+    if (levelEnough) {
+      // Level and across the view, to the camera's right. Kept from the last frame when looking straight down.
+      across.x = -toZ / level;
+      across.y = 0;
+      across.z = toX / level;
+    }
+    if (clearOf?.hides && !turned) {
+      eye.x = x;
+      eye.y = y;
+      eye.z = z;
+      if (levelEnough) {
+        // The top of the head as the camera sees it: up from its centre, square to the line of sight.
+        const dirY = toY / reach;
+        const upX = -dirY * (toX / reach);
+        const upY = 1 - dirY * dirY;
+        const upZ = -dirY * (toZ / reach);
+        const upLength = Math.hypot(upX, upY, upZ) || 1;
+        headTop.x = pose.x + (upX / upLength) * HEAD_TOP;
+        headTop.y = pose.y + (upY / upLength) * HEAD_TOP;
+        headTop.z = pose.z + (upZ / upLength) * HEAD_TOP;
+        clearOf.hides(eye, headTop, SIGHT_MARGIN, across, this.asideSide, sight);
+        if (sight.step > 0) {
+          this.asideSide = sight.side;
+          asideWanted = Math.min(MOST_ASIDE * reach, sight.step);
+        }
+      }
+    }
+    // Never into rock: step only as far as stays clear of it.
+    if (field && asideWanted > 0) {
+      const side = this.asideSide;
+      for (let k = 0; asideWanted > 0 && field.distance(x + across.x * asideWanted * side, y, z + across.z * asideWanted * side) < CLEARANCE; k++) {
+        asideWanted = k < 3 ? asideWanted * 0.5 : 0;
+      }
+    }
+    // Aside quickly, back slowly, as with rock.
+    this.aside += (asideWanted - this.aside) * toward(asideWanted > this.aside ? 0.12 : 0.8);
+    if (asideWanted === 0 && this.aside < 0.02) {
+      this.aside = 0;
+      this.asideSide = 0;
+    }
+    if (this.aside > 0) {
+      x += across.x * this.aside * this.asideSide;
+      z += across.z * this.aside * this.asideSide;
+    }
 
     // The dragon is longer than the camera is far behind it: in a steep dive its body rises past the view, and pulling
     // up sweeps the view down through it. Stay clear of it, over or under it as the view came to it, unless that

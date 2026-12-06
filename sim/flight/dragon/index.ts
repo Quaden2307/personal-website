@@ -531,6 +531,9 @@ export function createDragon(): VehicleMesh {
     keepOut(point, margin, side) {
       return line.keepOut(point, margin, side);
     },
+    hides(from, to, margin, across, side, aside) {
+      line.hides(from, to, margin, across, side, aside);
+    },
     bounds(sphere) {
       // Round the head and every ring of the body, with room for the mane, the legs and the spines.
       let minX = headPose.x;

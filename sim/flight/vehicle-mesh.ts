@@ -62,6 +62,18 @@ export interface VehicleMesh {
    * the side it keeps the point on, 1 above, -1 below or 0 when clear (see BodyLine.keepOut).
    */
   keepOut?(point: { x: number; y: number; z: number }, margin: number, side: number): number;
+  /**
+   * For the same vehicles: how far a camera at `from` must step aside, along `across` to `side` (or the nearer side
+   * given 0), so their parts behind the head do not hide the head's top at `to` (see BodyLine.hides).
+   */
+  hides?(
+    from: { x: number; y: number; z: number },
+    to: { x: number; y: number; z: number },
+    margin: number,
+    across: { x: number; y: number; z: number },
+    side: number,
+    aside: { step: number; side: number },
+  ): void;
   dispose(): void;
 }
 
