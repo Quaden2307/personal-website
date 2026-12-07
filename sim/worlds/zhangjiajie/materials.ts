@@ -16,6 +16,7 @@ import {
   floor,
   fract,
   hash,
+  int,
   max,
   min,
   mix,
@@ -34,6 +35,7 @@ import {
   pow,
   select,
   smoothstep,
+  step,
   transformDirection,
   uint,
   uniform,
@@ -53,15 +55,6 @@ type Vec4Node = THREE.Node<"vec4">;
 type UintNode = THREE.Node<"uint">;
 
 const rgb = (value: readonly [number, number, number]) => vec3(value[0], value[1], value[2]);
-
-/**
- * One of two values by a condition, worked out without a branch and held in a variable. A
- * plain select() becomes an if-else in the shader, which costs more than both values when, as
- * in a search over neighbouring cells, they are cheap.
- */
-function choose<T extends THREE.Node>(condition: THREE.Node<"bool">, ifTrue: T, ifFalse: T): T {
-  return (uniformFlow(select(condition, ifTrue, ifFalse)) as any).toVar() as T;
-}
 
 /**
  * Bends the shading normal by a height field given in metres (Mikkelsen's
@@ -274,6 +267,36 @@ const SUMMIT_FAR = [0.3, 0.8] as const;
 const NOISE_REACH = 1.1;
 
 /**
+ * Rotations that tilt the noise volume's lattice off the world's axes, and off one another, for
+ * the middle-sized noise read from it (see middleNoise): read straight, a noise that repeats
+ * every 16 of its cells would repeat straight up a wall and along it. Tilted, a wall cuts the
+ * repeating pattern at an angle that never lines up with it, so no stretch of wall repeats.
+ */
+const TURNS = [
+  [0.61, 0.97, 0.23],
+  [-0.43, 2.11, 0.71],
+  [1.17, -0.83, -0.37],
+].map(([x, y, z]) => {
+  const e = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(x, y, z)).elements;
+  // Rows of the rotation (three.js keeps its matrices column by column).
+  return [0, 1, 2].map((row) => vec3(e[row], e[row + 4], e[row + 8]));
+});
+
+/**
+ * The rock's middle-sized noise, features a metre or two across and up: at a point already
+ * scaled to the noise's cells (as noise3 takes it), one of the four noises of the volume read
+ * through one of the TURNS, plus an offset. A texture read costs a fraction of working the
+ * noise out, and the noise comes out the same in every way that shows, only in other places.
+ * With `procedural`, noise3 at the same point instead, as the rock was drawn before (kept to
+ * time the two against each other).
+ */
+function middleNoise(volume: THREE.Data3DTexture, procedural: boolean, q: Vec3Node, turn: number, channel: "x" | "y" | "z" | "w", offset: number): FloatNode {
+  if (procedural) return noise3(offset === 0 ? q : q.add(offset));
+  const [r0, r1, r2] = TURNS[turn];
+  return volumeNoise(volume, vec3(dot(r0, q), dot(r1, q), dot(r2, q)).add(offset))[channel];
+}
+
+/**
  * Seen from a few hundred metres in, a wall breaks into blocks: the joints and bedding cut
  * it into irregular blocks a couple of metres across, and each block has weathered on its
  * own, a shade lighter or darker than its neighbours, its face turned a little its own way,
@@ -292,47 +315,94 @@ const BLOCK_SEEN = [0.12, 0.5] as const;
  * the blocks' turned faces and cracks add to its relief. Far rock skips all of it. Made for a
  * noise volume (see createRockMaterial).
  */
-const closeRockFor = (volume: THREE.Data3DTexture) => Fn(([p, close, steep, color]: [Vec3Node, FloatNode, FloatNode, Vec3Node]) => {
+const closeRockFor = (volume: THREE.Data3DTexture, procedural: boolean) => Fn(([p, close, steep, color]: [Vec3Node, FloatNode, FloatNode, Vec3Node]) => {
   const result = vec4(color, 0).toVar();
   If(close.greaterThan(0.001), () => {
     // The block the point lies in: the nearest of the jittered cell middles around it, warped a
     // little so the blocks are of uneven sizes and their edges not all straight.
     const scale = vec3(BLOCK[0], BLOCK[1], BLOCK[0]);
     const q = p.div(scale).add(volumeNoise(volume, p.mul(0.09).add(71.1)).xyz.mul(0.4));
-    const cell = floor(q);
-    let nearest: FloatNode = float(64);
-    let next: FloatNode = float(64);
-    let offset: Vec3Node = vec3(0, 0, 0);
-    let key: UintNode = uint(0);
-    for (let dy = -1; dy <= 1; dy++) {
-      for (let dz = -1; dz <= 1; dz++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const corner = cell.add(vec3(dx, dy, dz));
-          const k = uint(corner.x.add(4096))
-            .add(uint(corner.z.add(4096)).mul(uint(8192)))
-            .add(uint(corner.y.add(256)).mul(uint(STREAM * 16)));
-          const jitter = hash(k);
-          const middle = corner.add(vec3(jitter, fract(jitter.mul(7.31)), fract(jitter.mul(13.73))).mul(0.85).add(0.075));
-          const away = q.sub(middle).mul(scale);
-          const d = dot(away, away);
-          const nearer = d.lessThan(nearest);
-          next = choose(nearer, nearest, min(next, d));
-          offset = choose(nearer, away, offset);
-          key = choose(nearer, k, key);
-          nearest = min(nearest, d).toVar();
-        }
-      }
-    }
+    const cell = floor(q).toVar();
+    const f = q.sub(cell).toVar();
+    // Along each axis, 1 where the point lies in the upper half of its cell, and the step (+1 or
+    // -1) to the neighbour on that side, the near one; the neighbour the other way is the far one.
+    const upper = step(0.5, f).toVar();
+    const side = upper.mul(2).sub(1).toVar();
+    // Every cell's middle lies 0.075 to 0.925 of the way across it, so a far neighbour's middle
+    // is at least this far from the point along that axis alone: squared, in metres.
+    const reach = float(1.075).sub(f).add(upper.mul(f.mul(2).sub(1))).mul(scale);
+    const farSquared = reach.mul(reach).toVar();
+    // Each cell's number, as uint(x + 4096) + uint(z + 4096) * 8192 + uint(y + 256) * STREAM * 16
+    // of its corner: the point's own cell's worked out once, a neighbour's a step from it.
+    const own = uint(cell.x.add(4096))
+      .add(uint(cell.z.add(4096)).mul(uint(8192)))
+      .add(uint(cell.y.add(256)).mul(uint(STREAM * 16)))
+      .toVar();
+    const stepX = uint(int(side.x)).toVar();
+    const stepY = uint(int(side.y)).mul(uint(STREAM * 16)).toVar();
+    const stepZ = uint(int(side.z)).mul(uint(8192)).toVar();
+    const nearest = float(64).toVar();
+    const next = float(64).toVar();
+    const offset = vec3(0, 0, 0).toVar();
+    const key = uint(0).toVar();
+    // A neighbour by its choice along each axis: 0 the point's own row, 1 the near one, 2 the far one.
+    const visit = (cx: number, cy: number, cz: number) => {
+      let k: UintNode = own;
+      const along = (choice: number, s: FloatNode, stepBy: UintNode): FloatNode => {
+        if (choice === 1) k = k.add(stepBy);
+        if (choice === 2) k = k.sub(stepBy);
+        return choice === 0 ? float(0) : choice === 1 ? s : s.negate();
+      };
+      const corner = vec3(along(cx, side.x, stepX), along(cy, side.y, stepY), along(cz, side.z, stepZ));
+      const id = k.toVar();
+      const jitter = hash(id);
+      const middle = corner.add(vec3(jitter, fract(jitter.mul(7.31)), fract(jitter.mul(13.73))).mul(0.85).add(0.075));
+      const away = f.sub(middle).mul(scale).toVar();
+      const d = dot(away, away).toVar();
+      // Picked without a branch: a plain select() becomes an if-else in the shader, which costs
+      // more than both values when, as here, they are cheap.
+      const nearer = d.lessThan(nearest);
+      next.assign(uniformFlow(select(nearer, nearest, min(next, d))));
+      offset.assign(uniformFlow(select(nearer, away, offset)));
+      key.assign(uniformFlow(select(nearer, id, key)));
+      nearest.assign(min(nearest, d));
+    };
+    // The eight cells on the point's side of its cell along every axis hold the nearest middles
+    // most of the time. A group of the other nineteen is visited only where its far side could
+    // hold a middle nearer than the second nearest found so far: elsewhere it cannot change the
+    // block or its cracks, so the answer is the same as from all 27.
+    for (const cy of [0, 1]) for (const cz of [0, 1]) for (const cx of [0, 1]) visit(cx, cy, cz);
+    If(farSquared.y.lessThan(next), () => {
+      for (const cz of [0, 1]) for (const cx of [0, 1]) visit(cx, 2, cz);
+    });
+    If(farSquared.x.lessThan(next), () => {
+      for (const cy of [0, 1]) for (const cz of [0, 1]) visit(2, cy, cz);
+    });
+    If(farSquared.z.lessThan(next), () => {
+      for (const cy of [0, 1]) for (const cx of [0, 1]) visit(cx, cy, 2);
+    });
+    If(farSquared.x.add(farSquared.y).lessThan(next), () => {
+      for (const cz of [0, 1]) visit(2, 2, cz);
+    });
+    If(farSquared.y.add(farSquared.z).lessThan(next), () => {
+      for (const cx of [0, 1]) visit(cx, 2, 2);
+    });
+    If(farSquared.x.add(farSquared.z).lessThan(next), () => {
+      for (const cy of [0, 1]) visit(2, cy, 2);
+    });
+    If(farSquared.x.add(farSquared.y).add(farSquared.z).lessThan(next), () => {
+      visit(2, 2, 2);
+    });
     // Metres to the nearest crack, roughly.
     const toCrack = next.sqrt().sub(nearest.sqrt()).mul(0.5);
     const shade = hash(key.add(uint(STREAM))).mul(0.2).add(0.9);
     const lean = vec3(hash(key.add(uint(2 * STREAM))), hash(key.add(uint(3 * STREAM))), hash(key.add(uint(4 * STREAM)))).sub(0.5);
     // Not every joint has opened: where one has not, the blocks either side only differ in shade.
-    const opened = smoothstep(0.15, 0.5, noise3(p.mul(0.23).add(19.3)));
+    const opened = smoothstep(0.15, 0.5, middleNoise(volume, procedural, p.mul(0.23), 0, "x", 19.3));
     const crack = float(1).sub(smoothstep(0.01, 0.06, toCrack)).mul(opened).mul(mix(float(0.4), float(1), steep));
     // Lichens, in patches from a hand's span to a few metres: pale grey crusts and dark grey films.
-    const crust = noise3(p.mul(0.6).add(31.7)).add(noise3(p.mul(1.9).add(13.1)).mul(0.5));
-    const film = noise3(p.mul(0.45).add(57.3)).add(noise3(p.mul(1.5).add(5.9)).mul(0.5));
+    const crust = middleNoise(volume, procedural, p.mul(0.6), 1, "y", 31.7).add(noise3(p.mul(1.9).add(13.1)).mul(0.5));
+    const film = middleNoise(volume, procedural, p.mul(0.45), 2, "z", 57.3).add(noise3(p.mul(1.5).add(5.9)).mul(0.5));
     const paleCrust = smoothstep(0.2, 0.5, crust).mul(close);
     const darkFilm = smoothstep(0.25, 0.55, film).mul(close);
     let near: Vec3Node = color.mul(mix(float(1), shade, close));
@@ -380,18 +450,18 @@ const rockSurface = Fn(
  * More of the rock's detail at a point and a size of pixel: whether each of the two sets of
  * bedding lines is broken there (x and y, worked out only where the lines are sharp enough to
  * show), the upright ribs between the runnels (z) and the broad relief (w), faded out as in
- * createRockMaterial.
+ * createRockMaterial. Made for a noise volume (see middleNoise).
  */
-const rockRelief = Fn(
+const rockReliefFor = (volume: THREE.Data3DTexture, procedural: boolean) => Fn(
   ([p, footprint]: [Vec3Node, FloatNode]) => {
     const detail = vec4(0, 0, 0, 0).toVar();
     If(footprint.lessThan(2), () => {
-      detail.w.assign(noise3(p.mul(0.45)).mul(0.12).mul(float(1).sub(smoothstep(0.5, 2, footprint))));
+      detail.w.assign(middleNoise(volume, procedural, p.mul(0.45), 1, "w", 0).mul(0.12).mul(float(1).sub(smoothstep(0.5, 2, footprint))));
       If(footprint.lessThan(1.4), () => {
         detail.z.assign(noise3(vec3(p.x.mul(0.85), p.y.mul(0.06), p.z.mul(0.85))).mul(float(1).sub(smoothstep(0.3, 1.4, footprint))));
         If(footprint.lessThan(1.1), () => {
-          detail.x.assign(smoothstep(-0.2, 0.4, noise3(vec3(p.x.mul(0.07), p.y.mul(0.3), p.z.mul(0.07)))));
-          detail.y.assign(smoothstep(-0.35, 0.25, noise3(vec3(p.x.mul(0.05), p.y.mul(0.21), p.z.mul(0.05)).add(17.7))));
+          detail.x.assign(smoothstep(-0.2, 0.4, middleNoise(volume, procedural, vec3(p.x.mul(0.07), p.y.mul(0.3), p.z.mul(0.07)), 2, "x", 0)));
+          detail.y.assign(smoothstep(-0.35, 0.25, middleNoise(volume, procedural, vec3(p.x.mul(0.05), p.y.mul(0.21), p.z.mul(0.05)), 0, "z", 17.7)));
         });
       });
     });
@@ -472,9 +542,11 @@ const rockTreetopsFor = (volume: THREE.Data3DTexture) => Fn(
  * hundred metres, which no wall is wide enough to show. Finer noise, which would repeat within
  * a wall, is still worked out.
  */
-export function createRockMaterial(volume: THREE.Data3DTexture): THREE.MeshStandardNodeMaterial {
+export function createRockMaterial(volume: THREE.Data3DTexture, options: RockOptions = {}): THREE.MeshStandardNodeMaterial {
   const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.93, metalness: 0 });
-  const closeRock = closeRockFor(volume);
+  const procedural = options.procedural ?? false;
+  const closeRock = closeRockFor(volume, procedural);
+  const rockRelief = rockReliefFor(volume, procedural);
   const rockJoints = rockJointsFor(volume);
   const rockFar = rockFarFor(volume);
   const rockTreetops = rockTreetopsFor(volume);
@@ -519,7 +591,7 @@ export function createRockMaterial(volume: THREE.Data3DTexture): THREE.MeshStand
   // Water stains: dark streaks that run down the steep faces, narrow ones and broad ones.
   // They are the strongest pattern on a wall seen from afar, and they run up and down: the
   // walls read as upright, not as stacked layers.
-  const streak = smoothstep(0.05, 0.6, noise3(vec3(p.x.mul(0.42), p.y.mul(0.03), p.z.mul(0.42))));
+  const streak = smoothstep(0.05, 0.6, middleNoise(volume, procedural, vec3(p.x.mul(0.42), p.y.mul(0.03), p.z.mul(0.42)), 0, "y", 0));
   const broad = smoothstep(0.1, 0.75, volumeNoise(volume, vec3(p.x.mul(0.11), p.y.mul(0.009), p.z.mul(0.11)).add(23.1)).x);
   const wash = volumeNoise(volume, vec3(p.x.mul(0.13), p.y.mul(0.012), p.z.mul(0.13)).add(11.3)).y.mul(0.5).add(0.5);
 
@@ -532,7 +604,7 @@ export function createRockMaterial(volume: THREE.Data3DTexture): THREE.MeshStand
   // The colour of the stone: pale where it is freshly broken, tan where it has weathered,
   // in big blotches, in washes down the wall and in patches a few metres across.
   const blotch = volumeNoise(volume, p.mul(0.033)).y.mul(0.5).add(0.5);
-  const patch = noise3(p.mul(0.3).add(9.7)).mul(0.5).add(0.5);
+  const patch = middleNoise(volume, procedural, p.mul(0.3), 2, "w", 9.7).mul(0.5).add(0.5);
   const fresh = clamp(blotch.mul(0.5).add(wash.mul(0.4)).add(patch.mul(0.4)).add(tint.sub(0.5).mul(0.5)).sub(0.15), 0, 1);
   let color: Vec3Node = mix(rgb(palette.rockDark), rgb(palette.rockLight), fresh);
   color = color.mul(bedTone).mul(lamina.mul(0.05).add(1)).mul(pits.mul(0.12).add(grain.mul(0.07)).add(1));
@@ -543,7 +615,7 @@ export function createRockMaterial(volume: THREE.Data3DTexture): THREE.MeshStand
 
   // Seen close, the blocks, their cracks and the lichens (see BLOCK).
   const close = float(1).sub(smoothstep(BLOCK_SEEN[0], BLOCK_SEEN[1], footprint));
-  const seenClose = closeRock(p, close, steepShape, color);
+  const seenClose = options.noClose ? vec4(color, 0) : closeRock(p, close, steepShape, color);
   color = seenClose.xyz;
 
   // Water seeps out of a bedding crack and darkens the top of the bed below it, and the
@@ -629,9 +701,42 @@ export function createRockMaterial(volume: THREE.Data3DTexture): THREE.MeshStand
     .add(pits.mul(0.085))
     .add(grain.mul(0.02))
     .add(relieved.w);
-  material.normalNode = bumpNormal(relief.add(seenClose.w));
+  if (!options.noRelief && !options.litOnly) material.normalNode = bumpNormal(relief.add(seenClose.w));
+  if (options.litOnly) material.colorNode = mix(rgb(palette.rockDark), rgb(palette.rockLight), 0.5).mul(mix(float(0.45), float(1), occlusion));
+
+  // The same rock with parts of it left out or worked out the old way, for the frame study to
+  // time against it (see RockOptions): made when first asked for, and kept.
+  const variants = new Map<RockVariant, THREE.MeshStandardNodeMaterial>();
+  material.userData.rockVariant = (name: RockVariant): THREE.MeshStandardNodeMaterial => {
+    let variant = variants.get(name);
+    if (!variant) {
+      variant = createRockMaterial(volume, { [name]: true });
+      variant.name = `rock (${name})`;
+      variant.maskNode = material.maskNode;
+      variants.set(name, variant);
+    }
+    return variant;
+  };
   return material;
 }
+
+/**
+ * Ways to draw the rock for the frame study to time it by parts. Each leaves out one thing,
+ * so the time it saves is what that thing costs.
+ */
+export interface RockOptions {
+  /** The middle-sized noise worked out at every pixel (noise3), as before it was read from the noise volume. */
+  procedural?: boolean;
+  /** No blocks, cracks or lichens seen close. */
+  noClose?: boolean;
+  /** No relief: the rock lit by the shape's own normals. */
+  noRelief?: boolean;
+  /** One colour and the shape's own normals: what lighting the rock costs alone. */
+  litOnly?: boolean;
+}
+
+/** The name of one of RockOptions, as material.userData.rockVariant(name) takes it to return the rock material drawn that way. */
+export type RockVariant = keyof RockOptions;
 
 /**
  * Where the crests of the mountains beyond the rim begin to be raised, and are raised in
