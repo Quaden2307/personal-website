@@ -2,7 +2,6 @@ import * as THREE from "three/webgpu";
 import { abs, attribute, cameraPosition, clamp, float, fract, hash, max, mix, pow, smoothstep, step, uint, uniform } from "three/tsl";
 import type { WorldAssets } from "./assets";
 import {
-  CARD_ORDER,
   FULL_DENSITY,
   FULL_SIZE,
   NEAR_HANDOVER,
@@ -18,7 +17,7 @@ import {
   writeCardShade,
   type NearCover,
 } from "./leaves";
-import type { SceneLight } from "./materials";
+import { CUT_OUT_ORDER, type SceneLight } from "./materials";
 
 /**
  * Sprays of leaves on the plants of the pillars around the camera, wherever it flies.
@@ -360,7 +359,7 @@ export class RockLeaves {
 
     this.mesh = new THREE.Mesh(geometry, this.material);
     this.mesh.name = "rock-leaf-cards";
-    this.mesh.renderOrder = CARD_ORDER;
+    this.mesh.renderOrder = CUT_OUT_ORDER;
     this.mesh.receiveShadow = true;
     this.mesh.castShadow = false;
     // The cards move with the camera: there is no fixed box to cull them by.

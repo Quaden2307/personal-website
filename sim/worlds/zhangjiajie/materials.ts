@@ -1337,6 +1337,17 @@ export function createCanopyMaterial(
   return material;
 }
 
+/**
+ * Where the cut-out parts of the scenery (the cards of leaves, and pillars part way through
+ * changing detail level, drawn in a share of the pixels) come in the order things are drawn
+ * (three draws a lower renderOrder first): after all the solid scenery. A graphics chip that
+ * works out which pixels are hidden before shading any (as Apple's do) cannot do that for a
+ * cut-out until it has shaded it, so cut-outs cost least drawn last: by then the solid things
+ * in front of them are known, and their hidden parts (a card behind its own crown or plant, or
+ * anything behind a nearer pillar) are not shaded at all. The picture is the same in any order.
+ */
+export const CUT_OUT_ORDER = 1;
+
 /** The scenery's noise volumes: Perlin noise (createNoise3Volume) and Worley noise (createWorleyVolume). */
 export interface SceneryNoise {
   volume: THREE.Data3DTexture;

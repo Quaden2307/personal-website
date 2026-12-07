@@ -28,7 +28,7 @@ import {
   vec3,
 } from "three/tsl";
 import { palette } from "./look";
-import { FoliageLighting, canopyClumpsAt, foliageKey, forestShadeAt, leafTransmission, type SceneLight } from "./materials";
+import { CUT_OUT_ORDER, FoliageLighting, canopyClumpsAt, foliageKey, forestShadeAt, leafTransmission, type SceneLight } from "./materials";
 
 /**
  * Sprays of leaves on the crowns near the camera.
@@ -267,16 +267,6 @@ export interface CardNodes {
   /** On the baked canopy, its clumps of leaves under the card (see canopyClumps): over the shade between two clumps a card is shaded as the skin there is. */
   clumps?: FloatNode;
 }
-
-/**
- * Where the cards of leaves come in the order things are drawn (three draws a lower renderOrder
- * first): after all the solid scenery. A graphics chip that works out which pixels are hidden
- * before shading any (as Apple's do) cannot do that for a cut-out card until it has shaded it,
- * so the cards cost least drawn last: by then the solid things in front of them are known, and
- * the parts of the cards hidden behind their own crown or plant, or behind a nearer pillar, are
- * not shaded at all. The picture is the same in any order.
- */
-export const CARD_ORDER = 1;
 
 /**
  * The material of the cards of leaves, here around the viewpoint and on the crowns around
@@ -562,7 +552,7 @@ export class LeafCards {
       geometry.boundingSphere = sphere;
       const mesh = new THREE.Mesh(geometry, material);
       mesh.name = "leaf-card-tile";
-      mesh.renderOrder = CARD_ORDER;
+      mesh.renderOrder = CUT_OUT_ORDER;
       mesh.receiveShadow = true;
       mesh.castShadow = false;
       this.group.add(mesh);

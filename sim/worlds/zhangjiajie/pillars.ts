@@ -1,6 +1,7 @@
 import * as THREE from "three/webgpu";
 import { attribute, interleavedGradientNoise, screenCoordinate } from "three/tsl";
 import type { BakedMesh, ShapeInfo, WorldAssets } from "./assets";
+import { CUT_OUT_ORDER } from "./materials";
 
 /**
  * Distance at which a pillar of ordinary size steps down to the next detail level, in
@@ -421,6 +422,8 @@ export class PillarField {
           fadingGeometry.setAttribute("fade", fade);
           const fadingMesh = new THREE.InstancedMesh(fadingGeometry, fadingMaterial, capacity);
           fadingMesh.name = `${part}_${shape.id}_lod${lod}_fading`;
+          // Drawn in a share of the pixels, it is cut out: drawn after the solid scenery (see CUT_OUT_ORDER).
+          fadingMesh.renderOrder = CUT_OUT_ORDER;
           fadingMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
           fadingMesh.count = 0;
           fadingMesh.visible = false;
