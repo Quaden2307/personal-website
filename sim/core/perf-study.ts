@@ -1,14 +1,15 @@
 import * as THREE from "three/webgpu";
 import { HIDDEN_LAYER, type PassTime, type PerfReport } from "./perf";
-import type { SpawnPoint, Vec3Tuple } from "./types";
+import type { SpawnPoint, StudyVariants, Vec3Tuple } from "./types";
 
 /**
  * A frame study the page runs by itself (`?perf=study`), so that one visit on any computer says where its frame
  * time goes, with no tools to install. It first times the screen's refresh. Then at each of a few camera bookmarks
- * it measures the frame as drawn, with the rock drawn a few other ways when the world offers them, with each heavy
- * part of the scenery hidden in turn, with all of them hidden, with the opaque parts drawn in one flat colour, and
- * with half the pixels. Then it flies from the start: as drawn, with the rock drawn those other ways, in flat
- * colours and with half the pixels. Last, if the frame is multisampled, it loads the page again without
+ * it measures the frame as drawn, with parts of the scenery drawn other ways where the world offers them and then
+ * as drawn again, with each heavy part of the scenery hidden in turn, with all of them hidden, with the opaque parts
+ * drawn in one flat colour, and with half the pixels. Then it flies from the start: as drawn, with those parts drawn
+ * the other ways and as drawn again, in flat colours and with half the pixels. Last, if the frame is multisampled,
+ * it loads the page again without
  * multisampling and measures the views and the flight as drawn once more. The results stay on screen, with a
  * button that copies them as text.
  *
@@ -19,10 +20,11 @@ import type { SpawnPoint, Vec3Tuple } from "./types";
  *   way (the same vertex placement, the same pixels cut away while a pillar changes detail level), but each pixel
  *   is one colour with no light, shadow or noise worked out. Only opaque parts are drawn flat: a cut-out's shape
  *   is in its shading.
- * - The rock drawn another way: its material can leave out one part of its look (the blocks, cracks and lichens
- *   seen close, the relief, everything but the lighting) or work a part out the way it did before a change; the
- *   time each saves against the rock as drawn is what that part costs. These are measured straight after the
- *   frame as drawn, so that the chip's clocks and warmth have moved as little as possible in between.
+ * - A part drawn another way: a world's material can offer ways to draw its part that leave out one piece of its
+ *   look, or work a piece out the way it was before a change (StudyVariants in types.ts; the rock's material also
+ *   offers its ways as `userData.rockVariant`). The time each saves against the frame as drawn is what that piece
+ *   costs. They are measured straight after the frame as drawn, so that the chip's clocks and warmth have moved as
+ *   little as possible in between, and the frame as drawn is measured again after them, so that any drift shows.
  * - Half the pixels: how much of the time grows with the size of the picture.
  * - No multisampling: where triangles are about a pixel across, multisampling has a triangle shade every pixel
  *   any of its samples touches, which can multiply the shading. This needs the page loaded again: the scenery's
@@ -94,20 +96,42 @@ const PARTS: readonly Part[] = [
 const OPAQUE_PARTS = PARTS.filter((part) => part.opaque);
 
 /**
- * Other ways to draw the rock, by the names its material takes them under (`material.userData.rockVariant(name)`,
- * see createRockMaterial in the Zhangjiajie world): the old noise is the rock as it was before its middle-sized
- * noise came from the noise volume; the others each leave one part of its look out.
+ * The ways the rock's material offers under `material.userData.rockVariant(name)` (see createRockMaterial in the
+ * Zhangjiajie world), which the study reads as StudyVariants for the part "rock": the old noise is the rock as it
+ * was before its middle-sized noise came from the noise volume; the others each leave one piece of its look out.
  */
-const ROCK_VARIANTS = [
-  { name: "procedural", label: "the old noise", what: "the rock's middle-sized noise worked out at every pixel, as before" },
-  { name: "noClose", label: "no close-up detail", what: "the rock without its close-up blocks, cracks and lichens" },
-  { name: "noRelief", label: "no relief", what: "the rock without its relief" },
-  { name: "litOnly", label: "lighting only", what: "the rock in one colour, lit" },
+const ROCK_WAYS = [
+  { name: "procedural", label: "the old noise" },
+  { name: "noClose", label: "no close-up blocks, cracks or lichens" },
+  { name: "noRelief", label: "no relief" },
+  { name: "litOnly", label: "one colour, lit" },
 ] as const;
 
-/** A material that can return the rock drawn another way. */
-interface RockVariants {
+/** What a material can carry for the study: other ways to draw it, in either form. */
+interface VariantData {
+  studyVariants?: StudyVariants;
   rockVariant?: (name: string) => THREE.Material | undefined;
+}
+
+/** The other ways a material offers to be drawn, if any. */
+function variantsOf(material: THREE.Material): StudyVariants | null {
+  const data = material.userData as VariantData;
+  if (data.studyVariants && typeof data.studyVariants.get === "function") return data.studyVariants;
+  const rockVariant = data.rockVariant;
+  if (typeof rockVariant === "function") return { part: "rock", ways: ROCK_WAYS, get: (name) => rockVariant(name) };
+  return null;
+}
+
+/** One way to draw one part, as measured: the part, the way's name and label. */
+interface Way {
+  part: string;
+  name: string;
+  label: string;
+}
+
+/** A measurement of a part drawn another way. */
+interface MeasuredWay extends Way {
+  report: PerfReport;
 }
 
 /** Bookmarks measured, when the world has them: a wide view from the air and a low one among the pillars. */
@@ -157,15 +181,17 @@ interface ViewResult {
   flat: Measured[];
   allFlat: PerfReport | null;
   halfPixels: PerfReport | null;
-  /** With the rock drawn each other way, by the variant's name. */
-  rock: Measured[];
+  /** With each part drawn each other way it offers, then as drawn again. */
+  ways: MeasuredWay[];
+  again: PerfReport | null;
 }
 
 interface FlightResult {
   asDrawn: PerfReport;
   flat: PerfReport | null;
   halfPixels: PerfReport | null;
-  rock: Measured[];
+  ways: MeasuredWay[];
+  again: PerfReport | null;
 }
 
 /** A measurement in a few numbers, as the copied results give it. */
@@ -180,7 +206,13 @@ interface SavedStudy {
   lines: string[];
   raw: Record<string, unknown> & {
     views: { view: string; base: Brief }[];
-    flight: { asDrawn: Brief; flat: Brief | null; halfPixels: Brief | null; rock: Record<string, Brief> } | null;
+    flight: {
+      asDrawn: Brief;
+      flat: Brief | null;
+      halfPixels: Brief | null;
+      variants: Record<string, Record<string, Brief>>;
+      asDrawnAgain: Brief | null;
+    } | null;
   };
 }
 
@@ -299,13 +331,14 @@ function viewLines(result: ViewResult): string[] {
       ...result.flat.map(({ label, report }) => `${label} flat ${cost(report)}`),
       `all flat ${cost(result.allFlat)}`,
       `half the pixels ${cost(result.halfPixels)}`,
-      ...result.rock.map(({ label, report }) => `rock: ${rockLabel(label)} ${cost(report)}`),
+      ...result.ways.map((way) => `${way.part}: ${way.label} ${cost(way.report)}`),
+      ...(result.again ? [`as drawn again ${cost(result.again)}`] : []),
     ];
     return [`${result.view}: no frames as drawn; each step's own time: ${steps.join(", ")}`];
   }
   const lines = [`${result.view}: ${rateLine(base)}`];
   if (chipTimed(base)) lines.push(`  passes: ${passSummary(base)}`);
-  if (result.rock.length > 0) lines.push(rockLine(base, result.rock));
+  lines.push(...waysLines(base, result.ways, result.again));
   const hidden = result.hidden.map(({ label, report }) => `${label} ${saving(base, report)}`);
   if (result.bare) hidden.push(`all of them ${saving(base, result.bare)}`);
   if (hidden.length > 0) lines.push(`  saved by hiding: ${hidden.join(", ")}`);
@@ -321,7 +354,7 @@ function flightLines(flight: FlightResult): string[] {
   if (report.frames === 0) return ["flying: no frames were drawn while measuring"];
   const lines = [`flying from the start at ${FLIGHT_SPEED} m/s: ${rateLine(report)}`];
   if (chipTimed(report)) lines.push(`  passes: ${passSummary(report)}`);
-  if (flight.rock.length > 0) lines.push(rockLine(report, flight.rock));
+  lines.push(...waysLines(report, flight.ways, flight.again));
   if (flight.flat) {
     const scene = flight.flat.frames > 0 && chipTimed(flight.flat) ? ` (scene ${passTime(flight.flat, "scene").toFixed(1)})` : "";
     lines.push(`  in one flat colour (same shapes, no shading): ${cost(flight.flat)}${scene}`);
@@ -330,15 +363,23 @@ function flightLines(flight: FlightResult): string[] {
   return lines;
 }
 
-/** A rock variant's label, from its name. */
-function rockLabel(name: string): string {
-  return ROCK_VARIANTS.find((variant) => variant.name === name)?.label ?? name;
+/** What drawing each part each other way saved against the frame as drawn (below 0, that way costs more), and the frame as drawn again. */
+function waysLines(base: PerfReport, ways: readonly MeasuredWay[], again: PerfReport | null): string[] {
+  const lines: string[] = [];
+  const parts = [...new Set(ways.map((way) => way.part))];
+  for (const part of parts) {
+    const savings = ways.filter((way) => way.part === part).map((way) => `${way.label} ${saving(base, way.report)}`);
+    lines.push(`  saved by drawing the ${part} another way (below 0 costs more): ${savings.join(", ")}`);
+  }
+  if (again) lines.push(`  as drawn again after those: ${cost(again)}`);
+  return lines;
 }
 
-/** What drawing the rock each other way saved against the frame as drawn. Below 0, that way costs more. */
-function rockLine(base: PerfReport, rock: readonly Measured[]): string {
-  const savings = rock.map(({ label, report }) => `${rockLabel(label)} ${saving(base, report)}`);
-  return `  saved by drawing the rock another way (below 0 costs more): ${savings.join(", ")}`;
+/** Each part's ways as measured, for the copied results: part, then way, then the measurement. */
+function waysBrief(ways: readonly MeasuredWay[]): Record<string, Record<string, Brief>> {
+  const out: Record<string, Record<string, Brief>> = {};
+  for (const way of ways) (out[way.part] ??= {})[way.name] = brief(way.report);
+  return out;
 }
 
 /** One measurement without multisampling against the same one with it, from the first part. */
@@ -407,19 +448,23 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
   const available = subject.views();
   const views = PREFERRED_VIEWS.filter((view) => available.includes(view));
   if (views.length === 0) views.push(...available.slice(0, 2));
-  // The other ways to draw the rock, if the rock's material offers them.
-  let offersVariants = false;
+  // The other ways the scenery's parts offer to be drawn, in the order first met, each way once.
+  const ways: Way[] = [];
   subject.scene.traverse((object) => {
     const mesh = object as THREE.Mesh;
-    if (mesh.isMesh && !Array.isArray(mesh.material) && object.name.includes(ROCK_MATCH)) {
-      if (typeof (mesh.material.userData as RockVariants).rockVariant === "function") offersVariants = true;
+    if (!mesh.isMesh || Array.isArray(mesh.material)) return;
+    const offer = variantsOf(mesh.material);
+    if (!offer) return;
+    for (const { name, label } of offer.ways) {
+      if (!ways.some((way) => way.part === offer.part && way.name === name)) ways.push({ part: offer.part, name, label });
     }
   });
-  const rockVariants = offersVariants ? ROCK_VARIANTS : [];
-  // As drawn, the rock each other way, each part hidden, all hidden, each opaque part flat, all flat, half the
-  // pixels; then the flight as drawn, with the rock each other way, flat and with half the pixels.
-  const stepsPerView = 1 + rockVariants.length + PARTS.length + 1 + OPAQUE_PARTS.length + 1 + 1;
-  const flightSteps = 3 + rockVariants.length;
+  // With any, the frame as drawn is measured again after them.
+  const waySteps = ways.length > 0 ? ways.length + 1 : 0;
+  // As drawn, each part each other way and as drawn again, each part hidden, all hidden, each opaque part flat,
+  // all flat, half the pixels; then the flight as drawn, each other way and as drawn again, flat, half the pixels.
+  const stepsPerView = 1 + waySteps + PARTS.length + 1 + OPAQUE_PARTS.length + 1 + 1;
+  const flightSteps = 3 + waySteps;
   const firstSteps = views.length * stepsPerView + flightSteps;
   const secondSteps = views.length + 1;
   const reloads = subject.multisampled();
@@ -428,7 +473,7 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
   const seconds = second
     ? secondSeconds
     : (views.length * (stepsPerView * (SETTLE + MEASURE) + FIRST_SETTLE - SETTLE) +
-        rockVariants.length * (FIRST_SETTLE - SETTLE) +
+        ways.length * (FIRST_SETTLE - SETTLE) +
         flightSteps * (FLIGHT_SETTLE + FLIGHT_MEASURE)) /
         1000 +
       (reloads ? RELOAD_SECONDS + secondSeconds : 0);
@@ -607,19 +652,18 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
     };
   };
 
-  /** Draws the rock as `name` wherever its material offers that; returns how to put its materials back, or null if none does. */
-  const rockAs = (name: string): (() => void) | null => {
+  /** Draws a part the given way on every mesh whose material offers it; returns how to put the materials back, or null if none does. */
+  const drawnAs = (way: Way): (() => void) | null => {
     const materials = new Map<THREE.Mesh, THREE.Material>();
     subject.scene.traverse((object) => {
-      if (!named(object, [ROCK_MATCH])) return;
-      object.traverse((part) => {
-        const mesh = part as THREE.Mesh;
-        if (!mesh.isMesh || Array.isArray(mesh.material) || materials.has(mesh)) return;
-        const variant = (mesh.material.userData as RockVariants).rockVariant?.(name);
-        if (!variant) return;
-        materials.set(mesh, mesh.material);
-        mesh.material = variant;
-      });
+      const mesh = object as THREE.Mesh;
+      if (!mesh.isMesh || Array.isArray(mesh.material)) return;
+      const offer = variantsOf(mesh.material);
+      if (!offer || offer.part !== way.part) return;
+      const other = offer.get(way.name);
+      if (!other) return;
+      materials.set(mesh, mesh.material);
+      mesh.material = other;
     });
     if (materials.size === 0) return null;
     return () => {
@@ -700,13 +744,18 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
         subject.goto(view);
         const base = await measure({ what: `the ${view} view as drawn`, settle: FIRST_SETTLE });
         if (!base) return;
-        const result: ViewResult = { view, base, hidden: [], bare: null, flat: [], allFlat: null, halfPixels: null, rock: [] };
-        for (const variant of rockVariants) {
-          // The first time, the rock's shaders for that way are built while it settles.
+        const result: ViewResult = { view, base, hidden: [], bare: null, flat: [], allFlat: null, halfPixels: null, ways: [], again: null };
+        for (const way of ways) {
+          // The first time, the shaders for that way are built while it settles.
           const settle = results.length === 0 ? FIRST_SETTLE : SETTLE;
-          const report = await measureWith(rockAs(variant.name), { what: `the ${view} view with ${variant.what}`, settle });
+          const report = await measureWith(drawnAs(way), { what: `the ${view} view with the ${way.part} drawn another way: ${way.label}`, settle });
           if (report === null) return;
-          if (report) result.rock.push({ label: variant.name, report });
+          if (report) result.ways.push({ ...way, report });
+        }
+        if (ways.length > 0) {
+          const again = await measure({ what: `the ${view} view as drawn, again` });
+          if (!again) return;
+          result.again = again;
         }
         for (const part of PARTS) {
           const report = await measureWith(hide([part.match]), { what: `the ${view} view without the ${part.label}` });
@@ -731,17 +780,22 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
       }
       const asDrawn = await measure(flightPlan("flying from the start"));
       if (!asDrawn) return;
-      const rock: Measured[] = [];
-      for (const variant of rockVariants) {
-        const report = await measureWith(rockAs(variant.name), flightPlan(`flying from the start, with ${variant.what}`));
+      const flown: MeasuredWay[] = [];
+      for (const way of ways) {
+        const report = await measureWith(drawnAs(way), flightPlan(`flying from the start, with the ${way.part} drawn another way: ${way.label}`));
         if (report === null) return;
-        if (report) rock.push({ label: variant.name, report });
+        if (report) flown.push({ ...way, report });
+      }
+      let flownAgain: PerfReport | null = null;
+      if (ways.length > 0) {
+        flownAgain = await measure(flightPlan("flying from the start as drawn, again"));
+        if (!flownAgain) return;
       }
       const flat = await measureWith(flatten(opaque), flightPlan("flying from the start, in flat colours"));
       if (flat === null) return;
       const half = await measureWith(halfPixels(), flightPlan("flying from the start, with half the pixels"));
       if (half === null) return;
-      flight = { asDrawn, flat: flat ?? null, halfPixels: half ?? null, rock };
+      flight = { asDrawn, flat: flat ?? null, halfPixels: half ?? null, ways: flown, again: flownAgain };
     }
   } finally {
     document.removeEventListener("visibilitychange", onVisibility);
@@ -779,13 +833,15 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
       flat: Object.fromEntries(result.flat.map(({ label, report }) => [label, brief(report)])),
       allFlat: briefOf(result.allFlat),
       halfPixels: briefOf(result.halfPixels),
-      rock: Object.fromEntries(result.rock.map(({ label, report }) => [label, brief(report)])),
+      variants: waysBrief(result.ways),
+      asDrawnAgain: briefOf(result.again),
     })),
     flight: flight && {
       asDrawn: brief(flight.asDrawn),
       flat: briefOf(flight.flat),
       halfPixels: briefOf(flight.halfPixels),
-      rock: Object.fromEntries(flight.rock.map(({ label, report }) => [label, brief(report)])),
+      variants: waysBrief(flight.ways),
+      asDrawnAgain: briefOf(flight.again),
     },
   };
 

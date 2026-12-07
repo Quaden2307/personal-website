@@ -11,7 +11,7 @@
  *   'three/tsl' everywhere under sim/. Never import plain 'three' there, so the
  *   renderer and the scene share one copy of every class.
  */
-import type { PerspectiveCamera, Scene, WebGPURenderer } from "three/webgpu";
+import type { Material, PerspectiveCamera, Scene, WebGPURenderer } from "three/webgpu";
 
 export type QualityTier = "low" | "medium" | "high" | "ultra";
 
@@ -163,3 +163,19 @@ export interface WorldModule {
 
 /** The default export of sim/worlds/<id>/index.ts. */
 export type WorldFactory = () => WorldModule;
+
+/**
+ * Other ways to draw one part of a world's scenery, for the frame study (`?perf=study`) to time it by its
+ * parts. A material offers them as `material.userData.studyVariants`. The study draws every mesh whose
+ * material offers ways for the same part the chosen way at once (each with its own `get`, so a copy of the
+ * material made for some meshes, such as one for pillars changing detail level, can keep what it adds), and
+ * the time each way saves against the frame as drawn is what the part of the look it leaves out costs.
+ */
+export interface StudyVariants {
+  /** The part's name in the study's results, such as "rock" or "ground". */
+  part: string;
+  /** Each way: its name, the key in the copied results, and what the study's panel calls it. */
+  ways: readonly { name: string; label: string }[];
+  /** This material drawn that way (made when first asked for, and kept), or undefined if it has no such way. */
+  get(name: string): Material | undefined;
+}
