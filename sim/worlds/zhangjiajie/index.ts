@@ -12,6 +12,7 @@ import { loadWorldAssets, type WorldAssets } from "./assets";
 import { createCollisionField, GroundMesh } from "./collision";
 import { CrownMap, canopyGrid, type ChunkArea } from "./crownLayout";
 import { CrownField } from "./crowns";
+import { createWalk } from "./gate";
 import { LeafCards, type LeafSource, type NearCover } from "./leaves";
 import { atmosphere } from "./look";
 import { createCanopyMaterial, createRockMaterial } from "./materials";
@@ -125,6 +126,8 @@ const createWorld: WorldFactory = () => {
     // turn back from 85% of it, about 2,040 m out, near the rim (2,080 m) and well outside the
     // spawn, which is 1,700 m from the centre.
     bounds: { center: [0, 0], radius: 2400, ceiling: 900 },
+    // The visit starts on foot at the gate on the plateau behind the viewpoint (see gate.ts).
+    walk: createWalk(),
     bookmarks: [
       {
         name: "photo",

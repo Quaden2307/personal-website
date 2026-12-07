@@ -153,6 +153,8 @@ export interface WorldModule {
   update(dt: number, time: number): void;
   /** Leave undefined for a world that is only looked at. */
   readonly collision?: CollisionField;
+  /** For a world whose visit starts on foot: the walk up to the plane (see WalkToPlane). */
+  readonly walk?: WalkToPlane;
   /** Leave undefined to have the simulator call renderer.render(scene, camera). */
   createPipeline?(ctx: SimContext): FramePipeline;
   /** Extra values to show in window.__sim.info(). */
@@ -163,6 +165,28 @@ export interface WorldModule {
 
 /** The default export of sim/worlds/<id>/index.ts. */
 export type WorldFactory = () => WorldModule;
+
+/**
+ * The walk to the plane, for a world whose visit starts on foot: where the walker starts, the ground
+ * they can stand on, where they can get a ticket, and where the plane waits for them. The world draws
+ * the place and the people in it; the simulator draws the walker and the plane, and moves them.
+ */
+export interface WalkToPlane {
+  /** Where the walker stands at the start, feet on the ground, and which way they face (radians, as SpawnPoint's heading). */
+  start: { position: Vec3Tuple; heading: number };
+  /**
+   * Height of the ground the walker can stand on at (x, z), or null where they may not go (a wall, a
+   * railing, a drop, a person standing there). Up a flight of stairs it rises smoothly, along the line
+   * of the steps' front edges, so a walker carried at this height climbs without bumping.
+   */
+  floor(x: number, z: number): number | null;
+  /** The ticket booth's window: where it is, and how near the walker must come to be served. */
+  ticket: { position: Vec3Tuple; reach: number };
+  /** Where the plane waits, wheels on the ground, which way it faces, and how near the walker must come to board it. */
+  plane: { position: Vec3Tuple; heading: number; reach: number };
+  /** Where the flight starts once the walker is aboard: the plane leaves the gate along this. */
+  takeoff: SpawnPoint;
+}
 
 /**
  * Other ways to draw one part of a world's scenery, for the frame study (`?perf=study`) to time it by its
