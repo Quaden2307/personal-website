@@ -39,7 +39,7 @@ import {
 } from "three/tsl";
 import type { PaintedCanopy, SceneLight } from "./materials";
 import { createCardMaterial, createLeafTexture } from "./leaves";
-import { createCanopyMaterial, forestShade } from "./materials";
+import { createCanopyMaterial, forestShade, type SceneryNoise } from "./materials";
 import { noise3 } from "../../atmosphere/noise";
 import {
   BROAD_FLAT,
@@ -382,8 +382,8 @@ export class CrownField {
     map: CrownMap,
     sun: { direction: THREE.Vector3; color: THREE.Color },
     light: SceneLight,
-    /** `volume` is the scenery's noise volume, which the crowns' skin reads (see createCanopyMaterial). */
-    options: { detail: boolean; sprays: boolean; castShadow: boolean; random: () => number; volume: THREE.Data3DTexture },
+    /** `noise` is the scenery's noise volumes, which the crowns' skin reads (see createCanopyMaterial). */
+    options: { detail: boolean; sprays: boolean; castShadow: boolean; random: () => number; noise: SceneryNoise },
   ) {
     const { detail, castShadow } = options;
     const texture = new THREE.DataTexture(map.data, MAP_SIZE, MAP_SIZE, THREE.RGBAFormat, THREE.HalfFloatType);
@@ -419,7 +419,7 @@ export class CrownField {
       const nodes = this.crownNodes(list, ring.inner, ring.outer, last, options.sprays);
       // Within reach of the cards of leaves the crowns' skin is the shade between them.
       const sprayed = options.sprays ? float(1).sub(smoothstep(SPRAYS[1].outer - SPRAYS[1].fade, SPRAYS[1].outer, positionWorld.sub(this.viewer).length())) : undefined;
-      const material = createCanopyMaterial(options.volume, sun.direction, sun.color, light, { hue: nodes.hue, inner: sprayed, glow: CROWN_GLOW, crown: nodes.skin });
+      const material = createCanopyMaterial(options.noise, sun.direction, sun.color, light, { hue: nodes.hue, inner: sprayed, glow: CROWN_GLOW, crown: nodes.skin });
       material.positionNode = nodes.position;
       const mesh = new THREE.Mesh(geometry, material);
       mesh.name = `crowns-${ring.inner}`;

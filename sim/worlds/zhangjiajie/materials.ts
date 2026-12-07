@@ -46,7 +46,21 @@ import {
   vertexStage,
 } from "three/tsl";
 import { PAINTED_SEEN, STREAM } from "./crownLayout";
-import { VOLUME_DETAIL, noise3, noise3At, noise3v, volumeNoise, volumeNoiseExact, worley2Pair, worley3, worley3At, worley3Pair } from "../../atmosphere/noise";
+import {
+  VOLUME_DETAIL,
+  WORLEY_DETAIL,
+  noise3,
+  noise3At,
+  noise3v,
+  volumeNoise,
+  volumeNoiseExact,
+  worley2Pair,
+  worley3,
+  worley3Pair,
+  worley3Wrapped,
+  worley3WrappedAt,
+  worleyVolumeNoise,
+} from "../../atmosphere/noise";
 import { palette } from "./look";
 import type { StudyVariants } from "../../core/types";
 
@@ -143,18 +157,48 @@ const CLUMP_SCALE = 0.43;
 const FOREST_SHADE_SCALE = 0.018;
 
 /**
- * The clumps of leaves on the baked canopy (the plants on the pillars and the trees on the
- * chunks), at a point of it, world metres: 1 in the middle of a clump, falling to 0 in the
- * shade between clumps. The cards of leaves on that canopy (see leaves.ts) take the same
- * shade, or those over the gaps between clumps stand out as bright specks.
+ * Which of the TURNS the clumps' cells are laid out through: they repeat every WORLEY_PERIOD
+ * cells (37 m), which read straight would repeat in rows across the forest floor.
  */
-export function canopyClumps(p: Vec3Node): FloatNode {
-  return float(1).sub(worley3(p.mul(CLUMP_SCALE)));
+const CLUMP_TURN = 1;
+
+/**
+ * The clumps of leaves on the baked canopy (the plants on the pillars and the trees on the
+ * chunks), at a point of it, world metres, and a size of pixel there: 1 in the middle of a clump,
+ * falling to 0 in the shade between clumps. The cards of leaves on that canopy (see leaves.ts)
+ * take the same shade (canopyClumpsAt), or those over the gaps between clumps stand out as bright
+ * specks.
+ *
+ * Worley noise is dear (eight cells or more hashed and measured a pixel), and most of the canopy
+ * in view is far enough off for a texel of the Worley volume (29 cm of clumps) to span half a
+ * pixel or less: there it is read from the volume, which rounds the creases between clumps off by
+ * no more than that texel. Nearer, the creases would show the texels as facets in the light, so
+ * the same noise is worked out in full (worley3Wrapped), blended with the read over a band of
+ * sizes of pixel as in turnedFineNoise. With `procedural`, worley3 as it was drawn before (kept
+ * for the frame study). Call it inside a layout Fn.
+ */
+function canopyClumps(worley: THREE.Data3DTexture, procedural: boolean, p: Vec3Node, footprint: FloatNode): FloatNode {
+  if (procedural) return float(1).sub(worley3(p.mul(CLUMP_SCALE)));
+  const at = turned(p.mul(CLUMP_SCALE), CLUMP_TURN).toVar();
+  const texel = 1 / (CLUMP_SCALE * WORLEY_DETAIL);
+  const read = smoothstep(1.5 * texel, 2 * texel, footprint).toVar();
+  const distance = float(0).toVar();
+  If(read.greaterThan(0), () => {
+    distance.assign(worleyVolumeNoise(worley, at).mul(read));
+  });
+  If(read.lessThan(1), () => {
+    distance.addAssign(worley3Wrapped(at).mul(float(1).sub(read)));
+  });
+  return float(1).sub(distance);
 }
 
-/** canopyClumps at a point, worked out on the CPU: for a card of leaves, once when it is made. */
+/** canopyClumps at a point, worked out on the CPU (in full, as near the camera): for a card of leaves, once when it is made. */
 export function canopyClumpsAt(x: number, y: number, z: number): number {
-  return 1 - worley3At(x * CLUMP_SCALE, y * CLUMP_SCALE, z * CLUMP_SCALE);
+  const [r0, r1, r2] = TURN_ROWS[CLUMP_TURN];
+  const qx = x * CLUMP_SCALE;
+  const qy = y * CLUMP_SCALE;
+  const qz = z * CLUMP_SCALE;
+  return 1 - worley3WrappedAt(r0[0] * qx + r0[1] * qy + r0[2] * qz, r1[0] * qx + r1[1] * qy + r1[2] * qz, r2[0] * qx + r2[1] * qy + r2[2] * qz);
 }
 
 /**
@@ -276,15 +320,16 @@ const NOISE_REACH = 1.1;
  * stretches that come close to it lie some eighty cells apart, which even for the finest noise
  * here (cells 13 cm across) is ten metres of wall, hundreds of pixels away on the screen.
  */
-const TURNS = [
+const TURN_ROWS = [
   [0.61, 0.97, 0.23],
   [-0.43, 2.11, 0.71],
   [1.17, -0.83, -0.37],
 ].map(([x, y, z]) => {
   const e = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(x, y, z)).elements;
   // Rows of the rotation (three.js keeps its matrices column by column).
-  return [0, 1, 2].map((row) => vec3(e[row], e[row + 4], e[row + 8]));
+  return [0, 1, 2].map((row) => [e[row], e[row + 4], e[row + 8]]);
 });
+const TURNS = TURN_ROWS.map((rows) => rows.map(([x, y, z]) => vec3(x, y, z)));
 
 /**
  * Noise for the detail of the rock and the forest, from features a hand's span across to tens of
@@ -860,12 +905,12 @@ const canopyDetailFor = (volume: THREE.Data3DTexture, procedural: boolean) => Fn
   { p: "vec3", footprint: "float", return: "vec2" },
 );
 
-/** The canopy's clumps of leaves (see canopyClumps) at a point, faded out as one pixel grows from 0.45 to 2 metres. */
-const fadingClumps = Fn(
+/** The canopy's clumps of leaves (see canopyClumps) at a point, faded out as one pixel grows from 0.45 to 2 metres. Made for a Worley volume. */
+const fadingClumpsFor = (worley: THREE.Data3DTexture, procedural: boolean) => Fn(
   ([p, footprint]: [Vec3Node, FloatNode]) => {
     const clump = float(0).toVar();
     If(footprint.lessThan(2), () => {
-      clump.assign(canopyClumps(p).mul(float(1).sub(smoothstep(0.45, 2.0, footprint))));
+      clump.assign(canopyClumps(worley, procedural, p, footprint).mul(float(1).sub(smoothstep(0.45, 2.0, footprint))));
     });
     return clump;
   },
@@ -1001,12 +1046,13 @@ const crownClustersFor = (volume: THREE.Data3DTexture, procedural: boolean) => F
  * crown meshes, the same crowns painted in their places: see `painted`), and on the
  * crowns that stand on that ground around the camera (see crowns.ts).
  *
- * `volume` is the noise volume (createNoise3Volume, shared with the rock): the noise of the
- * canopy's detail, of the crowns' clumps and clusters, and of the plain ground's crowns, the
- * bend of their grid and the shades of their groups, is read from it (see turnedNoise).
+ * `noise` holds the scenery's noise volumes: the noise of the canopy's detail, of the crowns'
+ * clumps and clusters, and of the plain ground's crowns, the bend of their grid and the shades of
+ * their groups, is read from the Perlin one (see turnedNoise), and the canopy's clumps of leaves
+ * from the Worley one (see canopyClumps).
  */
 export function createCanopyMaterial(
-  volume: THREE.Data3DTexture,
+  noise: SceneryNoise,
   sunDirection: THREE.Vector3,
   sunColor: THREE.Color,
   light: SceneLight,
@@ -1014,6 +1060,7 @@ export function createCanopyMaterial(
 ): THREE.MeshStandardNodeMaterial {
   const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.82, metalness: 0 });
   const procedural = options.procedural ?? false;
+  const volume = noise.volume;
   const canopyDetail = canopyDetailFor(volume, procedural);
   const key = foliageKey(light);
   if (key) material.setupLightingModel = () => new FoliageLighting(key);
@@ -1139,7 +1186,7 @@ export function createCanopyMaterial(
     clusterShade = mix(float(1), mix(float(LEAF_CLUSTER_SHADE), float(1.12), clusters), clustersSeen);
     clusterRelief = clusters.mul(LEAF_CLUSTER_BULGE).mul(clustersSeen);
   } else {
-    clump = options.noClumps ? float(0) : fadingClumps(p, footprint);
+    clump = options.noClumps ? float(0) : fadingClumpsFor(noise.worley, procedural || (options.oldClumps ?? false))(p, footprint);
     relief = clump.mul(0.5);
   }
   const fine = canopyDetail(p, footprint);
@@ -1237,7 +1284,12 @@ export function createCanopyMaterial(
   if (options.study) {
     const ways = [
       { name: "procedural", label: "the old noise" },
-      options.ground ? { name: "noFarCrowns", label: "no painted far crowns" } : { name: "noClumps", label: "no clumps of leaves" },
+      ...(options.ground
+        ? [
+            { name: "oldClumps", label: "the old clumps of leaves" },
+            { name: "noFarCrowns", label: "no painted far crowns" },
+          ]
+        : [{ name: "noClumps", label: "no clumps of leaves" }]),
     ];
     const variants = new Map<string, THREE.MeshStandardNodeMaterial>();
     const study: StudyVariants = {
@@ -1247,7 +1299,7 @@ export function createCanopyMaterial(
         if (!ways.some((way) => way.name === name)) return undefined;
         let variant = variants.get(name);
         if (!variant) {
-          variant = createCanopyMaterial(volume, sunDirection, sunColor, light, { ...options, study: undefined, [name]: true });
+          variant = createCanopyMaterial(noise, sunDirection, sunColor, light, { ...options, study: undefined, [name]: true });
           variant.name = `${options.study} (${name})`;
           // The copy for pillars changing detail level keeps its mask (set after this returns).
           variant.maskNode = material.maskNode;
@@ -1266,6 +1318,12 @@ export function createCanopyMaterial(
   return material;
 }
 
+/** The scenery's noise volumes: Perlin noise (createNoise3Volume) and Worley noise (createWorleyVolume). */
+export interface SceneryNoise {
+  volume: THREE.Data3DTexture;
+  worley: THREE.Data3DTexture;
+}
+
 /** How createCanopyMaterial draws the canopy. */
 export interface CanopyOptions {
   /** The plain ground mesh (see createCanopyMaterial). */
@@ -1278,8 +1336,10 @@ export interface CanopyOptions {
   crown?: CrownSkin;
   /** Offer the frame study other ways to draw it, as this part of the scenery (see StudyVariants in sim/core/types.ts). */
   study?: string;
-  /** For the frame study: the detail noise worked out at every pixel (noise3), as before it was read from the noise volume. */
+  /** For the frame study: the detail noise and the clumps worked out at every pixel (noise3, worley3), as before they were read from the noise volumes. */
   procedural?: boolean;
+  /** For the frame study: the clumps of leaves worked out at every pixel (worley3), as before they were read from the Worley volume, and the rest as drawn. */
+  oldClumps?: boolean;
   /** For the frame study: no clumps of leaves on the baked canopy. */
   noClumps?: boolean;
   /** For the frame study: on the plain ground, no crowns painted past the crown meshes. */

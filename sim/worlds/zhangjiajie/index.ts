@@ -1,7 +1,7 @@
 import * as THREE from "three/webgpu";
 import { Fn, cos, interleavedGradientNoise, reference, renderGroup, screenCoordinate, sin, texture, vec2 } from "three/tsl";
 import { createFog, type Fog } from "../../atmosphere/fog";
-import { createNoise3Volume } from "../../atmosphere/noise";
+import { createNoise3Volume, createWorleyVolume } from "../../atmosphere/noise";
 import { createNoiseVolume } from "../../atmosphere/noiseVolume";
 import { createAtmospherePipeline } from "../../atmosphere/pipeline";
 import { foliageDirection, lightDirection, sunDirection } from "../../atmosphere/settings";
@@ -214,13 +214,13 @@ const createWorld: WorldFactory = () => {
       added.push(sun, sun.target, ambient);
 
       // Scenery. The rock and the forest read much of their noise from a volume (see createRockMaterial and createCanopyMaterial).
-      const sceneryNoise = await createNoise3Volume();
-      owned.push(sceneryNoise);
-      const rock = createRockMaterial(sceneryNoise);
+      const sceneryNoise = { volume: await createNoise3Volume(), worley: await createWorleyVolume() };
+      owned.push(sceneryNoise.volume, sceneryNoise.worley);
+      const rock = createRockMaterial(sceneryNoise.volume);
       const light = { direction: lightVector, color: sunColor, intensity: atmosphere.sun.intensity, sun: sunVector, foliage: foliageVector };
       const canopy = createCanopyMaterial(sceneryNoise, sunVector, sunColor, light, { study: "pillar plants" });
       // The same again for pillars part way through changing detail level, drawn in a share of the pixels.
-      const fading = { rock: createRockMaterial(sceneryNoise), canopy: createCanopyMaterial(sceneryNoise, sunVector, sunColor, light, { study: "pillar plants" }) };
+      const fading = { rock: createRockMaterial(sceneryNoise.volume), canopy: createCanopyMaterial(sceneryNoise, sunVector, sunColor, light, { study: "pillar plants" }) };
       fading.rock.maskNode = crossfadeMask();
       fading.canopy.maskNode = crossfadeMask();
       owned.push(rock, canopy, fading.rock, fading.canopy);
@@ -283,7 +283,7 @@ const createWorld: WorldFactory = () => {
         sprays: ctx.quality === "high" || ctx.quality === "ultra",
         castShadow: shadowSize > 0,
         random: ctx.rng("zhangjiajie/crowns"),
-        volume: sceneryNoise,
+        noise: sceneryNoise,
       });
       owned.push(crowns);
       scene.add(crowns.group);

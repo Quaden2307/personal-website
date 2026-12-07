@@ -161,7 +161,7 @@ FAR_SIDE.sort((a, b) => count(a, 2) - count(b, 2) || count(a, 1) - count(b, 1));
  * its cell along at least one axis, at least half a cell away, which is often further than the
  * points among the first eight.
  */
-function worleyCells3(p: Vec3Node) {
+function worleyCells3(p: Vec3Node, period?: number) {
   const cell = floor(p).toVar();
   const f = p.sub(cell).toVar();
   const axes = [
@@ -172,13 +172,26 @@ function worleyCells3(p: Vec3Node) {
     // 1 where the point lies in the upper half of its cell, and toward which neighbour (+1 or -1).
     const upper = step(0.5, along).toVar();
     const side = upper.mul(2).sub(1).toVar();
-    const own = cellBits(c).mul(U(PCG_MUL)).add(U(PCG_ADD)).toVar();
-    // What a step of `side` cells adds to the cell's number after PCG's first step (see STEP).
-    const shift = uint(int(side)).mul(U(PCG_MUL)).toVar();
+    let bits: UintNode[];
+    if (period) {
+      // Cells numbered round a period, so that the noise repeats (see worley3Wrapped). The
+      // period is a power of two that divides OFFSET, so a cell's number round it is the last
+      // bits of its number with OFFSET added, and OFFSET added back is a constant after PCG's
+      // first step.
+      const number = cellBits(c).toVar();
+      const sideways = uint(int(side)).toVar();
+      const wrapped = (n: UintNode) => n.bitAnd(U(period - 1)).mul(U(PCG_MUL)).add(U(Math.imul(OFFSET, PCG_MUL) + PCG_ADD)).toVar();
+      bits = [wrapped(number), wrapped(number.add(sideways)), wrapped(number.sub(sideways))];
+    } else {
+      const own = cellBits(c).mul(U(PCG_MUL)).add(U(PCG_ADD)).toVar();
+      // What a step of `side` cells adds to the cell's number after PCG's first step (see STEP).
+      const shift = uint(int(side)).mul(U(PCG_MUL)).toVar();
+      bits = [own, own.add(shift).toVar(), own.sub(shift).toVar()];
+    }
     const nearGap = along.sub(upper);
     const farGap = along.add(upper).sub(1);
     return {
-      bits: [own, own.add(shift).toVar(), own.sub(shift).toVar()] as UintNode[],
+      bits,
       offset: [null, side, side.negate()] as (FloatNode | null)[],
       // The squared gap from the point to the row of cells: its own (none), the near and the far.
       gap: [null, nearGap.mul(nearGap).toVar(), farGap.mul(farGap).toVar()] as (FloatNode | null)[],
@@ -214,21 +227,23 @@ function worleyCells3(p: Vec3Node) {
  * over in the same way (see worleyCells3). The eight cells on the point's side of its cell are
  * always visited, and most pixels visit none of the other nineteen.
  */
-export const worley3 = Fn(
-  ([p]: [Vec3Node]) => {
-    const cells = worleyCells3(p);
-    const nearest = float(8).toVar();
-    const visit = (choice: number[]) => {
-      nearest.assign(min(nearest, cells.squared(choice)));
-    };
-    for (const choice of OWN_SIDE) visit(choice);
-    If(cells.nearestFar.lessThan(nearest), () => {
-      for (const choice of FAR_SIDE) If(cells.gap(choice).lessThan(nearest), () => visit(choice));
-    });
-    return sqrt(nearest);
-  },
-  { p: "vec3", return: "float" },
-);
+const worley3Of = (period?: number) =>
+  Fn(
+    ([p]: [Vec3Node]) => {
+      const cells = worleyCells3(p, period);
+      const nearest = float(8).toVar();
+      const visit = (choice: number[]) => {
+        nearest.assign(min(nearest, cells.squared(choice)));
+      };
+      for (const choice of OWN_SIDE) visit(choice);
+      If(cells.nearestFar.lessThan(nearest), () => {
+        for (const choice of FAR_SIDE) If(cells.gap(choice).lessThan(nearest), () => visit(choice));
+      });
+      return sqrt(nearest);
+    },
+    { p: "vec3", return: "float" },
+  );
+export const worley3 = worley3Of();
 
 /**
  * 3D Worley noise: the squared distances to the nearest and the second nearest cell's points. A
@@ -437,6 +452,57 @@ export function worley3At(x: number, y: number, z: number): number {
   return Math.sqrt(nearest);
 }
 
+/** A cell's number along an axis after PCG's first step, with cells numbered round WORLEY_PERIOD (see worley3Wrapped). */
+const wrappedBits = (c: number): number => (Math.imul((((c % WORLEY_PERIOD) + WORLEY_PERIOD) % WORLEY_PERIOD) + OFFSET, PCG_MUL) + PCG_ADD) >>> 0;
+
+/** worley3Wrapped at a point, on the CPU: the same cells and points. */
+export function worley3WrappedAt(x: number, y: number, z: number): number {
+  const cx = Math.floor(x);
+  const cy = Math.floor(y);
+  const cz = Math.floor(z);
+  const fx = x - cx;
+  const fy = y - cy;
+  const fz = z - cz;
+  const lowX = fx * fx;
+  const highX = (1 - fx) * (1 - fx);
+  const lowY = fy * fy;
+  const highY = (1 - fy) * (1 - fy);
+  const lowZ = fz * fz;
+  const highZ = (1 - fz) * (1 - fz);
+  let nearest = 8;
+  for (let i = 0; i < CELLS_NEAREST_FIRST.length; i += 3) {
+    const dx = CELLS_NEAREST_FIRST[i];
+    const dy = CELLS_NEAREST_FIRST[i + 1];
+    const dz = CELLS_NEAREST_FIRST[i + 2];
+    const gap = (dx < 0 ? lowX : dx > 0 ? highX : 0) + (dy < 0 ? lowY : dy > 0 ? highY : 0) + (dz < 0 ? lowZ : dz > 0 ? highZ : 0);
+    if (gap >= nearest) continue;
+    const [px, py, pz] = wrappedPoint(cx + dx, cy + dy, cz + dz);
+    const ex = px + dx - fx;
+    const ey = py + dy - fy;
+    const ez = pz + dz - fz;
+    const squared = ex * ex + ey * ey + ez * ez;
+    if (squared < nearest) nearest = squared;
+  }
+  return Math.sqrt(nearest);
+}
+
+/** Where in its cell (0 to 1 along each axis) the point of a cell lies, with cells numbered round WORLEY_PERIOD: PCG3D, as worleyCells3 lays them out. */
+function wrappedPoint(cx: number, cy: number, cz: number): [number, number, number] {
+  const X = wrappedBits(cx);
+  const Y = wrappedBits(cy);
+  const Z = wrappedBits(cz);
+  const a = (X + Math.imul(Y, Z)) >>> 0;
+  const b = (Y + Math.imul(Z, a)) >>> 0;
+  const c = (Z + Math.imul(a, b)) >>> 0;
+  const a2 = (a ^ (a >>> 16)) >>> 0;
+  const b2 = (b ^ (b >>> 16)) >>> 0;
+  const c2 = (c ^ (c >>> 16)) >>> 0;
+  const a3 = (a2 + Math.imul(b2, c2)) >>> 0;
+  const b3 = (b2 + Math.imul(c2, a3)) >>> 0;
+  const c3 = (c2 + Math.imul(a3, b3)) >>> 0;
+  return [(a3 >>> 8) / 16777216, (b3 >>> 8) / 16777216, (c3 >>> 8) / 16777216];
+}
+
 /*
  * The same Perlin noise read from a texture. noise3 costs a couple of hundred operations a
  * call, and the rock's colour takes several at every pixel; one read of a small 3D texture
@@ -600,3 +666,103 @@ const exactChannels = [0, 1, 2, 3].map((channel) =>
 
 /** One channel (0 to 3: x, y, z, w) of volumeNoise at a point, worked out in full (see exactChannels). */
 export const volumeNoiseExact = (p: Vec3Node, channel: 0 | 1 | 2 | 3): FloatNode => exactChannels[channel](p);
+
+/*
+ * Worley noise read from a texture, as volumeNoise reads Perlin noise: the distance to the
+ * nearest cell's point, laid out in cells that repeat every WORLEY_PERIOD cells along each axis.
+ * The GPU blends between texels in straight lines, which rounds off the creases between cells by
+ * a texel or so: fine where a texel is smaller than a pixel. Where it is larger, worley3Wrapped
+ * works the same noise out in full.
+ */
+
+/** Cells of the Worley noise across the volume before it repeats: a power of two that divides OFFSET (see worleyCells3). */
+export const WORLEY_PERIOD = 16;
+/** Texels across a cell of the Worley volume. */
+export const WORLEY_DETAIL = 8;
+/** The volume holds the distance divided by this, which it does not reach, as a byte. */
+const WORLEY_RANGE = 1.25;
+
+/**
+ * 3D Worley noise like worley3 (the same range and look), with its cells numbered round
+ * WORLEY_PERIOD so that it repeats: the noise createWorleyVolume lays out, worked out in full.
+ */
+export const worley3Wrapped = worley3Of(WORLEY_PERIOD);
+
+/**
+ * Builds the texture worleyVolumeNoise reads: worley3Wrapped at the middle of each texel, 128
+ * texels a side in one byte each, 2 MB. Each cell's 27 neighbouring points are found once and
+ * every texel in the cell measured against them; it takes a fraction of a second while the world
+ * loads, handing control back now and then so the page stays responsive.
+ */
+export async function createWorleyVolume(): Promise<THREE.Data3DTexture> {
+  const period = WORLEY_PERIOD;
+  const detail = WORLEY_DETAIL;
+  const size = period * detail;
+  const points = new Float32Array(period * period * period * 3);
+  for (let z = 0; z < period; z++)
+    for (let y = 0; y < period; y++)
+      for (let x = 0; x < period; x++) points.set(wrappedPoint(x, y, z), ((z * period + y) * period + x) * 3);
+  const across = Float32Array.from({ length: detail }, (_, i) => (i + 0.5) / detail);
+  const near = new Float32Array(27 * 3);
+  const data = new Uint8Array(size * size * size);
+  let started = performance.now();
+  for (let cz = 0; cz < period; cz++) {
+    for (let cy = 0; cy < period; cy++) {
+      if (performance.now() - started > 30) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        started = performance.now();
+      }
+      for (let cx = 0; cx < period; cx++) {
+        // The 27 points around this cell, from its own corner, in cells.
+        let n = 0;
+        for (let dz = -1; dz <= 1; dz++)
+          for (let dy = -1; dy <= 1; dy++)
+            for (let dx = -1; dx <= 1; dx++, n += 3) {
+              const k = ((((cz + dz + period) % period) * period + ((cy + dy + period) % period)) * period + ((cx + dx + period) % period)) * 3;
+              near[n] = points[k] + dx;
+              near[n + 1] = points[k + 1] + dy;
+              near[n + 2] = points[k + 2] + dz;
+            }
+        for (let tz = 0; tz < detail; tz++) {
+          const fz = across[tz];
+          for (let ty = 0; ty < detail; ty++) {
+            const fy = across[ty];
+            let o = (cz * detail + tz) * size * size + (cy * detail + ty) * size + cx * detail;
+            for (let tx = 0; tx < detail; tx++, o++) {
+              const fx = across[tx];
+              let nearest = 8;
+              for (let i = 0; i < 81; i += 3) {
+                const ex = near[i] - fx;
+                const ey = near[i + 1] - fy;
+                const ez = near[i + 2] - fz;
+                const squared = ex * ex + ey * ey + ez * ez;
+                if (squared < nearest) nearest = squared;
+              }
+              data[o] = Math.min(255, Math.round((Math.sqrt(nearest) / WORLEY_RANGE) * 255));
+            }
+          }
+        }
+      }
+    }
+  }
+  const texture = new THREE.Data3DTexture(data, size, size, size);
+  texture.format = THREE.RedFormat;
+  texture.type = THREE.UnsignedByteType;
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = false;
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.wrapR = THREE.RepeatWrapping;
+  texture.unpackAlignment = 1;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/**
+ * worley3Wrapped at a point (in cells of the noise, as worley3 takes it), read from a volume made
+ * by createWorleyVolume, with the creases between cells rounded off by the GPU's blend between
+ * texels. Read at level 0, so it can be read inside a branch.
+ */
+export const worleyVolumeNoise = (volume: THREE.Data3DTexture, p: Vec3Node): FloatNode =>
+  (texture3D(volume, p.mul(1 / WORLEY_PERIOD)).level(float(0)) as unknown as Vec4Node).x.mul(WORLEY_RANGE);
