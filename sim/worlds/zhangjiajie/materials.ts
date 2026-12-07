@@ -46,8 +46,9 @@ import {
   vertexStage,
 } from "three/tsl";
 import { PAINTED_SEEN, STREAM } from "./crownLayout";
-import { noise3, noise3At, noise3v, volumeNoise, worley2Pair, worley3, worley3At, worley3Pair } from "../../atmosphere/noise";
+import { VOLUME_DETAIL, noise3, noise3At, noise3v, volumeNoise, volumeNoiseExact, worley2Pair, worley3, worley3At, worley3Pair } from "../../atmosphere/noise";
 import { palette } from "./look";
+import type { StudyVariants } from "../../core/types";
 
 type FloatNode = THREE.Node<"float">;
 type Vec2Node = THREE.Node<"vec2">;
@@ -269,9 +270,11 @@ const NOISE_REACH = 1.1;
 
 /**
  * Rotations that tilt the noise volume's lattice off the world's axes, and off one another, for
- * the middle-sized noise read from it (see middleNoise): read straight, a noise that repeats
- * every 16 of its cells would repeat straight up a wall and along it. Tilted, a wall cuts the
- * repeating pattern at an angle that never lines up with it, so no stretch of wall repeats.
+ * the detail noise read from it (see turnedNoise): read straight, a noise that repeats every 16
+ * of its cells would repeat straight up a wall and along it. Tilted, a wall cuts the repeating
+ * pattern at an angle that never lines up with it, so no stretch of wall repeats; the nearest
+ * stretches that come close to it lie some eighty cells apart, which even for the finest noise
+ * here (cells 13 cm across) is ten metres of wall, hundreds of pixels away on the screen.
  */
 const TURNS = [
   [0.61, 0.97, 0.23],
@@ -284,17 +287,53 @@ const TURNS = [
 });
 
 /**
- * The rock's middle-sized noise, features a metre or two across and up: at a point already
- * scaled to the noise's cells (as noise3 takes it), one of the four noises of the volume read
- * through one of the TURNS, plus an offset. A texture read costs a fraction of working the
- * noise out, and the noise comes out the same in every way that shows, only in other places.
- * With `procedural`, noise3 at the same point instead, as the rock was drawn before (kept to
- * time the two against each other).
+ * Noise for the detail of the rock and the forest, from features a hand's span across to tens of
+ * metres: at a point already scaled to the noise's cells (as noise3 takes it), one of the four
+ * noises of the volume read through one of the TURNS, plus an offset. A texture read costs a
+ * fraction of working the noise out (noise3 is a couple of hundred operations), and the noise
+ * comes out the same in every way that shows, only in other places. With `procedural`, noise3 at
+ * the same point instead, as it was drawn before (kept to time the two against each other).
  */
-function middleNoise(volume: THREE.Data3DTexture, procedural: boolean, q: Vec3Node, turn: number, channel: "x" | "y" | "z" | "w", offset: number): FloatNode {
+function turnedNoise(volume: THREE.Data3DTexture, procedural: boolean, q: Vec3Node, turn: number, channel: "x" | "y" | "z" | "w", offset: number): FloatNode {
   if (procedural) return noise3(offset === 0 ? q : q.add(offset));
+  return volumeNoise(volume, turned(q, turn).add(offset))[channel];
+}
+
+/** A point turned by one of the TURNS. */
+function turned(q: Vec3Node, turn: number): Vec3Node {
   const [r0, r1, r2] = TURNS[turn];
-  return volumeNoise(volume, vec3(dot(r0, q), dot(r1, q), dot(r2, q)).add(offset))[channel];
+  return vec3(dot(r0, q), dot(r1, q), dot(r2, q));
+}
+
+/** The volume's channels by name, as volumeNoiseExact numbers them. */
+const CHANNEL = { x: 0, y: 1, z: 2, w: 3 } as const;
+
+/**
+ * turnedNoise for relief so fine that, seen close, the GPU's straight-line blend between the
+ * volume's texels shows: the blend has a crease at every texel's edge, and where one texel spans
+ * more than half a pixel those creases catch the light as a fine grid (on the rock's grain at 8 m
+ * the wall read as woven cloth). There the same noise is worked out in full instead
+ * (volumeNoiseExact), blended with the read over a band of sizes of pixel so that no seam shows;
+ * where a pixel is larger, the read alone. `cells` is how many of the noise's cells a metre holds
+ * (the point `q` is the world point times that), and `footprint` the size of a pixel, metres.
+ * Call it inside a layout Fn: each way is worked out only where it is used.
+ */
+function turnedFineNoise(volume: THREE.Data3DTexture, procedural: boolean, q: Vec3Node, cells: number, turn: number, channel: "x" | "y" | "z" | "w", offset: number, footprint: FloatNode): FloatNode {
+  if (procedural) return noise3(offset === 0 ? q : q.add(offset));
+  const at = turned(q, turn).add(offset).toVar();
+  const texel = 1 / (cells * VOLUME_DETAIL);
+  // How much of the value comes from the read: none where a texel spans two thirds of a pixel or
+  // more, all where it spans half a pixel or less. Between, both are worked out: the band is kept
+  // narrow, as the two differ by no more than the blend's few hundredths.
+  const read = smoothstep(1.5 * texel, 2 * texel, footprint).toVar();
+  const value = float(0).toVar();
+  If(read.greaterThan(0), () => {
+    value.assign(volumeNoise(volume, at)[channel].mul(read));
+  });
+  If(read.lessThan(1), () => {
+    value.addAssign(volumeNoiseExact(at, CHANNEL[channel]).mul(float(1).sub(read)));
+  });
+  return value;
 }
 
 /**
@@ -399,11 +438,11 @@ const closeRockFor = (volume: THREE.Data3DTexture, procedural: boolean) => Fn(([
     const shade = hash(key.add(uint(STREAM))).mul(0.2).add(0.9);
     const lean = vec3(hash(key.add(uint(2 * STREAM))), hash(key.add(uint(3 * STREAM))), hash(key.add(uint(4 * STREAM)))).sub(0.5);
     // Not every joint has opened: where one has not, the blocks either side only differ in shade.
-    const opened = smoothstep(0.15, 0.5, middleNoise(volume, procedural, p.mul(0.23), 0, "x", 19.3));
+    const opened = smoothstep(0.15, 0.5, turnedNoise(volume, procedural, p.mul(0.23), 0, "x", 19.3));
     const crack = float(1).sub(smoothstep(0.01, 0.06, toCrack)).mul(opened).mul(mix(float(0.4), float(1), steep));
     // Lichens, in patches from a hand's span to a few metres: pale grey crusts and dark grey films.
-    const crust = middleNoise(volume, procedural, p.mul(0.6), 1, "y", 31.7).add(noise3(p.mul(1.9).add(13.1)).mul(0.5));
-    const film = middleNoise(volume, procedural, p.mul(0.45), 2, "z", 57.3).add(noise3(p.mul(1.5).add(5.9)).mul(0.5));
+    const crust = turnedNoise(volume, procedural, p.mul(0.6), 1, "y", 31.7).add(turnedNoise(volume, procedural, p.mul(1.9), 0, "y", 13.1).mul(0.5));
+    const film = turnedNoise(volume, procedural, p.mul(0.45), 2, "z", 57.3).add(turnedNoise(volume, procedural, p.mul(1.5), 1, "w", 5.9).mul(0.5));
     const paleCrust = smoothstep(0.2, 0.5, crust).mul(close);
     const darkFilm = smoothstep(0.25, 0.55, film).mul(close);
     let near: Vec3Node = color.mul(mix(float(1), shade, close));
@@ -426,18 +465,18 @@ const closeRockFor = (volume: THREE.Data3DTexture, procedural: boolean) => Fn(([
  * out again outside it).
  */
 
-/** The weathered surface seen close, at a point of the rock and a size of pixel (metres): lumps, pits, grain and, from the bedding height, laminations, each faded out as in createRockMaterial. */
-const rockSurface = Fn(
+/** The weathered surface seen close, at a point of the rock and a size of pixel (metres): lumps, pits, grain and, from the bedding height, laminations, each faded out as in createRockMaterial. Made for a noise volume (see turnedNoise). */
+const rockSurfaceFor = (volume: THREE.Data3DTexture, procedural: boolean) => Fn(
   ([p, bedY, footprint]: [Vec3Node, FloatNode, FloatNode]) => {
     const detail = vec4(0, 0, 0, 0).toVar();
     If(footprint.lessThan(1.6), () => {
-      detail.x.assign(noise3(p.mul(0.9)).mul(float(1).sub(smoothstep(0.3, 1.6, footprint))));
+      detail.x.assign(turnedNoise(volume, procedural, p.mul(0.9), 0, "w", 0).mul(float(1).sub(smoothstep(0.3, 1.6, footprint))));
       If(footprint.lessThan(0.7), () => {
-        detail.y.assign(noise3(p.mul(2.6).add(4.1)).mul(float(1).sub(smoothstep(0.12, 0.7, footprint))));
+        detail.y.assign(turnedFineNoise(volume, procedural, p.mul(2.6), 2.6, 1, "x", 4.1, footprint).mul(float(1).sub(smoothstep(0.12, 0.7, footprint))));
         If(footprint.lessThan(0.5), () => {
-          detail.w.assign(noise3(vec3(p.x.mul(0.05), bedY.mul(2.4), p.z.mul(0.05))).mul(float(1).sub(smoothstep(0.1, 0.5, footprint))));
+          detail.w.assign(turnedNoise(volume, procedural, vec3(p.x.mul(0.05), bedY.mul(2.4), p.z.mul(0.05)), 2, "y", 0).mul(float(1).sub(smoothstep(0.1, 0.5, footprint))));
           If(footprint.lessThan(0.3), () => {
-            detail.z.assign(noise3(p.mul(7.5)).mul(float(1).sub(smoothstep(0.05, 0.3, footprint))));
+            detail.z.assign(turnedFineNoise(volume, procedural, p.mul(7.5), 7.5, 0, "z", 0, footprint).mul(float(1).sub(smoothstep(0.05, 0.3, footprint))));
           });
         });
       });
@@ -451,18 +490,18 @@ const rockSurface = Fn(
  * More of the rock's detail at a point and a size of pixel: whether each of the two sets of
  * bedding lines is broken there (x and y, worked out only where the lines are sharp enough to
  * show), the upright ribs between the runnels (z) and the broad relief (w), faded out as in
- * createRockMaterial. Made for a noise volume (see middleNoise).
+ * createRockMaterial. Made for a noise volume (see turnedNoise).
  */
 const rockReliefFor = (volume: THREE.Data3DTexture, procedural: boolean) => Fn(
   ([p, footprint]: [Vec3Node, FloatNode]) => {
     const detail = vec4(0, 0, 0, 0).toVar();
     If(footprint.lessThan(2), () => {
-      detail.w.assign(middleNoise(volume, procedural, p.mul(0.45), 1, "w", 0).mul(0.12).mul(float(1).sub(smoothstep(0.5, 2, footprint))));
+      detail.w.assign(turnedNoise(volume, procedural, p.mul(0.45), 1, "w", 0).mul(0.12).mul(float(1).sub(smoothstep(0.5, 2, footprint))));
       If(footprint.lessThan(1.4), () => {
-        detail.z.assign(noise3(vec3(p.x.mul(0.85), p.y.mul(0.06), p.z.mul(0.85))).mul(float(1).sub(smoothstep(0.3, 1.4, footprint))));
+        detail.z.assign(turnedNoise(volume, procedural, vec3(p.x.mul(0.85), p.y.mul(0.06), p.z.mul(0.85)), 1, "z", 0).mul(float(1).sub(smoothstep(0.3, 1.4, footprint))));
         If(footprint.lessThan(1.1), () => {
-          detail.x.assign(smoothstep(-0.2, 0.4, middleNoise(volume, procedural, vec3(p.x.mul(0.07), p.y.mul(0.3), p.z.mul(0.07)), 2, "x", 0)));
-          detail.y.assign(smoothstep(-0.35, 0.25, middleNoise(volume, procedural, vec3(p.x.mul(0.05), p.y.mul(0.21), p.z.mul(0.05)), 0, "z", 17.7)));
+          detail.x.assign(smoothstep(-0.2, 0.4, turnedNoise(volume, procedural, vec3(p.x.mul(0.07), p.y.mul(0.3), p.z.mul(0.07)), 2, "x", 0)));
+          detail.y.assign(smoothstep(-0.35, 0.25, turnedNoise(volume, procedural, vec3(p.x.mul(0.05), p.y.mul(0.21), p.z.mul(0.05)), 0, "z", 17.7)));
         });
       });
     });
@@ -548,6 +587,7 @@ export function createRockMaterial(volume: THREE.Data3DTexture, options: RockOpt
   const procedural = options.procedural ?? false;
   const closeRock = closeRockFor(volume, procedural);
   const rockRelief = rockReliefFor(volume, procedural);
+  const rockSurface = rockSurfaceFor(volume, procedural);
   const rockJoints = rockJointsFor(volume);
   const rockFar = rockFarFor(volume);
   const rockTreetops = rockTreetopsFor(volume);
@@ -592,7 +632,7 @@ export function createRockMaterial(volume: THREE.Data3DTexture, options: RockOpt
   // Water stains: dark streaks that run down the steep faces, narrow ones and broad ones.
   // They are the strongest pattern on a wall seen from afar, and they run up and down: the
   // walls read as upright, not as stacked layers.
-  const streak = smoothstep(0.05, 0.6, middleNoise(volume, procedural, vec3(p.x.mul(0.42), p.y.mul(0.03), p.z.mul(0.42)), 0, "y", 0));
+  const streak = smoothstep(0.05, 0.6, turnedNoise(volume, procedural, vec3(p.x.mul(0.42), p.y.mul(0.03), p.z.mul(0.42)), 0, "y", 0));
   const broad = smoothstep(0.1, 0.75, volumeNoise(volume, vec3(p.x.mul(0.11), p.y.mul(0.009), p.z.mul(0.11)).add(23.1)).x);
   const wash = volumeNoise(volume, vec3(p.x.mul(0.13), p.y.mul(0.012), p.z.mul(0.13)).add(11.3)).y.mul(0.5).add(0.5);
 
@@ -605,7 +645,7 @@ export function createRockMaterial(volume: THREE.Data3DTexture, options: RockOpt
   // The colour of the stone: pale where it is freshly broken, tan where it has weathered,
   // in big blotches, in washes down the wall and in patches a few metres across.
   const blotch = volumeNoise(volume, p.mul(0.033)).y.mul(0.5).add(0.5);
-  const patch = middleNoise(volume, procedural, p.mul(0.3), 2, "w", 9.7).mul(0.5).add(0.5);
+  const patch = turnedNoise(volume, procedural, p.mul(0.3), 2, "w", 9.7).mul(0.5).add(0.5);
   const fresh = clamp(blotch.mul(0.5).add(wash.mul(0.4)).add(patch.mul(0.4)).add(tint.sub(0.5).mul(0.5)).sub(0.15), 0, 1);
   let color: Vec3Node = mix(rgb(palette.rockDark), rgb(palette.rockLight), fresh);
   color = color.mul(bedTone).mul(lamina.mul(0.05).add(1)).mul(pits.mul(0.12).add(grain.mul(0.07)).add(1));
@@ -805,14 +845,14 @@ const UNDER_RELIEF = 0.6;
  * that are handed everything they need.
  */
 
-/** At a point of the canopy and a size of pixel (metres): its lumps of foliage (x) and its single sprays of leaves (y), each faded out as the pixel grows. */
-const canopyDetail = Fn(
+/** At a point of the canopy and a size of pixel (metres): its lumps of foliage (x) and its single sprays of leaves (y), each faded out as the pixel grows. Made for a noise volume (see turnedNoise). */
+const canopyDetailFor = (volume: THREE.Data3DTexture, procedural: boolean) => Fn(
   ([p, footprint]: [Vec3Node, FloatNode]) => {
     const detail = vec2(0, 0).toVar();
     If(footprint.lessThan(1.4), () => {
-      detail.x.assign(noise3(p.mul(0.78).add(5.3)).mul(float(1).sub(smoothstep(0.3, 1.4, footprint))));
+      detail.x.assign(turnedNoise(volume, procedural, p.mul(0.78), 2, "x", 5.3).mul(float(1).sub(smoothstep(0.3, 1.4, footprint))));
       If(footprint.lessThan(0.6), () => {
-        detail.y.assign(noise3(p.mul(2.6)).mul(float(1).sub(smoothstep(0.12, 0.6, footprint))));
+        detail.y.assign(turnedFineNoise(volume, procedural, p.mul(2.6), 2.6, 0, "w", 0, footprint).mul(float(1).sub(smoothstep(0.12, 0.6, footprint))));
       });
     });
     return detail;
@@ -871,16 +911,16 @@ const GROUPS_MELTED = 24;
  * along the line of sight) is under CROWNS_MELTED: past that they have melted away and nothing
  * uses them.
  */
-const groundCrowns = Fn(
+const groundCrownsFor = (volume: THREE.Data3DTexture, procedural: boolean) => Fn(
   ([p, bent, along]: [Vec3Node, Vec3Node, FloatNode]) => {
     const crown = vec2(0, 0).toVar();
     If(along.lessThan(CROWNS_MELTED), () => {
       const cells = worley2Pair(bent.xz.div(CROWN_CELL));
       const dome = clamp(float(1).sub(cells.x.mul(cells.x).mul(1.7)), 0, 1);
       const gap = smoothstep(0, 0.85, cells.y.sub(cells.x));
-      const lumps = noise3(p.mul(0.5)).mul(0.22);
+      const lumps = turnedNoise(volume, procedural, p.mul(0.5), 1, "w", 0).mul(0.22);
       crown.x.assign(clamp(dome.mul(mix(float(0.45), float(1), gap)).add(lumps), 0, 1));
-      crown.y.assign(noise3(vec3(p.x.div(CROWN_CELL * 1.6), p.z.div(CROWN_CELL * 1.6), 3.7)).mul(0.5).add(0.5));
+      crown.y.assign(turnedNoise(volume, procedural, vec3(p.x.div(CROWN_CELL * 1.6), p.z.div(CROWN_CELL * 1.6), 3.7), 2, "y", 0).mul(0.5).add(0.5));
     });
     return crown;
   },
@@ -912,7 +952,7 @@ const groundGroups = Fn(
  * cleft between clumps (y); for a conifer where it is within a tier of branches (z). Each kind
  * works out only its own.
  */
-const crownShape = Fn(
+const crownShapeFor = (volume: THREE.Data3DTexture, procedural: boolean) => Fn(
   ([at, frame, seed, conifer]: [Vec3Node, Vec3Node, FloatNode, FloatNode]) => {
     const shape = vec3(0, 0, 0).toVar();
     If(conifer.lessThan(0.5), () => {
@@ -920,7 +960,10 @@ const crownShape = Fn(
       // nearest two clump middles: one less the nearest is a dome over each clump).
       // The clumps are laid out on a bent grid, so that they come in all sizes and shapes rather
       // than as an even honeycomb.
-      const cells = worley3Pair(at.add(noise3v(at.div(HEAD * 1.4)).mul(HEAD * 0.5)).div(HEAD));
+      // The bend: three noises at once, the volume's first three read through a turn (see turnedNoise).
+      const bendAt = at.div(HEAD * 1.4);
+      const bend = procedural ? noise3v(bendAt) : volumeNoise(volume, turned(bendAt, 0)).xyz;
+      const cells = worley3Pair(at.add(bend.mul(HEAD * 0.5)).div(HEAD));
       shape.x.assign(float(1).sub(cells.x));
       shape.y.assign(smoothstep(0, 0.6, cells.y.sub(cells.x)));
     }).Else(() => {
@@ -936,13 +979,15 @@ const crownShape = Fn(
   { at: "vec3", frame: "vec3", seed: "float", conifer: "float", return: "vec3" },
 );
 
-/** The clusters of leaves on a crown's skin (see LEAF_CLUSTER), from the point in its frame as for crownShape, worked out only where a pixel is small enough for them to show. */
-const crownClusters = Fn(
+/** The clusters of leaves on a crown's skin (see LEAF_CLUSTER), from the point in its frame as for crownShape, worked out only where a pixel is small enough for them to show. Made for a noise volume (see turnedNoise). */
+const crownClustersFor = (volume: THREE.Data3DTexture, procedural: boolean) => Fn(
   ([at, footprint]: [Vec3Node, FloatNode]) => {
     const clusters = float(0).toVar();
     If(footprint.lessThan(LEAF_CLUSTER_SEEN[1]), () => {
       const leafAt = at.div(LEAF_CLUSTER);
-      clusters.assign(smoothstep(-0.25, 0.35, noise3(leafAt).mul(0.65).add(noise3(leafAt.mul(2.1).add(7.7)).mul(0.35))));
+      const large = turnedFineNoise(volume, procedural, leafAt, 1 / LEAF_CLUSTER, 1, "y", 0, footprint);
+      const small = turnedFineNoise(volume, procedural, leafAt.mul(2.1), 2.1 / LEAF_CLUSTER, 2, "z", 7.7, footprint);
+      clusters.assign(smoothstep(-0.25, 0.35, large.mul(0.65).add(small.mul(0.35))));
     });
     return clusters;
   },
@@ -956,25 +1001,20 @@ const crownClusters = Fn(
  * crown meshes, the same crowns painted in their places: see `painted`), and on the
  * crowns that stand on that ground around the camera (see crowns.ts).
  *
- * The plain ground needs `volume`, the noise volume (createNoise3Volume): the bend of its
- * crowns' grid and the shades of its groups of crowns are read from it.
+ * `volume` is the noise volume (createNoise3Volume, shared with the rock): the noise of the
+ * canopy's detail, of the crowns' clumps and clusters, and of the plain ground's crowns, the
+ * bend of their grid and the shades of their groups, is read from it (see turnedNoise).
  */
 export function createCanopyMaterial(
+  volume: THREE.Data3DTexture,
   sunDirection: THREE.Vector3,
   sunColor: THREE.Color,
   light: SceneLight,
-  options: {
-    ground?: boolean;
-    volume?: THREE.Data3DTexture;
-    hue?: FloatNode;
-    under?: FloatNode;
-    inner?: FloatNode;
-    glow?: number;
-    painted?: PaintedCanopy;
-    crown?: CrownSkin;
-  } = {},
+  options: CanopyOptions = {},
 ): THREE.MeshStandardNodeMaterial {
   const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.82, metalness: 0 });
+  const procedural = options.procedural ?? false;
+  const canopyDetail = canopyDetailFor(volume, procedural);
   const key = foliageKey(light);
   if (key) material.setupLightingModel = () => new FoliageLighting(key);
   const p = positionWorld;
@@ -998,8 +1038,7 @@ export function createCanopyMaterial(
   let paintedDepth: FloatNode | null = null;
   let paintedShare: FloatNode = float(0);
   if (options.ground) {
-    const volume = options.volume;
-    if (!volume) throw new Error("createCanopyMaterial: the plain ground needs the noise volume");
+    const groundCrowns = groundCrownsFor(volume, procedural);
     // One crown per cell of a jittered grid: a dome, with a dark gap where it meets its
     // neighbours, its outline broken by lumps of foliage (see groundCrowns). The grid is bent
     // by noise so that no rows show; the bend repeats every 190 m, the crowns do not.
@@ -1030,7 +1069,7 @@ export function createCanopyMaterial(
     // crowns begin to melt and until the groups melt in turn, and among the painted crowns
     // (below) where those have melted and the groups have not.
     const groupsHere = alongShape.greaterThan(1.4 * 0.999).and(alongShape.lessThan(GROUPS_MELTED * 1.001));
-    const groupsPainted = options.painted ? footprint.greaterThan(PAINTED_SEEN[0]).and(footprint.lessThan(GROUPS_MELTED)) : null;
+    const groupsPainted = options.painted && !options.noFarCrowns ? footprint.greaterThan(PAINTED_SEEN[0]).and(footprint.lessThan(GROUPS_MELTED)) : null;
     const group = groundGroups(p.add(bend.mul(3)), float(groupsPainted ? groupsHere.or(groupsPainted) : groupsHere));
     const groups = float(1).sub(fade).mul(float(1).sub(smoothstep(9, GROUPS_MELTED, along)));
     height = height.add(group.mul(9).mul(groups));
@@ -1039,7 +1078,7 @@ export function createCanopyMaterial(
     const groupHue = volumeNoise(volume, vec3(p.x.div(GROUP_CELL * 1.3), p.z.div(GROUP_CELL * 1.3), 8.1)).z.mul(0.5).add(0.5);
     hue = mix(hue, groupHue, groups.mul(0.5));
 
-    if (options.painted) {
+    if (options.painted && !options.noFarCrowns) {
       const painted = options.painted;
       // Each crown's rim softened across a pixel, so that it does not crawl as the camera moves.
       const pixel = max(footprint, 0.01);
@@ -1083,7 +1122,7 @@ export function createCanopyMaterial(
     // than as an even honeycomb.
     const at = frame.add(seed.mul(vec3(97.3, 41.9, 61.7)));
     // Broadleaf: a head of clumps. Conifer: tiers of branches (see crownShape).
-    const shape = crownShape(at, frame, seed, conifer);
+    const shape = crownShapeFor(volume, procedural)(at, frame, seed, conifer);
     const head = shape.x;
     const apart = shape.y;
     const headSeen = float(1).sub(smoothstep(HEAD_SEEN[0], HEAD_SEEN[1], footprint));
@@ -1095,12 +1134,12 @@ export function createCanopyMaterial(
     // Over both, the clusters of leaves that the clumps and tiers are made of: lit, with shade in
     // the gaps between them, so that a crown seen from a hundred metres or so shows leaves
     // rather than a smooth skin. Two sizes of noise, so they are not all one size.
-    const clusters = crownClusters(at, footprint);
+    const clusters = crownClustersFor(volume, procedural)(at, footprint);
     const clustersSeen = float(1).sub(smoothstep(LEAF_CLUSTER_SEEN[0], LEAF_CLUSTER_SEEN[1], footprint));
     clusterShade = mix(float(1), mix(float(LEAF_CLUSTER_SHADE), float(1.12), clusters), clustersSeen);
     clusterRelief = clusters.mul(LEAF_CLUSTER_BULGE).mul(clustersSeen);
   } else {
-    clump = fadingClumps(p, footprint);
+    clump = options.noClumps ? float(0) : fadingClumps(p, footprint);
     relief = clump.mul(0.5);
   }
   const fine = canopyDetail(p, footprint);
@@ -1192,5 +1231,57 @@ export function createCanopyMaterial(
     .mul(through.mul(rim.mul(0.8).add(0.2)).mul(lit).mul(options.ground ? float(0.5).mul(float(1).sub(far)) : float(options.glow ?? 1.6)).mul(float(1).sub(inner.mul(0.7))))
     .add(leafTransmission(color, normalWorld, light, lit.mul(smoothstep(0.2, 0.8, occlusion))))
     .mul(float(1).sub(under));
+
+  // Other ways to draw it, for the frame study to time parts of it (see CanopyOptions): made
+  // when first asked for, kept, and freed with it.
+  if (options.study) {
+    const ways = [
+      { name: "procedural", label: "the old noise" },
+      options.ground ? { name: "noFarCrowns", label: "no painted far crowns" } : { name: "noClumps", label: "no clumps of leaves" },
+    ];
+    const variants = new Map<string, THREE.MeshStandardNodeMaterial>();
+    const study: StudyVariants = {
+      part: options.study,
+      ways,
+      get(name) {
+        if (!ways.some((way) => way.name === name)) return undefined;
+        let variant = variants.get(name);
+        if (!variant) {
+          variant = createCanopyMaterial(volume, sunDirection, sunColor, light, { ...options, study: undefined, [name]: true });
+          variant.name = `${options.study} (${name})`;
+          // The copy for pillars changing detail level keeps its mask (set after this returns).
+          variant.maskNode = material.maskNode;
+          variant.positionNode = material.positionNode;
+          variants.set(name, variant);
+        }
+        return variant;
+      },
+    };
+    material.userData.studyVariants = study;
+    material.addEventListener("dispose", () => {
+      for (const variant of variants.values()) variant.dispose();
+      variants.clear();
+    });
+  }
   return material;
+}
+
+/** How createCanopyMaterial draws the canopy. */
+export interface CanopyOptions {
+  /** The plain ground mesh (see createCanopyMaterial). */
+  ground?: boolean;
+  hue?: FloatNode;
+  under?: FloatNode;
+  inner?: FloatNode;
+  glow?: number;
+  painted?: PaintedCanopy;
+  crown?: CrownSkin;
+  /** Offer the frame study other ways to draw it, as this part of the scenery (see StudyVariants in sim/core/types.ts). */
+  study?: string;
+  /** For the frame study: the detail noise worked out at every pixel (noise3), as before it was read from the noise volume. */
+  procedural?: boolean;
+  /** For the frame study: no clumps of leaves on the baked canopy. */
+  noClumps?: boolean;
+  /** For the frame study: on the plain ground, no crowns painted past the crown meshes. */
+  noFarCrowns?: boolean;
 }

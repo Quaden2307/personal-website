@@ -452,7 +452,7 @@ export const VOLUME_PERIOD = 16;
  * curves: at eight a cell the blend stays within about 3% of the noise worked out in full
  * (at four it is 12% off, which softens it).
  */
-const VOLUME_DETAIL = 8;
+export const VOLUME_DETAIL = 8;
 /** The straight-line blend also flattens the noise a little; this brings its spread back to noise3's. */
 const VOLUME_GAIN = 1.027;
 
@@ -565,3 +565,38 @@ export const volumeNoise = (volume: THREE.Data3DTexture, p: Vec3Node): Vec4Node 
     .level(float(0))
     .mul(2 * VOLUME_GAIN)
     .sub(VOLUME_GAIN) as unknown as Vec4Node;
+
+/**
+ * For each channel of the noise volume, its noise worked out in full at a point (in cells of the
+ * noise, as volumeNoise takes it): the same corners, wrapped at VOLUME_PERIOD, and the same hash
+ * and gradients as createNoise3Volume lays out, so it is the very noise the volume holds, without
+ * the GPU's straight-line blend between texels. That blend has a crease at every texel's edge,
+ * which a relief catches as a fine grid of facets once a texel spans more than a pixel or so;
+ * worked out in full there is none. As dear as noise3, so only for where a texel is that large.
+ */
+const exactChannels = [0, 1, 2, 3].map((channel) =>
+  Fn(
+    ([p]: [Vec3Node]) => {
+      const cell = floor(p).toVar();
+      const f = p.sub(cell).toVar();
+      // A corner's number along an axis, wrapped into the volume's period as its lattice is.
+      const wrapped = (c: FloatNode): UintNode => cellBits(c.sub(floor(c.mul(1 / VOLUME_PERIOD)).mul(VOLUME_PERIOD)));
+      const x0 = wrapped(cell.x).mul(U(AXIS_X)).toVar();
+      const y0 = wrapped(cell.y).mul(U(AXIS_Y)).toVar();
+      const z0 = wrapped(cell.z).mul(U(AXIS_Z)).toVar();
+      const x1 = wrapped(cell.x.add(1)).mul(U(AXIS_X)).toVar();
+      const y1 = wrapped(cell.y.add(1)).mul(U(AXIS_Y)).toVar();
+      const z1 = wrapped(cell.z.add(1)).mul(U(AXIS_Z)).toVar();
+      // Each channel's corners take their own hashes, as in createNoise3Volume.
+      const own = U(Math.imul(channel + 1, PCG_MUL));
+      const corner = (x: UintNode, y: UintNode, z: UintNode) => finish(x.bitXor(y).bitXor(z).bitXor(own)).toVar();
+      const h = [corner(x0, y0, z0), corner(x1, y0, z0), corner(x0, y1, z0), corner(x1, y1, z0), corner(x0, y0, z1), corner(x1, y0, z1), corner(x0, y1, z1), corner(x1, y1, z1)];
+      const n = h.map((bits, c) => gradient(bits, f.x.sub(c & 1), f.y.sub((c >> 1) & 1), f.z.sub((c >> 2) & 1)));
+      return blend(n, f).mul(0.982);
+    },
+    { p: "vec3", return: "float" },
+  ),
+);
+
+/** One channel (0 to 3: x, y, z, w) of volumeNoise at a point, worked out in full (see exactChannels). */
+export const volumeNoiseExact = (p: Vec3Node, channel: 0 | 1 | 2 | 3): FloatNode => exactChannels[channel](p);

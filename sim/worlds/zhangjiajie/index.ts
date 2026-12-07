@@ -213,14 +213,14 @@ const createWorld: WorldFactory = () => {
       scene.add(sun, sun.target, ambient);
       added.push(sun, sun.target, ambient);
 
-      // Scenery. The rock and the plain ground read the noise of their large features from a volume (see createRockMaterial).
+      // Scenery. The rock and the forest read much of their noise from a volume (see createRockMaterial and createCanopyMaterial).
       const sceneryNoise = await createNoise3Volume();
       owned.push(sceneryNoise);
       const rock = createRockMaterial(sceneryNoise);
       const light = { direction: lightVector, color: sunColor, intensity: atmosphere.sun.intensity, sun: sunVector, foliage: foliageVector };
-      const canopy = createCanopyMaterial(sunVector, sunColor, light);
+      const canopy = createCanopyMaterial(sceneryNoise, sunVector, sunColor, light, { study: "pillar plants" });
       // The same again for pillars part way through changing detail level, drawn in a share of the pixels.
-      const fading = { rock: createRockMaterial(sceneryNoise), canopy: createCanopyMaterial(sunVector, sunColor, light) };
+      const fading = { rock: createRockMaterial(sceneryNoise), canopy: createCanopyMaterial(sceneryNoise, sunVector, sunColor, light, { study: "pillar plants" }) };
       fading.rock.maskNode = crossfadeMask();
       fading.canopy.maskNode = crossfadeMask();
       owned.push(rock, canopy, fading.rock, fading.canopy);
@@ -283,11 +283,12 @@ const createWorld: WorldFactory = () => {
         sprays: ctx.quality === "high" || ctx.quality === "ultra",
         castShadow: shadowSize > 0,
         random: ctx.rng("zhangjiajie/crowns"),
+        volume: sceneryNoise,
       });
       owned.push(crowns);
       scene.add(crowns.group);
 
-      const forest = createCanopyMaterial(sunVector, sunColor, light, { ground: true, volume: sceneryNoise, under: crowns.groundCover(), painted: crowns.paintedCanopy(foliageVector) });
+      const forest = createCanopyMaterial(sceneryNoise, sunVector, sunColor, light, { ground: true, study: "ground", under: crowns.groundCover(), painted: crowns.paintedCanopy(foliageVector) });
       owned.push(forest);
       const ground = new THREE.Mesh(groundBaked.geometry, forest);
       ground.name = "ground";
