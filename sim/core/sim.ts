@@ -6,7 +6,7 @@ import { createOverlay, type Overlay } from "./overlay";
 import { FrameProfiler, HIDDEN_LAYER, type DrawCount, type PerfReport } from "./perf";
 import { runPerfStudy } from "./perf-study";
 import { createRng } from "./rng";
-import { ResolutionGovernor } from "./resolution";
+import { measureRefresh, ResolutionGovernor } from "./resolution";
 import { keepColourOutOfShadows } from "./shadows";
 import { FrameStats, type FrameSummary } from "./stats";
 import type {
@@ -154,6 +154,8 @@ export class Sim {
   private disposed = false;
   /** Draws fewer pixels when the computer falls behind. Off for still pictures (a fixed time or a bookmark), which must come out the same every time. */
   private readonly governor: ResolutionGovernor | null;
+  /** The time between the screen's refreshes (s), timed as the page started; 0 when not timed. */
+  private screenRefresh = 0;
   private drawCalls = 0;
   private triangles = 0;
   /** With ?perf=1: times each part of every frame. */
@@ -252,6 +254,13 @@ export class Sim {
       await world.init(ctx);
       started.pipeline = world.createPipeline?.(ctx) ?? null;
       started.placeCameraAtStart();
+      if (started.governor) {
+        // Time the screen's refresh while nothing is drawn yet: on a screen faster than 60 Hz the
+        // governor draws a few fewer pixels, so that frames can keep up with it (sim/core/resolution.ts).
+        started.screenRefresh = await measureRefresh();
+        started.governor.setRefresh(started.screenRefresh, params.pixelRatio !== null);
+        started.resize();
+      }
       ctx.reportProgress(1, "Ready");
       await renderer.setAnimationLoop((now: number) => started.frame(now));
       // The study starts once the page has finished setting up (the flight, if any, is added after this returns).
@@ -549,6 +558,7 @@ export class Sim {
     const ratio = this.renderer.getPixelRatio();
     // How many pixels are drawn, against the screen's own: the governor's share shows when it is drawing fewer to keep up.
     const screen = window.devicePixelRatio || 1;
+    const refresh = this.screenRefresh > 0 ? ` at ${Math.round(1 / this.screenRefresh)} Hz` : "";
     const scale = this.governor?.scale ?? 1;
     const lowered = scale < 0.999 ? `, lowered to ${Math.round(scale * 100)}% to keep up` : "";
     return [
@@ -556,7 +566,7 @@ export class Sim {
       `${this.drawCalls} draws   ${(this.triangles / 1000).toFixed(0)}k triangles`,
       `${this.backend}   ${this.gpu}`,
       `${this.world.id}   seed ${this.params.seed}   ${this.quality}   ${Math.round(size.x * ratio)}x${Math.round(size.y * ratio)}`,
-      `pixel ratio ${ratio.toFixed(2)} (screen ${screen.toFixed(2)}${lowered})`,
+      `pixel ratio ${ratio.toFixed(2)} (screen ${screen.toFixed(2)}${refresh}${lowered})`,
       ...(this.pilot?.describe?.() ?? []),
       ...(this.profiler?.lines() ?? []),
     ];

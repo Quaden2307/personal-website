@@ -18,6 +18,13 @@
  * It never goes below a floor, waits a moment after the flying starts or
  * resumes (shaders still being prepared make the first frames slow), and
  * ignores single long frames, which fewer pixels would not cure.
+ *
+ * On a screen that refreshes faster than 60 times a second it draws at most
+ * FAST_SCREEN_SCALE of the pixels across, unless the pixel ratio was set by
+ * hand. A browser can show frames that fast only while each one is drawn in
+ * time: on a Mac's 100 Hz screen, Chrome shows 100 frames a second while
+ * every frame is light enough and drops straight to 60 when they are not, and
+ * at 80% of the pixels across flying runs at 100 and still looks sharp.
  */
 
 /** Slower than this on average (s per frame), and the view is drawn with fewer pixels: a little over a 60th of a second. */
@@ -43,11 +50,34 @@ const SETTLE_AFTER_CHANGE_MS = 1000;
 /** Never draw fewer than this many pixels across for each CSS pixel, nor less than this share of the full count. */
 const MIN_PIXEL_RATIO = 0.7;
 const MIN_SCALE = 0.55;
+/** A screen whose refreshes come closer together than this (s) refreshes faster than about 66 times a second. */
+const FAST_SCREEN = 1 / 66;
+/** On such a screen, the most drawn: this share of the full pixel ratio. */
+const FAST_SCREEN_SCALE = 0.8;
+
+/**
+ * The time between the screen's refreshes (s): the middle gap between `frames` of the browser's
+ * frames, timed while nothing is being drawn. Waits while the tab is out of sight.
+ */
+export async function measureRefresh(frames = 30): Promise<number> {
+  const next = () => new Promise<number>((resolve) => requestAnimationFrame(resolve));
+  const gaps: number[] = [];
+  let last = await next();
+  for (let i = 0; i < frames; i++) {
+    const now = await next();
+    gaps.push(now - last);
+    last = now;
+  }
+  gaps.sort((a, b) => a - b);
+  return gaps[gaps.length >> 1] / 1000;
+}
 
 export class ResolutionGovernor {
-  /** The share of the full pixel ratio being drawn: 1, or less when the computer is falling behind. */
+  /** The share of the full pixel ratio being drawn: the most it draws (`top`), or less when the computer is falling behind. */
   scale = 1;
   private floor = MIN_SCALE;
+  /** Whether the screen refreshes faster than 60 times a second and the pixel ratio was not set by hand. */
+  private fastScreen = false;
   private average = 0;
   private slowFor = 0;
   private fastFor = 0;
@@ -61,7 +91,21 @@ export class ResolutionGovernor {
   /** The full pixel ratio for this window and quality, so the floor can keep at least MIN_PIXEL_RATIO. */
   setFullRatio(ratio: number): void {
     this.floor = Math.min(1, Math.max(MIN_SCALE, MIN_PIXEL_RATIO / Math.max(ratio, 0.01)));
-    this.scale = Math.max(this.scale, this.floor);
+    this.scale = Math.min(this.top, Math.max(this.scale, this.floor));
+  }
+
+  /**
+   * The time between the screen's refreshes (s), from measureRefresh. On a screen faster than 60 Hz
+   * the most drawn is FAST_SCREEN_SCALE of the full pixel ratio, unless that was set by hand (`pr=`).
+   */
+  setRefresh(seconds: number, ratioSetByHand: boolean): void {
+    this.fastScreen = !ratioSetByHand && seconds > 0 && seconds < FAST_SCREEN;
+    this.scale = Math.min(this.scale, this.top);
+  }
+
+  /** The most drawn: all of the full pixel ratio, or less on a fast screen (never below the floor). */
+  get top(): number {
+    return this.fastScreen ? Math.max(this.floor, FAST_SCREEN_SCALE) : 1;
   }
 
   /** Forget the frames counted so far: the flying has started or resumed (`now` in ms). */
@@ -102,10 +146,10 @@ export class ResolutionGovernor {
       }
       this.triedAt = -Infinity;
     } else if (this.fastFor >= FAST_FOR) {
-      next = Math.min(1, this.scale / STEP_UP);
-    } else if (this.steadyFor >= this.tryAfter && this.scale < 1) {
+      next = Math.min(this.top, this.scale / STEP_UP);
+    } else if (this.steadyFor >= this.tryAfter && this.scale < this.top) {
       this.beforeTry = this.scale;
-      next = Math.min(1, this.scale / STEP_UP);
+      next = Math.min(this.top, this.scale / STEP_UP);
       trying = true;
     }
     if (Math.abs(next - this.scale) < 1e-3) {
