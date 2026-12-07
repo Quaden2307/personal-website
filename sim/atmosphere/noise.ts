@@ -1,5 +1,5 @@
 import * as THREE from "three/webgpu";
-import { Fn, If, dot, float, floor, int, min, max, mix, select, sqrt, step, texture3D, uint, vec2, vec3 } from "three/tsl";
+import { Fn, If, dot, float, floor, int, log2, min, max, mix, select, sqrt, step, texture3D, uint, vec2, vec3 } from "three/tsl";
 
 type FloatNode = THREE.Node<"float">;
 type UintNode = THREE.Node<"uint">;
@@ -522,12 +522,114 @@ export const VOLUME_DETAIL = 8;
 /** The straight-line blend also flattens the noise a little; this brings its spread back to noise3's. */
 const VOLUME_GAIN = 1.027;
 
+/** One of a volume's smaller copies (see volumeMips): its texels, and its size in texels along each axis. */
+type VolumeLevel = { data: Uint8Array; width: number; height: number; depth: number };
+
+/**
+ * A noise volume's smaller copies, each half the size of the one before down to a single texel,
+ * with the volume itself first, as three.js takes a texture's mipmaps. Each texel of a copy is
+ * the mean of the eight it covers in the one before. Where a pixel spans many of the volume's
+ * texels, reading a smaller copy (see volumeLevel) lets neighbouring pixels read neighbouring
+ * texels rather than texels far apart, which a graphics chip's texture cache handles far better,
+ * and gives the mean of the noise across the pixel rather than wherever its middle happens to
+ * land. The volume repeats, and halving a power of two never needs a texel past its edge, so the
+ * copies repeat too. `channels` is the number of bytes a texel.
+ */
+async function volumeMips(data: Uint8Array, size: number, channels: number): Promise<VolumeLevel[]> {
+  const levels: VolumeLevel[] = [{ data, width: size, height: size, depth: size }];
+  let started = performance.now();
+  for (let from = data, n = size; n > 1; ) {
+    const half = n / 2;
+    const out = new Uint8Array(half * half * half * channels);
+    const row = n * channels;
+    const slice = n * row;
+    for (let z = 0; z < half; z++) {
+      if (performance.now() - started > 30) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        started = performance.now();
+      }
+      for (let y = 0; y < half; y++)
+        for (let x = 0; x < half; x++) {
+          const o = 2 * z * slice + 2 * y * row + 2 * x * channels;
+          for (let c = 0; c < channels; c++) {
+            const i = o + c;
+            const sum =
+              from[i] + from[i + channels] + from[i + row] + from[i + row + channels] +
+              from[i + slice] + from[i + slice + channels] + from[i + slice + row] + from[i + slice + row + channels];
+            out[((z * half + y) * half + x) * channels + c] = (sum + 4) >> 3;
+          }
+        }
+    }
+    levels.push({ data: out, width: half, height: half, depth: half });
+    from = out;
+    n = half;
+  }
+  return levels;
+}
+
+/** What uploadVolumeMips uses of three.js's two renderer backends (not in their typings). */
+type MipBackend = {
+  isWebGPUBackend?: boolean;
+  device?: { queue: { writeTexture(destination: object, data: Uint8Array, layout: object, size: object): void } };
+  gl?: WebGL2RenderingContext;
+  state?: { bindTexture(type: number, texture: WebGLTexture): void; pixelStorei(name: number, value: number): void };
+  get(object: object): { texture?: object; textureGPU?: WebGLTexture; glFormat?: number; glType?: number };
+};
+
+/**
+ * Puts the smaller copies of a volume made by createNoise3Volume or createWorleyVolume on the
+ * graphics chip. three.js (r187) makes room on the chip for all of a 3D texture's mipmaps but
+ * copies only the first one in, on either of its backends, so this copies the others in as soon
+ * as three has made the texture. Call it once for each volume, before it is first drawn.
+ */
+export function uploadVolumeMips(renderer: THREE.WebGPURenderer, volume: THREE.Data3DTexture): void {
+  const levels = volume.mipmaps as unknown as VolumeLevel[];
+  if (levels.length < 2) return;
+  const bytes = volume.format === THREE.RedFormat ? 1 : 4;
+  const before = volume.onUpdate;
+  volume.onUpdate = (texture) => {
+    before?.(texture);
+    const backend = renderer.backend as unknown as MipBackend;
+    const own = backend.get(texture);
+    if (backend.isWebGPUBackend && backend.device && own.texture) {
+      for (let level = 1; level < levels.length; level++) {
+        const { data, width, height, depth } = levels[level];
+        backend.device.queue.writeTexture({ texture: own.texture, mipLevel: level }, data, { bytesPerRow: width * bytes, rowsPerImage: height }, { width, height, depthOrArrayLayers: depth });
+      }
+    } else if (backend.gl && backend.state && own.textureGPU && own.glFormat !== undefined && own.glType !== undefined) {
+      const gl = backend.gl;
+      backend.state.bindTexture(gl.TEXTURE_3D, own.textureGPU);
+      backend.state.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      for (let level = 1; level < levels.length; level++) {
+        const { data, width, height, depth } = levels[level];
+        gl.texSubImage3D(gl.TEXTURE_3D, level, 0, 0, 0, width, height, depth, own.glFormat, own.glType, data);
+      }
+    }
+  };
+}
+
+/**
+ * How many of a volume's texels a pixel may span before a smaller copy of it is read instead (see
+ * volumeLevel), as a power of two: two, where the scenery's materials start reading the volume
+ * rather than working the noise out in full.
+ */
+const MIP_KEEP = 1;
+
+/**
+ * Which of a volume's smaller copies to read (see volumeMips) for noise `cells` of its cells to a
+ * metre where a pixel spans `footprint` metres: the volume itself (0) while a pixel spans up to
+ * two of its texels, then a level further for each doubling. `detail` is the volume's texels a
+ * cell (VOLUME_DETAIL, or WORLEY_DETAIL for the Worley volume).
+ */
+export const volumeLevel = (footprint: FloatNode, cells: number, detail = VOLUME_DETAIL): FloatNode =>
+  max(log2(footprint.mul(cells * detail)).sub(MIP_KEEP), 0);
+
 /**
  * Builds the texture volumeNoise reads: four channels, each its own Perlin noise like noise3
  * (the same twelve gradients, easing and scale), laid out with noise3's hash over corners
- * that wrap at VOLUME_PERIOD so that it tiles. 128 texels a side, 8 MB; it takes a few
- * hundred milliseconds while the world loads, handing control back now and then so the
- * page stays responsive.
+ * that wrap at VOLUME_PERIOD so that it tiles. 128 texels a side, 8 MB, and 1.2 MB more for its
+ * smaller copies (see volumeMips); it takes a few hundred milliseconds while the world loads,
+ * handing control back now and then so the page stays responsive.
  */
 export async function createNoise3Volume(): Promise<THREE.Data3DTexture> {
   const period = VOLUME_PERIOD;
@@ -609,7 +711,8 @@ export async function createNoise3Volume(): Promise<THREE.Data3DTexture> {
   const texture = new THREE.Data3DTexture(data, size, size, size);
   texture.format = THREE.RGBAFormat;
   texture.type = THREE.UnsignedByteType;
-  texture.minFilter = THREE.LinearFilter;
+  texture.mipmaps = (await volumeMips(data, size, 4)) as unknown as THREE.Texture["mipmaps"];
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.magFilter = THREE.LinearFilter;
   texture.generateMipmaps = false;
   texture.wrapS = THREE.RepeatWrapping;
@@ -623,12 +726,14 @@ export async function createNoise3Volume(): Promise<THREE.Data3DTexture> {
 /**
  * Four independent noises like noise3 at a point (in cells of the noise, as noise3 takes it),
  * from a volume made by createNoise3Volume: about -1 to 1, with noise3's spread and look but
- * its features in other places, repeating every VOLUME_PERIOD cells. Read at level 0, so it
- * can be read inside a branch (the volume has no smaller levels anyway).
+ * its features in other places, repeating every VOLUME_PERIOD cells. Read from the volume
+ * itself unless `level` names one of its smaller copies (see volumeLevel): either way at a level
+ * given rather than one the GPU works out from neighbouring pixels, so it can be read inside a
+ * branch.
  */
-export const volumeNoise = (volume: THREE.Data3DTexture, p: Vec3Node): Vec4Node =>
+export const volumeNoise = (volume: THREE.Data3DTexture, p: Vec3Node, level?: FloatNode): Vec4Node =>
   texture3D(volume, p.mul(1 / VOLUME_PERIOD))
-    .level(float(0))
+    .level(level ?? float(0))
     .mul(2 * VOLUME_GAIN)
     .sub(VOLUME_GAIN) as unknown as Vec4Node;
 
@@ -727,9 +832,10 @@ export const worley3Wrapped = worley3Of(WORLEY_PERIOD);
 
 /**
  * Builds the texture worleyVolumeNoise reads: worley3Wrapped at the middle of each texel, 128
- * texels a side in one byte each, 2 MB. Each cell's 27 neighbouring points are found once and
- * every texel in the cell measured against them; it takes a fraction of a second while the world
- * loads, handing control back now and then so the page stays responsive.
+ * texels a side in one byte each, 2 MB, and 0.3 MB more for its smaller copies (see
+ * volumeMips). Each cell's 27 neighbouring points are found once and every texel in the cell
+ * measured against them; it takes a fraction of a second while the world loads, handing control
+ * back now and then so the page stays responsive.
  */
 export async function createWorleyVolume(): Promise<THREE.Data3DTexture> {
   const period = WORLEY_PERIOD;
@@ -785,7 +891,8 @@ export async function createWorleyVolume(): Promise<THREE.Data3DTexture> {
   const texture = new THREE.Data3DTexture(data, size, size, size);
   texture.format = THREE.RedFormat;
   texture.type = THREE.UnsignedByteType;
-  texture.minFilter = THREE.LinearFilter;
+  texture.mipmaps = (await volumeMips(data, size, 1)) as unknown as THREE.Texture["mipmaps"];
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.magFilter = THREE.LinearFilter;
   texture.generateMipmaps = false;
   texture.wrapS = THREE.RepeatWrapping;
@@ -799,7 +906,8 @@ export async function createWorleyVolume(): Promise<THREE.Data3DTexture> {
 /**
  * worley3Wrapped at a point (in cells of the noise, as worley3 takes it), read from a volume made
  * by createWorleyVolume, with the creases between cells rounded off by the GPU's blend between
- * texels. Read at level 0, so it can be read inside a branch.
+ * texels. Read from the volume itself unless `level` names one of its smaller copies (see
+ * volumeLevel, with WORLEY_DETAIL), at a level given so that it can be read inside a branch.
  */
-export const worleyVolumeNoise = (volume: THREE.Data3DTexture, p: Vec3Node): FloatNode =>
-  (texture3D(volume, p.mul(1 / WORLEY_PERIOD)).level(float(0)) as unknown as Vec4Node).x.mul(WORLEY_RANGE);
+export const worleyVolumeNoise = (volume: THREE.Data3DTexture, p: Vec3Node, level?: FloatNode): FloatNode =>
+  (texture3D(volume, p.mul(1 / WORLEY_PERIOD)).level(level ?? float(0)) as unknown as Vec4Node).x.mul(WORLEY_RANGE);
