@@ -614,16 +614,29 @@ const rockFarFor = (volume: THREE.Data3DTexture) => Fn(
   { p: "vec3", footprint: "float", strips: "float", cap: "float", ledges: "float", return: "vec4" },
 );
 
+/** How far apart the treetops on a far summit's cap are (see rockTreetopsFor): Worley cells this many metres across. */
+const TREETOP = 5.5;
+/** Which of the TURNS the treetops are read through, so that their repeat every WORLEY_PERIOD cells (88 m) does not run along the world's axes. */
+const TREETOP_TURN = 0;
+
 /**
  * The summit cap's treetops (x, lit on top and dark between) and stands of lighter and darker
  * green (y), worked out only where the cap shows (`summit` above 0): elsewhere the cap's colour
- * is mixed in by nothing, so it need not be known. Made for a noise volume.
+ * is mixed in by nothing, so it need not be known.
+ *
+ * The treetops are read from the Worley volume everywhere, not worked out in full (eight cells
+ * or more hashed and measured a pixel, on about a third of the rock in view from the main view
+ * and in flight). They only colour the cap, which shows only where a pixel spans 30 cm or more
+ * (SUMMIT_FAR), and there a texel (69 cm of treetops) rounds the creases between them off by too
+ * little to see: drawn either way the caps differ by a few levels on a few hundred pixels. Made
+ * for the noise volume and the Worley volume.
  */
-const rockTreetopsFor = (volume: THREE.Data3DTexture) => Fn(
+const rockTreetopsFor = (volume: THREE.Data3DTexture, worley: THREE.Data3DTexture) => Fn(
   ([p, summit]: [Vec3Node, FloatNode]) => {
     const tops = vec2(0, 0).toVar();
     If(summit.greaterThan(0), () => {
-      tops.assign(vec2(smoothstep(0.15, 0.85, float(1).sub(worley3(p.div(5.5)))), volumeNoise(volume, p.mul(0.05).add(2.7)).x.mul(0.12)));
+      const toTop = worleyVolumeNoise(worley, turned(p.div(TREETOP), TREETOP_TURN));
+      tops.assign(vec2(smoothstep(0.15, 0.85, float(1).sub(toTop)), volumeNoise(volume, p.mul(0.05).add(2.7)).x.mul(0.12)));
     });
     return tops;
   },
@@ -637,21 +650,23 @@ const rockTreetopsFor = (volume: THREE.Data3DTexture) => Fn(
  * from bed to bed, and water stains streak them. Moss grows wherever plants are
  * close by.
  *
- * `volume` is a noise volume (createNoise3Volume, shared by all rock materials): the noise of
- * the rock's large features, tens of metres to hundreds across, is read from it rather than
- * worked out at every pixel, which is several times cheaper. Its pattern repeats every few
+ * `noise` holds the scenery's noise volumes (shared by all rock materials): the noise of the
+ * rock's large features, tens of metres to hundreds across, is read from the Perlin one rather
+ * than worked out at every pixel, which is several times cheaper. Its pattern repeats every few
  * hundred metres, which no wall is wide enough to show. Finer noise, which would repeat within
- * a wall, is still worked out.
+ * a wall, is still worked out where a texel of it would show (see turnedFineNoise). The treetops
+ * on far summits are read from the Worley one (see rockTreetopsFor).
  */
-export function createRockMaterial(volume: THREE.Data3DTexture, options: RockOptions = {}): THREE.MeshStandardNodeMaterial {
+export function createRockMaterial(noise: SceneryNoise, options: RockOptions = {}): THREE.MeshStandardNodeMaterial {
   const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.93, metalness: 0 });
+  const volume = noise.volume;
   const procedural = options.procedural ?? false;
   const closeRock = closeRockFor(volume, procedural);
   const rockRelief = rockReliefFor(volume, procedural);
   const rockSurface = rockSurfaceFor(volume, procedural);
   const rockJoints = rockJointsFor(volume);
   const rockFar = rockFarFor(volume);
-  const rockTreetops = rockTreetopsFor(volume);
+  const rockTreetops = rockTreetopsFor(volume, noise.worley);
   const p = positionWorld;
   const occlusion = baked.r;
   const sky = baked.g;
@@ -812,7 +827,7 @@ export function createRockMaterial(volume: THREE.Data3DTexture, options: RockOpt
   material.userData.rockVariant = (name: RockVariant): THREE.MeshStandardNodeMaterial => {
     let variant = variants.get(name);
     if (!variant) {
-      variant = createRockMaterial(volume, { [name]: true });
+      variant = createRockMaterial(noise, { [name]: true });
       variant.name = `rock (${name})`;
       variant.maskNode = material.maskNode;
       variants.set(name, variant);

@@ -213,14 +213,14 @@ const createWorld: WorldFactory = () => {
       scene.add(sun, sun.target, ambient);
       added.push(sun, sun.target, ambient);
 
-      // Scenery. The rock and the forest read much of their noise from a volume (see createRockMaterial and createCanopyMaterial).
+      // Scenery. The rock and the forest read much of their noise from two volumes (see createRockMaterial and createCanopyMaterial).
       const sceneryNoise = { volume: await createNoise3Volume(), worley: await createWorleyVolume() };
       owned.push(sceneryNoise.volume, sceneryNoise.worley);
-      const rock = createRockMaterial(sceneryNoise.volume);
+      const rock = createRockMaterial(sceneryNoise);
       const light = { direction: lightVector, color: sunColor, intensity: atmosphere.sun.intensity, sun: sunVector, foliage: foliageVector };
       const canopy = createCanopyMaterial(sceneryNoise, sunVector, sunColor, light, { study: "pillar plants" });
       // The same again for pillars part way through changing detail level, drawn in a share of the pixels.
-      const fading = { rock: createRockMaterial(sceneryNoise.volume), canopy: createCanopyMaterial(sceneryNoise, sunVector, sunColor, light, { study: "pillar plants" }) };
+      const fading = { rock: createRockMaterial(sceneryNoise), canopy: createCanopyMaterial(sceneryNoise, sunVector, sunColor, light, { study: "pillar plants" }) };
       fading.rock.maskNode = crossfadeMask();
       fading.canopy.maskNode = crossfadeMask();
       owned.push(rock, canopy, fading.rock, fading.canopy);
