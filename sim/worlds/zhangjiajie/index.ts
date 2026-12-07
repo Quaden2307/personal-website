@@ -1,7 +1,7 @@
 import * as THREE from "three/webgpu";
 import { Fn, cos, interleavedGradientNoise, reference, renderGroup, screenCoordinate, sin, texture, vec2 } from "three/tsl";
 import { createFog, type Fog } from "../../atmosphere/fog";
-import { createNoise3Volume, createWorleyVolume, uploadVolumeMips } from "../../atmosphere/noise";
+import { createNoise3Volume, createWorleyVolume } from "../../atmosphere/noise";
 import { createNoiseVolume } from "../../atmosphere/noiseVolume";
 import { createAtmospherePipeline } from "../../atmosphere/pipeline";
 import { foliageDirection, lightDirection, sunDirection } from "../../atmosphere/settings";
@@ -220,8 +220,6 @@ const createWorld: WorldFactory = () => {
 
       // Scenery. The rock and the forest read much of their noise from two volumes (see createRockMaterial and createCanopyMaterial).
       const sceneryNoise = { volume: await createNoise3Volume(), worley: await createWorleyVolume() };
-      uploadVolumeMips(renderer, sceneryNoise.volume);
-      uploadVolumeMips(renderer, sceneryNoise.worley);
       owned.push(sceneryNoise.volume, sceneryNoise.worley);
       const rock = createRockMaterial(sceneryNoise);
       const light = { direction: lightVector, color: sunColor, intensity: atmosphere.sun.intensity, sun: sunVector, foliage: foliageVector };
