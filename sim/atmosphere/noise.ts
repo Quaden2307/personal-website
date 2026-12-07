@@ -667,6 +667,43 @@ const exactChannels = [0, 1, 2, 3].map((channel) =>
 /** One channel (0 to 3: x, y, z, w) of volumeNoise at a point, worked out in full (see exactChannels). */
 export const volumeNoiseExact = (p: Vec3Node, channel: 0 | 1 | 2 | 3): FloatNode => exactChannels[channel](p);
 
+/**
+ * volumeNoiseExact at a point, on the CPU: the noise the volume holds, worked out in full. The
+ * GPU's read of the volume comes within about 3% of it (see VOLUME_DETAIL).
+ */
+export function volumeNoiseAt(x: number, y: number, z: number, channel: 0 | 1 | 2 | 3): number {
+  const cx = Math.floor(x);
+  const cy = Math.floor(y);
+  const cz = Math.floor(z);
+  const fx = x - cx;
+  const fy = y - cy;
+  const fz = z - cz;
+  // A corner's number along an axis, wrapped into the volume's period as its lattice is.
+  const wrapped = (c: number) => (((c % VOLUME_PERIOD) + VOLUME_PERIOD) % VOLUME_PERIOD) + OFFSET;
+  const x0 = Math.imul(wrapped(cx), AXIS_X);
+  const y0 = Math.imul(wrapped(cy), AXIS_Y);
+  const z0 = Math.imul(wrapped(cz), AXIS_Z);
+  const x1 = Math.imul(wrapped(cx + 1), AXIS_X);
+  const y1 = Math.imul(wrapped(cy + 1), AXIS_Y);
+  const z1 = Math.imul(wrapped(cz + 1), AXIS_Z);
+  const own = Math.imul(channel + 1, PCG_MUL);
+  const corner = (a: number, b: number, c: number) => finishBits((a ^ b ^ c ^ own) >>> 0);
+  const u = fadeAt(fx);
+  const v = fadeAt(fy);
+  const w = fadeAt(fz);
+  const near = lerp(
+    lerp(gradientAt(corner(x0, y0, z0), fx, fy, fz), gradientAt(corner(x1, y0, z0), fx - 1, fy, fz), u),
+    lerp(gradientAt(corner(x0, y1, z0), fx, fy - 1, fz), gradientAt(corner(x1, y1, z0), fx - 1, fy - 1, fz), u),
+    v,
+  );
+  const far = lerp(
+    lerp(gradientAt(corner(x0, y0, z1), fx, fy, fz - 1), gradientAt(corner(x1, y0, z1), fx - 1, fy, fz - 1), u),
+    lerp(gradientAt(corner(x0, y1, z1), fx, fy - 1, fz - 1), gradientAt(corner(x1, y1, z1), fx - 1, fy - 1, fz - 1), u),
+    v,
+  );
+  return lerp(near, far, w) * 0.982;
+}
+
 /*
  * Worley noise read from a texture, as volumeNoise reads Perlin noise: the distance to the
  * nearest cell's point, laid out in cells that repeat every WORLEY_PERIOD cells along each axis.

@@ -50,9 +50,9 @@ import {
   VOLUME_DETAIL,
   WORLEY_DETAIL,
   noise3,
-  noise3At,
   noise3v,
   volumeNoise,
+  volumeNoiseAt,
   volumeNoiseExact,
   worley2Pair,
   worley3,
@@ -202,17 +202,33 @@ export function canopyClumpsAt(x: number, y: number, z: number): number {
 }
 
 /**
+ * Which of the TURNS the forest's patches (see forestShade) are read through, and which of the
+ * volume's noises: of the twelve, the one that keeps the main view's patches of light and shade
+ * closest to where the noise worked out at every pixel put them.
+ */
+const FOREST_TURN = 2;
+const FOREST_CHANNEL = "z";
+
+/**
  * Patches of different species or age across the forest, at a point, world metres: a smooth
  * pattern about 55 m across, 0 to 1, that lightens or darkens the green of the canopy and of
- * the cards of leaves on it alike.
+ * the cards of leaves on it alike. Read from the noise volume (one of its noises, through a
+ * turn: see turnedNoise). It only tints, and a texel of it is 7 m, so the creases of the GPU's
+ * blend between texels never show. With `procedural`, noise3 as it was drawn before (kept for
+ * the frame study).
  */
-export function forestShade(p: Vec3Node): FloatNode {
-  return noise3(p.mul(FOREST_SHADE_SCALE)).mul(0.5).add(0.5);
+export function forestShade(volume: THREE.Data3DTexture, p: Vec3Node, procedural = false): FloatNode {
+  if (procedural) return noise3(p.mul(FOREST_SHADE_SCALE)).mul(0.5).add(0.5);
+  return volumeNoise(volume, turned(p.mul(FOREST_SHADE_SCALE), FOREST_TURN))[FOREST_CHANNEL].mul(0.5).add(0.5);
 }
 
-/** forestShade at a point, worked out on the CPU. */
+/** forestShade at a point, worked out on the CPU (in full, within about 1% of the GPU's read). */
 export function forestShadeAt(x: number, y: number, z: number): number {
-  return noise3At(x * FOREST_SHADE_SCALE, y * FOREST_SHADE_SCALE, z * FOREST_SHADE_SCALE) * 0.5 + 0.5;
+  const [r0, r1, r2] = TURN_ROWS[FOREST_TURN];
+  const qx = x * FOREST_SHADE_SCALE;
+  const qy = y * FOREST_SHADE_SCALE;
+  const qz = z * FOREST_SHADE_SCALE;
+  return volumeNoiseAt(r0[0] * qx + r0[1] * qy + r0[2] * qz, r1[0] * qx + r1[1] * qy + r1[2] * qz, r2[0] * qx + r2[1] * qy + r2[2] * qz, CHANNEL[FOREST_CHANNEL]) * 0.5 + 0.5;
 }
 
 /** Baked vertex data. See tools/worldgen/lib/shape.mjs for what each channel holds. */
@@ -920,9 +936,12 @@ const fadingClumpsFor = (worley: THREE.Data3DTexture, procedural: boolean) => Fn
 /**
  * The far mountains at a point of the ground (only past MOUNTAINS' first distance from the
  * centre): the height of the spurs and gullies the mesh is too coarse for, and of the raised
- * crests (x, metres), and the patches of darker and paler forest across them (y).
+ * crests (x, metres), and the patches of darker and paler forest across them (y). The patches
+ * only tint, so they are read from the noise volume (see turnedNoise); the spurs and gullies
+ * shape the light, and a texel of the volume would be metres across there, so they are worked
+ * out in full. Made for a noise volume.
  */
-const mountainDetail = Fn(
+const mountainDetailFor = (volume: THREE.Data3DTexture, procedural: boolean) => Fn(
   ([p]: [Vec3Node]) => {
     const detail = vec2(0, 0).toVar();
     If(p.xz.length().greaterThan(MOUNTAINS[0]), () => {
@@ -935,7 +954,7 @@ const mountainDetail = Fn(
       detail.assign(
         vec2(
           noise3(p.mul(1 / 90)).mul(14).add(noise3(p.mul(1 / 35).add(4.1)).mul(5)).mul(far).add(lift),
-          noise3(p.mul(1 / 420)).mul(0.6).add(noise3(p.mul(1 / 130).add(17.3)).mul(0.4)),
+          turnedNoise(volume, procedural, p.mul(1 / 420), 0, "z", 0).mul(0.6).add(turnedNoise(volume, procedural, p.mul(1 / 130), 1, "x", 17.3).mul(0.4)),
         ),
       );
     });
@@ -1196,7 +1215,7 @@ export function createCanopyMaterial(
   // larger than the triangles of the trees' meshes, so there they are worked out at the corners
   // of each triangle and blended across it, which comes out the same and spares every pixel a
   // noise. The ground's mesh is too coarse for that.
-  const stand = options.ground ? forestShade(p) : vertexStage(forestShade(p));
+  const stand = options.ground ? forestShade(volume, p, procedural) : vertexStage(forestShade(volume, p, procedural));
 
   const tone = clamp(hue.mul(0.62).add(stand.mul(0.26)).add(clump.sub(0.45).mul(0.42)).add(leaf.mul(0.14)), 0, 1);
   let color: Vec3Node = mix(rgb(palette.leafDark), rgb(palette.leafMid), smoothstep(0, 0.55, tone));
@@ -1227,7 +1246,7 @@ export function createCanopyMaterial(
   if (options.inner) color = color.mul(mix(float(1), float(0.16), inner));
   // The mountains beyond the rim (the ground mesh past MOUNTAINS metres from the centre).
   const far = options.ground ? smoothstep(MOUNTAINS[0], MOUNTAINS[1], p.xz.length()) : float(0);
-  const mountains = options.ground ? mountainDetail(p) : null;
+  const mountains = options.ground ? mountainDetailFor(volume, procedural)(p) : null;
   if (mountains) {
     // Spurs and gullies too small for the baked ground's mesh are shaded in, and the crests
     // raised out past where the plane flies (see mountainLift) are shaded as they stand.
@@ -1336,7 +1355,7 @@ export interface CanopyOptions {
   crown?: CrownSkin;
   /** Offer the frame study other ways to draw it, as this part of the scenery (see StudyVariants in sim/core/types.ts). */
   study?: string;
-  /** For the frame study: the detail noise and the clumps worked out at every pixel (noise3, worley3), as before they were read from the noise volumes. */
+  /** For the frame study: the detail noise, the clumps and the forest's patches worked out at every pixel (noise3, worley3), as before they were read from the noise volumes. */
   procedural?: boolean;
   /** For the frame study: the clumps of leaves worked out at every pixel (worley3), as before they were read from the Worley volume, and the rest as drawn. */
   oldClumps?: boolean;

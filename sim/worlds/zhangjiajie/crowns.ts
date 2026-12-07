@@ -370,6 +370,8 @@ export class CrownField {
   private leafTexture: THREE.DataTexture | null = null;
   /** The painted crowns' table (see paintedCrownTable), made when the ground first asks for them. */
   private paintedTable: THREE.DataTexture | null = null;
+  /** The scenery's Perlin noise volume, which the cards' shades of green read (see forestShade). */
+  private readonly volume: THREE.Data3DTexture;
 
   /**
    * @param map        Where the crowns stand and how fully they grow.
@@ -386,6 +388,7 @@ export class CrownField {
     options: { detail: boolean; sprays: boolean; castShadow: boolean; random: () => number; noise: SceneryNoise },
   ) {
     const { detail, castShadow } = options;
+    this.volume = options.noise.volume;
     const texture = new THREE.DataTexture(map.data, MAP_SIZE, MAP_SIZE, THREE.RGBAFormat, THREE.HalfFloatType);
     texture.minFilter = THREE.LinearFilter;
     texture.magFilter = THREE.LinearFilter;
@@ -690,7 +693,7 @@ export class CrownField {
     const height = conifer.select(level, y);
     const clumpLight = conifer.select(float(1), inClump.mul(0.5).add(0.5));
     const occlusion = hang.select(mix(float(0.3), float(0.12), drop), smoothstep(-0.15, 0.85, height).mul(0.75).add(0.1)).mul(clumpLight);
-    const stand = forestShade(centre);
+    const stand = forestShade(this.volume, centre);
     const tone = clamp(crown.hue.mul(0.75).add(stand.mul(0.25)).add(clumpRandom(2).sub(0.5).mul(0.14)).add(random(3).sub(0.5).mul(0.1)).sub(0.05), 0, 1);
     return { centre, normal: worldNormal, width, spin: random(4).mul(Math.PI * 2), tone, occlusion, seed };
   }
