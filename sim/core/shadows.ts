@@ -1,4 +1,30 @@
+import { RedFormat, ShadowNode, UnsignedShortType } from "three/webgpu";
 import type * as THREE from "three/webgpu";
+
+/** The two textures three.js (r187) draws a shadow map into (ShadowNode.setupRenderTarget, not in its typings). */
+type ShadowTargets = { shadowMap: THREE.RenderTarget; depthTexture: THREE.DepthTexture };
+type ShadowTargetMaker = { setupRenderTarget(shadow: THREE.LightShadow, builder: THREE.NodeBuilder): ShadowTargets };
+
+/**
+ * A light's shadows as three.js draws them, written out in fewer bytes.
+ *
+ * three.js draws a shadow map into a colour texture as well as the depths, and writes both out to
+ * memory every frame. The colour is only read for light let through see-through casters (the
+ * renderer's shadowMap.transmitted, which the sim leaves off), so here it is one byte a texel
+ * rather than four, and the depths are 16 bits rather than 32. A 16-bit depth steps 1/65,536 of
+ * the shadow camera's depth range, so it suits a light whose shadow bias is many of those steps and
+ * whose shadow camera is shallow enough that a step is small next to the shapes that cast. Give it
+ * to a light as `light.shadow.shadowNode = new LeanShadowNode(light, light.shadow)`, which three.js
+ * takes in place of its own (not in its typings).
+ */
+export class LeanShadowNode extends ShadowNode {
+  setupRenderTarget(shadow: THREE.LightShadow, builder: THREE.NodeBuilder): ShadowTargets {
+    const targets = (ShadowNode.prototype as unknown as ShadowTargetMaker).setupRenderTarget.call(this, shadow, builder);
+    targets.shadowMap.texture.format = RedFormat;
+    targets.depthTexture.type = UnsignedShortType;
+    return targets;
+  }
+}
 
 /** The part of three.js's renderer (r187) that builds the nodes a material is drawn with in a shadow pass. */
 interface ShadowNodeBuilder {

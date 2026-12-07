@@ -31,6 +31,7 @@
  */
 import * as THREE from "three/webgpu";
 import { lights, uniform } from "three/tsl";
+import { LeanShadowNode } from "../core/shadows";
 import type { CollisionField, QualityTier } from "../core/types";
 
 export interface VehicleLighting {
@@ -171,12 +172,17 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
   const own = new THREE.DirectionalLight();
   own.layers.set(VEHICLE_LAYER);
   const shadowSize = sun ? SHADOW_MAP[options.quality] : 0;
+  let shadowNode: LeanShadowNode | null = null;
   if (shadowSize > 0) {
     own.castShadow = true;
     own.shadow.mapSize.set(shadowSize, shadowSize);
     own.shadow.camera.layers.set(VEHICLE_LAYER);
     own.shadow.bias = -0.0004;
     own.shadow.normalBias = 0.02;
+    // Written out in fewer bytes each frame. The shadow camera is only as deep as the vehicle (see
+    // update), so a 16-bit depth steps a fraction of a millimetre, and the bias is 26 of those steps.
+    shadowNode = new LeanShadowNode(own, own.shadow);
+    (own.shadow as THREE.LightShadow & { shadowNode?: THREE.ShadowNode }).shadowNode = shadowNode;
     options.renderer.shadowMap.enabled = true;
   }
   scene.add(own, own.target);
@@ -320,6 +326,7 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
       }
       lit.length = 0;
       texture.dispose();
+      shadowNode?.dispose();
       own.shadow.dispose();
       scene.remove(own, own.target);
     },
