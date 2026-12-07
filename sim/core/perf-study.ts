@@ -21,9 +21,8 @@ import type { SpawnPoint, StudyVariants, Vec3Tuple } from "./types";
  *   is one colour with no light, shadow or noise worked out. Only opaque parts are drawn flat: a cut-out's shape
  *   is in its shading.
  * - A part drawn another way: a world's material can offer ways to draw its part that leave out one piece of its
- *   look, or work a piece out the way it was before a change (StudyVariants in types.ts; the rock's material also
- *   offers its ways as `userData.rockVariant`). The time each saves against the frame as drawn is what that piece
- *   costs. They are measured straight after the frame as drawn, so that the chip's clocks and warmth have moved as
+ *   look, or work a piece out another way (StudyVariants in types.ts). The time each saves against the frame as
+ *   drawn is what that piece costs. They are measured straight after the frame as drawn, so that the chip's clocks and warmth have moved as
  *   little as possible in between, and the frame as drawn is measured again after them, so that any drift shows.
  * - Half the pixels: how much of the time grows with the size of the picture.
  * - No multisampling: where triangles are about a pixel across, multisampling has a triangle shade every pixel
@@ -95,31 +94,15 @@ const PARTS: readonly Part[] = [
 ];
 const OPAQUE_PARTS = PARTS.filter((part) => part.opaque);
 
-/**
- * The ways the rock's material offers under `material.userData.rockVariant(name)` (see createRockMaterial in the
- * Zhangjiajie world), which the study reads as StudyVariants for the part "rock": the old noise is the rock as it
- * was before its middle-sized noise came from the noise volume; the others each leave one piece of its look out.
- */
-const ROCK_WAYS = [
-  { name: "procedural", label: "the old noise" },
-  { name: "noClose", label: "no close-up blocks, cracks or lichens" },
-  { name: "noRelief", label: "no relief" },
-  { name: "litOnly", label: "one colour, lit" },
-] as const;
-
-/** What a material can carry for the study: other ways to draw it, in either form. */
+/** What a material can carry for the study: other ways to draw it. */
 interface VariantData {
   studyVariants?: StudyVariants;
-  rockVariant?: (name: string) => THREE.Material | undefined;
 }
 
 /** The other ways a material offers to be drawn, if any. */
 function variantsOf(material: THREE.Material): StudyVariants | null {
   const data = material.userData as VariantData;
-  if (data.studyVariants && typeof data.studyVariants.get === "function") return data.studyVariants;
-  const rockVariant = data.rockVariant;
-  if (typeof rockVariant === "function") return { part: "rock", ways: ROCK_WAYS, get: (name) => rockVariant(name) };
-  return null;
+  return data.studyVariants && typeof data.studyVariants.get === "function" ? data.studyVariants : null;
 }
 
 /** One way to draw one part, as measured: the part, the way's name and label. */
