@@ -38,7 +38,7 @@ import {
   vec4,
 } from "three/tsl";
 import type { PaintedCanopy, SceneLight } from "./materials";
-import { createCardMaterial, createLeafTexture } from "./leaves";
+import { CARD_ORDER, createCardMaterial, createLeafTexture } from "./leaves";
 import { createCanopyMaterial, forestShade, type SceneryNoise } from "./materials";
 import { noise3 } from "../../atmosphere/noise";
 import {
@@ -450,6 +450,7 @@ export class CrownField {
         const material = createCardMaterial(this.sprayNodes(index, list), { right: this.right, up: this.up }, this.leafTexture, light);
         const mesh = new THREE.Mesh(geometry, material);
         mesh.name = `crown-sprays-${tier.inner}`;
+        mesh.renderOrder = CARD_ORDER;
         mesh.frustumCulled = false;
         mesh.receiveShadow = true;
         this.group.add(mesh);

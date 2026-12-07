@@ -2,6 +2,7 @@ import * as THREE from "three/webgpu";
 import { abs, attribute, cameraPosition, clamp, float, fract, hash, max, mix, pow, smoothstep, step, uint, uniform } from "three/tsl";
 import type { WorldAssets } from "./assets";
 import {
+  CARD_ORDER,
   FULL_DENSITY,
   FULL_SIZE,
   NEAR_HANDOVER,
@@ -359,6 +360,7 @@ export class RockLeaves {
 
     this.mesh = new THREE.Mesh(geometry, this.material);
     this.mesh.name = "rock-leaf-cards";
+    this.mesh.renderOrder = CARD_ORDER;
     this.mesh.receiveShadow = true;
     this.mesh.castShadow = false;
     // The cards move with the camera: there is no fixed box to cull them by.
