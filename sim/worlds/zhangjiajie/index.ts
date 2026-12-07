@@ -79,6 +79,29 @@ const sunShadowFilter = Fn(({ depthTexture, shadowCoord, shadow }: { depthTextur
   return looks.slice(1).reduce((sum, look) => sum.add(look), looks[0]).mul(1 / 5);
 });
 
+/** The two textures three draws a shadow map into (ShadowNode.setupRenderTarget, not in its typings). */
+type ShadowTargets = { shadowMap: THREE.RenderTarget; depthTexture: THREE.DepthTexture };
+type ShadowTargetMaker = { setupRenderTarget(shadow: THREE.LightShadow, builder: THREE.NodeBuilder): ShadowTargets };
+
+/**
+ * The sun's shadows as three draws them, written out in fewer bytes. three draws a shadow map
+ * into a colour texture as well as the depths, and writes both out to memory every frame. The
+ * colour is only ever read for light let through see-through casters (the renderer's
+ * shadowMap.transmitted, off here), so here it is one byte a texel rather than four. The depths
+ * are kept in 16 bits rather than 32: across the shadow camera's 5,150 m they step every 8 cm,
+ * far finer than the shadow's bias (0.0006 of that, about 3 m), so shadows fall where they did.
+ * Only a few scattered pixels, where leaves shade other leaves from about the bias away, come out
+ * a little lighter or darker. At 4,096 texels a side, 80 MB less is written each frame.
+ */
+class SunShadowNode extends THREE.ShadowNode {
+  setupRenderTarget(shadow: THREE.LightShadow, builder: THREE.NodeBuilder): ShadowTargets {
+    const targets = (THREE.ShadowNode.prototype as unknown as ShadowTargetMaker).setupRenderTarget.call(this, shadow, builder);
+    targets.shadowMap.texture.format = THREE.RedFormat;
+    targets.depthTexture.type = THREE.UnsignedShortType;
+    return targets;
+  }
+}
+
 /** How far from the centre the ground is indexed for collisions: past the turn-back line with room to spare, metres. */
 const COLLISION_RADIUS = 3000;
 
@@ -202,8 +225,10 @@ const createWorld: WorldFactory = () => {
         shadowCamera.updateProjectionMatrix();
         sun.shadow.bias = -0.0006;
         sun.shadow.normalBias = 1.2;
-        // three takes a light's own shadow filter where one is given (not in its typings).
-        (sun.shadow as THREE.LightShadow & { filterNode?: typeof sunShadowFilter }).filterNode = sunShadowFilter;
+        // three takes a light's own shadow filter and shadow node where they are given (not in its typings).
+        const own = sun.shadow as THREE.LightShadow & { filterNode?: typeof sunShadowFilter; shadowNode?: THREE.ShadowNode };
+        own.filterNode = sunShadowFilter;
+        own.shadowNode = new SunShadowNode(sun, sun.shadow);
       }
       const ambient = new THREE.HemisphereLight(
         new THREE.Color().setRGB(...atmosphere.sky.ambient),
