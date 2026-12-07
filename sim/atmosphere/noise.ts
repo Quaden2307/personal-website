@@ -135,45 +135,11 @@ export const noise3v = Fn(
 const STEP = [(-PCG_MUL) >>> 0, 0, PCG_MUL];
 
 /**
- * Visits the 27 cells around a point, each with one random point anywhere inside it, and hands
- * `visit` the squared distance from the point to each of them. As in MaterialX's Worley noise
- * with jitter 1.
- */
-function eachCell3(p: Vec3Node, visit: (squared: FloatNode) => void): void {
-  const cell = floor(p).toVar();
-  const f = p.sub(cell).toVar();
-  const x = cellBits(cell.x).mul(U(PCG_MUL)).add(U(PCG_ADD)).toVar();
-  const y = cellBits(cell.y).mul(U(PCG_MUL)).add(U(PCG_ADD)).toVar();
-  const z = cellBits(cell.z).mul(U(PCG_MUL)).add(U(PCG_ADD)).toVar();
-  for (let dx = -1; dx <= 1; dx++) {
-    const cx = dx === 0 ? x : x.add(U(STEP[dx + 1]));
-    for (let dy = -1; dy <= 1; dy++) {
-      const cy = dy === 0 ? y : y.add(U(STEP[dy + 1]));
-      for (let dz = -1; dz <= 1; dz++) {
-        const cz = dz === 0 ? z : z.add(U(STEP[dz + 1]));
-        // The rest of PCG3D: three random 32-bit numbers from the cell's three.
-        const a = cx.add(cy.mul(cz)).toVar();
-        const b = cy.add(cz.mul(a)).toVar();
-        const c = cz.add(a.mul(b)).toVar();
-        const a2 = a.bitXor(a.shiftRight(U(16))).toVar();
-        const b2 = b.bitXor(b.shiftRight(U(16))).toVar();
-        const c2 = c.bitXor(c.shiftRight(U(16))).toVar();
-        const a3 = a2.add(b2.mul(c2)).toVar();
-        const b3 = b2.add(c2.mul(a3)).toVar();
-        const c3 = c2.add(a3.mul(b3));
-        const d = vec3(unit(a3).add(dx), unit(b3).add(dy), unit(c3).add(dz)).sub(f);
-        visit(dot(d, d).toVar());
-      }
-    }
-  }
-}
-
-/**
- * For worley3, the 27 cells around a point's own, each as a choice along the three axes: 0 for
- * the point's own row, 1 for the neighbour on the side of the point's cell it lies nearer to,
- * 2 for the neighbour on the far side. First the eight with no far neighbour in them (the point's
- * own cell and the seven that share its nearest corner), then the other nineteen, those with
- * fewest far steps (then fewest near steps) first, which are the nearest.
+ * For the 3D Worley noises, the 27 cells around a point's own, each as a choice along the three
+ * axes: 0 for the point's own row, 1 for the neighbour on the side of the point's cell it lies
+ * nearer to, 2 for the neighbour on the far side. First the eight with no far neighbour in them
+ * (the point's own cell and the seven that share its nearest corner), then the other nineteen,
+ * those with fewest far steps (then fewest near steps) first, which are the nearest.
  */
 const OWN_SIDE: number[][] = [];
 const FAR_SIDE: number[][] = [];
@@ -183,113 +149,173 @@ const count = (cell: number[], choice: number) => cell.filter((c) => c === choic
 FAR_SIDE.sort((a, b) => count(a, 2) - count(b, 2) || count(a, 1) - count(b, 1));
 
 /**
- * 3D Worley noise: the distance to the nearest cell's point, 0 to about 1.2. A stand-in for
- * mx_worley_noise_float(p, 1), with the same 27 cells and points as eachCell3.
+ * The 27 cells around a point, each with one random point anywhere inside it (as in MaterialX's
+ * Worley noise with jitter 1), ready to be visited in any order by their choices along the axes
+ * (see OWN_SIDE): `squared` works out the squared distance from the point to a cell's random
+ * point, `gap` the squared distance from the point to the nearest edge of a cell off its own side
+ * (no point in that cell can be nearer), and `nearestFar` the least such gap.
  *
- * As worley3At does on the CPU, a cell whose nearest edge is further from the point than the
- * nearest point found so far is passed over without hashing: it cannot hold a nearer point, so
- * the answer is the same as from all 27, for far less work. The eight cells on the point's side
- * of its cell along every axis are always visited. Each of the other nineteen lies past the far
- * side of the point's cell along at least one axis, at least half a cell away, which is usually
- * further than a point among the first eight, so most pixels visit none of them.
+ * A cell whose gap is no less than the distance a noise still needs to beat cannot change it, so
+ * the noises pass such cells over without hashing them: the answer is the same as from all 27,
+ * for far less work. Each of the nineteen cells off the point's own side lies past the far side of
+ * its cell along at least one axis, at least half a cell away, which is often further than the
+ * points among the first eight.
+ */
+function worleyCells3(p: Vec3Node) {
+  const cell = floor(p).toVar();
+  const f = p.sub(cell).toVar();
+  const axes = [
+    [cell.x, f.x],
+    [cell.y, f.y],
+    [cell.z, f.z],
+  ].map(([c, along]) => {
+    // 1 where the point lies in the upper half of its cell, and toward which neighbour (+1 or -1).
+    const upper = step(0.5, along).toVar();
+    const side = upper.mul(2).sub(1).toVar();
+    const own = cellBits(c).mul(U(PCG_MUL)).add(U(PCG_ADD)).toVar();
+    // What a step of `side` cells adds to the cell's number after PCG's first step (see STEP).
+    const shift = uint(int(side)).mul(U(PCG_MUL)).toVar();
+    const nearGap = along.sub(upper);
+    const farGap = along.add(upper).sub(1);
+    return {
+      bits: [own, own.add(shift).toVar(), own.sub(shift).toVar()] as UintNode[],
+      offset: [null, side, side.negate()] as (FloatNode | null)[],
+      // The squared gap from the point to the row of cells: its own (none), the near and the far.
+      gap: [null, nearGap.mul(nearGap).toVar(), farGap.mul(farGap).toVar()] as (FloatNode | null)[],
+    };
+  });
+  const squared = (choice: number[]): FloatNode => {
+    const [x, y, z] = choice.map((c, i) => axes[i].bits[c]);
+    // The rest of PCG3D (Jarzynski and Olano): three random 32-bit numbers from the cell's three.
+    const a = x.add(y.mul(z)).toVar();
+    const b = y.add(z.mul(a)).toVar();
+    const c = z.add(a.mul(b)).toVar();
+    const a2 = a.bitXor(a.shiftRight(U(16))).toVar();
+    const b2 = b.bitXor(b.shiftRight(U(16))).toVar();
+    const c2 = c.bitXor(c.shiftRight(U(16))).toVar();
+    const a3 = a2.add(b2.mul(c2)).toVar();
+    const b3 = b2.add(c2.mul(a3)).toVar();
+    const c3 = c2.add(a3.mul(b3));
+    const [ox, oy, oz] = choice.map((c, i) => axes[i].offset[c]);
+    const along = (bits: UintNode, offset: FloatNode | null) => (offset ? unit(bits).add(offset) : unit(bits));
+    const d = vec3(along(a3, ox), along(b3, oy), along(c3, oz)).sub(f);
+    return dot(d, d);
+  };
+  const gap = (choice: number[]): FloatNode => {
+    const gaps = choice.map((c, i) => axes[i].gap[c]).filter((g): g is FloatNode => g !== null);
+    return gaps.slice(1).reduce<FloatNode>((sum, g) => sum.add(g), gaps[0]);
+  };
+  return { squared, gap, nearestFar: min(axes[0].gap[2]!, axes[1].gap[2]!, axes[2].gap[2]!) };
+}
+
+/**
+ * 3D Worley noise: the distance to the nearest cell's point, 0 to about 1.2. A stand-in for
+ * mx_worley_noise_float(p, 1), with the same cells and points as worley3At, which passes cells
+ * over in the same way (see worleyCells3). The eight cells on the point's side of its cell are
+ * always visited, and most pixels visit none of the other nineteen.
  */
 export const worley3 = Fn(
   ([p]: [Vec3Node]) => {
-    const cell = floor(p).toVar();
-    const f = p.sub(cell).toVar();
-    const axes = [
-      [cell.x, f.x],
-      [cell.y, f.y],
-      [cell.z, f.z],
-    ].map(([c, along]) => {
-      // 1 where the point lies in the upper half of its cell, and toward which neighbour (+1 or -1).
-      const upper = step(0.5, along).toVar();
-      const side = upper.mul(2).sub(1).toVar();
-      const own = cellBits(c).mul(U(PCG_MUL)).add(U(PCG_ADD)).toVar();
-      // What a step of `side` cells adds to the cell's number after PCG's first step (see STEP).
-      const shift = uint(int(side)).mul(U(PCG_MUL)).toVar();
-      const nearGap = along.sub(upper);
-      const farGap = along.add(upper).sub(1);
-      return {
-        bits: [own, own.add(shift).toVar(), own.sub(shift).toVar()] as UintNode[],
-        offset: [null, side, side.negate()] as (FloatNode | null)[],
-        // The squared gap from the point to the row of cells: its own (none), the near and the far.
-        gap: [null, nearGap.mul(nearGap).toVar(), farGap.mul(farGap).toVar()] as (FloatNode | null)[],
-      };
-    });
+    const cells = worleyCells3(p);
     const nearest = float(8).toVar();
     const visit = (choice: number[]) => {
-      const [x, y, z] = choice.map((c, i) => axes[i].bits[c]);
-      // The rest of PCG3D, as in eachCell3.
-      const a = x.add(y.mul(z)).toVar();
-      const b = y.add(z.mul(a)).toVar();
-      const c = z.add(a.mul(b)).toVar();
-      const a2 = a.bitXor(a.shiftRight(U(16))).toVar();
-      const b2 = b.bitXor(b.shiftRight(U(16))).toVar();
-      const c2 = c.bitXor(c.shiftRight(U(16))).toVar();
-      const a3 = a2.add(b2.mul(c2)).toVar();
-      const b3 = b2.add(c2.mul(a3)).toVar();
-      const c3 = c2.add(a3.mul(b3));
-      const [ox, oy, oz] = choice.map((c, i) => axes[i].offset[c]);
-      const along = (bits: UintNode, offset: FloatNode | null) => (offset ? unit(bits).add(offset) : unit(bits));
-      const d = vec3(along(a3, ox), along(b3, oy), along(c3, oz)).sub(f);
-      nearest.assign(min(nearest, dot(d, d)));
+      nearest.assign(min(nearest, cells.squared(choice)));
     };
     for (const choice of OWN_SIDE) visit(choice);
-    If(min(axes[0].gap[2]!, axes[1].gap[2]!, axes[2].gap[2]!).lessThan(nearest), () => {
-      for (const choice of FAR_SIDE) {
-        const gaps = choice.map((c, i) => axes[i].gap[c]).filter((g): g is FloatNode => g !== null);
-        const gap = gaps.slice(1).reduce<FloatNode>((sum, g) => sum.add(g), gaps[0]);
-        If(gap.lessThan(nearest), () => visit(choice));
-      }
+    If(cells.nearestFar.lessThan(nearest), () => {
+      for (const choice of FAR_SIDE) If(cells.gap(choice).lessThan(nearest), () => visit(choice));
     });
     return sqrt(nearest);
   },
   { p: "vec3", return: "float" },
 );
 
-/** 3D Worley noise: the squared distances to the nearest and the second nearest cell's points. A stand-in for mx_worley_noise_vec2(p, 1) on a 3D point. */
+/**
+ * 3D Worley noise: the squared distances to the nearest and the second nearest cell's points. A
+ * stand-in for mx_worley_noise_vec2(p, 1) on a 3D point. A cell is passed over where it cannot
+ * hold a point nearer than the second nearest found so far (see worleyCells3).
+ */
 export const worley3Pair = Fn(
   ([p]: [Vec3Node]) => {
+    const cells = worleyCells3(p);
     const first = float(8).toVar();
     const second = float(8).toVar();
-    eachCell3(p, (squared) => {
+    const visit = (choice: number[]) => {
+      const squared = cells.squared(choice).toVar();
       second.assign(min(second, max(first, squared)));
       first.assign(min(first, squared));
+    };
+    for (const choice of OWN_SIDE) visit(choice);
+    If(cells.nearestFar.lessThan(second), () => {
+      for (const choice of FAR_SIDE) If(cells.gap(choice).lessThan(second), () => visit(choice));
     });
     return vec2(first, second);
   },
   { p: "vec3", return: "vec2" },
 );
 
-/** 2D Worley noise: the squared distances to the nearest and the second nearest cell's points. A stand-in for mx_worley_noise_vec2(p, 1) on a 2D point. */
+/**
+ * 2D Worley noise: the squared distances to the nearest and the second nearest cell's points. A
+ * stand-in for mx_worley_noise_vec2(p, 1) on a 2D point. As in 3D (see worleyCells3), the four
+ * cells on the point's side of its cell are visited first, and each of the other five only where
+ * it could hold a point nearer than the second nearest found so far: the same answer as from all
+ * nine.
+ */
 export const worley2Pair = Fn(
   ([p]: [Vec2Node]) => {
     const cell = floor(p).toVar();
     const f = p.sub(cell).toVar();
-    const x = cellBits(cell.x).mul(U(PCG_MUL)).add(U(PCG_ADD)).toVar();
-    const y = cellBits(cell.y).mul(U(PCG_MUL)).add(U(PCG_ADD)).toVar();
+    const axes = [
+      [cell.x, f.x],
+      [cell.y, f.y],
+    ].map(([c, along]) => {
+      const upper = step(0.5, along).toVar();
+      const side = upper.mul(2).sub(1).toVar();
+      const own = cellBits(c).mul(U(PCG_MUL)).add(U(PCG_ADD)).toVar();
+      const shift = uint(int(side)).mul(U(PCG_MUL)).toVar();
+      const nearGap = along.sub(upper);
+      const farGap = along.add(upper).sub(1);
+      return {
+        bits: [own, own.add(shift).toVar(), own.sub(shift).toVar()] as UintNode[],
+        offset: [null, side, side.negate()] as (FloatNode | null)[],
+        gap: [null, nearGap.mul(nearGap).toVar(), farGap.mul(farGap).toVar()] as (FloatNode | null)[],
+      };
+    });
     const first = float(8).toVar();
     const second = float(8).toVar();
-    for (let dx = -1; dx <= 1; dx++) {
-      const cx = dx === 0 ? x : x.add(U(STEP[dx + 1]));
-      for (let dy = -1; dy <= 1; dy++) {
-        const cy = dy === 0 ? y : y.add(U(STEP[dy + 1]));
-        // The rest of PCG2D (Jarzynski and Olano): two random 32-bit numbers from the cell's two.
-        const a = cx.add(cy.mul(U(PCG_MUL))).toVar();
-        const b = cy.add(a.mul(U(PCG_MUL))).toVar();
-        const a2 = a.bitXor(a.shiftRight(U(16))).toVar();
-        const b2 = b.bitXor(b.shiftRight(U(16))).toVar();
-        const a3 = a2.add(b2.mul(U(PCG_MUL))).toVar();
-        const b3 = b2.add(a3.mul(U(PCG_MUL))).toVar();
-        const a4 = a3.bitXor(a3.shiftRight(U(16)));
-        const b4 = b3.bitXor(b3.shiftRight(U(16)));
-        const d = vec2(unit(a4).add(dx), unit(b4).add(dy)).sub(f);
-        const squared = dot(d, d).toVar();
-        second.assign(min(second, max(first, squared)));
-        first.assign(min(first, squared));
-      }
-    }
+    const visit = (cx: number, cy: number) => {
+      const x = axes[0].bits[cx];
+      const y = axes[1].bits[cy];
+      // The rest of PCG2D (Jarzynski and Olano): two random 32-bit numbers from the cell's two.
+      const a = x.add(y.mul(U(PCG_MUL))).toVar();
+      const b = y.add(a.mul(U(PCG_MUL))).toVar();
+      const a2 = a.bitXor(a.shiftRight(U(16))).toVar();
+      const b2 = b.bitXor(b.shiftRight(U(16))).toVar();
+      const a3 = a2.add(b2.mul(U(PCG_MUL))).toVar();
+      const b3 = b2.add(a3.mul(U(PCG_MUL))).toVar();
+      const a4 = a3.bitXor(a3.shiftRight(U(16)));
+      const b4 = b3.bitXor(b3.shiftRight(U(16)));
+      const ox = axes[0].offset[cx];
+      const oy = axes[1].offset[cy];
+      const d = vec2(ox ? unit(a4).add(ox) : unit(a4), oy ? unit(b4).add(oy) : unit(b4)).sub(f);
+      const squared = dot(d, d).toVar();
+      second.assign(min(second, max(first, squared)));
+      first.assign(min(first, squared));
+    };
+    for (const cx of [0, 1]) for (const cy of [0, 1]) visit(cx, cy);
+    const farX = axes[0].gap[2]!;
+    const farY = axes[1].gap[2]!;
+    If(min(farX, farY).lessThan(second), () => {
+      If(farX.lessThan(second), () => {
+        visit(2, 0);
+        visit(2, 1);
+      });
+      If(farY.lessThan(second), () => {
+        visit(0, 2);
+        visit(1, 2);
+      });
+      If(farX.add(farY).lessThan(second), () => visit(2, 2));
+    });
     return vec2(first, second);
   },
   { p: "vec2", return: "vec2" },

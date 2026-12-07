@@ -47,6 +47,11 @@ const STEEP = [0.6, 1.6] as const;
  * average tone by the second, metres: one crown is then three pixels across.
  */
 export const PAINTED_SEEN = [1.3, 3.2] as const;
+/**
+ * Seen from the side, a crown painted on the ground past the meshes (see paintedCanopy in
+ * crowns.ts) covers at most this many times its width of the ground behind it.
+ */
+export const PAINTED_REACH = 1.6;
 /** Broadleaf crowns bigger than this (of 0 to 1) are trees that stand out above the rest. */
 export const EMERGENT = 0.94;
 /**
@@ -368,12 +373,25 @@ export const PAINTED_CELLS = 271;
  * instead of working it out from its cell's number at every pixel. The same numbers as
  * crowns.ts works out on the GPU (crownOf), to a GPU's rounding. A row of cells per row of the
  * table, two texels a cell, side by side:
- * - its middle (x, z), its size before the ground scales it (0.8 to 1.65), and its foot's height;
+ * - its middle (x, z), how far across the ground from its middle it can make any difference to a
+ *   pixel (see paintedReach), and its foot's height;
  * - its width and height as drawn (negative width for a conifer), how far it is lifted, and its
  *   shade of green, plus 2 where it grows too little to be painted.
  * Four numbers a texel, for a texture of 4 * PAINTED_CELLS by 2 * PAINTED_CELLS RGBA floats.
  */
 export function paintedCrownTable(map: CrownMap): Float32Array {
+  /**
+   * How far across the ground from a painted crown's middle a pixel can be and still be
+   * changed by it, metres, from its width as drawn (0 where none grows) and its size before
+   * the ground scales it. A pixel is covered by a crown where it lies within its width of the
+   * crown's middle, measured across the line of sight, which seen from the side reaches out
+   * PAINTED_REACH times as far over the ground; and the crown's rim is softened across half a
+   * pixel either side, a pixel being at most the second of PAINTED_SEEN across. The GPU looks
+   * no further than this for each crown, and never further than the biggest crown of its size
+   * could reach (it once looked that far for every crown).
+   */
+  const paintedReach = (width: number, base: number) =>
+    Math.min(PAINTED_REACH * (Math.abs(width) + PAINTED_SEEN[1] / 2), base * (CELL / 2) * BROAD_SCALE * 1.25 * PAINTED_REACH * (1 + SLOPE_SPREAD));
   const side = 2 * PAINTED_CELLS;
   const table = new Float32Array(side * side * 8);
   for (let j = 0; j < side; j++) {
@@ -389,7 +407,7 @@ export function paintedCrownTable(map: CrownMap): Float32Array {
       const texels = map.texelsAt(x, z);
       table[k] = x;
       table[k + 1] = z;
-      table[k + 2] = base;
+      table[k + 2] = paintedReach(0, base);
       table[k + 3] = map.blend(map.foot, texels);
       // Where no crown grows (outside the forest, in the chunks, on cliffs) it is drawn no size at all.
       const grow = map.blend(map.growth, texels) * (1 - smooth(EDGE_START, EDGE_END, Math.sqrt(x * x + z * z)));
@@ -417,6 +435,7 @@ export function paintedCrownTable(map: CrownMap): Float32Array {
       }
       const hue = conifer ? random(R.hue) * 0.22 : random(R.hue) * 0.87 + 0.13;
       table[k + 4] = (conifer ? -width : width) * grow;
+      table[k + 2] = paintedReach(width * grow, base);
       table[k + 5] = height * grow;
       table[k + 6] = raise * grow;
       table[k + 7] = hue + (grow > 0.02 ? 0 : 2);

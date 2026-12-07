@@ -43,6 +43,7 @@ import {
   vec2,
   vec3,
   vec4,
+  vertexStage,
 } from "three/tsl";
 import { PAINTED_SEEN, STREAM } from "./crownLayout";
 import { noise3, noise3At, noise3v, volumeNoise, worley2Pair, worley3, worley3At, worley3Pair } from "../../atmosphere/noise";
@@ -705,7 +706,7 @@ export function createRockMaterial(volume: THREE.Data3DTexture, options: RockOpt
   if (options.litOnly) material.colorNode = mix(rgb(palette.rockDark), rgb(palette.rockLight), 0.5).mul(mix(float(0.45), float(1), occlusion));
 
   // The same rock with parts of it left out or worked out the old way, for the frame study to
-  // time against it (see RockOptions): made when first asked for, and kept.
+  // time against it (see RockOptions): made when first asked for, kept, and freed with it.
   const variants = new Map<RockVariant, THREE.MeshStandardNodeMaterial>();
   material.userData.rockVariant = (name: RockVariant): THREE.MeshStandardNodeMaterial => {
     let variant = variants.get(name);
@@ -717,6 +718,10 @@ export function createRockMaterial(volume: THREE.Data3DTexture, options: RockOpt
     }
     return variant;
   };
+  material.addEventListener("dispose", () => {
+    for (const variant of variants.values()) variant.dispose();
+    variants.clear();
+  });
   return material;
 }
 
@@ -837,9 +842,14 @@ const mountainDetail = Fn(
     const detail = vec2(0, 0).toVar();
     If(p.xz.length().greaterThan(MOUNTAINS[0]), () => {
       const far = smoothstep(MOUNTAINS[0], MOUNTAINS[1], p.xz.length());
+      // The raised crests start further out still (see mountainLift, which is 0 inside RUGGED).
+      const lift = float(0).toVar();
+      If(p.xz.length().greaterThan(RUGGED[0]), () => {
+        lift.assign(mountainLift(p));
+      });
       detail.assign(
         vec2(
-          noise3(p.mul(1 / 90)).mul(14).add(noise3(p.mul(1 / 35).add(4.1)).mul(5)).mul(far).add(mountainLift(p)),
+          noise3(p.mul(1 / 90)).mul(14).add(noise3(p.mul(1 / 35).add(4.1)).mul(5)).mul(far).add(lift),
           noise3(p.mul(1 / 420)).mul(0.6).add(noise3(p.mul(1 / 130).add(17.3)).mul(0.4)),
         ),
       );
@@ -1096,8 +1106,11 @@ export function createCanopyMaterial(
   const fine = canopyDetail(p, footprint);
   const lumps = fine.x;
   const leaf = fine.y;
-  // Patches of different species or age across the forest.
-  const stand = forestShade(p);
+  // Patches of different species or age across the forest. They are tens of metres across, far
+  // larger than the triangles of the trees' meshes, so there they are worked out at the corners
+  // of each triangle and blended across it, which comes out the same and spares every pixel a
+  // noise. The ground's mesh is too coarse for that.
+  const stand = options.ground ? forestShade(p) : vertexStage(forestShade(p));
 
   const tone = clamp(hue.mul(0.62).add(stand.mul(0.26)).add(clump.sub(0.45).mul(0.42)).add(leaf.mul(0.14)), 0, 1);
   let color: Vec3Node = mix(rgb(palette.leafDark), rgb(palette.leafMid), smoothstep(0, 0.55, tone));

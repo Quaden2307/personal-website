@@ -57,11 +57,11 @@ import {
   MAP_HALF,
   MAP_SIZE,
   PAINTED_CELLS,
+  PAINTED_REACH,
   PAINTED_SEEN,
   R,
   SINK,
   SKIRT_POLAR,
-  SLOPE_SPREAD,
   STAND,
   STAND_EDGE,
   STREAM,
@@ -91,11 +91,6 @@ type UintNode = THREE.Node<"uint">;
  * made there too.
  */
 
-/**
- * Seen from the side, a crown painted on the ground past the meshes (see paintedCanopy) covers
- * at most this many times its width of the ground behind it.
- */
-const PAINTED_REACH = 1.6;
 /** How dark a painted crown is at its rim, and on its side away from the light, against its lit top. */
 const PAINTED_RIM_SHADE = 0.45;
 const PAINTED_FAR_SIDE = 0.5;
@@ -492,7 +487,7 @@ export class CrownField {
     const conifer = random(R.kind).lessThan(chance);
     const place = vec2(x, z);
     const sample = texture(this.map, place.add(MAP_HALF).div(2 * MAP_HALF)).level(float(0));
-    // Many middling crowns and a few big ones, as in a real forest; bigger on steep ground (see SLOPE_SPREAD).
+    // Many middling crowns and a few big ones, as in a real forest; bigger on steep ground (see SLOPE_SPREAD in crownLayout.ts).
     const radius = float(CELL / 2).mul(size.mul(size.sqrt()).mul(0.85).add(0.8)).mul(sample.a);
     // Broadleaf: round, a little oval, some lifted clear of the rest; the biggest are bigger still.
     const emergent = size.greaterThan(EMERGENT);
@@ -762,37 +757,40 @@ export class CrownField {
           for (let dx = -1; dx <= 1; dx++) {
             const i = column.add(dx).mul(2);
             const j = row.add(dz);
-            // First, cheaply, whether this cell's crown could reach the point at its biggest.
+            // First, cheaply, whether this cell's crown could make any difference to the point
+            // (see paintedCrownTable: how far its reach is).
             const place = textureLoad(table, ivec2(i, j)).toVar();
-            const reach = place.z.mul((CELL / 2) * BROAD_SCALE * 1.25 * PAINTED_REACH * (1 + SLOPE_SPREAD));
-            If(p.xz.sub(place.xy).length().lessThan(reach), () => {
+            If(p.xz.sub(place.xy).length().lessThan(place.z), () => {
               const crown = textureLoad(table, ivec2(i.add(1), j)).toVar();
               const conifer = crown.x.lessThan(0);
               const width = crown.x.abs();
               const tall = crown.y;
               const offset = p.sub(vec3(place.x, place.w, place.y));
               const ahead = dot(offset, view);
-              const away = sqrt(max(dot(offset, offset).sub(float(1).sub(keepAhead).mul(ahead.mul(ahead))), 0));
-              const out = away.div(max(width, 0.01));
-              // A dome rounded off toward its rim, as a crown's lumps round it; a cone curved in toward its tip.
-              const dome = max(float(1).sub(out.mul(out)), 0);
-              const coneOut = pow(min(out, 1), 1 / CONE_TAPER);
-              const cone = max(float(1).sub(coneOut), 0);
-              const up = conifer.select(cone, dome);
-              const height = tall.mul(up).add(crown.z);
-              // A crown that grows too little to paint has 2 added to its shade (see paintedCrownTable).
-              If(out.lessThan(1).and(crown.w.lessThan(1.5)).and(height.greaterThan(top)), () => {
-                // The crown's surface there leans out from its middle, steeper toward its rim:
-                // lit on the side toward the light, darker on the far side and down its sides,
-                // where its neighbours shade it.
-                const slope = conifer.select(coneOut.div(max(out.mul(out), 0.0004)).mul(1 / CONE_TAPER), float(2)).mul(tall).div(max(width, 0.01));
-                const lean = offset.xz.div(max(width, 0.01)).mul(slope);
-                const toward = smoothstep(-0.25, 0.75, dot(normalize(vec3(lean.x, 1, lean.y)), toLight));
-                top.assign(height);
-                hue.assign(crown.w);
-                lit.assign(mix(float(PAINTED_RIM_SHADE), float(1), smoothstep(0, 0.8, up)).mul(mix(float(PAINTED_FAR_SIDE), float(1), toward)));
-              });
+              const away = sqrt(max(dot(offset, offset).sub(float(1).sub(keepAhead).mul(ahead.mul(ahead))), 0)).toVar();
+              const out = away.div(max(width, 0.01)).toVar();
               edge.assign(max(edge, width.sub(away)));
+              // Only a crown that covers the point can be its top. A crown that grows too little
+              // to paint has 2 added to its shade (see paintedCrownTable).
+              If(out.lessThan(1).and(crown.w.lessThan(1.5)), () => {
+                // A dome rounded off toward its rim, as a crown's lumps round it; a cone curved in toward its tip.
+                const dome = max(float(1).sub(out.mul(out)), 0);
+                const coneOut = pow(min(out, 1), 1 / CONE_TAPER);
+                const cone = max(float(1).sub(coneOut), 0);
+                const up = conifer.select(cone, dome);
+                const height = tall.mul(up).add(crown.z);
+                If(height.greaterThan(top), () => {
+                  // The crown's surface there leans out from its middle, steeper toward its rim:
+                  // lit on the side toward the light, darker on the far side and down its sides,
+                  // where its neighbours shade it.
+                  const slope = conifer.select(coneOut.div(max(out.mul(out), 0.0004)).mul(1 / CONE_TAPER), float(2)).mul(tall).div(max(width, 0.01));
+                  const lean = offset.xz.div(max(width, 0.01)).mul(slope);
+                  const toward = smoothstep(-0.25, 0.75, dot(normalize(vec3(lean.x, 1, lean.y)), toLight));
+                  top.assign(height);
+                  hue.assign(crown.w);
+                  lit.assign(mix(float(PAINTED_RIM_SHADE), float(1), smoothstep(0, 0.8, up)).mul(mix(float(PAINTED_FAR_SIDE), float(1), toward)));
+                });
+              });
             });
           }
         }
