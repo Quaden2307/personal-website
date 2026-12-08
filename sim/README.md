@@ -154,6 +154,7 @@ With the visit starting on foot there is also `__sim.walk`, for walking by scrip
 | `__sim.walk.use()` | What `E` does |
 | `__sim.walk.board()` | Straight into the air from the gate, without the walk or the fade |
 | `__sim.walk.restart()` | Back to the plaza, on foot, without a ticket |
+| `__sim.walk.hop()` | The walker's little jump for joy, as on taking the ticket and on boarding |
 | `__sim.walk.setLook({ yaw, pitch })` | Holds the view turned around the walker (degrees), as the mouse would; `null` lets it swing back |
 | `__sim.walk.showFloor(true)` | Draws the floor the walker may stand on as a chequered sheet, to check it against the drawn plaza, stairs and gate, and the landmark as a bright marker |
 

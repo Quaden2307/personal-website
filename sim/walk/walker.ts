@@ -1,7 +1,8 @@
 /**
  * The walker on screen: one of the little cone-and-ball people (figure.ts),
  * in a colour of their own, who bobs and waddles from foot to foot as they
- * walk, leans into a run, and breathes while standing still.
+ * walk, leans into a run, breathes while standing still, and gives a little
+ * jump for joy when something good happens.
  *
  * Their shadow is drawn by hand on the ground under them. The scenery's sun
  * draws shadows far too coarsely for something a metre tall, so the walker's
@@ -48,6 +49,10 @@ const SQUASH = 0.035;
 const TURN_STRIDE = 0.22;
 /** Speed (m/s) at which the walk is in full swing. */
 const FULL_SWING = 1.2;
+/** A jump for joy: how high the feet leave the ground (m), how long it lasts (s), and how much taller the body stretches going up and squashes coming down. */
+const HOP_HEIGHT = 0.3;
+const HOP_TIME = 0.42;
+const HOP_STRETCH = 0.1;
 
 /** The shadow sheet: how far it sits above the ground (m), and its size across and behind the feet. */
 const SHADOW_LIFT = 0.02;
@@ -84,6 +89,8 @@ export class Walker {
   private readonly sunlit = uniform(1);
   /** How high the head's centre is above the feet this frame (m), so its shadow bobs with it. */
   private readonly headHeight = uniform(FIGURE.headHeight);
+  /** How high the feet are off the ground this frame (m), in a jump: the shadow moves away from them and the dark under them goes. */
+  private readonly lifted = uniform(0);
   /** The colour shade takes on under the sky, relative to ground in full sun. */
   private readonly shadeTint = uniform(new THREE.Color(0.42, 0.46, 0.56));
 
@@ -109,6 +116,8 @@ export class Walker {
   private time = 0;
   private shade = 1;
   private shadeKnown = false;
+  /** Seconds into a jump for joy, or null on the ground. */
+  private hopping: number | null = null;
 
   constructor(
     scene: THREE.Scene,
@@ -151,6 +160,12 @@ export class Walker {
     this.pace = 0;
     this.swing = 0;
     this.shadeKnown = false;
+    this.hopping = null;
+  }
+
+  /** A little jump for joy, wherever the walker is and whatever they are doing. */
+  hop(): void {
+    if (this.hopping === null) this.hopping = 0;
   }
 
   /** True if the world's sun has moved since the walker's shadow was last laid out, so a paused view should lay it out again. */
@@ -193,10 +208,26 @@ export class Walker {
     const landing = (1 - lift) ** 3;
     const breathing = Math.sin(this.time * 2.2) * 0.012 * (1 - swing);
     const squash = SQUASH * landing * swing;
+    // A jump for joy: up and down again, stretching on the way up and squashing on the way down.
+    let hop = 0;
+    let stretch = 0;
+    if (this.hopping !== null) {
+      this.hopping += dt;
+      const through = this.hopping / HOP_TIME;
+      if (through >= 1) {
+        this.hopping = null;
+      } else {
+        hop = 4 * HOP_HEIGHT * through * (1 - through);
+        stretch = HOP_STRETCH * Math.sin(through * Math.PI * 2);
+      }
+    }
+    this.lifted.value = hop;
     const body = this.figure.object;
-    body.position.set(pose.x, pose.y + BOB * lift * swing, pose.z);
+    body.position.set(pose.x, pose.y + BOB * lift * swing + hop, pose.z);
     body.rotation.set(-LEAN * clamp(this.pace / WALK.run, 0, 1) * swing, pose.heading, WADDLE * Math.sin(phase) * swing);
-    body.scale.set(1 + squash * 0.5, 1 - squash + breathing, 1 + squash * 0.5);
+    const tall = 1 - squash + breathing + stretch;
+    const wide = 1 + squash * 0.5 - stretch * 0.5;
+    body.scale.set(wide, tall, wide);
     // The head rocks a little less than the body, as if balancing.
     this.figure.head.rotation.z = -0.4 * WADDLE * Math.sin(phase) * swing;
     this.headHeight.value = (FIGURE.headHeight + BOB * lift * swing) * body.scale.y;
@@ -225,9 +256,9 @@ export class Walker {
     const high = Math.max(toSun.y, LOWEST_SUN);
     const along = Math.sqrt(1 - high * high) / high;
     this.along.value = along;
-    // Far enough to hold the head's shadow: its middle falls `along` metres away for each metre of the head's height,
-    // and it is stretched away from the sun by one over the sine of the sun's height.
-    const reach = (FIGURE.headHeight + BOB) * along + FIGURE.headRadius / high + 0.15;
+    // Far enough to hold the head's shadow at the top of a jump: its middle falls `along` metres away for each metre
+    // of the head's height, and it is stretched away from the sun by one over the sine of the sun's height.
+    const reach = (FIGURE.headHeight * (1 + HOP_STRETCH) + BOB + HOP_HEIGHT) * along + FIGURE.headRadius / high + 0.15;
     this.reach.value = reach;
 
     // In the scenery's shade the sun casts nothing, so the walker's own cast shadow goes too.
@@ -302,10 +333,13 @@ export class Walker {
     const along = this.along;
     const reach = this.reach;
     const headHeight = this.headHeight;
+    const lifted = this.lifted;
     // Metres on the ground: across the feet, and away from the sun from the feet.
     const across = positionLocal.x.mul(SHADOW_WIDTH);
     const away = positionLocal.y.mul(reach.add(SHADOW_BEHIND)).sub(SHADOW_BEHIND);
-    const point = vec2(across, away);
+    const ground = vec2(across, away);
+    // In a jump everything the walker casts moves away from the sun by as much as the feet are off the ground.
+    const point = vec2(across, away.sub(lifted.mul(along)));
 
     // The cone's shadow: from its round base at the feet to where its neck meets the head, as a capsule that narrows.
     const neckHeight = FIGURE.headHeight - FIGURE.headRadius * 0.9;
@@ -326,10 +360,13 @@ export class Walker {
     const headAt = vec2(0, along.mul(headHeight));
     const radii = vec2(FIGURE.headRadius, float(FIGURE.headRadius).div(high));
     const head = length(point.sub(headAt).div(radii)).sub(1).mul(FIGURE.headRadius);
-    const edge = mix(float(0.025), float(0.09), point.y.div(reach).clamp(0, 1));
+    // The edge is softer the higher the part that casts it: sharp at the feet, softest at the top of the head.
+    const height = point.y.div(along.max(0.05)).add(lifted);
+    const edge = mix(float(0.025), float(0.09), height.div(FIGURE.headHeight + FIGURE.headRadius).clamp(0, 1));
     const cast = float(1).sub(smoothstep(edge.negate(), edge, cone.min(head))).mul(this.sunlit);
-    // Where little light gets in, right under the walker.
-    const contact = float(1).sub(smoothstep(0.0, 0.48, length(point))).pow(1.6).mul(CONTACT);
+    // Where little light gets in, right under the walker while they stand on the ground.
+    const grounded = float(1).sub(smoothstep(0.0, 0.25, lifted));
+    const contact = float(1).sub(smoothstep(0.0, 0.48, length(ground))).pow(1.6).mul(CONTACT).mul(grounded);
     const colour = mix(vec3(1, 1, 1), this.shadeTint, cast).mul(mix(float(1), float(0.55), contact));
     material.colorNode = colour;
     material.opacityNode = float(1);

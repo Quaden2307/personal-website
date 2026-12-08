@@ -58,6 +58,8 @@ export interface WalkDebugHandle {
   board(): void;
   /** Back to the plaza, on foot, without a ticket. */
   restart(): void;
+  /** The walker's little jump for joy, as on taking the ticket. */
+  hop(): void;
   /** Holds the view turned this far around the walker (degrees), as the mouse would; null lets it swing back. */
   setLook(angles: { yaw: number; pitch: number } | null): void;
   /** Draws the floor the walker may stand on as a chequered sheet and the landmark as a marker, to check them against the scenery (sim/walk/floor-preview.ts). */
@@ -216,11 +218,13 @@ export class WalkSession implements Pilot {
     const prompt = this.prompt();
     if (prompt === "ticket") {
       this.ticket = true;
+      this.walker.hop();
       this.listener.onEvent?.("ticket");
     } else if (prompt === "board") {
       this.stage = "boarding";
       this.boarding = 0;
       this.arriving = 0;
+      this.walker.hop();
       this.listener.onEvent?.("boarding");
     }
   }
@@ -330,6 +334,7 @@ export class WalkSession implements Pilot {
         this.takeOff();
       },
       restart: () => this.restart(),
+      hop: () => this.walker.hop(),
       setLook: (angles) => {
         this.look.pin(angles === null ? null : { yaw: angles.yaw / DEG, pitch: angles.pitch / DEG });
         if (this.stage !== "flying") this.camera.update(this.pose, this.look, 0);
