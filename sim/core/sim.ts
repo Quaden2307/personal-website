@@ -4,7 +4,7 @@ import { installDebugHandle } from "./debug";
 import { FixedClock } from "./loop";
 import { createOverlay, type Overlay } from "./overlay";
 import { FrameProfiler, HIDDEN_LAYER, type DrawCount, type PerfReport } from "./perf";
-import { runPerfStudy } from "./perf-study";
+import { runPerfStudy, type StudyView } from "./perf-study";
 import { createRng } from "./rng";
 import { measureRefresh, ResolutionGovernor } from "./resolution";
 import { keepColourOutOfShadows } from "./shadows";
@@ -168,6 +168,8 @@ export class Sim {
   private studyRatio: number | null = null;
   /** While the frame study times the screen's refresh: nothing is drawn, though the browser's frames still come. */
   private idling = false;
+  /** Views the frame study measures besides the world's bookmarks: where a visitor on foot stands (offerStudyViews). */
+  private readonly studyViews: StudyView[] = [];
 
   private constructor(parts: SimParts) {
     this.host = parts.host;
@@ -485,6 +487,27 @@ export class Sim {
     return Math.min(window.devicePixelRatio || 1, this.params.pixelRatio ?? pixelRatioCap[this.quality]);
   }
 
+  /**
+   * Gives the frame study (?perf=study) views to measure besides the world's bookmarks: where a visitor on foot
+   * stands and looks (sim/walk/views.ts). The study begins a moment after the simulator has started, so whoever
+   * started it offers them straight away.
+   */
+  offerStudyViews(views: readonly StudyView[]): void {
+    this.studyViews.push(...views);
+  }
+
+  /** Puts the camera at one of the study's own views, or at the bookmark of that name, and pauses the simulation there. */
+  private gotoStudyView(name: string): void {
+    const view = this.studyViews.find((candidate) => candidate.name === name);
+    if (!view) {
+      this.gotoBookmark(name);
+      return;
+    }
+    this.paused = true;
+    const { position, target, fov } = view.pose(this.camera.aspect);
+    this.setCamera(position, target, fov);
+  }
+
   /** With ?perf=study: measures where the frame time goes, part by part, and shows the results. */
   private async runStudy(): Promise<void> {
     const profiler = this.profiler;
@@ -493,7 +516,9 @@ export class Sim {
       scene: this.scene,
       host: this.host,
       views: () => this.world.bookmarks.map((bookmark) => bookmark.name),
-      goto: (view) => this.gotoBookmark(view),
+      standing: () => this.studyViews.map((view) => view.name),
+      asked: () => this.params.studyViews,
+      goto: (view) => this.gotoStudyView(view),
       spawn: () => this.world.spawn,
       place: (position, target, fov) => this.setCamera(position, target, fov),
       run: (on) => (on ? this.resume() : this.pause()),

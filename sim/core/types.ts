@@ -53,6 +53,11 @@ export interface SimParams {
   perf: boolean;
   /** With `perf=study`: measure where the frame time goes, part by part, and show the results (sim/core/perf-study.ts). */
   perfStudy: boolean;
+  /**
+   * The views the frame study measures (`views=photo,walk-start`), by name: the world's camera bookmarks, the
+   * views on foot (`walk-start`, `walk-gate`) and `flight` for the flying. Null measures the usual ones.
+   */
+  studyViews: readonly string[] | null;
   /** Smooth edges with multisampling, or not; null leaves it to the quality tier. */
   antialias: boolean | null;
   /** The most screen pixels per CSS pixel to draw; null leaves it to the quality tier. */

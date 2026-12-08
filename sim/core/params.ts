@@ -25,6 +25,10 @@ export function readParams(search: string, isDevelopment: boolean): SimParams {
   };
 
   const quality = query.get("q");
+  const views = (query.get("views") ?? "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter((name) => name !== "");
   return {
     world: query.get("world") || defaultWorld,
     seed: Math.trunc(number("seed") ?? 1),
@@ -39,6 +43,7 @@ export function readParams(search: string, isDevelopment: boolean): SimParams {
     walk: query.get("perf") !== "study" && (query.get("walk") === null ? WALK_BY_DEFAULT && number("t") === null : flag("walk")),
     perf: flag("perf"),
     perfStudy: query.get("perf") === "study",
+    studyViews: views.length > 0 ? views : null,
     antialias: query.get("aa") === null ? null : flag("aa"),
     pixelRatio: number("pr") !== null && number("pr")! > 0 ? number("pr") : null,
   };

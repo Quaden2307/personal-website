@@ -4,14 +4,18 @@ import type { SpawnPoint, StudyVariants, Vec3Tuple } from "./types";
 
 /**
  * A frame study the page runs by itself (`?perf=study`), so that one visit on any computer says where its frame
- * time goes, with no tools to install. It first times the screen's refresh. Then at each of a few camera bookmarks
- * it measures the frame as drawn, with parts of the scenery drawn other ways where the world offers them and then
- * as drawn again, with each heavy part of the scenery hidden in turn, with all of them hidden, with the opaque parts
- * drawn in one flat colour, and with half the pixels. Then it flies from the start: as drawn, with those parts drawn
- * the other ways and as drawn again, in flat colours and with half the pixels. Last, if the frame is multisampled,
- * it loads the page again without
- * multisampling and measures the views and the flight as drawn once more. The results stay on screen, with a
- * button that copies them as text.
+ * time goes, with no tools to install. It first times the screen's refresh. Then at each of a few views it measures
+ * the frame as drawn, with parts of the scenery drawn other ways where the world offers them and then as drawn
+ * again, with each heavy part of the scenery hidden in turn, with all of them hidden, with the opaque parts drawn
+ * in one flat colour, and with half the pixels. Then it flies from the start: as drawn, with those parts drawn the
+ * other ways and as drawn again, in flat colours and with half the pixels. Last, if the frame is multisampled, it
+ * loads the page again without multisampling and measures the views and the flight as drawn once more. The
+ * results stay on screen, with a button that copies them as text.
+ *
+ * The views are two of the world's camera bookmarks, seen from the air, and, where the visit starts on foot, the
+ * places a visitor stands at on the walk to the plane (StudyView; sim/walk/views.ts works them out), which show
+ * the gate from close by as no view from the air does. The address can ask for some of them only (`views=`), which
+ * makes a short study of one place.
  *
  * What each change shows:
  * - Hiding a part: what drawing it costs, in the main view and in the sun's shadow, less what drawing whatever was
@@ -46,7 +50,11 @@ export interface StudySubject {
   host: HTMLElement;
   /** The world's camera bookmarks, by name. */
   views(): string[];
-  /** Puts the camera at a bookmark. */
+  /** The views a visitor on foot has (StudyView), by name: none where the visit does not start on foot. */
+  standing(): string[];
+  /** The views the address asks for (`views=`, with "flight" for the flying), or null for the usual ones. */
+  asked(): readonly string[] | null;
+  /** Puts the camera at a bookmark or at one of the views on foot. */
   goto(view: string): void;
   /** Where a flight starts, for the flying measurement. */
   spawn(): SpawnPoint;
@@ -71,28 +79,54 @@ export interface StudySubject {
   disposed(): boolean;
 }
 
+/**
+ * A view the study measures that is not one of the world's camera bookmarks: where a visitor on foot stands and
+ * looks. Whoever knows such views offers them to the simulator (Sim.offerStudyViews).
+ */
+export interface StudyView {
+  /** Its name in the results and in the address (`views=`). */
+  name: string;
+  /** Where the camera stands and looks, in a picture `aspect` times as wide as it is tall. */
+  pose(aspect: number): { position: Vec3Tuple; target: Vec3Tuple; fov: number };
+}
+
 interface Part {
   label: string;
-  /** "=" asks for the exact name, otherwise any name containing it. */
-  match: string;
+  /** The names its meshes carry: "=" asks for the exact name, otherwise any name containing it. */
+  match: readonly string[];
   /** Opaque, so it can be drawn in a flat colour with the same shape. */
   opaque?: boolean;
 }
 
-/** What the rock's meshes have in their names. */
-const ROCK_MATCH = "rock_";
-
-/** The heavy parts of the scenery, by the names their meshes carry. */
+/**
+ * The heavy parts of the scenery, by the names their meshes carry. The rock includes the mountain the gate goes
+ * through. The gate's stonework is its paving, steps, walls, railings, timber and roofs; the shadows drawn on its
+ * paving and its sign are left in every measurement, being a few triangles. The gate's materials also offer
+ * ways of their own (StudyVariants): the stonework flat and the people left out, which are measured twice over
+ * then, and the air in the passage without its glow.
+ */
 const PARTS: readonly Part[] = [
-  { label: "ground", match: "=ground", opaque: true },
-  { label: "rock", match: ROCK_MATCH, opaque: true },
-  { label: "pillar plants", match: "canopy_", opaque: true },
-  { label: "leaf cards", match: "=leaf-cards" },
-  { label: "rock leaf cards", match: "=rock-leaf-cards" },
-  { label: "tree crowns", match: "crowns-", opaque: true },
-  { label: "crown sprays", match: "crown-sprays" },
+  { label: "ground", match: ["=ground"], opaque: true },
+  { label: "rock", match: ["rock_"], opaque: true },
+  { label: "pillar plants", match: ["canopy_"], opaque: true },
+  { label: "leaf cards", match: ["=leaf-cards"] },
+  { label: "rock leaf cards", match: ["=rock-leaf-cards"] },
+  { label: "tree crowns", match: ["crowns-"], opaque: true },
+  { label: "crown sprays", match: ["crown-sprays"] },
+  {
+    label: "gate stonework",
+    match: ["=gate-paving", "=gate-steps", "=gate-walls", "=gate-rails", "=gate-timber", "=gate-roofs"],
+    opaque: true,
+  },
+  { label: "gate people", match: ["=gate-people"] },
 ];
-const OPAQUE_PARTS = PARTS.filter((part) => part.opaque);
+
+/**
+ * Whether a part is only seen from close by, on foot. The gate's are, and they all carry its name. From the air
+ * and in flight they are out of sight and cost nothing worth timing, so they are measured from the views on foot
+ * alone, whether the part is one of PARTS or one a material offers ways for.
+ */
+const onFootOnly = (part: string) => part.startsWith("gate");
 
 /** What a material can carry for the study: other ways to draw it. */
 interface VariantData {
@@ -119,6 +153,8 @@ interface MeasuredWay extends Way {
 
 /** Bookmarks measured, when the world has them: a wide view from the air and a low one among the pillars. */
 const PREFERRED_VIEWS = ["photo", "among"];
+/** What the address calls the flying measurement, to ask for it among the views (`views=`). */
+const FLIGHT_VIEW = "flight";
 
 /** How long to let the picture settle after a change (ms), and how long to measure (ms). */
 const SETTLE = 1500;
@@ -428,9 +464,20 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
   const fullRatio = subject.pixelRatio();
   subject.setPixelRatio(fullRatio);
   const heading = `Frame study: ${subject.describe()}`;
-  const available = subject.views();
-  const views = PREFERRED_VIEWS.filter((view) => available.includes(view));
-  if (views.length === 0) views.push(...available.slice(0, 2));
+  // The usual views: two of the world's bookmarks, then where a visitor on foot stands, then the flying.
+  const bookmarks = subject.views();
+  const standing = subject.standing();
+  const usual = PREFERRED_VIEWS.filter((view) => bookmarks.includes(view));
+  if (usual.length === 0) usual.push(...bookmarks.slice(0, 2));
+  usual.push(...standing);
+  // The address may ask for some only: any bookmark or view on foot by name, and "flight" for the flying. Names
+  // this world does not have are left out and said so in the results; with none left, the usual ones are measured.
+  const asked = [...new Set(subject.asked() ?? [])];
+  const known = asked.filter((name) => name === FLIGHT_VIEW || bookmarks.includes(name) || standing.includes(name));
+  const unknown = asked.filter((name) => !known.includes(name));
+  const chosen = known.length > 0;
+  const views = chosen ? known.filter((name) => name !== FLIGHT_VIEW) : usual;
+  const flies = chosen ? known.includes(FLIGHT_VIEW) : true;
   // The other ways the scenery's parts offer to be drawn, in the order first met, each way once.
   const ways: Way[] = [];
   subject.scene.traverse((object) => {
@@ -442,24 +489,39 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
       if (!ways.some((way) => way.part === offer.part && way.name === name)) ways.push({ part: offer.part, name, label });
     }
   });
-  // With any, the frame as drawn is measured again after them.
-  const waySteps = ways.length > 0 ? ways.length + 1 : 0;
-  // As drawn, each part each other way and as drawn again, each part hidden, all hidden, each opaque part flat,
-  // all flat, half the pixels; then the flight as drawn, each other way and as drawn again, flat, half the pixels.
-  const stepsPerView = 1 + waySteps + PARTS.length + 1 + OPAQUE_PARTS.length + 1 + 1;
-  const flightSteps = 3 + waySteps;
-  const firstSteps = views.length * stepsPerView + flightSteps;
-  const secondSteps = views.length + 1;
+  // What is measured from a view on foot is everything; from the air and in flight, all but the parts only seen on foot.
+  const onFoot = (view: string) => standing.includes(view);
+  const partsAt = (foot: boolean) => (foot ? PARTS : PARTS.filter((part) => !onFootOnly(part.label)));
+  const waysAt = (foot: boolean) => (foot ? ways : ways.filter((way) => !onFootOnly(way.part)));
+  // With any ways, the frame as drawn is measured again after them.
+  const waySteps = (foot: boolean) => (waysAt(foot).length > 0 ? waysAt(foot).length + 1 : 0);
+  // A view: as drawn, each part each other way and as drawn again, each part hidden, all hidden, each opaque part
+  // flat, all flat, half the pixels.
+  const stepsAt = (foot: boolean) => {
+    const parts = partsAt(foot);
+    return 1 + waySteps(foot) + parts.length + 1 + parts.filter((part) => part.opaque).length + 1 + 1;
+  };
+  // The flight: as drawn, each other way and as drawn again, flat, half the pixels.
+  const flightSteps = flies ? 3 + waySteps(false) : 0;
+  const firstSteps = views.reduce((sum, view) => sum + stepsAt(onFoot(view)), 0) + flightSteps;
+  const secondSteps = views.length + (flies ? 1 : 0);
   const reloads = subject.multisampled();
   const steps = second ? saved.steps : firstSteps + (reloads ? secondSteps : 0);
-  const secondSeconds = (views.length * (FIRST_SETTLE + MEASURE) + FLIGHT_SETTLE + FLIGHT_MEASURE) / 1000;
+  const secondSeconds = (views.length * (FIRST_SETTLE + MEASURE) + (flies ? FLIGHT_SETTLE + FLIGHT_MEASURE : 0)) / 1000;
+  // The first time a way is drawn it settles for longer, while its shaders are built (see `built` below).
+  const counted = new Set<Way>();
+  let building = 0;
+  for (const view of views) {
+    for (const way of waysAt(onFoot(view))) {
+      if (!counted.has(way)) building += FIRST_SETTLE - SETTLE;
+      counted.add(way);
+    }
+  }
+  if (flies) building += waysAt(false).filter((way) => !counted.has(way)).length * (FIRST_SETTLE - FLIGHT_SETTLE);
+  const viewsTime = views.reduce((sum, view) => sum + stepsAt(onFoot(view)) * (SETTLE + MEASURE) + FIRST_SETTLE - SETTLE, 0);
   const seconds = second
     ? secondSeconds
-    : (views.length * (stepsPerView * (SETTLE + MEASURE) + FIRST_SETTLE - SETTLE) +
-        ways.length * (FIRST_SETTLE - SETTLE) +
-        flightSteps * (FLIGHT_SETTLE + FLIGHT_MEASURE)) /
-        1000 +
-      (reloads ? RELOAD_SECONDS + secondSeconds : 0);
+    : (viewsTime + building + flightSteps * (FLIGHT_SETTLE + FLIGHT_MEASURE)) / 1000 + (reloads ? RELOAD_SECONDS + secondSeconds : 0);
   const minutes = Math.max(1, Math.round(seconds / 60));
   let step = second ? firstSteps : 0;
 
@@ -659,8 +721,11 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
     return () => subject.setPixelRatio(fullRatio);
   };
 
-  /** Flies the camera from the spawn point, from the start of each attempt's settling to the end of its measurement. */
-  const flightPlan = (what: string): Plan => {
+  /**
+   * Flies the camera from the spawn point, from the start of each attempt's settling to the end of its measurement.
+   * It settles for `settle` ms first: longer where shaders are built meanwhile.
+   */
+  const flightPlan = (what: string, settle = FLIGHT_SETTLE): Plan => {
     const { position, heading: bearing } = subject.spawn();
     const forward = [-Math.sin(bearing), -Math.cos(bearing)];
     let flying = false;
@@ -675,7 +740,7 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
     };
     return {
       what,
-      settle: FLIGHT_SETTLE,
+      settle,
       length: FLIGHT_MEASURE,
       steadyOnly: false,
       begin: () => {
@@ -702,15 +767,23 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
       reports[view] = briefOf(report);
       lines.push(withoutLine(view, report, first.raw.views.find((result) => result.view === view)?.base));
     }
-    const flown = await measure(flightPlan("flying from the start, without multisampling"));
-    if (!flown) return null;
-    reports.flight = briefOf(flown);
-    lines.push(withoutLine("flying", flown, first.raw.flight?.asDrawn));
+    if (flies) {
+      const flown = await measure(flightPlan("flying from the start, without multisampling"));
+      if (!flown) return null;
+      reports.flight = briefOf(flown);
+      lines.push(withoutLine("flying", flown, first.raw.flight?.asDrawn));
+    }
     first.raw.withoutMultisampling = reports;
     return lines;
   };
 
-  const opaque = OPAQUE_PARTS.map((part) => part.match);
+  /** The ways drawn so far: the first time, a way's shaders are built while it settles, which takes longer. */
+  const built = new Set<Way>();
+  const firstTime = (way: Way): boolean => {
+    const first = !built.has(way);
+    built.add(way);
+    return first;
+  };
   const results: ViewResult[] = [];
   let flight: FlightResult | null = null;
   let refresh = 0;
@@ -728,32 +801,34 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
         const base = await measure({ what: `the ${view} view as drawn`, settle: FIRST_SETTLE });
         if (!base) return;
         const result: ViewResult = { view, base, hidden: [], bare: null, flat: [], allFlat: null, halfPixels: null, ways: [], again: null };
-        for (const way of ways) {
-          // The first time, the shaders for that way are built while it settles.
-          const settle = results.length === 0 ? FIRST_SETTLE : SETTLE;
+        const offered = waysAt(onFoot(view));
+        const parts = partsAt(onFoot(view));
+        const opaque = parts.filter((part) => part.opaque);
+        for (const way of offered) {
+          const settle = firstTime(way) ? FIRST_SETTLE : SETTLE;
           const report = await measureWith(drawnAs(way), { what: `the ${view} view with the ${way.part} drawn another way: ${way.label}`, settle });
           if (report === null) return;
           if (report) result.ways.push({ ...way, report });
         }
-        if (ways.length > 0) {
+        if (offered.length > 0) {
           const again = await measure({ what: `the ${view} view as drawn, again` });
           if (!again) return;
           result.again = again;
         }
-        for (const part of PARTS) {
-          const report = await measureWith(hide([part.match]), { what: `the ${view} view without the ${part.label}` });
+        for (const part of parts) {
+          const report = await measureWith(hide(part.match), { what: `the ${view} view without the ${part.label}` });
           if (report === null) return;
           if (report) result.hidden.push({ label: part.label, report });
         }
-        const bare = await measureWith(hide(PARTS.map((part) => part.match)), { what: `the ${view} view without any of them` });
+        const bare = await measureWith(hide(parts.flatMap((part) => part.match)), { what: `the ${view} view without any of them` });
         if (bare === null) return;
         result.bare = bare ?? null;
-        for (const part of OPAQUE_PARTS) {
-          const report = await measureWith(flatten([part.match]), { what: `the ${view} view with the ${part.label} in one flat colour` });
+        for (const part of opaque) {
+          const report = await measureWith(flatten(part.match), { what: `the ${view} view with the ${part.label} in one flat colour` });
           if (report === null) return;
           if (report) result.flat.push({ label: part.label, report });
         }
-        const allFlat = await measureWith(flatten(opaque), { what: `the ${view} view with all of those in one flat colour` });
+        const allFlat = await measureWith(flatten(opaque.flatMap((part) => part.match)), { what: `the ${view} view with all of those in one flat colour` });
         if (allFlat === null) return;
         result.allFlat = allFlat ?? null;
         const half = await measureWith(halfPixels(), { what: `the ${view} view with half the pixels` });
@@ -761,24 +836,32 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
         result.halfPixels = half ?? null;
         results.push(result);
       }
-      const asDrawn = await measure(flightPlan("flying from the start"));
-      if (!asDrawn) return;
-      const flown: MeasuredWay[] = [];
-      for (const way of ways) {
-        const report = await measureWith(drawnAs(way), flightPlan(`flying from the start, with the ${way.part} drawn another way: ${way.label}`));
-        if (report === null) return;
-        if (report) flown.push({ ...way, report });
+      if (flies) {
+        const asDrawn = await measure(flightPlan("flying from the start"));
+        if (!asDrawn) return;
+        const flown: MeasuredWay[] = [];
+        const offered = waysAt(false);
+        const opaque = partsAt(false).filter((part) => part.opaque);
+        for (const way of offered) {
+          const settle = firstTime(way) ? FIRST_SETTLE : FLIGHT_SETTLE;
+          const report = await measureWith(
+            drawnAs(way),
+            flightPlan(`flying from the start, with the ${way.part} drawn another way: ${way.label}`, settle),
+          );
+          if (report === null) return;
+          if (report) flown.push({ ...way, report });
+        }
+        let flownAgain: PerfReport | null = null;
+        if (offered.length > 0) {
+          flownAgain = await measure(flightPlan("flying from the start as drawn, again"));
+          if (!flownAgain) return;
+        }
+        const flat = await measureWith(flatten(opaque.flatMap((part) => part.match)), flightPlan("flying from the start, in flat colours"));
+        if (flat === null) return;
+        const half = await measureWith(halfPixels(), flightPlan("flying from the start, with half the pixels"));
+        if (half === null) return;
+        flight = { asDrawn, flat: flat ?? null, halfPixels: half ?? null, ways: flown, again: flownAgain };
       }
-      let flownAgain: PerfReport | null = null;
-      if (ways.length > 0) {
-        flownAgain = await measure(flightPlan("flying from the start as drawn, again"));
-        if (!flownAgain) return;
-      }
-      const flat = await measureWith(flatten(opaque), flightPlan("flying from the start, in flat colours"));
-      if (flat === null) return;
-      const half = await measureWith(halfPixels(), flightPlan("flying from the start, with half the pixels"));
-      if (half === null) return;
-      flight = { asDrawn, flat: flat ?? null, halfPixels: half ?? null, ways: flown, again: flownAgain };
     }
   } finally {
     document.removeEventListener("visibilitychange", onVisibility);
@@ -802,6 +885,10 @@ export async function runPerfStudy(subject: StudySubject): Promise<void> {
     heading,
     `${refreshLine}at ${fullRatio.toFixed(2)} pixels per CSS pixel; times in ms: the graphics chip's busy time a frame, averaged, and the middle time between frames`,
   ];
+  if (unknown.length > 0) {
+    const names = [...new Set([...bookmarks, ...standing, FLIGHT_VIEW])].join(", ");
+    lines.push(`not measured, as this world has no view called ${unknown.join(" or ")} (it has ${names})`);
+  }
   for (const result of results) lines.push(...viewLines(result));
   if (flight) lines.push(...flightLines(flight));
   const raw: SavedStudy["raw"] = {

@@ -8,6 +8,7 @@ import { readParams } from "./core/params";
 import { Sim, type SimCallbacks } from "./core/sim";
 import { FlightSession } from "./flight/session";
 import { WalkSession } from "./walk/session";
+import { standingViews } from "./walk/views";
 
 export interface SimApp {
   readonly sim: Sim;
@@ -24,6 +25,8 @@ export interface SimApp {
 export async function startSim(host: HTMLElement, callbacks: SimCallbacks = {}): Promise<SimApp> {
   const params = readParams(window.location.search, process.env.NODE_ENV === "development");
   const sim = await Sim.create(host, params, callbacks);
+  // Where the visit starts on foot, the frame study also times what a visitor standing on the walk sees.
+  if (params.perfStudy && sim.world.walk) sim.offerStudyViews(standingViews(sim.world.walk, sim.world.collision));
   let flight: FlightSession | null = null;
   let walk: WalkSession | null = null;
   if (params.flight && params.bookmark === null) {
