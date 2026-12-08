@@ -5,14 +5,16 @@ import type { Sim } from "@/sim/core/sim";
 import { vehicles } from "@/sim/flight/profile";
 import type { FlightOptions, FlightReadout, FlightSession } from "@/sim/flight/session";
 import type { ControlOptions } from "@/sim/input/controls";
+import type { WalkPrompt, WalkReadout, WalkSession, WalkStage } from "@/sim/walk/session";
 import TuningPanel from "./TuningPanel";
 import styles from "./FlightHud.module.css";
 
-type Phase = "start" | "flying" | "paused";
+/** Behind the start card, under way (on foot or in the air), or behind the pause menu. */
+type Phase = "start" | "running" | "paused";
 
 const vehicleIds = Object.keys(vehicles);
 
-/** How long the key hints stay up after flying starts or resumes (ms). */
+/** How long the key hints stay up after the walk or the flight starts or resumes (ms). */
 const HINT_TIME = 12000;
 /** How long the name of a newly chosen vehicle stays up (ms). */
 const VEHICLE_NAME_TIME = 1600;
@@ -61,19 +63,69 @@ function ControlsList({ hovers }: { hovers: boolean }) {
   );
 }
 
+function WalkControlsList() {
+  return (
+    <dl className={styles.controls}>
+      <dt>Walk</dt>
+      <dd>
+        <Key>W</Key> <Key>S</Key> forward and back, <Key>A</Key> <Key>D</Key> turn, or the arrow keys
+      </dd>
+      <dt className={styles.pointerOnly}>Look around</dt>
+      <dd className={styles.pointerOnly}>Hold the left mouse button and move the mouse. Let go and the view swings back.</dd>
+      <dt className={styles.touchOnly}>Touch</dt>
+      <dd className={styles.touchOnly}>Drag a finger anywhere on the screen to walk, and tap the button that appears to use things.</dd>
+      <dt>Run</dt>
+      <dd>
+        <Key>Shift</Key>
+      </dd>
+      <dt>Use</dt>
+      <dd>
+        <Key>E</Key> at the ticket booth and at the plane
+      </dd>
+      <dt>Also</dt>
+      <dd>
+        <Key>Esc</Key> pause, <Key>R</Key> back to the start
+      </dd>
+    </dl>
+  );
+}
+
+/** What the prompt at the bottom of the view says for each thing the walker can do. */
+const promptText: Record<WalkPrompt, string> = {
+  ticket: "Take a ticket",
+  board: "Board the plane",
+  needTicket: "You need a ticket to board. The booth is down on the plaza.",
+};
+
 /**
- * Everything drawn over the view while flying: the start card, speed and
- * height, the pause menu and the tuning panel. The numbers that change every
- * frame are written straight into the page, so React only renders when a
- * panel opens or closes.
+ * Everything drawn over the view: the start card, the walk's prompts and
+ * ticket, speed and height while flying, the pause menu and the tuning panel.
+ * The numbers that change every frame are written straight into the page, so
+ * React only renders when a panel opens or closes or the walk moves on.
  */
-export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: FlightSession; host: HTMLElement }) {
+export default function FlightHud({
+  sim,
+  flight,
+  walk,
+  host,
+}: {
+  sim: Sim;
+  flight: FlightSession;
+  /** The walk to the plane, where the visit starts on foot. */
+  walk: WalkSession | null;
+  host: HTMLElement;
+}) {
   const [phase, setPhase] = useState<Phase>("start");
+  // Where the visit has got to: on foot, boarding, or in the air (always that without a walk).
+  const [stage, setStage] = useState<WalkStage>(walk ? "walking" : "flying");
+  const [prompt, setPrompt] = useState<WalkPrompt | null>(null);
+  const [ticket, setTicket] = useState(false);
   const [options, setOptions] = useState<FlightOptions>(() => ({ ...flight.options }));
   const [tuningOpen, setTuningOpen] = useState(false);
   const [hintsShown, setHintsShown] = useState(false);
   const [vehicleShown, setVehicleShown] = useState(0);
   const phaseRef = useRef<Phase>("start");
+  const stageRef = useRef<WalkStage>(stage);
 
   const flashRef = useRef<HTMLDivElement>(null);
   const noticeRef = useRef<HTMLParagraphElement>(null);
@@ -82,11 +134,13 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
   const speedRef = useRef<HTMLSpanElement>(null);
   const altitudeRef = useRef<HTMLSpanElement>(null);
 
+  const flying = stage === "flying";
+
   const go = useCallback(
     (next: Phase) => {
       if (phaseRef.current === next) return;
       phaseRef.current = next;
-      if (next === "flying") {
+      if (next === "running") {
         sim.resume();
       } else {
         sim.pause();
@@ -109,9 +163,17 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
   useEffect(() => {
     flight.listen({
       onAction(action) {
-        if (action === "pause") go(phaseRef.current === "flying" ? "paused" : "flying");
-        else if (action === "reset") flight.reset();
-        else if (action === "tuning") setTuningOpen((open) => !open);
+        const aloft = stageRef.current === "flying";
+        if (action === "pause") go(phaseRef.current === "running" ? "paused" : "running");
+        else if (action === "use") {
+          if (phaseRef.current === "running") walk?.use();
+        } else if (action === "reset") {
+          if (aloft) flight.reset();
+          else walk?.restart();
+        }
+        // The tuning panel and the other vehicles are for the air.
+        if (!aloft) return;
+        if (action === "tuning") setTuningOpen((open) => !open);
         else if (action === "vehicle") {
           flight.setVehicle(vehicleIds[(vehicleIds.indexOf(flight.options.vehicle) + 1) % vehicleIds.length]);
         }
@@ -119,23 +181,46 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
       onEvent(event) {
         if (event === "vehicle") {
           setOptions({ ...flight.options });
-          setVehicleShown((count) => count + 1);
+          // The plane waiting at the gate needs no announcing.
+          if (stageRef.current === "flying") setVehicleShown((count) => count + 1);
         }
       },
     });
     return () => flight.listen({});
-  }, [flight, go]);
+  }, [flight, walk, go]);
 
-  // The start card: any key, or a click on the view, starts the flight.
+  // News from the walk: the ticket taken, the plane boarded, the visit started again.
+  useEffect(() => {
+    if (!walk) return;
+    const move = (next: WalkStage) => {
+      stageRef.current = next;
+      setStage(next);
+    };
+    walk.listen({
+      onEvent(event) {
+        if (event === "ticket") setTicket(true);
+        else if (event === "boarding") move("boarding");
+        else if (event === "boarded") move("flying");
+        else if (event === "restart") {
+          move("walking");
+          setTicket(false);
+          setTuningOpen(false);
+        }
+      },
+    });
+    return () => walk.listen({});
+  }, [walk]);
+
+  // The start card: any key, or a click on the view, starts the visit.
   useEffect(() => {
     if (phase !== "start") return;
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || event.key === "Tab") return;
-      go("flying");
+      go("running");
     };
     const onPointer = (event: PointerEvent) => {
       if (event.target instanceof Element && event.target.closest("[data-sim-ui]")) return;
-      go("flying");
+      go("running");
     };
     window.addEventListener("keydown", onKey);
     host.addEventListener("pointerdown", onPointer);
@@ -145,21 +230,22 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
     };
   }, [phase, host, go]);
 
-  // Looking at another tab pauses the flight.
+  // Looking at another tab pauses the visit.
   useEffect(() => {
     const onHide = () => {
-      if (document.hidden && phaseRef.current === "flying") go("paused");
+      if (document.hidden && phaseRef.current === "running") go("paused");
     };
     document.addEventListener("visibilitychange", onHide);
     return () => document.removeEventListener("visibilitychange", onHide);
   }, [go]);
 
+  // The key hints show for a while whenever the walk or the flight gets under way.
   useEffect(() => {
-    if (phase !== "flying") return;
+    if (phase !== "running" || stage === "boarding") return;
     setHintsShown(true);
     const timer = window.setTimeout(() => setHintsShown(false), HINT_TIME);
     return () => window.clearTimeout(timer);
-  }, [phase]);
+  }, [phase, stage]);
 
   // The name of a vehicle chosen with V shows for a moment, so it is clear what changed.
   useEffect(() => {
@@ -168,34 +254,56 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
     return () => window.clearTimeout(timer);
   }, [vehicleShown]);
 
-  // Speed, height, the crash fade, the pointer and a finger's stick, once per frame and only when they change.
+  // Speed, height, the fades, the walk's prompt, the pointer and a finger's stick, once per frame and only when they change.
   useEffect(() => {
     const readout: FlightReadout = { speed: 0, altitude: 0, heading: 0, throttle: 0, fade: 0, edge: 0 };
-    const shown = { speed: "", altitude: "", fade: -1, notice: false, stick: false, ring: 0, origin: "", line: "", look: "" };
+    const walking: WalkReadout = { stage: "flying", prompt: null, ticket: false, fade: 0 };
+    const shown = {
+      speed: "",
+      altitude: "",
+      fade: -1,
+      notice: false,
+      stick: false,
+      ring: 0,
+      origin: "",
+      line: "",
+      look: "",
+      prompt: null as WalkPrompt | null,
+    };
     let handle = 0;
     const tick = () => {
       handle = requestAnimationFrame(tick);
       flight.readout(readout);
+      if (walk) walk.readout(walking);
+      const aloft = walking.stage === "flying";
 
+      // Speed and height are only on the page in the air: each time they come back they are written afresh.
       const speed = String(Math.round(readout.speed * 3.6));
-      if (speed !== shown.speed && speedRef.current) {
+      if (!speedRef.current) shown.speed = "";
+      else if (speed !== shown.speed) {
         speedRef.current.textContent = speed;
         shown.speed = speed;
       }
       const altitude = String(Math.max(0, Math.round(readout.altitude)));
-      if (altitude !== shown.altitude && altitudeRef.current) {
+      if (!altitudeRef.current) shown.altitude = "";
+      else if (altitude !== shown.altitude) {
         altitudeRef.current.textContent = altitude;
         shown.altitude = altitude;
       }
-      const fade = Math.round(readout.fade * 50) / 50;
+      // The view fades to mist around a crash, and around boarding the plane.
+      const fade = Math.round(Math.max(aloft ? readout.fade : 0, walking.fade) * 50) / 50;
       if (fade !== shown.fade && flashRef.current) {
         flashRef.current.style.opacity = String(fade);
         shown.fade = fade;
       }
-      const notice = readout.edge > 0.2;
+      const notice = aloft && readout.edge > 0.2;
       if (notice !== shown.notice && noticeRef.current) {
         noticeRef.current.dataset.on = String(notice);
         shown.notice = notice;
+      }
+      if (walking.prompt !== shown.prompt) {
+        shown.prompt = walking.prompt;
+        setPrompt(walking.prompt);
       }
 
       // The pointer: an open hand over the view, which closes while it holds the view to look around.
@@ -207,7 +315,7 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
 
       // A finger's stick: a ring where it rests, and a line to the finger.
       const stick = flight.touchStick();
-      const active = phaseRef.current === "flying" && stick.active;
+      const active = phaseRef.current === "running" && stick.active;
       const stickElement = stickRef.current;
       if (stickElement && lineRef.current) {
         if (active !== shown.stick) {
@@ -241,7 +349,7 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
       cancelAnimationFrame(handle);
       delete host.dataset.look;
     };
-  }, [flight, host]);
+  }, [flight, walk, host]);
 
   // After a click on a button or a slider the keys should fly again, not press the button again.
   const releaseFocus = (event: ReactPointerEvent) => {
@@ -255,7 +363,7 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
   const hovers = vehicles[options.vehicle]?.minSpeed === 0;
 
   return (
-    <div className={styles.hud} data-phase={phase} onPointerUp={releaseFocus}>
+    <div className={styles.hud} data-phase={phase} data-stage={stage} onPointerUp={releaseFocus}>
       <div ref={flashRef} className={styles.flash} aria-hidden="true" />
 
       <div ref={stickRef} className={styles.stick} data-state="off" data-sim-stick aria-hidden="true">
@@ -267,42 +375,63 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
         Edge of the valley: turn back
       </p>
 
-      {phase !== "start" && (
+      {phase !== "start" && flying && (
         <p className={styles.vehicleName} data-on={vehicleShown > 0} data-sim-vehicle-name aria-live="polite">
           {vehicles[options.vehicle]?.name}
         </p>
       )}
 
-      {phase !== "start" && (
-        <>
-          <div className={styles.readout} data-sim-readout>
-            <div>
-              <span ref={speedRef} className={styles.value}>
-                0
-              </span>
-              <span className={styles.unit}>km/h</span>
-            </div>
-            <div>
-              <span ref={altitudeRef} className={styles.value}>
-                0
-              </span>
-              <span className={styles.unit}>m up</span>
-            </div>
+      {phase !== "start" && flying && (
+        <div className={styles.readout} data-sim-readout>
+          <div>
+            <span ref={speedRef} className={styles.value}>
+              0
+            </span>
+            <span className={styles.unit}>km/h</span>
           </div>
+          <div>
+            <span ref={altitudeRef} className={styles.value}>
+              0
+            </span>
+            <span className={styles.unit}>m up</span>
+          </div>
+        </div>
+      )}
 
-          <div className={styles.corner} data-sim-ui>
+      {phase !== "start" && !flying && (
+        <p className={styles.ticket} data-on={ticket} data-sim-ticket aria-live="polite">
+          <span className={styles.ticketStub}>Ticket</span>
+          <span>One seat on the plane at the gate</span>
+        </p>
+      )}
+
+      {phase !== "start" && (
+        <div className={styles.corner} data-sim-ui>
+          {flying && (
             <button type="button" className={styles.small} aria-pressed={tuningOpen} onClick={() => setTuningOpen((open) => !open)}>
               Tuning
             </button>
-            <button type="button" className={styles.small} onClick={() => go(phase === "flying" ? "paused" : "flying")}>
-              {phase === "flying" ? "Pause" : "Resume"}
-            </button>
-          </div>
-        </>
+          )}
+          <button type="button" className={styles.small} onClick={() => go(phase === "running" ? "paused" : "running")}>
+            {phase === "running" ? "Pause" : "Resume"}
+          </button>
+        </div>
       )}
 
-      {phase === "flying" && (
-        <p className={styles.hints} data-on={hintsShown} aria-hidden="true">
+      {phase === "running" && stage === "walking" && prompt !== null && (
+        <div className={styles.prompt} data-sim-prompt={prompt} aria-live="polite">
+          {prompt === "needTicket" ? (
+            <p className={styles.promptNote}>{promptText[prompt]}</p>
+          ) : (
+            <button type="button" className={styles.promptButton} data-sim-ui onClick={() => walk?.use()}>
+              <Key>E</Key> {promptText[prompt]}
+            </button>
+          )}
+        </div>
+      )}
+
+      {phase === "running" && flying && (
+        <p className={styles.hints} data-on={hintsShown} data-above="readout" aria-hidden="true">
           <span>
             <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key> steer
           </span>
@@ -322,23 +451,43 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
         </p>
       )}
 
-      {tuningOpen && <TuningPanel key={options.vehicle} flight={flight} onClose={() => setTuningOpen(false)} />}
+      {phase === "running" && stage === "walking" && prompt === null && (
+        <p className={styles.hints} data-on={hintsShown} aria-hidden="true">
+          <span>
+            <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key> walk
+          </span>
+          <span className={styles.pointerOnly}>Drag to look around</span>
+          <span>
+            <Key>Shift</Key> run
+          </span>
+          <span>
+            <Key>E</Key> use
+          </span>
+          <span>
+            <Key>Esc</Key> pause
+          </span>
+        </p>
+      )}
+
+      {tuningOpen && flying && <TuningPanel key={options.vehicle} flight={flight} onClose={() => setTuningOpen(false)} />}
 
       {phase === "start" && (
         <div className={styles.centre}>
           <section className={styles.card} data-sim-ui data-sim-start role="dialog" aria-labelledby="fly-start-title">
             <h1 id="fly-start-title" className={styles.title}>
-              Flight test
+              {walk ? "At the gate" : "Flight test"}
             </h1>
             <p className={styles.lead}>
-              {sim.world.id === "greybox"
-                ? "This is a prototype for tuning how flying feels. The scenery is a plain test valley; the real one comes later."
-                : `This is a prototype of flying through ${sim.world.name}. The scenery and the flying are both still being worked on.`}
+              {walk
+                ? `Take a ticket at the booth, climb the stairs to the gate and board the plane waiting there, then fly out over ${sim.world.name}. This is a prototype: the scenery and the flying are both still being worked on.`
+                : sim.world.id === "greybox"
+                  ? "This is a prototype for tuning how flying feels. The scenery is a plain test valley; the real one comes later."
+                  : `This is a prototype of flying through ${sim.world.name}. The scenery and the flying are both still being worked on.`}
             </p>
-            <ControlsList hovers={hovers} />
+            {walk ? <WalkControlsList /> : <ControlsList hovers={hovers} />}
             <div className={styles.actions}>
-              <button type="button" className={`${styles.button} ${styles.primary}`} autoFocus onClick={() => go("flying")}>
-                Start flying
+              <button type="button" className={`${styles.button} ${styles.primary}`} autoFocus onClick={() => go("running")}>
+                {walk ? "Start walking" : "Start flying"}
               </button>
               <span className={styles.aside}>or press any key</span>
             </div>
@@ -346,14 +495,47 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
         </div>
       )}
 
-      {phase === "paused" && (
+      {phase === "paused" && !flying && (
         <div className={styles.centre}>
           <section className={styles.card} data-sim-ui data-sim-pause role="dialog" aria-labelledby="fly-pause-title">
             <h1 id="fly-pause-title" className={styles.title}>
               Paused
             </h1>
             <div className={styles.actions}>
-              <button type="button" className={`${styles.button} ${styles.primary}`} autoFocus onClick={() => go("flying")}>
+              <button type="button" className={`${styles.button} ${styles.primary}`} autoFocus onClick={() => go("running")}>
+                Resume
+              </button>
+              <button
+                type="button"
+                className={styles.button}
+                onClick={() => {
+                  walk?.restart();
+                  go("running");
+                }}
+              >
+                Back to the start
+              </button>
+            </div>
+
+            <WalkControlsList />
+
+            <div className={styles.links}>
+              <a className={styles.link} href="/">
+                Back to the main page
+              </a>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {phase === "paused" && flying && (
+        <div className={styles.centre}>
+          <section className={styles.card} data-sim-ui data-sim-pause role="dialog" aria-labelledby="fly-pause-title">
+            <h1 id="fly-pause-title" className={styles.title}>
+              Paused
+            </h1>
+            <div className={styles.actions}>
+              <button type="button" className={`${styles.button} ${styles.primary}`} autoFocus onClick={() => go("running")}>
                 Resume
               </button>
               <button
@@ -361,11 +543,23 @@ export default function FlightHud({ sim, flight, host }: { sim: Sim; flight: Fli
                 className={styles.button}
                 onClick={() => {
                   flight.reset();
-                  go("flying");
+                  go("running");
                 }}
               >
                 Start again
               </button>
+              {walk && (
+                <button
+                  type="button"
+                  className={styles.button}
+                  onClick={() => {
+                    walk.restart();
+                    go("running");
+                  }}
+                >
+                  Walk from the plaza again
+                </button>
+              )}
             </div>
 
             <div className={styles.field}>

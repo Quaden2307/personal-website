@@ -1,4 +1,5 @@
 import type { FlightDebugHandle } from "../flight/session";
+import type { WalkDebugHandle } from "../walk/session";
 import type { DrawCount, PerfReport } from "./perf";
 import type { Sim, SimInfo } from "./sim";
 import type { CameraBookmark, Vec3Tuple } from "./types";
@@ -35,6 +36,8 @@ export interface SimDebugHandle {
   perfDraws(): Promise<DrawCount[]> | null;
   /** Scripted flying. Present while a vehicle is being flown: always, unless the page was opened with bm= or fly=0. */
   flight?: FlightDebugHandle;
+  /** Scripted walking. Present while the visit starts on foot: in a world with a walk to the plane, unless the page was opened with walk=0, t=, bm= or fly=0. */
+  walk?: WalkDebugHandle;
 }
 
 declare global {

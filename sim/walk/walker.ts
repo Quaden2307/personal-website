@@ -1,0 +1,338 @@
+/**
+ * The walker on screen: one of the little cone-and-ball people (figure.ts),
+ * in a colour of their own, who bobs and waddles from foot to foot as they
+ * walk, leans into a run, and breathes while standing still.
+ *
+ * Their shadow is drawn by hand on the ground under them. The scenery's sun
+ * draws shadows far too coarsely for something a metre tall, so the walker's
+ * is worked out on a sheet laid on the ground at their feet: the shapes a
+ * cone and a ball cast along the ground away from the sun, sharp at the feet
+ * and softer at the head, and a soft dark patch right under them where little
+ * light gets in. The cast part fades in the shade of rock (worked out the way
+ * the vehicles' is, sim/flight/lighting.ts), where there is no sun to block.
+ * The sheet darkens the ground by multiplying it, toward the colour that
+ * shade takes on under the sky, so it looks like the scenery's own shadows.
+ */
+import * as THREE from "three/webgpu";
+import { abs, dot, float, Fn, length, mix, positionLocal, select, smoothstep, sqrt, uniform, vec2, vec3 } from "three/tsl";
+import type { CollisionField, WalkToPlane } from "../core/types";
+import { sunlightAt } from "../flight/lighting";
+import { createFigure, FIGURE, type FigureColours } from "./figure";
+import { WALK } from "./motion";
+
+/** The walker's colours: a red body and a cream head, so they stand out among the people on the plaza. */
+export const WALKER_COLOURS: FigureColours = { body: 0xd4503a, head: 0xf5e6d0 };
+
+/** Where the walker is drawn this frame. */
+export interface WalkerPose {
+  /** The feet (m). */
+  x: number;
+  y: number;
+  z: number;
+  /** Radians: 0 faces north, positive turns left. */
+  heading: number;
+  /** Metres walked so far, which the steps follow. */
+  stride: number;
+}
+
+/** Metres from one footfall to the next: short steps at a stroll, longer ones the faster the walker goes. */
+const STEP_LENGTH = 0.5;
+const STEP_STRETCH = 0.09;
+/** How high the body rises between footfalls (m), how far it rocks from side to side, and how far it leans into a run (radians). */
+const BOB = 0.045;
+const WADDLE = 0.075;
+const LEAN = 0.1;
+/** How much the body squashes as each foot lands, as a share of its height. */
+const SQUASH = 0.035;
+/** Turning on the spot steps round too: metres of stride per radian turned. */
+const TURN_STRIDE = 0.22;
+/** Speed (m/s) at which the walk is in full swing. */
+const FULL_SWING = 1.2;
+
+/** The shadow sheet: how far it sits above the ground (m), and its size across and behind the feet. */
+const SHADOW_LIFT = 0.02;
+const SHADOW_WIDTH = 1.3;
+const SHADOW_BEHIND = 0.55;
+/** The cast shadow is not drawn with the sun lower than this (sine of its height): it would stretch too far to be right on uneven ground. */
+const LOWEST_SUN = 0.12;
+/** How dark the soft patch right under the feet is, 0 to 1. */
+const CONTACT = 0.42;
+/** How quickly the cast shadow fades in and out of the scenery's shade (s). */
+const SHADE_TIME = 0.15;
+
+const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
+
+function smoothstepJs(edge0: number, edge1: number, value: number): number {
+  const t = clamp((value - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+type Floor = WalkToPlane["floor"];
+
+export class Walker {
+  readonly object = new THREE.Group();
+
+  private readonly figure = createFigure(WALKER_COLOURS);
+  private readonly shadow: THREE.Mesh;
+  private readonly shadowGeometry: THREE.BufferGeometry;
+  private readonly shadowMaterial: THREE.MeshBasicNodeMaterial;
+  /** Metres along the ground away from the sun for each metre of height above it (1 / tan of the sun's height). */
+  private readonly along = uniform(1);
+  /** The length of the sheet behind the feet (m). */
+  private readonly reach = uniform(2);
+  /** How much of the sun reaches the walker, 0 to 1. */
+  private readonly sunlit = uniform(1);
+  /** How high the head's centre is above the feet this frame (m), so its shadow bobs with it. */
+  private readonly headHeight = uniform(FIGURE.headHeight);
+  /** The colour shade takes on under the sky, relative to ground in full sun. */
+  private readonly shadeTint = uniform(new THREE.Color(0.42, 0.46, 0.56));
+
+  private sun: THREE.DirectionalLight | null = null;
+  private sky: THREE.HemisphereLight | null = null;
+  private readonly toSun = new THREE.Vector3(0.3, 0.7, 0.4).normalize();
+  private readonly centre = new THREE.Vector3();
+  // Scratch vectors, so that a frame allocates nothing.
+  private readonly from = new THREE.Vector3();
+  private readonly to = new THREE.Vector3();
+  private readonly normal = new THREE.Vector3();
+  private readonly away = new THREE.Vector3();
+  private readonly across = new THREE.Vector3();
+  private readonly origin = new THREE.Vector3();
+  private readonly colour = new THREE.Color();
+  private lastStride: number | null = null;
+  private lastHeading = 0;
+  private turnStride = 0;
+  /** How far through their steps the walker is (radians): one footfall every π. */
+  private phase = 0;
+  private pace = 0;
+  private swing = 0;
+  private time = 0;
+  private shade = 1;
+  private shadeKnown = false;
+
+  constructor(
+    scene: THREE.Scene,
+    private readonly collision: CollisionField | undefined,
+    /** Nothing in the world stands higher than this (m): the search for shade stops above it. */
+    private readonly ceiling: number,
+  ) {
+    this.object.name = "walker";
+    this.figure.object.rotation.order = "YXZ";
+    this.object.add(this.figure.object);
+
+    scene.traverse((object) => {
+      // The world's sun is on the default layer. A vehicle's own sun, on a layer of its own (sim/flight/lighting.ts), is not it.
+      if (!this.sun && (object as THREE.DirectionalLight).isDirectionalLight && object.layers.isEnabled(0)) this.sun = object as THREE.DirectionalLight;
+      if (!this.sky && (object as THREE.HemisphereLight).isHemisphereLight) this.sky = object as THREE.HemisphereLight;
+    });
+
+    this.shadowGeometry = new THREE.PlaneGeometry(1, 1);
+    // Across the feet from -0.5 to 0.5, and from the back of the sheet (0) to its far end (1), away from the sun.
+    this.shadowGeometry.translate(0, 0.5, 0);
+    this.shadowMaterial = this.createShadowMaterial();
+    this.shadow = new THREE.Mesh(this.shadowGeometry, this.shadowMaterial);
+    this.shadow.name = "walker shadow";
+    this.shadow.matrixAutoUpdate = false;
+    this.shadow.frustumCulled = false;
+    this.shadow.castShadow = false;
+    this.shadow.receiveShadow = false;
+    this.shadow.renderOrder = 1;
+    this.object.add(this.shadow);
+    scene.add(this.object);
+  }
+
+  set visible(visible: boolean) {
+    this.object.visible = visible;
+  }
+
+  /** Forget how the walker was moving, after they have been put somewhere rather than walked there. */
+  snap(): void {
+    this.lastStride = null;
+    this.pace = 0;
+    this.swing = 0;
+    this.shadeKnown = false;
+  }
+
+  /** True if the world's sun has moved since the walker's shadow was last laid out, so a paused view should lay it out again. */
+  sunMoved(): boolean {
+    const sun = this.sun;
+    if (!sun) return false;
+    sun.updateMatrixWorld();
+    sun.target.updateMatrixWorld();
+    const direction = this.from.setFromMatrixPosition(sun.matrixWorld).sub(this.to.setFromMatrixPosition(sun.target.matrixWorld));
+    return direction.lengthSq() > 1e-8 && direction.normalize().dot(this.toSun) < 1 - 1e-7;
+  }
+
+  update(pose: Readonly<WalkerPose>, floor: Floor, dt: number): void {
+    this.time += dt;
+    // How fast the walker is really going, from how far they got: pushing against a wall moves no feet.
+    let stride = pose.stride;
+    if (this.lastStride === null) {
+      this.lastStride = stride;
+      this.lastHeading = pose.heading;
+    }
+    let turned = pose.heading - this.lastHeading;
+    turned -= Math.PI * 2 * Math.round(turned / (Math.PI * 2));
+    this.turnStride += Math.abs(turned) * TURN_STRIDE;
+    this.lastHeading = pose.heading;
+    stride += this.turnStride;
+    const moved = stride - this.lastStride;
+    this.lastStride = stride;
+    if (dt > 0) {
+      const speed = moved / dt;
+      this.pace += (speed - this.pace) * (1 - Math.exp(-dt / 0.12));
+    }
+    const swingNow = smoothstepJs(0.1, FULL_SWING, this.pace);
+    this.swing += (swingNow - this.swing) * (dt > 0 ? 1 - Math.exp(-dt / 0.1) : 1);
+    const swing = this.swing;
+
+    // One footfall every step length: rising between them, rocking onto each foot in turn, squashing a little as it lands.
+    this.phase += (Math.max(0, moved) / (STEP_LENGTH + STEP_STRETCH * Math.max(0, this.pace))) * Math.PI;
+    const phase = this.phase;
+    const lift = Math.abs(Math.sin(phase));
+    const landing = (1 - lift) ** 3;
+    const breathing = Math.sin(this.time * 2.2) * 0.012 * (1 - swing);
+    const squash = SQUASH * landing * swing;
+    const body = this.figure.object;
+    body.position.set(pose.x, pose.y + BOB * lift * swing, pose.z);
+    body.rotation.set(-LEAN * clamp(this.pace / WALK.run, 0, 1) * swing, pose.heading, WADDLE * Math.sin(phase) * swing);
+    body.scale.set(1 + squash * 0.5, 1 - squash + breathing, 1 + squash * 0.5);
+    // The head rocks a little less than the body, as if balancing.
+    this.figure.head.rotation.z = -0.4 * WADDLE * Math.sin(phase) * swing;
+    this.headHeight.value = (FIGURE.headHeight + BOB * lift * swing) * body.scale.y;
+
+    this.placeShadow(pose, floor, dt);
+  }
+
+  dispose(): void {
+    this.object.removeFromParent();
+    this.figure.dispose();
+    this.shadowGeometry.dispose();
+    this.shadowMaterial.dispose();
+  }
+
+  /** Lays the shadow sheet on the ground at the feet, pointing away from the sun, tilted with the ground. */
+  private placeShadow(pose: Readonly<WalkerPose>, floor: Floor, dt: number): void {
+    const sun = this.sun;
+    if (sun) {
+      sun.updateMatrixWorld();
+      sun.target.updateMatrixWorld();
+      const direction = this.from.setFromMatrixPosition(sun.matrixWorld).sub(this.to.setFromMatrixPosition(sun.target.matrixWorld));
+      if (direction.lengthSq() > 1e-8) this.toSun.copy(direction.normalize());
+      this.shadeTint.value.copy(this.tint(this.colour));
+    }
+    const toSun = this.toSun;
+    const high = Math.max(toSun.y, LOWEST_SUN);
+    const along = Math.sqrt(1 - high * high) / high;
+    this.along.value = along;
+    // Far enough to hold the head's shadow: its middle falls `along` metres away for each metre of the head's height,
+    // and it is stretched away from the sun by one over the sine of the sun's height.
+    const reach = (FIGURE.headHeight + BOB) * along + FIGURE.headRadius / high + 0.15;
+    this.reach.value = reach;
+
+    // In the scenery's shade the sun casts nothing, so the walker's own cast shadow goes too.
+    if (this.collision && sun && toSun.y > LOWEST_SUN) {
+      this.centre.set(pose.x, pose.y + 0.7, pose.z);
+      const sunlit = sunlightAt(this.collision, this.centre, toSun, 1, this.ceiling);
+      this.shade = this.shadeKnown ? this.shade + (sunlit - this.shade) * (dt > 0 ? 1 - Math.exp(-dt / SHADE_TIME) : 0) : sunlit;
+      this.shadeKnown = true;
+    } else {
+      this.shade = sun && toSun.y > LOWEST_SUN ? 1 : 0;
+    }
+    this.sunlit.value = this.shade;
+
+    // The slope of the ground under the feet, from the walkable floor around them.
+    const here = pose.y;
+    const probe = 0.3;
+    const height = (x: number, z: number) => floor(x, z) ?? here;
+    const slopeX = (height(pose.x + probe, pose.z) - height(pose.x - probe, pose.z)) / (2 * probe);
+    const slopeZ = (height(pose.x, pose.z + probe) - height(pose.x, pose.z - probe)) / (2 * probe);
+    const normal = this.normal.set(-slopeX, 1, -slopeZ).normalize();
+    // Away from the sun along the ground, and across.
+    let awayX = -toSun.x;
+    let awayZ = -toSun.z;
+    const level = Math.hypot(awayX, awayZ);
+    if (level < 1e-4) {
+      awayX = 0;
+      awayZ = 1;
+    } else {
+      awayX /= level;
+      awayZ /= level;
+    }
+    const away = this.away.set(awayX, slopeX * awayX + slopeZ * awayZ, awayZ).normalize();
+    const across = this.across.crossVectors(away, normal).normalize();
+    const length = reach + SHADOW_BEHIND;
+    const origin = this.origin.set(pose.x, pose.y, pose.z).addScaledVector(normal, SHADOW_LIFT).addScaledVector(away, -SHADOW_BEHIND);
+    this.shadow.matrix.makeBasis(across.multiplyScalar(SHADOW_WIDTH), away.multiplyScalar(length), normal);
+    this.shadow.matrix.setPosition(origin);
+    this.shadow.matrixWorldNeedsUpdate = true;
+  }
+
+  /**
+   * The colour of shade relative to sunlight on level ground: the sky's light alone against the sky's and the
+   * sun's together, colour by colour. Bluish under a golden sun.
+   */
+  private tint(out: THREE.Color): THREE.Color {
+    const sun = this.sun;
+    const sky = this.sky;
+    if (!sun) return out.setRGB(0.42, 0.46, 0.56);
+    const skyR = sky ? sky.color.r * sky.intensity : 0.3;
+    const skyG = sky ? sky.color.g * sky.intensity : 0.33;
+    const skyB = sky ? sky.color.b * sky.intensity : 0.4;
+    const sunShare = sun.intensity * Math.max(0, this.toSun.y);
+    return out.setRGB(
+      skyR / Math.max(1e-4, skyR + sun.color.r * sunShare),
+      skyG / Math.max(1e-4, skyG + sun.color.g * sunShare),
+      skyB / Math.max(1e-4, skyB + sun.color.b * sunShare),
+    );
+  }
+
+  private createShadowMaterial(): THREE.MeshBasicNodeMaterial {
+    const material = new THREE.MeshBasicNodeMaterial({ depthWrite: false, transparent: true });
+    // The ground under the sheet is multiplied by the sheet's colour: white leaves it as it is.
+    material.blending = THREE.CustomBlending;
+    material.blendSrc = THREE.ZeroFactor;
+    material.blendDst = THREE.SrcColorFactor;
+    material.blendSrcAlpha = THREE.ZeroFactor;
+    material.blendDstAlpha = THREE.OneFactor;
+    material.polygonOffset = true;
+    material.polygonOffsetFactor = -2;
+    material.polygonOffsetUnits = -2;
+
+    const along = this.along;
+    const reach = this.reach;
+    const headHeight = this.headHeight;
+    // Metres on the ground: across the feet, and away from the sun from the feet.
+    const across = positionLocal.x.mul(SHADOW_WIDTH);
+    const away = positionLocal.y.mul(reach.add(SHADOW_BEHIND)).sub(SHADOW_BEHIND);
+    const point = vec2(across, away);
+
+    // The cone's shadow: from its round base at the feet to where its neck meets the head, as a capsule that narrows.
+    const neckHeight = FIGURE.headHeight - FIGURE.headRadius * 0.9;
+    const neckRadius = FIGURE.bodyRadius * (1 - neckHeight / FIGURE.bodyHeight);
+    const cone = Fn(() => {
+      const length_ = along.mul(neckHeight).max(0.01);
+      const b = float(FIGURE.bodyRadius - neckRadius).div(length_).clamp(-0.99, 0.99);
+      const a = sqrt(float(1).sub(b.mul(b)));
+      const q = vec2(abs(point.x), point.y);
+      const k = dot(q, vec2(b.negate(), a));
+      const toBase = length(q).sub(FIGURE.bodyRadius);
+      const toNeck = length(q.sub(vec2(0, length_))).sub(neckRadius);
+      const toSide = dot(q, vec2(a, b)).sub(FIGURE.bodyRadius);
+      return select(k.lessThan(0), toBase, select(k.greaterThan(a.mul(length_)), toNeck, toSide));
+    })();
+    // The head's shadow: a ball's, an ellipse stretched away from the sun.
+    const high = float(1).div(sqrt(float(1).add(along.mul(along))));
+    const headAt = vec2(0, along.mul(headHeight));
+    const radii = vec2(FIGURE.headRadius, float(FIGURE.headRadius).div(high));
+    const head = length(point.sub(headAt).div(radii)).sub(1).mul(FIGURE.headRadius);
+    const edge = mix(float(0.025), float(0.09), point.y.div(reach).clamp(0, 1));
+    const cast = float(1).sub(smoothstep(edge.negate(), edge, cone.min(head))).mul(this.sunlit);
+    // Where little light gets in, right under the walker.
+    const contact = float(1).sub(smoothstep(0.0, 0.48, length(point))).pow(1.6).mul(CONTACT);
+    const colour = mix(vec3(1, 1, 1), this.shadeTint, cast).mul(mix(float(1), float(0.55), contact));
+    material.colorNode = colour;
+    material.opacityNode = float(1);
+    return material;
+  }
+}

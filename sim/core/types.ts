@@ -44,6 +44,11 @@ export interface SimParams {
   forceWebGL: boolean;
   /** False shows the world with no vehicle and no panels, for looking at it and for capturing frames. */
   flight: boolean;
+  /**
+   * Start the visit on foot where the world has a walk to the plane (WorldModule.walk). False starts in the air at
+   * the world's spawn point, as do a frozen clock (`t=`) and the frame study, which are for stills and timings.
+   */
+  walk: boolean;
   /** Time each part of every frame, on the main thread and on the graphics chip (sim/core/perf.ts). Turns on debug. */
   perf: boolean;
   /** With `perf=study`: measure where the frame time goes, part by part, and show the results (sim/core/perf-study.ts). */

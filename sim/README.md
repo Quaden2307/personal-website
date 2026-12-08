@@ -1,17 +1,18 @@
 # Flight simulator
 
-The simulator behind `/fly`: a small plane, a magic carpet or a Chinese dragon flying through Zhangjiajie's sandstone pillars. It is plain TypeScript on three.js (`WebGPURenderer`, with its automatic WebGL 2 fallback). React is only used for the page around the canvas.
+The simulator behind `/fly`: a small plane, a magic carpet or a Chinese dragon flying through Zhangjiajie's sandstone pillars, and before the flight a short walk to the plane: across a plaza to a ticket booth, up the stairs to the gate, and aboard. It is plain TypeScript on three.js (`WebGPURenderer`, with its automatic WebGL 2 fallback). React is only used for the page around the canvas.
 
 ## Layout
 
 | Folder | What lives there |
 | --- | --- |
-| `sim/index.ts` | The front door: `startSim()` starts the simulator and, unless the page was opened with `bm=` or `fly=0`, a flight |
+| `sim/index.ts` | The front door: `startSim()` starts the simulator and, unless the page was opened with `bm=` or `fly=0`, a flight, with the walk to the plane before it where the world has one and the page asks for it |
 | `sim/core/` | Start-up, the renderer, the frame loop, URL options, debug hooks, and `types.ts`, the contract every other part is written against |
 | `sim/flight/` | The flight model (`model.ts`), the vehicles as sets of numbers (`profile.ts`), what they look like (`vehicle-mesh.ts`, the plane in `plane.ts`, the dragon in `dragon/`), how they are lit (`lighting.ts`), the path flown lately (`path.ts`), which the dragon's body follows, and `session.ts`, which ties one flight together |
+| `sim/walk/` | The walk to the plane: how the walker moves and what they may stand on (`motion.ts`), the little cone-and-ball people (`figure.ts`), the walker and their shadow (`walker.ts`), the camera behind them (`camera.ts`), and `session.ts`, which runs the visit from the plaza until the plane has taken off and then hands the frame loop to the flight |
 | `sim/input/` | Keyboard, mouse, trackpad and touch |
 | `sim/camera/` | The chase camera, and looking around with the mouse (`look.ts`) |
-| `components/sim/` | The page around the canvas: loading, the start card, speed and height, the pause menu and the tuning panel |
+| `components/sim/` | The page around the canvas: loading, the start card, the walk's prompts and ticket, speed and height, the pause menu and the tuning panel |
 | `sim/worlds/<id>/` | One folder per world. `greybox` is a plain test valley; `zhangjiajie` is the real setting |
 | `sim/atmosphere/` | Sky, sun, haze, mist and the post-processing chain |
 | `tools/worldgen/` | Offline scripts that generate the scenery into `public/sim/` |
@@ -25,6 +26,7 @@ The simulator behind `/fly`: a small plane, a magic carpet or a Chinese dragon f
 - Nothing calls `Math.random()`. Random numbers come from `ctx.rng(label)`, which is derived from the seed, so any frame can be reproduced.
 - A world adds everything it shows to the scene itself, lights and sky included, and exposes a distance field if the plane can collide with it. See `WorldModule` in `sim/core/types.ts`.
 - The vehicle takes its light from the world's first directional light (the sun) and first hemisphere light (the sky). It has a sun of its own that copies the world's, casts the vehicle's shadow onto itself from a small shadow map, and dims where the world's distance field puts rock between the vehicle and the sun (`sim/flight/lighting.ts`). The vehicle's parts are on layer 5 as well as layer 0, so keep layer 5 free in worlds.
+- A world that wants the visit to start on foot describes the walk in `WorldModule.walk` (`WalkToPlane` in `sim/core/types.ts`): where the walker starts, the floor they may stand on, where the ticket is taken, where the plane waits and where it takes off from. The world draws the place; `sim/walk/` draws the walker and the waiting plane. The walker takes the world's own lights, like the scenery, and draws their own shadow on the ground; the plane's shadow on the ground under it comes from the vehicle's own sun (`VehicleLighting.groundShadow`), so the floor under the plane must be flat.
 - A paused view is not drawn over and over. It is drawn for half a second after something changes (the camera, the clock, the window's size, the vehicle), and about once a second after that, less often where a frame is expensive. Code that changes the picture while the simulation is paused calls `sim.requestFrame()`. A pilot that keeps moving the camera while paused (looking around does) does it in `Pilot.whilePaused()`, which returns true when the view changed.
 - Reference photos are stock images. They are never committed.
 
@@ -37,6 +39,7 @@ The simulator behind `/fly`: a small plane, a magic carpet or a Chinese dragon f
 | `t=<seconds>` | Freeze the world clock at this time |
 | `bm=<name>` | Start at a named camera bookmark, with no vehicle |
 | `fly=0` | No vehicle and no panels: the world alone, as the frame check captures it |
+| `walk=1`, `walk=0` | Start on foot at the gate, where the world has a walk to the plane, or in the air at the world's starting point. For now the air is the default, until Zhangjiajie's gate is drawn (`WALK_BY_DEFAULT` in `sim/core/params.ts`). A frozen clock (`t=`) starts in the air unless `walk=1` is given, and the frame study always does |
 | `q=low\|medium\|high\|ultra` | Force a quality tier |
 | `debug=1` | Show the debug overlay and expose `window.__sim` (always on in development) |
 | `gl=1` | Use the WebGL 2 backend even where WebGPU is available |
@@ -49,7 +52,26 @@ The simulator behind `/fly`: a small plane, a magic carpet or a Chinese dragon f
 
 `npm run dev`, then open `http://localhost:3000/fly`. In development a read-out in the corner shows the frame rate, draw calls, triangles, and which graphics API and GPU are in use.
 
+## Walking
+
+With `walk=1` the visit starts on foot on the plaza below the gate. The walker needs a ticket from the booth before the plane will take them; with it, they climb the stairs, walk up to the plane waiting in the gate, and board. The view fades out, and fades in again on the plane taking off through the gate.
+
+| Control | What it does |
+| --- | --- |
+| `W` `S` or the up and down arrows | Walk forward and back |
+| `A` `D` or the left and right arrows | Turn |
+| `Shift` | Run |
+| `E` or `Enter` | Use what is in reach: take the ticket at the booth, board at the plane. A prompt shows when there is something to use, and can be clicked or tapped instead |
+| Left mouse button held, and the mouse moved | Look around the walker, as around a vehicle |
+| A finger on a touch screen | The same stick as in the air: push it up to walk, sideways to turn, all the way to run |
+| `Esc` or `P` | Pause |
+| `R` | Back to where the walk starts, without a ticket |
+
+The walker keeps to the floor the world allows, with a little room all round, and slides along its edges and walls. Once in the air, `R` starts the flight again from the gate's takeoff point, and the pause menu has "Walk from the plaza again".
+
 ## Flying
+
+Without the walk, the flight starts in the air at the world's starting point.
 
 | Control | What it does |
 | --- | --- |
@@ -78,7 +100,7 @@ The model is plain arithmetic with no three.js in it, so it can be flown without
 npm run sim:flight-check
 ```
 
-This flies scripted inputs for a few hundred simulated minutes in about twenty seconds and checks what the model promises: level flight stays level, a held turn is steady, nothing steers the vehicle but the pilot (flown hands off at a pillar it holds its line until it hits; low among Zhangjiajie's pillars, using the baked rock in `public/sim/zhangjiajie/`, all three vehicles keep their heading until they touch rock and are never left inside it), the edge of the world holds the vehicle in without turning it, a crash puts the plane back somewhere safe, the same inputs give the same flight. It also checks that the dragon's body lies on the flown path at its full length, and that turning on the spot, rising or sliding never folds it. It needs Node 22.18 or newer, which runs TypeScript files directly.
+This flies scripted inputs for a few hundred simulated minutes in about twenty seconds and checks what the model promises: level flight stays level, a held turn is steady, nothing steers the vehicle but the pilot (flown hands off at a pillar it holds its line until it hits; low among Zhangjiajie's pillars, using the baked rock in `public/sim/zhangjiajie/`, all three vehicles keep their heading until they touch rock and are never left inside it), the edge of the world holds the vehicle in without turning it, a crash puts the plane back somewhere safe, the same inputs give the same flight. It also checks that the dragon's body lies on the flown path at its full length, and that turning on the spot, rising or sliding never folds it. The walk is arithmetic too (`sim/walk/motion.ts`), so the same script walks Zhangjiajie's gate: from the plaza to the ticket booth, up the stairs and to within reach of the plane, in under a minute; at every edge, wall, the booth and the plane, where the walker must stay on the floor and be able to walk away again; and twice with the same keys, which must end in the same place. It needs Node 22.18 or newer, which runs TypeScript files directly.
 
 ## Checking frames
 
@@ -121,5 +143,18 @@ With a flight in progress there is also `__sim.flight`, for flying by script:
 | `__sim.flight.setVehicle(id)` | `"plane"`, `"carpet"` or `"dragon"` |
 | `__sim.flight.setTuning(key, value)` | Changes one value of the vehicle's profile |
 | `__sim.flight.setLook({ yaw, pitch })` | Holds the view turned this far around the vehicle (degrees: positive yaw turns it left, positive pitch raises it above), as the mouse would; `null` lets it swing back |
+
+With the visit starting on foot there is also `__sim.walk`, for walking by script:
+
+| Call | What it does |
+| --- | --- |
+| `__sim.walk.state()` | The stage (`walking`, `boarding` or `flying`), where the walker stands, their heading (degrees) and speed, whether they have the ticket, what they can do where they stand (`prompt`), and how far the view is faded |
+| `__sim.walk.setInput({ forward, turn, run })` | Walks with these controls (`forward` and `turn` from -1 to 1, positive `turn` to the right) instead of the keys and the pointer; `null` hands control back |
+| `__sim.walk.place(x, z, heading)` | Puts the walker on the floor at a spot, facing `heading` (radians: 0 north, positive left) |
+| `__sim.walk.use()` | What `E` does |
+| `__sim.walk.board()` | Straight into the air from the gate, without the walk or the fade |
+| `__sim.walk.restart()` | Back to the plaza, on foot, without a ticket |
+| `__sim.walk.setLook({ yaw, pitch })` | Holds the view turned around the walker (degrees), as the mouse would; `null` lets it swing back |
+| `__sim.walk.showFloor(true)` | Draws the floor the walker may stand on as a chequered sheet, to check it against the drawn plaza, stairs and gate |
 
 A flight starts paused behind its start card. For an exact, repeatable flight, keep it paused and step it: `__sim.pause()`, `__sim.flight.setInput({ turn: 1 })`, then `__sim.step(1 / 60)` as many times as needed and `await __sim.renderOnce()`.

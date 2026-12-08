@@ -43,6 +43,18 @@ export interface VehicleLighting {
    * if the world has moved it.
    */
   update(bounds: THREE.Sphere, dt: number): void;
+  /**
+   * True if the world's sun has moved since `update` last ran. A world may only place its sun when it first draws,
+   * after the vehicle was first lit, so a view that is paused from the start asks this and lights the vehicle again.
+   */
+  sunMoved(): boolean;
+  /**
+   * A flat sheet, `size` metres square and centred on its origin, that shows nothing but the vehicle's own shadow,
+   * for flat ground the vehicle stands on (the plane waiting at the gate). The scenery's sun draws its shadows too
+   * coarsely to show a vehicle's. Lay it on the ground under the vehicle, inside the sphere given to `update`. Null
+   * where the vehicle draws no shadow of its own (low quality).
+   */
+  groundShadow(size: number): THREE.Mesh | null;
   dispose(): void;
 }
 
@@ -74,6 +86,8 @@ export const surroundings = {
 
 /** Size of the vehicle's own shadow map by quality, in texels a side (0: no shadows from the vehicle). */
 const SHADOW_MAP: Record<QualityTier, number> = { low: 0, medium: 1024, high: 2048, ultra: 2048 };
+/** How dark the vehicle's shadow on the ground is in full sun, 0 to 1, where only the sky lights the ground. */
+const GROUND_SHADOW = 0.58;
 /** How much wider the soft edge of the scenery's shade gets for each metre between the vehicle and the rock that casts it. */
 const PENUMBRA_SPREAD = 0.01;
 /** How quickly the vehicle's light follows a change of shade, seconds. */
@@ -164,6 +178,8 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
   texture.generateMipmaps = false;
 
   const sunDirection = new THREE.Vector3(0.3, 0.6, 0.4).normalize();
+  /** Where the sun was when the vehicle was last lit (see sunMoved). */
+  const litFrom = new THREE.Vector3(0, 0, 0);
   const painted = new THREE.Vector3(0, 0, 0);
   const lit: THREE.MeshStandardNodeMaterial[] = [];
 
@@ -187,6 +203,9 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
   }
   scene.add(own, own.target);
   const lightsNode = sun ? lights([own]) : null;
+  /** How dark the sheets from groundShadow draw the vehicle's shadow: less in the scenery's shade, where there is no sun to block. */
+  const groundDarkness = uniform(GROUND_SHADOW);
+  const sheets: THREE.Mesh[] = [];
   let shade = 1;
   let reach = 0;
   const sunBrightness = new THREE.Color(1, 0.95, 0.85);
@@ -290,8 +309,13 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
         }
       });
     },
+    sunMoved() {
+      readSun();
+      return sunDirection.dot(litFrom) < 1 - 1e-7;
+    },
     update(bounds, dt) {
       readSun();
+      litFrom.copy(sunDirection);
       if (sunDirection.dot(painted) < SUN_MOVED) paint();
       if (!sun) return;
       const { center, radius } = bounds;
@@ -299,6 +323,7 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
       shade += (sunlit - shade) * (1 - Math.exp(-dt / SHADE_TIME));
       own.color.copy(sun.color);
       own.intensity = sun.intensity * shade;
+      groundDarkness.value = GROUND_SHADOW * shade;
       surroundings.sun.value.copy(sunBrightness).multiplyScalar(shade);
       surroundings.toSun.value.copy(sunDirection);
       // The shadow camera looks down the sun's rays at the vehicle, just wide and deep enough to hold it.
@@ -319,7 +344,31 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
         camera.updateProjectionMatrix();
       }
     },
+    groundShadow(size) {
+      if (!lightsNode || !own.castShadow) return null;
+      const geometry = new THREE.PlaneGeometry(size, size);
+      geometry.rotateX(-Math.PI / 2);
+      // Black, as much as the sky's own light on the ground leaves of it; drawn over the ground it lies on.
+      const material = new THREE.ShadowNodeMaterial({ color: 0x0a0e18, depthWrite: false });
+      material.opacityNode = groundDarkness;
+      material.lightsNode = lightsNode;
+      material.polygonOffset = true;
+      material.polygonOffsetFactor = -2;
+      material.polygonOffsetUnits = -2;
+      const sheet = new THREE.Mesh(geometry, material);
+      sheet.name = "vehicle ground shadow";
+      sheet.receiveShadow = true;
+      sheet.castShadow = false;
+      sheets.push(sheet);
+      return sheet;
+    },
     dispose() {
+      for (const sheet of sheets) {
+        sheet.removeFromParent();
+        sheet.geometry.dispose();
+        (sheet.material as THREE.Material).dispose();
+      }
+      sheets.length = 0;
       for (const material of lit) {
         if (material.envMap === texture) material.envMap = null;
         if (material.lightsNode === lightsNode) material.lightsNode = null;
@@ -339,7 +388,7 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
  * edge's width there: the edge is as wide as the vehicle where the rock is close, and wider the farther away
  * the rock is, as a real shadow's edge is.
  */
-function sunlightAt(field: CollisionField, center: THREE.Vector3, toSun: THREE.Vector3, size: number, ceiling: number): number {
+export function sunlightAt(field: CollisionField, center: THREE.Vector3, toSun: THREE.Vector3, size: number, ceiling: number): number {
   if (toSun.y <= 0.02) return 1;
   const half = Math.max(1, size * 0.5);
   let travelled = half;

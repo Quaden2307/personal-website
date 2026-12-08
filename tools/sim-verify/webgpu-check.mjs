@@ -8,9 +8,11 @@
 // offscreen texture in place of the canvas's own, reads frames back from it,
 // and saves them as pictures.
 //
-// It flies each vehicle for a few seconds, saves a frame of each, records every
-// WGSL shader the page creates, then compiles each shader again on a fresh
-// device and reports any error or warning, with the line it points at.
+// Where the world has a walk to the plane it first walks a few steps and saves
+// a frame of the walker, then boards. It flies each vehicle for a few seconds,
+// saves a frame of each, records every WGSL shader the page creates, then
+// compiles each shader again on a fresh device and reports any error or
+// warning, with the line it points at.
 // Software drawing is slow: a heavy world takes minutes at high quality, so
 // start with --quality low.
 //
@@ -199,7 +201,8 @@ try {
   page.on("pageerror", (error) => seen.set(`page error: ${String(error).slice(0, 600)}`, 1));
   await page.addInitScript(installOffscreenCanvas);
 
-  const query = new URLSearchParams({ debug: "1" });
+  // On foot first, where the world has a walk to the plane, so the walker's shaders are checked too.
+  const query = new URLSearchParams({ debug: "1", walk: "1" });
   if (options.world) query.set("world", options.world);
   if (options.quality) query.set("q", options.quality);
   try {
@@ -217,6 +220,48 @@ try {
   await page.click("[data-sim-start] button", { timeout });
 
   await mkdir(outDir, { recursive: true });
+  // Reads a frame back once the page has drawn a few more, and saves it.
+  const capture = async (name, what) => {
+    const drawnBefore = await page.evaluate(() => window.__framesDrawn);
+    await page.waitForTimeout(wait);
+    // A software renderer can take longer than the wait to draw the first frames with something it has just built.
+    try {
+      await page.waitForFunction((before) => window.__framesDrawn >= before + 3, drawnBefore, { timeout });
+    } catch {
+      problems.push(`the page drew fewer than 3 frames with ${what} in ${timeout / 1000} s`);
+    }
+    const frame = await page.evaluate(() => window.__readFrame());
+    if (!frame) {
+      problems.push(`no frame could be read back with ${what}`);
+      return;
+    }
+    const file = path.join(outDir, `${info.world}-${name}.png`);
+    await writeFile(file, Buffer.from(frame.url.split(",")[1], "base64"));
+    // A frame with almost no variation is blank: all black, or all one colour.
+    if (frame.spread < 2) problems.push(`the frame with ${what} is blank (${file})`);
+    console.log(`${name}: frame saved to ${path.relative(process.cwd(), file)}`);
+  };
+
+  if (await page.evaluate(() => Boolean(window.__sim.walk))) {
+    // A few steps forward on foot, then aboard: the vehicles below fly from the gate.
+    try {
+      await page.evaluate(() => window.__sim.walk.setInput({ forward: 1 }));
+      await capture("walk", "the walker");
+      const state = await page.evaluate(() => window.__sim.walk.state());
+      const broken = Object.entries(state).filter(([, value]) => typeof value === "number" && !Number.isFinite(value));
+      if (broken.length) problems.push(`the walker's state is not finite: ${broken.map(([key]) => key).join(", ")}`);
+      if (state.stage !== "walking") problems.push(`the visit should still be on foot, but its stage is "${state.stage}"`);
+      await page.evaluate(() => {
+        window.__sim.walk.setInput(null);
+        window.__sim.walk.board();
+      });
+      const stage = await page.evaluate(() => window.__sim.walk.state().stage);
+      if (stage !== "flying") problems.push(`boarding left the visit at the stage "${stage}"`);
+    } catch (error) {
+      problems.push(`walking to the plane threw: ${String(error).split("\n")[0]}`);
+    }
+  }
+
   for (const vehicle of vehicles) {
     try {
       await page.evaluate((id) => window.__sim.flight.setVehicle(id), vehicle);
@@ -224,27 +269,10 @@ try {
       problems.push(`switching to the ${vehicle} threw: ${String(error).split("\n")[0]}`);
       continue;
     }
-    const drawnBefore = await page.evaluate(() => window.__framesDrawn);
-    await page.waitForTimeout(wait);
-    // A software renderer can take longer than the wait to draw the first frames with a vehicle it has just built.
-    try {
-      await page.waitForFunction((before) => window.__framesDrawn >= before + 3, drawnBefore, { timeout });
-    } catch {
-      problems.push(`the page drew fewer than 3 frames with the ${vehicle} in ${timeout / 1000} s`);
-    }
+    await capture(vehicle, `the ${vehicle}`);
     const state = await page.evaluate(() => window.__sim.flight.state());
     const broken = Object.entries(state).filter(([, value]) => typeof value === "number" && !Number.isFinite(value));
     if (broken.length) problems.push(`the ${vehicle}'s flight state is not finite: ${broken.map(([key]) => key).join(", ")}`);
-    const frame = await page.evaluate(() => window.__readFrame());
-    if (!frame) {
-      problems.push(`no frame could be read back with the ${vehicle}`);
-      continue;
-    }
-    const file = path.join(outDir, `${info.world}-${vehicle}.png`);
-    await writeFile(file, Buffer.from(frame.url.split(",")[1], "base64"));
-    // A frame with almost no variation is blank: all black, or all one colour.
-    if (frame.spread < 2) problems.push(`the frame with the ${vehicle} is blank (${file})`);
-    console.log(`${vehicle}: frame saved to ${path.relative(process.cwd(), file)}`);
   }
 
   const modules = await page.evaluate(() => window.__wgsl);

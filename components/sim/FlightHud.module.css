@@ -128,6 +128,113 @@
   transform: translate(-50%, 0);
 }
 
+/* The ticket in the walker's hand, once they have it: a stub and a line, top left. */
+.ticket {
+  position: absolute;
+  top: 0.8rem;
+  left: 0.8rem;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0.3rem 0.8rem 0.3rem 0.3rem;
+  border-radius: 9px;
+  background-color: var(--glass);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  font-size: 0.82rem;
+  opacity: 0;
+  transform: translateY(-0.4rem);
+  transition:
+    opacity 300ms ease-out,
+    transform 300ms ease-out;
+}
+
+.ticket[data-on="true"] {
+  opacity: 1;
+  transform: none;
+}
+
+.ticketStub {
+  padding: 0.18rem 0.55rem;
+  border-inline-end: 1.5px dashed rgba(20, 25, 30, 0.45);
+  border-radius: 6px 2px 2px 6px;
+  background-color: var(--cream);
+  color: #14191e;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-size: 0.72rem;
+}
+
+/* What the walker can do where they stand: a button to press or tap, or a line that says what is missing. */
+.prompt {
+  position: absolute;
+  left: 50%;
+  bottom: clamp(1.4rem, 9vh, 5rem);
+  transform: translateX(-50%);
+  animation: prompt-in 220ms ease-out;
+}
+
+.promptButton,
+.promptNote {
+  margin: 0;
+  padding: 0.6rem 1.15rem;
+  border: 1px solid rgba(232, 238, 242, 0.24);
+  border-radius: 999px;
+  background-color: var(--glass);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  color: inherit;
+  font: inherit;
+  font-size: 1rem;
+  white-space: nowrap;
+}
+
+.promptButton {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease-out,
+    border-color 140ms ease-out;
+}
+
+.promptButton:hover {
+  border-color: rgba(232, 238, 242, 0.5);
+  background-color: rgba(13, 18, 23, 0.88);
+}
+
+.promptNote {
+  color: var(--soft);
+  font-size: 0.9rem;
+}
+
+@keyframes prompt-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 0.4rem);
+  }
+}
+
+@media (max-width: 34rem) {
+  .promptNote {
+    white-space: normal;
+    text-align: center;
+    inline-size: min(20rem, 86vw);
+    border-radius: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .prompt {
+    animation: none;
+  }
+}
+
 .readout {
   position: absolute;
   left: 1rem;
@@ -548,6 +655,13 @@
 }
 
 /* ----- Small windows and quiet motion ------------------------------------------------------ */
+
+/* In a window too narrow for the flying hints to fit beside the speed and height, they sit above them. */
+@media (max-width: 70rem) {
+  .hints[data-above="readout"] {
+    bottom: 4.7rem;
+  }
+}
 
 @media (max-width: 46rem) {
   .hints {

@@ -3,6 +3,12 @@ import type { QualityTier, SimParams } from "./types";
 
 const tiers: readonly string[] = ["low", "medium", "high", "ultra"];
 
+/**
+ * Whether a visit starts on foot where the world has a walk to the plane, when the address does not say (`walk=`).
+ * Off until Zhangjiajie's gate is drawn: the walk is there to try with `walk=1`.
+ */
+const WALK_BY_DEFAULT = false;
+
 /** Reads the simulator's options from a query string such as "?world=greybox&seed=7". */
 export function readParams(search: string, isDevelopment: boolean): SimParams {
   const query = new URLSearchParams(search);
@@ -28,6 +34,9 @@ export function readParams(search: string, isDevelopment: boolean): SimParams {
     debug: isDevelopment || flag("debug") || flag("perf"),
     forceWebGL: flag("gl"),
     flight: query.get("fly") !== "0" && query.get("fly") !== "false",
+    // The frame study flies from the start, so it begins in the air whatever `walk` says. A frozen clock is for
+    // stills, which begin in the air as they always have unless the address asks for the walk.
+    walk: query.get("perf") !== "study" && (query.get("walk") === null ? WALK_BY_DEFAULT && number("t") === null : flag("walk")),
     perf: flag("perf"),
     perfStudy: query.get("perf") === "study",
     antialias: query.get("aa") === null ? null : flag("aa"),

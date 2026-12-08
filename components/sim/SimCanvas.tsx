@@ -13,8 +13,8 @@ type Status =
 /**
  * The page side of the simulator: it makes room for the canvas, loads the
  * simulator code only in the browser, shows progress or a way out if the
- * browser cannot run it, and puts the flight's panels over the view.
- * Everything that flies lives under sim/.
+ * browser cannot run it, and puts the walk's and the flight's panels over the
+ * view. Everything that walks and flies lives under sim/.
  */
 export default function SimCanvas() {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -65,7 +65,7 @@ export default function SimCanvas() {
 
   return (
     <div ref={hostRef} className={styles.host}>
-      {status.phase === "ready" && app?.flight && host && <FlightHud sim={app.sim} flight={app.flight} host={host} />}
+      {status.phase === "ready" && app?.flight && host && <FlightHud sim={app.sim} flight={app.flight} walk={app.walk} host={host} />}
       <div className={styles.veil} data-phase={status.phase} data-sim-veil aria-live="polite">
         {status.phase === "loading" && (
           <>

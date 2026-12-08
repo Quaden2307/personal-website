@@ -1,18 +1,20 @@
 /**
- * Keyboard, mouse, trackpad and touch, turned into what the flight model and
- * the camera read. Keys are matched by position on the keyboard (event.code),
- * so W A S D sit where they should on any layout.
+ * Keyboard, mouse, trackpad and touch, turned into what the flight model, the
+ * walk and the camera read. Keys are matched by position on the keyboard
+ * (event.code), so W A S D sit where they should on any layout.
  *
- * The keys fly the vehicle. The mouse only looks around: holding the left
- * button and moving the mouse turns the view around the vehicle, and letting
- * go brings the view back behind it (sim/camera/look.ts). On a touch screen,
- * where there are no keys, a finger is a stick that rests wherever it first
- * touched.
+ * The keys fly the vehicle, and before that walk the visitor to it: the same
+ * keys, read with `readWalk` instead of `read`. The mouse only looks around:
+ * holding the left button and moving the mouse turns the view around the
+ * vehicle or the walker, and letting go brings the view back behind them
+ * (sim/camera/look.ts). On a touch screen, where there are no keys, a finger
+ * is a stick that rests wherever it first touched.
  */
 import type { ControlInput } from "../flight/model";
+import type { WalkInput } from "../walk/motion";
 
-/** One-off commands, as opposed to held controls. */
-export type ControlAction = "pause" | "reset" | "vehicle" | "tuning";
+/** One-off commands, as opposed to held controls. "use" is E or Enter: take the ticket, board the plane. */
+export type ControlAction = "pause" | "reset" | "vehicle" | "tuning" | "use";
 
 export interface ControlOptions {
   /** Up on the keys pushes the nose down, as on a real stick. */
@@ -60,7 +62,11 @@ const ACTION_KEYS: Readonly<Record<string, ControlAction>> = {
   KeyR: "reset",
   KeyV: "vehicle",
   KeyT: "tuning",
+  Enter: "use",
+  NumpadEnter: "use",
 };
+/** E also means "use" on foot. In the air it is still held to slide sideways, so it is both. */
+const USE_KEY = "KeyE";
 
 /** How far the view turns for a drag across the full height of the window (radians), so it feels the same in any window. */
 const LOOK_PER_HEIGHT = 1.4 * Math.PI;
@@ -108,6 +114,7 @@ export class Controls {
   private readonly held = new Set<string>();
   private options: ControlOptions;
   private scripted: ControlInput | null = null;
+  private scriptedWalk: WalkInput | null = null;
 
   // Looking around with the mouse: which pointer holds the view, where it was last, and the turn not yet taken.
   private lookPointer: number | null = null;
@@ -176,6 +183,36 @@ export class Controls {
     return out;
   }
 
+  /** Replaces the keys and the finger with fixed values while walking, for scripted checks. Null hands control back. */
+  setScriptedWalk(input: Partial<WalkInput> | null): void {
+    this.scriptedWalk = input === null ? null : { forward: 0, turn: 0, run: false, ...input };
+  }
+
+  /** Writes the present walking controls into `out`: the same keys as flying, W and S for forward and back. */
+  readWalk(out: WalkInput): WalkInput {
+    if (this.scriptedWalk) {
+      out.forward = this.scriptedWalk.forward;
+      out.turn = this.scriptedWalk.turn;
+      out.run = this.scriptedWalk.run;
+      return out;
+    }
+    const held = this.held;
+    const down = (a: string, b?: string) => (held.has(a) || (b !== undefined && held.has(b)) ? 1 : 0);
+    let turn = down("KeyD", "ArrowRight") - down("KeyA", "ArrowLeft");
+    let forward = down("KeyW", "ArrowUp") - down("KeyS", "ArrowDown");
+    let run = held.has("ShiftLeft") || held.has("ShiftRight");
+    if (turn === 0 && forward === 0 && this.touchId !== null) {
+      turn = shaped(this.stickX);
+      forward = shaped(this.stickY);
+      // A finger pushed all the way runs.
+      run = Math.hypot(this.stickX, this.stickY) > 0.92;
+    }
+    out.turn = turn;
+    out.forward = forward;
+    out.run = run;
+    return out;
+  }
+
   /** True while the left button holds the view. */
   get looking(): boolean {
     return this.lookPointer !== null;
@@ -193,7 +230,7 @@ export class Controls {
 
   touchStick(): TouchStick {
     return {
-      active: this.touchId !== null && this.scripted === null,
+      active: this.touchId !== null && this.scripted === null && this.scriptedWalk === null,
       originX: this.originX,
       originY: this.originY,
       x: this.offsetX,
@@ -239,6 +276,7 @@ export class Controls {
     event.preventDefault();
     if (event.repeat) return;
     this.held.add(event.code);
+    if (event.code === USE_KEY) this.onAction("use");
   };
 
   private readonly onKeyUp = (event: KeyboardEvent): void => {

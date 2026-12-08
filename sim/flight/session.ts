@@ -3,10 +3,11 @@
  * camera behind it, stepped and drawn by the simulator's frame loop. The page
  * around the canvas talks to this class and to nothing below it.
  */
-import { Sphere, Vector3, type Mesh, type Object3D } from "three/webgpu";
+import { Box3, Sphere, Vector3, type Mesh, type Object3D } from "three/webgpu";
 import { ChaseCamera, type VehiclePose } from "../camera/chase";
 import { LookAround } from "../camera/look";
 import type { Pilot, Sim } from "../core/sim";
+import type { SpawnPoint, Vec3Tuple } from "../core/types";
 import { Controls, type ControlAction, type ControlOptions, type LookInput, type TouchStick } from "../input/controls";
 import { PATH_LENGTH } from "./dragon/body";
 import {
@@ -151,6 +152,40 @@ interface Preparing {
 /** How small the vehicles not being flown are drawn while their shaders are prepared (see `prepare`): out of sight. */
 const SHRUNK = 1e-5;
 
+/**
+ * While the plane waits on the ground (see `park`): the sphere its light's shadow camera holds, which takes in its
+ * shadow on the ground around it (m), and the size of the sheet that shows that shadow.
+ */
+const PARKED_REACH = 9.5;
+const PARKED_SHADOW_SIZE = 26;
+
+/** How far below its origin a vehicle's lowest solid part reaches, standing level (m): where its wheels touch the ground. */
+function lowestPoint(object: Object3D): number {
+  const position = object.position.clone();
+  const quaternion = object.quaternion.clone();
+  const scale = object.scale.clone();
+  object.position.set(0, 0, 0);
+  object.quaternion.identity();
+  object.scale.setScalar(1);
+  object.updateMatrixWorld(true);
+  const box = new Box3();
+  object.traverse((child) => {
+    const solid = child as Mesh;
+    if (!solid.isMesh) return;
+    const materials = Array.isArray(solid.material) ? solid.material : [solid.material];
+    // A propeller's blur and other see-through parts do not stand on anything.
+    if (materials.some((material) => material.transparent)) return;
+    solid.geometry.computeBoundingBox();
+    const part = solid.geometry.boundingBox;
+    if (part) box.union(part.clone().applyMatrix4(solid.matrixWorld));
+  });
+  object.position.copy(position);
+  object.quaternion.copy(quaternion);
+  object.scale.copy(scale);
+  object.updateMatrixWorld(true);
+  return box.isEmpty() ? 0 : Math.max(0, -box.min.y);
+}
+
 export class FlightSession implements Pilot {
   readonly controls: Controls;
 
@@ -191,6 +226,16 @@ export class FlightSession implements Pilot {
   private readonly sway: Sway = { lift: 0, pitch: 0, roll: 0, yaw: 0 };
   /** The system asks for less motion: no shake and no swaying in the air. */
   private readonly calm: boolean;
+  /** The speed a flight starts at (m/s), from the world's spawn point or the gate's takeoff; the vehicle's cruise speed if not given. */
+  private spawnSpeed: number | undefined;
+  /** Where the plane waits on the ground for the walker, its origin raised by its wheels (see `park`); null while flying. */
+  private parked: { x: number; y: number; z: number; heading: number } | null = null;
+  /** The sheet that shows the waiting plane's shadow on the ground (VehicleLighting.groundShadow). */
+  private parkedShadow: Mesh | null = null;
+  /** Seconds the plane has waited, for its blinking lights and turning propeller. */
+  private parkedTime = 0;
+  /** How far below its origin the plane's wheels reach (m), worked out once. */
+  private wheels: number | null = null;
 
   constructor(sim: Sim, host: HTMLElement) {
     this.sim = sim;
@@ -215,6 +260,7 @@ export class FlightSession implements Pilot {
 
     this.controls = new Controls(host, this.currentOptions, (action) => this.listener.onAction?.(action));
     this.state = createFlightState(this.start, this.currentProfile);
+    this.spawnSpeed = world.spawn.speed;
     this.applySpawnSpeed();
     this.path.reset(x, y, z, world.spawn.heading);
     this.motion = { dt: 0, time: 0, pace: 0, speed: 0, boost: 0, path: this.path };
@@ -320,12 +366,25 @@ export class FlightSession implements Pilot {
   /** While paused the vehicle hangs still, but the view can still be looked around. */
   whilePaused(frameSeconds: number): boolean {
     const preparing = this.prepare();
+    const relit = this.relight();
     const input = this.controls.takeLook(this.lookInput);
     const moved = input.yaw !== 0 || input.pitch !== 0;
     this.look.apply(input);
     const swung = this.look.update(frameSeconds);
-    if (!moved && !swung) return preparing;
+    if (!moved && !swung) return preparing || relit;
     this.chase.update(this.pose, this.currentProfile, frameSeconds, this.look, this.mesh);
+    return true;
+  }
+
+  /**
+   * Lights the vehicle again if the world's sun has moved since it was last lit, which a paused view would otherwise
+   * not notice: a world may only place its sun when it first draws, after the vehicle was built and lit. Returns
+   * true if it did.
+   */
+  relight(): boolean {
+    if (!this.lighting?.sunMoved()) return false;
+    if (this.parked) this.frameParked(0);
+    else this.lighting.update(this.reach, 0);
     return true;
   }
 
@@ -345,6 +404,8 @@ export class FlightSession implements Pilot {
 
   dispose(): void {
     if (window.__sim?.flight) delete window.__sim.flight;
+    this.parkedShadow?.removeFromParent();
+    this.parkedShadow = null;
     this.controls.dispose();
     this.finishPreparing();
     this.hideVehicle();
@@ -376,6 +437,8 @@ export class FlightSession implements Pilot {
   }
 
   setVehicle(id: string): void {
+    // The plane waiting at the gate stays a plane until it has taken off.
+    if (this.parked) return;
     if (!(id in this.profiles) || id === this.currentProfile.id) return;
     this.currentOptions = { ...this.currentOptions, vehicle: id };
     save(OPTIONS_KEY, this.currentOptions);
@@ -389,6 +452,112 @@ export class FlightSession implements Pilot {
     s.speed = clamp(s.speed, this.currentProfile.minSpeed, this.currentProfile.maxSpeed);
     this.refresh();
     this.listener.onEvent?.("vehicle");
+  }
+
+  // ----- Waiting at the gate --------------------------------------------------
+
+  /** True while the plane waits on the ground for the walker (see `park`). */
+  get isParked(): boolean {
+    return this.parked !== null;
+  }
+
+  /**
+   * Puts the plane on the ground to wait for the walker (sim/walk/session.ts): at `at.position` with its wheels on
+   * the ground there, facing `at.heading`, its engine idling. Nothing flies it until `depart`; the walk draws it
+   * each frame with `frameParked`. Whatever was flown last, the gate's is the plane, though the vehicle saved in
+   * the menu is left as it was.
+   */
+  park(at: { position: Vec3Tuple; heading: number }): void {
+    if (this.currentProfile.id !== "plane") {
+      this.currentOptions = { ...this.currentOptions, vehicle: "plane" };
+      this.currentProfile = this.profiles.plane;
+      this.finishPreparing();
+      this.hideVehicle();
+      this.mesh = this.showVehicle("plane");
+      this.listener.onEvent?.("vehicle");
+    }
+    this.wheels ??= lowestPoint(this.mesh.object);
+    const [x, ground, z] = at.position;
+    const y = ground + this.wheels;
+    this.parked = { x, y, z, heading: at.heading };
+    resetFlight(this.state, { x, y, z, yaw: at.heading }, this.currentProfile);
+    const s = this.state;
+    s.speed = 0;
+    s.vx = 0;
+    s.vz = 0;
+    this.path.reset(x, y, z, at.heading);
+    this.jumped = true;
+    for (const trail of this.trails) trail.clear();
+    this.parkedShadow ??= this.lighting?.groundShadow(PARKED_SHADOW_SIZE) ?? null;
+    if (this.parkedShadow) {
+      // A finger's width above the ground it lies on, so the two never flicker through each other.
+      this.parkedShadow.position.set(x, ground + 0.015, z);
+      this.sim.scene.add(this.parkedShadow);
+    }
+    this.frameParked(0);
+    this.sim.requestFrame();
+  }
+
+  /** Draws the waiting plane for this frame: standing still on its wheels, propeller turning, lights blinking. */
+  frameParked(frameSeconds: number): void {
+    this.prepare();
+    const at = this.parked;
+    if (!at) return;
+    if (this.jumped) {
+      this.copyState(this.previous);
+      this.settle.reset();
+      this.look.reset();
+      this.jumped = false;
+    }
+    const s = this.state;
+    s.pitch = 0;
+    s.roll = 0;
+    this.copyState(this.pose);
+    this.pose.speed = 0;
+    this.pose.shake = 0;
+    this.pose.time = this.parkedTime;
+    const object = this.mesh.object;
+    object.position.set(at.x, at.y, at.z);
+    object.rotation.set(0, at.heading, 0);
+    object.updateMatrixWorld();
+    this.parkedTime += frameSeconds;
+    const motion = this.motion;
+    motion.dt = frameSeconds;
+    motion.time = this.parkedTime;
+    motion.speed = 0;
+    motion.pace = 0;
+    motion.boost = -1;
+    this.mesh.update(motion);
+    // The light's shadow camera takes in the plane and its shadow on the ground around it.
+    this.reach.center.set(at.x, at.y - 0.7, at.z);
+    this.reach.radius = PARKED_REACH;
+    this.lighting?.update(this.reach, frameSeconds);
+  }
+
+  /** The plane takes off from the gate: flying from `from`, at its speed, with the camera behind it. */
+  depart(from: SpawnPoint): void {
+    this.parked = null;
+    this.parkedShadow?.removeFromParent();
+    const [x, y, z] = from.position;
+    // From now on, starting again starts here.
+    this.start.x = x;
+    this.start.y = y;
+    this.start.z = z;
+    this.start.yaw = from.heading;
+    this.spawnSpeed = from.speed;
+    resetFlight(this.state, this.start, this.currentProfile);
+    this.applySpawnSpeed();
+    this.path.reset(x, y, z, from.heading);
+    this.jumped = true;
+    this.refresh();
+  }
+
+  /**
+   * Gets the vehicles not being flown ready (see `prepare`) while the visit starts on foot, when nothing else draws
+   * the flight. Returns true while a frame still has to be drawn for it.
+   */
+  warmUp(): boolean {
+    return this.prepare();
   }
 
   /** Back to the world's starting point. */
@@ -450,7 +619,8 @@ export class FlightSession implements Pilot {
    * paused would otherwise not show.
    */
   private refresh(): void {
-    this.frame(1, 0);
+    if (this.parked) this.frameParked(0);
+    else this.frame(1, 0);
     this.sim.requestFrame();
   }
 
@@ -577,7 +747,7 @@ export class FlightSession implements Pilot {
   }
 
   private applySpawnSpeed(): void {
-    const speed = this.sim.world.spawn.speed;
+    const speed = this.spawnSpeed;
     if (speed === undefined) return;
     const s = this.state;
     s.speed = clamp(speed, this.currentProfile.minSpeed, this.currentProfile.maxSpeed);
