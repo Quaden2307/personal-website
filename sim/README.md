@@ -67,7 +67,7 @@ With `walk=1` the visit starts on foot on the plaza below the gate. The walker n
 | `Esc` or `P` | Pause |
 | `R` | Back to where the walk starts, without a ticket |
 
-The walker keeps to the floor the world allows, with a little room all round, and slides along its edges and walls. Where the world names a landmark, the view tips up toward it by itself while the walker faces it from a distance, as far as it can with the walker's feet still in the view; the mouse looks around from there. Once in the air, `R` starts the flight again from the gate's takeoff point, and the pause menu has "Walk from the plaza again".
+The walker keeps to the floor the world allows, with a little room all round, and slides along its edges and walls. Where the world names a landmark, the view tips up toward it by itself while the walker faces it from a distance, as far as it can with the walker's feet still in the view, and for a tall one the camera also stands further back and takes in a little more (the top of a wide window is then about 40 degrees above level); the mouse looks around from there. Once in the air, `R` starts the flight again from the gate's takeoff point, and the pause menu has "Walk from the plaza again".
 
 ## Flying
 

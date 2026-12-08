@@ -8,7 +8,8 @@
  * at the gate overhead. Where the world names a sight to look up at
  * (WalkToPlane.landmark), the camera does that by itself while the walker
  * faces the sight from a distance, as far as it can with the walker still in
- * the view.
+ * the view; for a sight too tall for that it also stands further back and
+ * takes in a little more, as a photographer would.
  *
  * It keeps out of rock and trees the way the chase camera does, coming in
  * closer rather than looking through them, and stays above the floor the
@@ -89,6 +90,15 @@ const FACING_NONE = (60 * Math.PI) / 180;
 const LANDMARK_NEAR = 25;
 const LANDMARK_FAR = 60;
 const TIP_TIME = 0.7;
+/**
+ * Standing back for a tall landmark: where the view would have to look more than this much higher than it can
+ * with the walker's feet in it (radians), the camera stands this much further behind the walker (m) and sees this
+ * much more from top to bottom (degrees), which lets it look higher. It goes there and back over VISTA_TIME seconds.
+ */
+const VISTA_OVER = (4 * Math.PI) / 180;
+const VISTA_BACK = 3.2;
+const VISTA_WIDER = 4;
+const VISTA_TIME = 0.9;
 /** Never nearer the pivot than this (m): the near plane would cut the walker. */
 const NEAREST = 2.7;
 
@@ -104,6 +114,9 @@ const elevationFor = (up: number) => clamp(ELEVATION - up, LOWEST, HIGHEST);
 
 /** How far the view tilts up from the camera's lowest place (radians) with the view turned `up` radians upward. */
 const tiltFor = (up: number) => Math.min(1.2, Math.max(0, LOWEST - (ELEVATION - up)) * TILT_UP);
+
+/** How far below level the walker's feet are (radians), seen from the camera at its lowest place, `distance` metres from their head. */
+const feetBelow = (distance: number) => Math.atan2(PIVOT_HEIGHT + Math.sin(LOWEST) * distance, Math.cos(LOWEST) * distance);
 
 /**
  * How far above level the middle of the view looks (radians, negative looking down) with the view turned `up`
@@ -162,6 +175,9 @@ export class WalkCamera {
   private keepOut: KeepOut | null = null;
   /** How far the view is turned up toward the landmark by itself (radians), eased. */
   private tip = 0;
+  /** How far the camera has stood back for a tall landmark, 0 to 1, eased; and how far it should (set by tipToward). */
+  private vista = 0;
+  private vistaWanted = 0;
 
   constructor(
     private readonly camera: THREE.PerspectiveCamera,
@@ -185,14 +201,6 @@ export class WalkCamera {
     const toward = (seconds: number) => (dt <= 0 ? 0 : 1 - Math.exp(-dt / seconds));
     const camera = this.camera;
 
-    // A tall, narrow window gets a wider view, so the sides stay in sight.
-    const narrow = (2 * Math.atan(Math.tan(MIN_HORIZONTAL_VIEW / 2) / Math.max(camera.aspect, 0.01)) * 180) / Math.PI;
-    const fov = clamp(Math.max(FOV, narrow), 20, 100);
-    if (Math.abs(fov - camera.fov) > 0.01) {
-      camera.fov = fov;
-      camera.updateProjectionMatrix();
-    }
-
     // The floor a few steps ahead: above the feet going up stairs, below them going down.
     const ahead = this.floor(walker.x - Math.sin(walker.heading) * SLOPE_AHEAD, walker.z - Math.cos(walker.heading) * SLOPE_AHEAD);
     const liftNow = ahead === null ? 0 : clamp(ahead - walker.y, -3, 3) * SLOPE_SHARE;
@@ -201,6 +209,7 @@ export class WalkCamera {
       this.yaw = walker.heading;
       this.lift = liftNow;
       this.room = 1;
+      this.vista = 0;
       this.settled = true;
     } else {
       this.yaw = wrap(this.yaw + wrap(walker.heading - this.yaw) * toward(YAW_LAG));
@@ -213,14 +222,16 @@ export class WalkCamera {
     const pivotZ = walker.z;
     // How far the view is turned upward: by itself toward the landmark, and from there by the mouse.
     if (settling) {
-      // Nothing to ease from. How far the view tips up depends on the room behind the walker, and the room on
-      // where tipping puts the camera, so work each out from the other, twice over.
-      for (let pass = 0; pass < 2; pass++) {
+      // Nothing to ease from. How far the view tips up depends on how far back the camera stands and on the room
+      // behind the walker, and those on where tipping puts the camera, so work each out from the others a few times.
+      for (let pass = 0; pass < 3; pass++) {
         this.tip = this.tipToward(pivotX, pivotY, pivotZ, yaw);
+        this.vista = this.vistaWanted;
         this.room = this.roomBehind(pivotX, pivotY, pivotZ, yaw, elevationFor(this.tip - turn.pitch));
       }
     } else {
       this.tip += (this.tipToward(pivotX, pivotY, pivotZ, yaw) - this.tip) * toward(TIP_TIME);
+      this.vista += (this.vistaWanted - this.vista) * toward(VISTA_TIME);
     }
     const up = this.tip - turn.pitch;
     const elevation = elevationFor(up);
@@ -234,7 +245,7 @@ export class WalkCamera {
     const room = this.roomBehind(pivotX, pivotY, pivotZ, yaw, elevation);
     // In quickly, out slowly, so the view does not pump.
     this.room += (room - this.room) * (room < this.room ? toward(0.05) : toward(0.5));
-    const distance = Math.max(NEAREST, DISTANCE * Math.min(this.room, room + 0.2));
+    const distance = Math.max(NEAREST, this.reach() * Math.min(this.room, room + 0.2));
 
     const x = pivotX + outX * distance;
     const z = pivotZ + outZ * distance;
@@ -248,6 +259,26 @@ export class WalkCamera {
     camera.up.set(0, 1, 0);
     const raise = Math.tan(tilt) * (distance + AHEAD);
     camera.lookAt(pivotX - Math.sin(yaw) * AHEAD, pivotY + AIM_ABOVE_HEAD + this.lift + raise, pivotZ - Math.cos(yaw) * AHEAD);
+
+    const fov = this.fieldOfView(this.vista);
+    if (Math.abs(fov - camera.fov) > 0.01) {
+      camera.fov = fov;
+      camera.updateProjectionMatrix();
+    }
+  }
+
+  /** How far behind the walker's head the camera sits with nothing in its way (m): further while it stands back for a tall landmark. */
+  private reach(): number {
+    return DISTANCE + VISTA_BACK * this.vista;
+  }
+
+  /**
+   * The view from top to bottom (degrees) with the camera stood back by `vista`, 0 to 1. A tall, narrow window
+   * gets a wider view, so the sides stay in sight.
+   */
+  private fieldOfView(vista: number): number {
+    const narrow = (2 * Math.atan(Math.tan(MIN_HORIZONTAL_VIEW / 2) / Math.max(this.camera.aspect, 0.01)) * 180) / Math.PI;
+    return clamp(Math.max(FOV + VISTA_WIDER * vista, narrow), 20, 100);
   }
 
   /**
@@ -258,26 +289,29 @@ export class WalkCamera {
     const outX = Math.sin(yaw) * Math.cos(elevation);
     const outY = Math.sin(elevation);
     const outZ = Math.cos(yaw) * Math.cos(elevation);
-    let free = DISTANCE;
+    const reach = this.reach();
+    let free = reach;
     const field = this.field;
     if (field) {
       let travelled = 0;
-      for (let i = 0; i < 16 && travelled < DISTANCE; i++) {
+      for (let i = 0; i < 16 && travelled < reach; i++) {
         const clear = field.distance(x + outX * travelled, y + outY * travelled, z + outZ * travelled) - CLEARANCE;
         if (clear <= 0.02) break;
-        travelled = Math.min(DISTANCE, travelled + clear);
+        travelled = Math.min(reach, travelled + clear);
       }
       free = travelled;
     }
     if (this.keepOut) free = Math.min(free, distanceToBox(this.keepOut, BOX_CLEARANCE, x, y, z, outX, outY, outZ));
-    return free / DISTANCE;
+    return free / reach;
   }
 
   /**
    * How far up the view should turn by itself (radians) to bring the landmark into it, looking along `yaw` from
-   * the walker's head at (x, y, z). The mouse turns the view from there, so it can still look at the ground.
+   * the walker's head at (x, y, z). The mouse turns the view from there, so it can still look at the ground. It
+   * also sets how far the camera should stand back for the landmark (`vistaWanted`).
    */
   private tipToward(x: number, y: number, z: number, yaw: number): number {
+    this.vistaWanted = 0;
     const landmark = this.landmark;
     if (!landmark) return 0;
     const acrossX = landmark[0] - x;
@@ -287,17 +321,17 @@ export class WalkCamera {
     const facing = (-Math.sin(yaw) * acrossX - Math.cos(yaw) * acrossZ) / across;
     const share = smoothstep(Math.cos(FACING_NONE), Math.cos(FACING_FULL), facing) * smoothstep(LANDMARK_NEAR, LANDMARK_FAR, across);
     if (share <= 0) return 0;
-    const distance = Math.max(NEAREST, DISTANCE * this.room);
+    // Where the middle of the view would like to look: below the landmark, which stands this far above level.
+    const aim = Math.atan2(landmark[1] - y, across) - LANDMARK_ABOVE;
+    // The highest it may look with the walker's feet still in the view: from where the camera usually stands,
+    // and from where it stands now.
+    const usual = (this.fieldOfView(0) * Math.PI) / 360 - feetBelow(DISTANCE) - FEET_MARGIN;
+    this.vistaWanted = share * smoothstep(0, VISTA_OVER, aim - usual);
+    const distance = Math.max(NEAREST, this.reach() * this.room);
+    const highest = (this.fieldOfView(this.vista) * Math.PI) / 360 - feetBelow(distance) - FEET_MARGIN;
     const lift = this.lift;
     const axis = axisFor(0, distance, lift);
-    // Where the landmark stands above level, seen from the camera behind the walker.
-    const elevation = elevationFor(0);
-    const sight = Math.atan2(landmark[1] - (y + Math.sin(elevation) * distance), across + Math.cos(elevation) * distance);
-    // The highest the middle of the view may look with the walker's feet still in it. Tipped that far the camera
-    // is at its lowest place, from where the feet are this far below level.
-    const feet = Math.atan2(PIVOT_HEIGHT + Math.sin(LOWEST) * distance, Math.cos(LOWEST) * distance);
-    const highest = (this.camera.fov * Math.PI) / 360 - feet - FEET_MARGIN;
-    const wanted = axis + Math.max(0, Math.min(highest, sight - LANDMARK_ABOVE) - axis) * share;
+    const wanted = axis + Math.max(0, Math.min(highest, aim) - axis) * share;
     if (wanted <= axis + 1e-4) return 0;
     // The middle of the view rises steadily as the view is turned up, so halving finds how far to turn it.
     let low = 0;
