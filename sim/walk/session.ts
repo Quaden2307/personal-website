@@ -106,6 +106,7 @@ export class WalkSession implements Pilot {
     this.walker = new Walker(sim.scene, world.collision, world.bounds.ceiling + 100);
     this.camera = new WalkCamera(sim.camera, world.collision, route.floor);
     flight.park(route.plane);
+    this.camera.avoid(flight.parkedPlane);
     this.refresh();
     if (sim.ctx.debug && window.__sim) window.__sim.walk = this.debugHandle();
   }
@@ -232,6 +233,7 @@ export class WalkSession implements Pilot {
   /** Back to the plaza, on foot and without a ticket, with the plane waiting at the gate again. */
   restart(): void {
     this.flight.park(this.route.plane);
+    this.camera.avoid(this.flight.parkedPlane);
     placeWalker(this.state, this.route.start.position, this.route.start.heading);
     this.stage = "walking";
     this.ticket = false;

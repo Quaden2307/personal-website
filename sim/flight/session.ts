@@ -159,8 +159,11 @@ const SHRUNK = 1e-5;
 const PARKED_REACH = 9.5;
 const PARKED_SHADOW_SIZE = 26;
 
-/** How far below its origin a vehicle's lowest solid part reaches, standing level (m): where its wheels touch the ground. */
-function lowestPoint(object: Object3D): number {
+/**
+ * The box around a vehicle's solid parts in its own frame, standing level at its origin (m): +X to its right, +Y up,
+ * -Z the way it faces. Its underside is where the wheels touch the ground.
+ */
+function standingBox(object: Object3D): Box3 {
   const position = object.position.clone();
   const quaternion = object.quaternion.clone();
   const scale = object.scale.clone();
@@ -183,7 +186,20 @@ function lowestPoint(object: Object3D): number {
   object.quaternion.copy(quaternion);
   object.scale.copy(scale);
   object.updateMatrixWorld(true);
-  return box.isEmpty() ? 0 : Math.max(0, -box.min.y);
+  if (box.isEmpty()) box.set(new Vector3(0, 0, 0), new Vector3(0, 0, 0));
+  return box;
+}
+
+/** The plane waiting on the ground, for whatever must keep clear of it: where it stands and the box around it. */
+export interface ParkedPlane {
+  /** The plane's origin (m) and its heading (radians: 0 north, positive left). */
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  /** The box around its solid parts in its own frame: +X to its right, +Y up, -Z the way it faces. */
+  min: Vec3Tuple;
+  max: Vec3Tuple;
 }
 
 export class FlightSession implements Pilot {
@@ -234,8 +250,8 @@ export class FlightSession implements Pilot {
   private parkedShadow: Mesh | null = null;
   /** Seconds the plane has waited, for its blinking lights and turning propeller. */
   private parkedTime = 0;
-  /** How far below its origin the plane's wheels reach (m), worked out once. */
-  private wheels: number | null = null;
+  /** The box around the plane's solid parts in its own frame, worked out once: its underside is where the wheels stand. */
+  private planeBox: Box3 | null = null;
 
   constructor(sim: Sim, host: HTMLElement) {
     this.sim = sim;
@@ -456,9 +472,12 @@ export class FlightSession implements Pilot {
 
   // ----- Waiting at the gate --------------------------------------------------
 
-  /** True while the plane waits on the ground for the walker (see `park`). */
-  get isParked(): boolean {
-    return this.parked !== null;
+  /** Where the waiting plane stands and the box around it, for the walk's camera to keep out of; null while flying. */
+  get parkedPlane(): ParkedPlane | null {
+    const at = this.parked;
+    const box = this.planeBox;
+    if (!at || !box) return null;
+    return { x: at.x, y: at.y, z: at.z, heading: at.heading, min: [box.min.x, box.min.y, box.min.z], max: [box.max.x, box.max.y, box.max.z] };
   }
 
   /**
@@ -476,9 +495,9 @@ export class FlightSession implements Pilot {
       this.mesh = this.showVehicle("plane");
       this.listener.onEvent?.("vehicle");
     }
-    this.wheels ??= lowestPoint(this.mesh.object);
+    this.planeBox ??= standingBox(this.mesh.object);
     const [x, ground, z] = at.position;
-    const y = ground + this.wheels;
+    const y = ground + Math.max(0, -this.planeBox.min.y);
     this.parked = { x, y, z, heading: at.heading };
     resetFlight(this.state, { x, y, z, yaw: at.heading }, this.currentProfile);
     const s = this.state;

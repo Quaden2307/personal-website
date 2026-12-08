@@ -9,12 +9,15 @@
  *
  * It keeps out of rock and trees the way the chase camera does, coming in
  * closer rather than looking through them, and stays above the floor the
- * walker can stand on. The world draws nothing nearer than its camera's near
- * plane (2 m in Zhangjiajie), so the camera never comes closer to the walker
- * than that.
+ * walker can stand on. It keeps out of the waiting plane in the same way,
+ * which is not in the world's rock: with the walker's back to the plane the
+ * camera would otherwise sit inside it. The world draws nothing nearer than
+ * its camera's near plane (2 m in Zhangjiajie), so the camera never comes
+ * closer to the walker than that; whatever of the plane is then still
+ * between the two is nearer than the near plane, and so is not drawn.
  */
 import type * as THREE from "three/webgpu";
-import type { CollisionField, WalkToPlane } from "../core/types";
+import type { CollisionField, Vec3Tuple, WalkToPlane } from "../core/types";
 
 /** Where the walker is drawn this frame. */
 export interface WalkerView {
@@ -28,6 +31,18 @@ export interface WalkerView {
 export interface ViewTurn {
   yaw: number;
   pitch: number;
+}
+
+/** Something standing on the floor that the camera keeps out of, as a box turned about the vertical: the waiting plane. */
+export interface KeepOut {
+  /** The box's own origin (m), and how it is turned (radians, as a heading: 0 faces north, positive turns left). */
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  /** The box in its own frame: +X to its right, +Y up, -Z the way it faces. */
+  min: Vec3Tuple;
+  max: Vec3Tuple;
 }
 
 /** From the point the camera turns around to the camera (m), and that point's height above the feet: the walker's head. */
@@ -54,6 +69,8 @@ const SLOPE_TIME = 0.35;
 /** Clear of rock and trees (m), and above the floor (m). */
 const CLEARANCE = 0.8;
 const ABOVE_FLOOR = 0.7;
+/** Clear of a box the camera keeps out of (m). */
+const BOX_CLEARANCE = 0.35;
 /** Never nearer the pivot than this (m): the near plane would cut the walker. */
 const NEAREST = 2.7;
 
@@ -64,6 +81,37 @@ function wrap(angle: number): number {
   return angle - turn * Math.floor((angle + Math.PI) / turn);
 }
 
+/**
+ * How far along the line from (ox, oy, oz) in the direction (dx, dy, dz) the box begins, with `margin` added all
+ * round it (m): 0 if the line starts inside, Infinity if it misses.
+ */
+function distanceToBox(box: Readonly<KeepOut>, margin: number, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number): number {
+  // Into the box's own frame: an object turned by `heading` about the vertical carries its (x, z) to
+  // (x cos + z sin, z cos - x sin), so the way back is the same turn the other way.
+  const cos = Math.cos(box.heading);
+  const sin = Math.sin(box.heading);
+  const px = ox - box.x;
+  const pz = oz - box.z;
+  const from = [px * cos - pz * sin, oy - box.y, px * sin + pz * cos];
+  const along = [dx * cos - dz * sin, dy, dx * sin + dz * cos];
+  let enter = 0;
+  let leave = Infinity;
+  for (let axis = 0; axis < 3; axis++) {
+    const low = box.min[axis] - margin;
+    const high = box.max[axis] + margin;
+    if (Math.abs(along[axis]) < 1e-9) {
+      if (from[axis] < low || from[axis] > high) return Infinity;
+      continue;
+    }
+    const a = (low - from[axis]) / along[axis];
+    const b = (high - from[axis]) / along[axis];
+    enter = Math.max(enter, Math.min(a, b));
+    leave = Math.min(leave, Math.max(a, b));
+    if (enter > leave) return Infinity;
+  }
+  return enter;
+}
+
 export class WalkCamera {
   private yaw = 0;
   /** Height the view is aimed at, above the feet, eased so stairs tip it smoothly. */
@@ -71,12 +119,19 @@ export class WalkCamera {
   /** Share of the full distance the camera may sit at without touching rock. */
   private room = 1;
   private settled = false;
+  /** The waiting plane, while there is one. */
+  private keepOut: KeepOut | null = null;
 
   constructor(
     private readonly camera: THREE.PerspectiveCamera,
     private readonly field: CollisionField | undefined,
     private readonly floor: WalkToPlane["floor"],
   ) {}
+
+  /** Keep the camera out of this box as it is kept out of rock. Null: there is nothing to keep out of. */
+  avoid(box: KeepOut | null): void {
+    this.keepOut = box;
+  }
 
   /** Forget the smoothing: the next update puts the camera straight behind the walker. */
   snap(): void {
@@ -111,21 +166,23 @@ export class WalkCamera {
     const outY = Math.sin(elevation);
     const outZ = Math.cos(yaw) * Math.cos(elevation);
 
-    // Rock in the way: come closer rather than look through it, but never so close that the walker is cut.
-    let distance = DISTANCE;
+    // Rock or the plane in the way: come closer rather than look through it, but never so close that the walker is cut.
+    let free = DISTANCE;
     const field = this.field;
     if (field) {
       let travelled = 0;
       for (let i = 0; i < 16 && travelled < DISTANCE; i++) {
-        const free = field.distance(pivotX + outX * travelled, pivotY + outY * travelled, pivotZ + outZ * travelled) - CLEARANCE;
-        if (free <= 0.02) break;
-        travelled = Math.min(DISTANCE, travelled + free);
+        const clear = field.distance(pivotX + outX * travelled, pivotY + outY * travelled, pivotZ + outZ * travelled) - CLEARANCE;
+        if (clear <= 0.02) break;
+        travelled = Math.min(DISTANCE, travelled + clear);
       }
-      const room = travelled / DISTANCE;
-      // In quickly, out slowly, so the view does not pump.
-      this.room += (room - this.room) * (room < this.room ? toward(0.05) : toward(0.5));
-      distance = Math.max(NEAREST, DISTANCE * Math.min(this.room, room + 0.2));
+      free = travelled;
     }
+    if (this.keepOut) free = Math.min(free, distanceToBox(this.keepOut, BOX_CLEARANCE, pivotX, pivotY, pivotZ, outX, outY, outZ));
+    const room = free / DISTANCE;
+    // In quickly, out slowly, so the view does not pump.
+    this.room += (room - this.room) * (room < this.room ? toward(0.05) : toward(0.5));
+    const distance = Math.max(NEAREST, DISTANCE * Math.min(this.room, room + 0.2));
 
     const x = pivotX + outX * distance;
     const z = pivotZ + outZ * distance;
