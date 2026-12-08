@@ -13,7 +13,9 @@
  *
  * It keeps out of rock and trees the way the chase camera does, coming in
  * closer rather than looking through them, and stays above the floor the
- * walker can stand on. It keeps out of the waiting plane in the same way,
+ * walker can stand on. Over that floor it takes the way to be open, whatever
+ * the world's distance field says: the field is too coarse for a stairway
+ * cut into a mountain. It keeps out of the waiting plane in the same way,
  * which is not in the world's rock: with the walker's back to the plane the
  * camera would otherwise sit inside it. The world draws nothing nearer than
  * its camera's near plane (2 m in Zhangjiajie), so the camera never comes
@@ -74,6 +76,8 @@ const SLOPE_TIME = 0.35;
 /** Clear of rock and trees (m), and above the floor (m). */
 const CLEARANCE = 0.8;
 const ABOVE_FLOOR = 0.7;
+/** Over the walker's floor, where the way is taken to be open, the line to the camera is looked along in steps of this (m). */
+const OPEN_STEP = 0.4;
 /** Clear of a box the camera keeps out of (m). */
 const BOX_CLEARANCE = 0.35;
 /**
@@ -294,8 +298,16 @@ export class WalkCamera {
     const field = this.field;
     if (field) {
       let travelled = 0;
-      for (let i = 0; i < 16 && travelled < reach; i++) {
-        const clear = field.distance(x + outX * travelled, y + outY * travelled, z + outZ * travelled) - CLEARANCE;
+      for (let i = 0; i < 40 && travelled < reach; i++) {
+        const px = x + outX * travelled;
+        const pz = z + outZ * travelled;
+        // Over the floor the walker may stand on, the way is open: the world keeps it so. Its distance field is
+        // not asked there, since a baked field is too coarse to tell a stairway cut into rock from the rock.
+        if (this.floor(px, pz) !== null) {
+          travelled = Math.min(reach, travelled + OPEN_STEP);
+          continue;
+        }
+        const clear = field.distance(px, y + outY * travelled, pz) - CLEARANCE;
         if (clear <= 0.02) break;
         travelled = Math.min(reach, travelled + clear);
       }

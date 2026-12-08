@@ -5,9 +5,9 @@ const tiers: readonly string[] = ["low", "medium", "high", "ultra"];
 
 /**
  * Whether a visit starts on foot where the world has a walk to the plane, when the address does not say (`walk=`).
- * Off until Zhangjiajie's gate is drawn: the walk is there to try with `walk=1`.
+ * `walk=0` starts in the air.
  */
-const WALK_BY_DEFAULT = false;
+const WALK_BY_DEFAULT = true;
 
 /** Reads the simulator's options from a query string such as "?world=greybox&seed=7". */
 export function readParams(search: string, isDevelopment: boolean): SimParams {

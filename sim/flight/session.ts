@@ -3,7 +3,7 @@
  * camera behind it, stepped and drawn by the simulator's frame loop. The page
  * around the canvas talks to this class and to nothing below it.
  */
-import { Box3, Sphere, Vector3, type Mesh, type Object3D } from "three/webgpu";
+import { Box3, Sphere, Vector3, type Material, type Mesh, type Object3D } from "three/webgpu";
 import { ChaseCamera, type VehiclePose } from "../camera/chase";
 import { LookAround } from "../camera/look";
 import type { Pilot, Sim } from "../core/sim";
@@ -30,6 +30,8 @@ import { createVehicleLighting, type GroundShadow, type VehicleLighting } from "
 import { airSway, type Sway } from "./air";
 import { Settle } from "./settle";
 import { emptyMoment, planTakeoff, takeoffAt, type TakeoffRun } from "./takeoff";
+import { createContactShadow } from "./contact";
+import { PLANE_FOOTPRINT } from "./plane";
 
 export interface FlightOptions extends ControlOptions {
   /** Which vehicle is flown: a key of `vehicles`. */
@@ -260,6 +262,8 @@ export class FlightSession implements Pilot {
   private parked: { x: number; y: number; z: number; heading: number; ground: number } | null = null;
   /** The waiting plane's shadow on the ground (VehicleLighting.groundShadow). */
   private parkedShadow: GroundShadow | null = null;
+  /** The dark patch under the waiting plane, where its wheels touch and its body hangs low (sim/flight/contact.ts). */
+  private parkedContact: GroundShadow | null = null;
   /**
    * The plane's run from the gate into the air (sim/flight/takeoff.ts): the run as laid out, the seconds since it
    * began (below zero while the plane still stands), and the height of the ground it runs along. Null while the
@@ -395,12 +399,19 @@ export class FlightSession implements Pilot {
     if (run) {
       // Still at the gate: the plane's shadow goes along the ground under it and fades as it leaves the ground, and
       // the light takes in the plane and the ground around it, as while it waited.
+      const plan = run.plan;
+      const along = Math.hypot(pose.x - plan.from.x, pose.z - plan.from.z);
+      const gone = plan.groundLength - SHADOW_GONE;
+      const shown = Math.min(1 - smooth(0, 0.6, aloft), 1 - smooth(gone - SHADOW_FADE, gone, along));
       if (this.parkedShadow) {
-        const plan = run.plan;
-        const along = Math.hypot(pose.x - plan.from.x, pose.z - plan.from.z);
-        const gone = plan.groundLength - SHADOW_GONE;
         this.parkedShadow.sheet.position.set(pose.x, run.ground + 0.015, pose.z);
-        this.parkedShadow.show(Math.min(1 - smooth(0, 0.6, aloft), 1 - smooth(gone - SHADOW_FADE, gone, along)));
+        this.parkedShadow.show(shown);
+      }
+      if (this.parkedContact) {
+        // The dark under the wheels and the body goes sooner: it is only there while they are right over the ground.
+        this.parkedContact.sheet.position.set(pose.x, run.ground + 0.012, pose.z);
+        this.parkedContact.sheet.rotation.y = pose.yaw;
+        this.parkedContact.show(Math.min(shown, 1 - smooth(0, 0.12, aloft)));
       }
       this.reach.center.set(pose.x, pose.y - 0.7, pose.z);
       this.reach.radius = PARKED_REACH;
@@ -462,8 +473,13 @@ export class FlightSession implements Pilot {
 
   dispose(): void {
     if (window.__sim?.flight) delete window.__sim.flight;
-    this.parkedShadow?.sheet.removeFromParent();
+    this.liftShadows();
     this.parkedShadow = null;
+    if (this.parkedContact) {
+      this.parkedContact.sheet.geometry.dispose();
+      (this.parkedContact.sheet.material as Material).dispose();
+      this.parkedContact = null;
+    }
     this.controls.dispose();
     this.finishPreparing();
     this.hideVehicle();
@@ -557,6 +573,12 @@ export class FlightSession implements Pilot {
       this.parkedShadow.show(1);
       this.sim.scene.add(this.parkedShadow.sheet);
     }
+    // Under it, the dark where its wheels touch and its body hangs low: there in the shade too, and at every quality.
+    this.parkedContact ??= createContactShadow(PLANE_FOOTPRINT);
+    this.parkedContact.sheet.position.set(x, ground + 0.012, z);
+    this.parkedContact.sheet.rotation.y = at.heading;
+    this.parkedContact.show(1);
+    this.sim.scene.add(this.parkedContact.sheet);
     this.frameParked(0);
     this.sim.requestFrame();
   }
@@ -630,7 +652,7 @@ export class FlightSession implements Pilot {
         : "it was not asked for";
     if (typeof plan === "string") {
       this.noRun = plan;
-      this.parkedShadow?.sheet.removeFromParent();
+      this.liftShadows();
       resetFlight(this.state, this.start, p);
       this.applySpawnSpeed();
       this.path.reset(x, y, z, from.heading);
@@ -682,7 +704,13 @@ export class FlightSession implements Pilot {
     if (!this.run) return;
     this.run = null;
     this.chase.onGround = false;
+    this.liftShadows();
+  }
+
+  /** The plane has left the gate's ground: its shadow and the dark patch under it are no longer drawn there. */
+  private liftShadows(): void {
     this.parkedShadow?.sheet.removeFromParent();
+    this.parkedContact?.sheet.removeFromParent();
   }
 
   /**

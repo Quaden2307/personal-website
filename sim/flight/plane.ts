@@ -22,6 +22,7 @@
  * The nose points toward -Z, +Y is up and +X is the right wing.
  */
 import * as THREE from "three/webgpu";
+import type { Footprint } from "./contact";
 import {
   abs,
   attribute,
@@ -892,6 +893,21 @@ const clamp = (value: number, low: number, high: number) => Math.min(high, Math.
 
 /** The wing tips' trailing corners, where the streaks start. */
 const TIP_Y = WING_ROOT_Y + 5.25 * DIHEDRAL;
+
+/**
+ * What of the plane is near the ground as it stands on its wheels (see Footprint): the three wheels as the gear in
+ * `airframe` places them, the part of the body whose underside is within a metre or so of the ground, and the wing.
+ * The wheels touch the ground 1.41 m below the plane's origin.
+ */
+export const PLANE_FOOTPRINT: Footprint = {
+  wheels: [
+    { x: -1.2, z: -0.3, radius: 0.19 },
+    { x: 1.2, z: -0.3, radius: 0.19 },
+    { x: 0, z: -2.56, radius: 0.15 },
+  ],
+  body: { front: BODY_FRONT + 0.2, back: 2.6, halfWidth: 0.66, clearance: 0.8 },
+  wing: { halfSpan: WING_SPAN, front: -1.2, back: 0.35, clearance: 2.4 },
+};
 
 export function createPlane(): VehicleMesh {
   const object = new THREE.Group();

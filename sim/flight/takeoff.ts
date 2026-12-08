@@ -93,8 +93,8 @@ const GROUND_LEAST = 0.15;
 const BEFORE_EDGE = 2;
 /** The steepest the run may end (radians). */
 const STEEPEST = 25 * DEG;
-/** The floor may be missing this far (m) ahead of where the plane waits: it has none under the plane itself. */
-const UNDER_PLANE = 12;
+/** The floor is not looked at for this far (m) ahead of where the plane waits: there it has gaps in the plane's own outline. */
+const UNDER_PLANE = 7;
 /** The floor counts as level ground for the wheels within this (m) of the height they stand at. */
 const LEVEL = 0.2;
 /** The wheels and the body need level ground this far (m) to either side of the line. It is looked for every this many metres, along and across. */
@@ -155,8 +155,8 @@ export function planTakeoff(site: TakeoffSite): TakeoffRun | string {
   if (speed < site.slowestSpeed * FAST_ENOUGH) return `${Math.round(length)} m is too short a run to reach flying speed`;
 
   // How far the level ground goes on under the wheels: looked for along the line and along lines beside it, as wide
-  // as the wheels and the body need. The ground starts where the gap under the plane itself stops, and ends at the
-  // nearest place on any of the lines where it stops for good.
+  // as the wheels and the body need, from just ahead of the plane's own outline. It ends at the nearest place on any
+  // of the lines where it stops for good.
   let groundEnd = length;
   if (site.floor) {
     const floor = site.floor;
@@ -166,11 +166,8 @@ export function planTakeoff(site: TakeoffSite): TakeoffRun | string {
       const height = floor(parked.x + alongX * far - alongZ * aside, parked.z + alongZ * far + alongX * aside);
       return height !== null && Math.abs(height - site.ground) <= LEVEL;
     };
-    const gap = Math.min(UNDER_PLANE, length);
     for (let aside = -TRACK; aside <= TRACK + 1e-9; aside += LOOK_EVERY) {
-      let far = 0;
-      while (far <= gap && !level(far, aside)) far += LOOK_EVERY;
-      if (far > gap) return "there is too little level ground ahead of the plane to run along";
+      let far = Math.min(UNDER_PLANE, length);
       while (far <= length && level(far, aside)) far += LOOK_EVERY;
       if (far > length) continue;
       for (let on = far + LOOK_EVERY; on <= Math.min(length, far + STANDS); on += LOOK_EVERY) {

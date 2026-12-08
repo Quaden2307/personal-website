@@ -26,7 +26,7 @@ The simulator behind `/fly`: a small plane, a magic carpet or a Chinese dragon f
 - Nothing calls `Math.random()`. Random numbers come from `ctx.rng(label)`, which is derived from the seed, so any frame can be reproduced.
 - A world adds everything it shows to the scene itself, lights and sky included, and exposes a distance field if the plane can collide with it. See `WorldModule` in `sim/core/types.ts`.
 - The vehicle takes its light from the world's first directional light (the sun) and first hemisphere light (the sky). It has a sun of its own that copies the world's, casts the vehicle's shadow onto itself from a small shadow map, and dims where the world's distance field puts rock between the vehicle and the sun (`sim/flight/lighting.ts`). The vehicle's parts are on layer 5 as well as layer 0, so keep layer 5 free in worlds.
-- A world that wants the visit to start on foot describes the walk in `WorldModule.walk` (`WalkToPlane` in `sim/core/types.ts`): where the walker starts, the floor they may stand on, where the ticket is taken, where the plane waits and where it takes off from, and optionally a `landmark` (the middle of the gate's opening) that the camera tips up toward while the walker faces it from a distance. The world draws the place; `sim/walk/` draws the walker and the waiting plane. The walker takes the world's own lights, like the scenery, and draws their own shadow on the ground; the plane's shadow on the ground under it comes from the vehicle's own sun (`VehicleLighting.groundShadow`), so the floor under the plane must be flat.
+- A world that wants the visit to start on foot describes the walk in `WorldModule.walk` (`WalkToPlane` in `sim/core/types.ts`): where the walker starts, the floor they may stand on, where the ticket is taken, where the plane waits and where it takes off from, and optionally a `landmark` (the middle of the gate's opening) that the camera tips up toward while the walker faces it from a distance. The world draws the place; `sim/walk/` draws the walker and the waiting plane. The walker takes the world's own lights, like the scenery, and draws their own shadow on the ground; the plane's shadow on the ground under it comes from the vehicle's own sun (`VehicleLighting.groundShadow`), so the floor under the plane must be flat. Under the plane there is also a dark patch where its wheels touch and its body hangs low (`sim/flight/contact.ts`), which is there in the shade too. The walk's camera keeps out of the world's rock and trees, but over the floor itself it takes the way to be open, whatever the world's distance field says: a baked field is too coarse for a stairway cut into rock. So nothing the camera should stay out of may hang low over the floor.
 - A paused view is not drawn over and over. It is drawn for half a second after something changes (the camera, the clock, the window's size, the vehicle), and about once a second after that, less often where a frame is expensive. Code that changes the picture while the simulation is paused calls `sim.requestFrame()`. A pilot that keeps moving the camera while paused (looking around does) does it in `Pilot.whilePaused()`, which returns true when the view changed.
 - Reference photos are stock images. They are never committed.
 
@@ -39,7 +39,7 @@ The simulator behind `/fly`: a small plane, a magic carpet or a Chinese dragon f
 | `t=<seconds>` | Freeze the world clock at this time |
 | `bm=<name>` | Start at a named camera bookmark, with no vehicle |
 | `fly=0` | No vehicle and no panels: the world alone, as the frame check captures it |
-| `walk=1`, `walk=0` | Start on foot at the gate, where the world has a walk to the plane, or in the air at the world's starting point. For now the air is the default, until Zhangjiajie's gate is drawn (`WALK_BY_DEFAULT` in `sim/core/params.ts`). A frozen clock (`t=`) starts in the air unless `walk=1` is given, and the frame study always does |
+| `walk=1`, `walk=0` | Start on foot at the gate, where the world has a walk to the plane, or in the air at the world's starting point. On foot is the default (`WALK_BY_DEFAULT` in `sim/core/params.ts`). A frozen clock (`t=`) starts in the air unless `walk=1` is given, and the frame study always does |
 | `q=low\|medium\|high\|ultra` | Force a quality tier |
 | `debug=1` | Show the debug overlay and expose `window.__sim` (always on in development) |
 | `gl=1` | Use the WebGL 2 backend even where WebGPU is available |
@@ -54,7 +54,7 @@ The simulator behind `/fly`: a small plane, a magic carpet or a Chinese dragon f
 
 ## Walking
 
-With `walk=1` the visit starts on foot on the plaza below the gate. The walker needs a ticket from the booth before the plane will take them; with it, they climb the stairs, walk up to the plane waiting in the gate, and board. The view fades out, and fades in again behind the plane, which runs along the gate's floor gathering speed, lifts off, and is the pilot's from the gate's takeoff point.
+Where the world has a walk to the plane, as Zhangjiajie does, the visit starts on foot on the plaza below the gate. The walker needs a ticket from the booth before the plane will take them; with it, they climb the stairs, walk up to the plane waiting in the gate, and board. The view fades out, and fades in again behind the plane, which runs along the gate's floor gathering speed, lifts off, and is the pilot's from the gate's takeoff point.
 
 | Control | What it does |
 | --- | --- |
@@ -73,7 +73,7 @@ The run from the gate is laid out beforehand as a straight line with a time for 
 
 - the takeoff point lies straight ahead of the waiting plane, within 6 degrees of the way it faces, and the flight leaves it within 6 degrees of that line;
 - it is at least 29 m ahead, which is what the plane needs to reach a speed it can fly at, and no lower than the plane's own origin as it waits (1.5 m above its wheels);
-- the walk's floor is level with the ground under the wheels (within 0.2 m), 2 m to either side of the line, for the first part of the way: at least 15% of it and 2 m more. It may be missing at the start, for up to 12 m, since it has none under the plane itself. The wheels leave the ground 2 m before it ends at the latest;
+- the walk's floor is level with the ground under the wheels (within 0.2 m), 2 m to either side of the line, for the first part of the way: at least 15% of it and 2 m more. The first 7 m are not looked at, since there the floor has gaps in the plane's own outline. The wheels leave the ground 2 m before it ends at the latest;
 - nobody and nothing stands on that ground: a gap in the floor with floor again within 8 m beyond it is taken for a person or a thing in the way. People can stand beside the run, under the wings, 3 m or more from the line;
 - the takeoff point is not so high above that ground that the run would end steeper than 25 degrees;
 - no rock in the world's distance field comes within half a metre of the plane's middle or of either wing tip (taken a metre wider than they are) anywhere along the line. What the world draws beyond the floor's end without putting it in the distance field (a railing, say) is not looked for: keep the line free of it.
@@ -82,7 +82,7 @@ Where a gate has no room, the flight starts from the takeoff point at once, as s
 
 ## Flying
 
-Without the walk, the flight starts in the air at the world's starting point.
+With `walk=0`, or in a world without a walk, the flight starts in the air at the world's starting point.
 
 | Control | What it does |
 | --- | --- |
