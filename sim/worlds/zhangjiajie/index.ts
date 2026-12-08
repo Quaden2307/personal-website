@@ -258,7 +258,9 @@ const createWorld: WorldFactory = () => {
         const up = new THREE.Vector3(0, 1, 0);
         for (const [index, [shapeIndex, x, y, z, turn, s, sy]] of assets.data.instances.entries()) {
           const shape = assets.data.shapes[shapeIndex];
-          if (shape.kind === "massif") continue;
+          // The gate's mountain is left to the sprays that follow the camera (below): it stands behind the
+          // viewpoint, and its forest would take cards from the crowns the photo is matched on.
+          if (shape.kind === "massif" || shape.kind === "gate") continue;
           const baked = assets.meshes.get(`canopy_${shape.id}_lod0`);
           if (!baked) continue;
           const matrix = new THREE.Matrix4();
