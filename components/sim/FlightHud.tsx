@@ -552,6 +552,7 @@ export default function FlightHud({
                 <button
                   type="button"
                   className={styles.button}
+                  data-sim-walk-again
                   onClick={() => {
                     walk.restart();
                     go("running");

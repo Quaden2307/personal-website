@@ -14,12 +14,12 @@
  */
 import { LookAround } from "../camera/look";
 import type { Pilot, Sim } from "../core/sim";
-import type { WalkToPlane } from "../core/types";
+import type { Vec3Tuple, WalkToPlane } from "../core/types";
 import type { FlightSession } from "../flight/session";
 import type { LookInput } from "../input/controls";
 import { WalkCamera } from "./camera";
 import { createFloorPreview, type FloorPreview } from "./floor-preview";
-import { createWalkState, placeWalker, stepWalk, within, wrapHeading, type WalkInput, type WalkState } from "./motion";
+import { createWalkState, placeWalker, stepWalk, WALK, within, wrapHeading, type WalkInput, type WalkState } from "./motion";
 import { Walker, type WalkerPose } from "./walker";
 
 /** On foot; boarding, while the view fades out; in the air. */
@@ -64,6 +64,13 @@ export interface WalkDebugHandle {
   setLook(angles: { yaw: number; pitch: number } | null): void;
   /** Draws the floor the walker may stand on as a chequered sheet and the landmark as a marker, to check them against the scenery (sim/walk/floor-preview.ts). */
   showFloor(on: boolean): void;
+  /**
+   * The walk as the world lays it out (where it starts, the ticket, the plane, the takeoff, and the landmark or
+   * null), with the walker's own measures (WALK): what a script needs to find its own way to the plane.
+   */
+  route(): Pick<WalkToPlane, "start" | "ticket" | "plane" | "takeoff"> & { landmark: Vec3Tuple | null; walker: typeof WALK };
+  /** The floor's height at (x, z), or null where the walker may not stand (WalkToPlane.floor). */
+  floorAt(x: number, z: number): number | null;
 }
 
 /** Boarding: the view fades out, stays out while the walker goes and the flight begins, and fades in again (s). */
@@ -349,6 +356,11 @@ export class WalkSession implements Pilot {
         }
         this.sim.requestFrame();
       },
+      route: () => {
+        const { start, ticket, plane, takeoff, landmark } = this.route;
+        return { start, ticket, plane, takeoff, landmark: landmark ?? null, walker: WALK };
+      },
+      floorAt: (x, z) => this.route.floor(x, z),
     };
   }
 }

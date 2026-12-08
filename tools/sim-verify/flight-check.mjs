@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { readFile } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
 import path from "node:path";
+import { keysToward, wayFinder } from "./way.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const load = (file) => import(path.join(root, file));
@@ -572,125 +573,8 @@ check("Moved rather than flown, the dragon's body starts again straight behind i
 // ----- The walk to the plane -------------------------------------------------
 //
 // These checks know nothing of how the gate is laid out. They read only what the world tells the walk (where it
-// starts, the floor, the ticket, the plane), find their own way across the floor, and then walk it with the keys.
-
-/** Distance between the points the floor is searched at for a way across it (m). */
-const WAY_GRID = 0.5;
-/** A way across the floor keeps this much floor on every side (m): a little more than the walker needs, so it does not hug edges. */
-const WAY_ROOM = 0.45;
-
-/** The floor's height at (x, z) if there is room there for a way across it, else null. */
-function roomAt(floor, x, z) {
-  const y = floor(x, z);
-  if (y === null) return null;
-  for (let k = 0; k < 8; k++) {
-    const angle = (k / 8) * Math.PI * 2;
-    const beside = floor(x + Math.cos(angle) * WAY_ROOM, z + Math.sin(angle) * WAY_ROOM);
-    if (beside === null || Math.abs(beside - y) > WALK.maxStep) return null;
-  }
-  return y;
-}
-
-/** True if the straight line between two points on the floor has room all along it. */
-function clearBetween(floor, [ax, az], [bx, bz]) {
-  const length = Math.hypot(bx - ax, bz - az);
-  const pieces = Math.max(1, Math.ceil(length / 0.25));
-  let last = roomAt(floor, ax, az);
-  if (last === null) return false;
-  for (let i = 1; i <= pieces; i++) {
-    const y = roomAt(floor, ax + ((bx - ax) * i) / pieces, az + ((bz - az) * i) / pieces);
-    if (y === null || Math.abs(y - last) > WALK.maxStep) return false;
-    last = y;
-  }
-  return true;
-}
-
-/**
- * A way across the floor from (x, z) to anywhere `arrived(x, y, z)` is true, as a few points to walk to in turn,
- * the last of them where it arrives. Null if there is none within `span` metres of the walk's own places.
- */
-function findWay(route, [fromX, fromZ], arrived, span = 60) {
-  const places = [route.start.position, route.ticket.position, route.plane.position];
-  const x0 = Math.floor(Math.min(...places.map((place) => place[0])) - span);
-  const z0 = Math.floor(Math.min(...places.map((place) => place[2])) - span);
-  const columns = Math.ceil((Math.max(...places.map((place) => place[0])) + span - x0) / WAY_GRID) + 1;
-  const rows = Math.ceil((Math.max(...places.map((place) => place[2])) + span - z0) / WAY_GRID) + 1;
-  // Heights are worked out as the search reaches them: Infinity not yet, NaN no room.
-  const heights = new Float64Array(columns * rows).fill(Infinity);
-  const heightAt = (cell) => {
-    if (heights[cell] === Infinity) {
-      const y = roomAt(route.floor, x0 + (cell % columns) * WAY_GRID, z0 + Math.floor(cell / columns) * WAY_GRID);
-      heights[cell] = y === null ? NaN : y;
-    }
-    return heights[cell];
-  };
-  // Start from the grid point with room that is nearest to where the walker stands.
-  let first = -1;
-  let nearest = Infinity;
-  const ci = Math.round((fromX - x0) / WAY_GRID);
-  const cj = Math.round((fromZ - z0) / WAY_GRID);
-  for (let dj = -3; dj <= 3; dj++) {
-    for (let di = -3; di <= 3; di++) {
-      const i = ci + di;
-      const j = cj + dj;
-      if (i < 0 || j < 0 || i >= columns || j >= rows) continue;
-      const cell = j * columns + i;
-      const far = Math.hypot(x0 + i * WAY_GRID - fromX, z0 + j * WAY_GRID - fromZ);
-      if (far < nearest && !Number.isNaN(heightAt(cell))) {
-        nearest = far;
-        first = cell;
-      }
-    }
-  }
-  if (first < 0) return null;
-  // Breadth first over the grid, to the four neighbours of each point.
-  const cameFrom = new Int32Array(columns * rows).fill(-1);
-  cameFrom[first] = first;
-  const queue = [first];
-  let goal = -1;
-  for (let head = 0; head < queue.length && goal < 0; head++) {
-    const cell = queue[head];
-    const i = cell % columns;
-    const j = Math.floor(cell / columns);
-    const y = heights[cell];
-    if (arrived(x0 + i * WAY_GRID, y, z0 + j * WAY_GRID)) {
-      goal = cell;
-      break;
-    }
-    for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      const ni = i + di;
-      const nj = j + dj;
-      if (ni < 0 || nj < 0 || ni >= columns || nj >= rows) continue;
-      const next = nj * columns + ni;
-      if (cameFrom[next] >= 0) continue;
-      const ny = heightAt(next);
-      if (Number.isNaN(ny) || Math.abs(ny - y) > WALK.maxStep) continue;
-      cameFrom[next] = cell;
-      queue.push(next);
-    }
-  }
-  if (goal < 0) return null;
-  const points = [];
-  for (let cell = goal; ; cell = cameFrom[cell]) {
-    points.push([x0 + (cell % columns) * WAY_GRID, z0 + Math.floor(cell / columns) * WAY_GRID]);
-    if (cell === first) break;
-  }
-  points.reverse();
-  // Straighten it: from each point go straight to the furthest later point that can be seen from it.
-  const way = [];
-  for (let at = 0; at < points.length - 1; ) {
-    let next = at + 1;
-    for (let far = points.length - 1; far > at + 1; far--) {
-      if (clearBetween(route.floor, points[at], points[far])) {
-        next = far;
-        break;
-      }
-    }
-    way.push(points[next]);
-    at = next;
-  }
-  return way.length ? way : [points[0]];
-}
+// starts, the floor, the ticket, the plane), find their own way across the floor (way.mjs), and then walk it with
+// the keys.
 
 /**
  * Walks to each point of `way` in turn the way someone at the keys would: turning to face it, then going forward.
@@ -707,10 +591,8 @@ function walkAlong(state, route, way, arrived, { run = false, seconds = 120, eac
       const dx = x - state.x;
       const dz = z - state.z;
       if (!last && Math.hypot(dx, dz) < 0.8) break;
-      // The heading that faces the point, and how far off it the walker is. Positive `turn` turns right.
-      const off = wrapAngle(Math.atan2(-dx, -dz) - state.heading);
       const before = state.y;
-      stepWalk(state, { forward: Math.abs(off) < 0.5 ? 1 : 0, turn: Math.max(-1, Math.min(1, -off * 4)), run }, route.floor, STEP);
+      stepWalk(state, { ...keysToward(state.x, state.z, state.heading, x, z), run }, route.floor, STEP);
       time += STEP;
       expect(Math.abs(state.y - before) <= WALK.maxStep, `the walker jumped ${fmt(state.y - before, 2)} m in one step at ${fmt(state.x)}, ${fmt(state.z)}`);
       expect(route.floor(state.x, state.z) === state.y, `the walker is off the floor at ${fmt(state.x)}, ${fmt(state.z)}`);
@@ -750,6 +632,8 @@ function walkTheVisit(route, run, every = 4) {
       sinceStop = 0;
     }
   };
+  const { findWay } = wayFinder(route.floor, WALK.maxStep);
+  const places = [route.start.position, route.ticket.position, route.plane.position];
   const legs = [
     { name: "the ticket booth", at: route.ticket },
     { name: "the plane", at: route.plane },
@@ -759,7 +643,7 @@ function walkTheVisit(route, run, every = 4) {
   for (const leg of legs) {
     const [tx, ty, tz] = leg.at.position;
     // A way to a spot comfortably within reach, then walked until the walk itself says it is in reach.
-    const way = findWay(route, [state.x, state.z], (x, y, z) => Math.hypot(x - tx, z - tz) <= leg.at.reach - 0.6 && Math.abs(y - ty) < 3);
+    const way = findWay(places, [state.x, state.z], (x, y, z) => Math.hypot(x - tx, z - tz) <= leg.at.reach - 0.6 && Math.abs(y - ty) < 3);
     expect(way !== null, `there is no way across the floor from ${fmt(state.x)}, ${fmt(state.z)} to within reach of ${leg.name}`);
     const time = walkAlong(state, route, way, () => within(state, leg.at.position, leg.at.reach), { run, each });
     expect(time !== null, `${run ? "running" : "walking"}, the walker never got within reach of ${leg.name}: stopped at ${fmt(state.x)}, ${fmt(state.y)}, ${fmt(state.z)}`);

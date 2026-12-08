@@ -16,7 +16,7 @@ The simulator behind `/fly`: a small plane, a magic carpet or a Chinese dragon f
 | `sim/worlds/<id>/` | One folder per world. `greybox` is a plain test valley; `zhangjiajie` is the real setting |
 | `sim/atmosphere/` | Sky, sun, haze, mist and the post-processing chain |
 | `tools/worldgen/` | Offline scripts that generate the scenery into `public/sim/` |
-| `tools/sim-verify/` | Still-frame checks |
+| `tools/sim-verify/` | The checks: still frames (`verify.mjs`), the flight and walking arithmetic (`flight-check.mjs`), shaders on WebGPU (`webgpu-check.mjs`), the visit on foot in the page (`walk-check.mjs`), frame times (`perf.mjs`) |
 | `public/sim/<world>/` | Generated models and textures, loaded at run time |
 
 ## Conventions
@@ -113,6 +113,16 @@ npm run sim:verify -- --world zhangjiajie --refs ~/Pictures/zhangjiajie-refs
 
 It writes the frames, a sheet that shows each frame beside its reference photo, and a report to `.sim-verify/`. It needs the site running, and Playwright: where Playwright is not already installed, the script says how to install it. On a machine with a real GPU add `--headed --channel chrome`, since headless browsers usually draw in software. Every option is described at the top of `tools/sim-verify/verify.mjs`.
 
+## Checking the walk in the page
+
+Where a world has a walk to the plane, one script goes through the whole visit in the page as a visitor would:
+
+```
+npm run sim:walk-check -- --world zhangjiajie --quality low
+```
+
+It knows nothing of how the world lays the walk out. It asks the page where the walk starts, for its floor, the ticket and the plane, finds a way across the floor (`tools/sim-verify/way.mjs`, which `sim:flight-check` uses too) and holds the keys that walk it, with the clock stepped by hand so that it goes the same way every time. It checks that the plane cannot be boarded without a ticket, presses `E` for the ticket at the booth and `Enter` to board at the plane, flies out hands off for a few seconds, which must not end in rock, and comes back to walk again from the pause menu. A frame of the page is saved at each stop and every few seconds of the walk, to `.sim-verify/walk/`, so the same run also shows how the walk looks. It needs the site running and Playwright, and takes about half a minute at low quality in a browser that draws in software. Every option is described at the top of `tools/sim-verify/walk-check.mjs`.
+
 ## window.__sim
 
 Available in development and with `?debug=1`, for scripts and for the browser console.
@@ -157,5 +167,7 @@ With the visit starting on foot there is also `__sim.walk`, for walking by scrip
 | `__sim.walk.hop()` | The walker's little jump for joy, as on taking the ticket and on boarding |
 | `__sim.walk.setLook({ yaw, pitch })` | Holds the view turned around the walker (degrees), as the mouse would; `null` lets it swing back |
 | `__sim.walk.showFloor(true)` | Draws the floor the walker may stand on as a chequered sheet, to check it against the drawn plaza, stairs and gate, and the landmark as a bright marker |
+| `__sim.walk.route()` | The walk as the world lays it out (`start`, `ticket`, `plane`, `takeoff`, and `landmark` or null), with the walker's own measures (`walker`: speeds, the room they need, the highest step) |
+| `__sim.walk.floorAt(x, z)` | The floor's height at a spot, or null where the walker may not stand |
 
 A flight starts paused behind its start card. For an exact, repeatable flight, keep it paused and step it: `__sim.pause()`, `__sim.flight.setInput({ turn: 1 })`, then `__sim.step(1 / 60)` as many times as needed and `await __sim.renderOnce()`.
