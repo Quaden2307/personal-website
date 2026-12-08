@@ -1,0 +1,429 @@
+import * as THREE from "three/webgpu";
+import { Fn, abs, attribute, dot, float, length, mix, positionGeometry, select, smoothstep, uniform, vec2, vec3 } from "three/tsl";
+import type { Sky } from "../../atmosphere/sky";
+import type { CollisionField } from "../../core/types";
+import { sunlightAt } from "../../flight/lighting";
+import { FIGURE } from "../../walk/figure";
+import { BOOTH, CENTRE, FLOOR, HEADING, PAVILIONS, PEOPLE, PLAZA, STAIRS, stairHeight, standingAt, toLocal, toWorld } from "./gate";
+import { buildGate } from "./gateMasonry";
+import { createFigureMaterial, createPavingMaterial, createRoofMaterial, createStepsMaterial, createTimberMaterial, createWallMaterial } from "./gateMaterials";
+
+/**
+ * What is built at the gate, put in the world: the plaza, the stairway, the paved floor through the
+ * arch, the ticket booth, the pavilions and the lanterns (their shapes are in gateMasonry.ts, what they
+ * are drawn with in gateMaterials.ts), the sign over the booth's window, and the people. The mountain,
+ * its arch and the forested slope are baked with the rest of the scenery (tools/worldgen/lib/gate.mjs).
+ *
+ * Everything is laid out in the gate's own frame (see gate.ts) with heights in world metres, and the
+ * group that holds it is turned and moved to where the gate stands.
+ *
+ * The people are the walker's kind (sim/walk/figure.ts): a cone, a ball and two black dots, each drawn
+ * once for all of them. They breathe, sway, blink and look about, the small ones bounce, and whoever
+ * the camera's view passes close to turns their head to look. Their shadows are drawn the way the
+ * walker's is (sim/walk/walker.ts): the scenery's sun draws shadows too coarsely for someone a metre
+ * tall, so each has a sheet on the ground at their feet that darkens it in the shapes a cone and a
+ * ball cast. The lantern posts and the pavilions' columns are too fine for the sun's shadows as well:
+ * theirs are worked out where the masonry is built and drawn on the paving the same way. Whoever the
+ * camera comes within about three metres of shrinks away to nothing, shadow and all, because the
+ * camera's near plane would otherwise cut them open; they grow back as it moves on.
+ */
+
+/** The people's heads: a few pale tones, in sRGB as written. (Deeper ones turn orange in the evening sun.) */
+const HEADS = [0xf5e6d0, 0xf3e0cc, 0xeed8c0, 0xe6ccb4, 0xd9bca4] as const;
+/** The eyes' colour. */
+const EYES = 0x0b0b0d;
+
+/** The shadow sheets: how far above the ground they lie, how wide they are and how far they reach behind the feet, at a figure's full size, metres. */
+const SHADOW_LIFT = 0.02;
+const SHADOW_WIDTH = 1.3;
+const SHADOW_BEHIND = 0.55;
+/** How dark the soft patch right under the feet is, 0 to 1. */
+const CONTACT = 0.42;
+
+/** Past this distance from the gate the people are too small to see and are not drawn, metres. */
+const PEOPLE_SEEN = 700;
+/**
+ * The camera draws nothing nearer than a couple of metres, so someone it passes that close to would show cut
+ * open. They shrink away to nothing instead as it comes from the first of these distances to the second, metres.
+ */
+const DUCK_FROM = 3.1;
+const DUCK_TO = 2.3;
+/** Someone turns to look when the middle of the camera's view passes this near them, metres; the staff from farther off. */
+const NOTICE = 8;
+const STAFF_NOTICE = 14;
+/** How far the walker or the vehicle is in front of the camera, roughly, metres. */
+const VIEW_AHEAD = 5.5;
+/** The most a head turns from the way its body faces (radians), and how much of that turn the body follows. */
+const MOST_TURN = 1.35;
+const BODY_FOLLOWS = 0.35;
+
+export interface GateSceneOptions {
+  /** Whether the world's sun casts shadows. */
+  castShadow: boolean;
+  /** Toward the source of the scenery's direct light, in the world: a unit vector. */
+  toLight: THREE.Vector3;
+  /** The world's sun and the light of its sky, for the colour of shade. */
+  sun: THREE.DirectionalLight;
+  ambient: THREE.HemisphereLight;
+  /** The sky, which the paving and the roof tiles mirror. */
+  sky: Sky;
+}
+
+export interface GateScene {
+  /** Everything built at the gate, placed in the world. */
+  readonly group: THREE.Group;
+  /** Once the world's collisions are known: leaves the people's cast shadows out where the scenery already shades them. */
+  shade(collision: CollisionField, ceiling: number): void;
+  /** Once a frame: the people shift and look about. `time` is the sim's clock, seconds. */
+  update(time: number, camera: THREE.Camera): void;
+  dispose(): void;
+}
+
+const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
+const smooth = (edge0: number, edge1: number, value: number) => {
+  const t = clamp((value - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+/** Keeps an angle within -π to π. */
+const wrap = (angle: number) => angle - Math.PI * 2 * Math.floor((angle + Math.PI) / (Math.PI * 2));
+
+/** Whether a person stands under a roof: in the booth or in a pavilion. */
+function underRoof(x: number, z: number): boolean {
+  if (Math.abs(x - BOOTH.x) < BOOTH.halfWidth && Math.abs(z - BOOTH.z) < BOOTH.halfDepth) return true;
+  return PAVILIONS.some((p) => Math.abs(x - p.x) < p.half + 0.6 && Math.abs(z - p.z) < p.half + 0.6);
+}
+
+/** Builds the gate's masonry and people. */
+export function createGateScene(options: GateSceneOptions): GateScene {
+  const group = new THREE.Group();
+  group.name = "gate";
+  group.position.set(CENTRE[0], 0, CENTRE[1]);
+  group.rotation.y = HEADING;
+  const owned: { dispose(): void }[] = [];
+
+  // Toward the light in the gate's own frame.
+  const cosH = Math.cos(HEADING);
+  const sinH = Math.sin(HEADING);
+  const light = new THREE.Vector3(options.toLight.x * cosH - options.toLight.z * sinH, options.toLight.y, options.toLight.x * sinH + options.toLight.z * cosH).normalize();
+
+  // --- The masonry -----------------------------------------------------------------------------
+  const built = buildGate(light);
+  const stone = createWallMaterial();
+  const materials = { paving: createPavingMaterial(options.sky), steps: createStepsMaterial(options.sky), walls: stone, rails: stone, timber: createTimberMaterial(), roofs: createRoofMaterial(options.sky) };
+  owned.push(materials.paving, materials.steps, stone, materials.timber, materials.roofs);
+  // The paving and the steps lie flat on what they are built on, and a balustrade's posts are far finer
+  // than the texels of the sun's shadows: none of them is drawn into those.
+  const casts = { paving: false, steps: false, walls: true, rails: false, timber: true, roofs: true };
+  for (const part of ["paving", "steps", "walls", "rails", "timber", "roofs"] as const) {
+    const mesh = new THREE.Mesh(built[part], materials[part]);
+    mesh.name = `gate-${part}`;
+    mesh.castShadow = options.castShadow && casts[part];
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    owned.push(built[part]);
+  }
+
+  // The shadows of the lantern posts and the pavilions' columns, drawn on the paving (see gateMasonry.ts).
+  const shadeTint = uniform(new THREE.Color(0.42, 0.46, 0.56));
+  const drawnMaterial = createMultiplyMaterial();
+  drawnMaterial.side = THREE.DoubleSide;
+  drawnMaterial.colorNode = mix(vec3(1, 1, 1), shadeTint, attribute<"float">("shade", "float"));
+  const drawn = new THREE.Mesh(built.shadows, drawnMaterial);
+  drawn.name = "gate-shadows";
+  drawn.renderOrder = 1;
+  drawn.visible = options.castShadow;
+  group.add(drawn);
+  owned.push(built.shadows, drawnMaterial);
+
+  // The sign over the booth's window, leaning out a little as such boards do.
+  const sign = createSign();
+  if (sign) {
+    sign.mesh.position.set(BOOTH.x - BOOTH.halfWidth - 0.05, PLAZA.y + 2.31, BOOTH.z);
+    sign.mesh.rotation.set(0.1, -Math.PI / 2, 0, "YXZ");
+    group.add(sign.mesh);
+    owned.push(sign);
+  }
+
+  // --- The people ------------------------------------------------------------------------------
+  const count = PEOPLE.length;
+  const people = new THREE.Group();
+  people.name = "gate-people";
+  group.add(people);
+  const colour = new THREE.Color();
+
+  const bodyGeometry = new THREE.ConeGeometry(FIGURE.bodyRadius, FIGURE.bodyHeight, 40, 1).translate(0, FIGURE.bodyHeight / 2, 0);
+  const bodyMaterial = createFigureMaterial(0.72);
+  const bodies = new THREE.InstancedMesh(bodyGeometry, bodyMaterial, count);
+  // A little coarser than the walker's own head and eyes (sim/walk/figure.ts): nobody here is seen from
+  // nearer than about three metres (see DUCK_FROM), where the difference is under half a pixel.
+  const headGeometry = new THREE.SphereGeometry(FIGURE.headRadius, 32, 20);
+  const headMaterial = createFigureMaterial(0.6);
+  const heads = new THREE.InstancedMesh(headGeometry, headMaterial, count);
+  const eyeGeometry = new THREE.SphereGeometry(FIGURE.eyeRadius, 12, 8);
+  const eyeMaterial = new THREE.MeshBasicNodeMaterial({ color: EYES });
+  const eyes = new THREE.InstancedMesh(eyeGeometry, eyeMaterial, count * 2);
+  PEOPLE.forEach((person, i) => {
+    bodies.setColorAt(i, colour.setRGB(person.colour[0], person.colour[1], person.colour[2]));
+    heads.setColorAt(i, colour.setHex(HEADS[(i * 3) % HEADS.length]));
+  });
+
+  // Where each stands. The ticket seller stands on the booth's floor.
+  const feet = PEOPLE.map((person) => standingAt(person.x, person.z) + (Math.abs(person.x - BOOTH.x) < BOOTH.halfWidth && Math.abs(person.z - BOOTH.z) < BOOTH.halfDepth ? 0.27 : 0));
+
+  // Their shadows: a sheet for each on the ground at their feet, pointing away from the light.
+  const high = Math.max(light.y, 0.12);
+  const along = Math.sqrt(1 - high * high) / high;
+  const reach = (FIGURE.headHeight + 0.05) * along + FIGURE.headRadius / high + 0.15;
+  const shadowGeometry = new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0);
+  const sunlit = new THREE.InstancedBufferAttribute(new Float32Array(count).fill(1), 1);
+  shadowGeometry.setAttribute("sunlit", sunlit);
+  // How much of each person is there: 1, or less while they shrink out of the camera's way.
+  const present = new THREE.InstancedBufferAttribute(new Float32Array(count).fill(1), 1);
+  present.setUsage(THREE.DynamicDrawUsage);
+  shadowGeometry.setAttribute("present", present);
+  const shadowMaterial = createShadowMaterial(along, reach, shadeTint);
+  const shadows = new THREE.InstancedMesh(shadowGeometry, shadowMaterial, count);
+  shadows.renderOrder = 1;
+  {
+    const matrix = new THREE.Matrix4();
+    const normal = new THREE.Vector3();
+    const away = new THREE.Vector3();
+    const across = new THREE.Vector3();
+    const origin = new THREE.Vector3();
+    const level = Math.hypot(light.x, light.z) || 1;
+    PEOPLE.forEach((person, i) => {
+      // On a flight of the stairs the sheet lies along the line of the steps' edges, as the walker's does.
+      const onStairs = person.z > FLOOR.south && person.z < PLAZA.north;
+      const slope = onStairs ? (stairHeight(person.z + 0.3) - stairHeight(person.z - 0.3)) / 0.6 : 0;
+      const ground = onStairs && Math.abs(slope) > 0.05 ? stairHeight(person.z) : feet[i];
+      normal.set(0, 1, -slope).normalize();
+      const awayX = -light.x / level;
+      const awayZ = -light.z / level;
+      away.set(awayX, slope * awayZ, awayZ).normalize();
+      across.crossVectors(away, normal).normalize();
+      origin.set(person.x, ground, person.z).addScaledVector(normal, SHADOW_LIFT).addScaledVector(away, -SHADOW_BEHIND * person.size);
+      matrix.makeBasis(across.multiplyScalar(SHADOW_WIDTH * person.size), away.multiplyScalar((reach + SHADOW_BEHIND) * person.size), normal);
+      matrix.setPosition(origin);
+      shadows.setMatrixAt(i, matrix);
+      // Under a roof there is no sun to block: only the dark patch under the feet is left.
+      if (underRoof(person.x, person.z)) sunlit.setX(i, 0);
+    });
+  }
+
+  bodies.name = "gate-bodies";
+  heads.name = "gate-heads";
+  eyes.name = "gate-eyes";
+  shadows.name = "gate-people-shadows";
+  for (const mesh of [bodies, heads, eyes, shadows]) {
+    // They stand within a few dozen metres of one another: all are drawn, or none (see update).
+    mesh.frustumCulled = false;
+    mesh.castShadow = false;
+    mesh.receiveShadow = mesh === bodies || mesh === heads;
+    people.add(mesh);
+    owned.push(mesh.geometry, mesh.material as THREE.Material);
+  }
+
+  // How each one's head is turned from the way they face just now, and the clock at the last frame.
+  const turned = new Float32Array(count);
+  let lastTime: number | null = null;
+  const matrix = new THREE.Matrix4();
+  const position = new THREE.Vector3();
+  const quaternion = new THREE.Quaternion();
+  const headTurn = new THREE.Quaternion();
+  const eyeTurn = new THREE.Quaternion();
+  const scale = new THREE.Vector3();
+  const euler = new THREE.Euler(0, 0, 0, "YXZ");
+  const up = new THREE.Vector3(0, 1, 0);
+  const outward = new THREE.Vector3();
+  const forward = new THREE.Vector3();
+  const eyeOffset = new THREE.Vector3();
+  const headOffset = new THREE.Vector3();
+  const toward = new THREE.Vector3(0, 0, 1);
+
+  function update(time: number, camera: THREE.Camera): void {
+    const [cameraX, cameraZ] = toLocal(camera.position.x, camera.position.z);
+    const cameraY = camera.position.y;
+    people.visible = Math.hypot(cameraX, cameraZ - 60) < PEOPLE_SEEN;
+    if (!people.visible) return;
+    let ducked = false;
+    const dt = lastTime === null ? 0 : clamp(time - lastTime, 0, 0.1);
+    const settle = lastTime === null ? 1 : 1 - Math.exp(-dt / 0.22);
+    lastTime = time;
+    // What the camera is looking at, roughly: the walker, or the vehicle. In the gate's frame.
+    camera.getWorldDirection(forward);
+    const [lookX, lookZ] = toLocal(camera.position.x + forward.x * VIEW_AHEAD, camera.position.z + forward.z * VIEW_AHEAD);
+    const lookY = camera.position.y + forward.y * VIEW_AHEAD;
+
+    for (let i = 0; i < count; i++) {
+      const person = PEOPLE[i];
+      const phase = i * 1.7;
+      const small = person.size < 0.8;
+      // Looking about: slowly from side to side. Whoever the view passes near looks at it instead.
+      const idle = 0.5 * Math.sin(time * 0.45 + phase * 2.3) + 0.18 * Math.sin(time * 1.3 + phase);
+      const dx = lookX - person.x;
+      const dz = lookZ - person.z;
+      const range = i === 0 || i === count - 1 ? STAFF_NOTICE : NOTICE;
+      const noticed = (1 - smooth(range * 0.55, range, Math.hypot(dx, dz))) * (1 - smooth(4, 9, Math.abs(lookY - feet[i] - 1)));
+      const toLook = clamp(wrap(Math.atan2(-dx, -dz) - person.facing), -MOST_TURN, MOST_TURN);
+      turned[i] += (idle + (toLook - idle) * noticed - turned[i]) * settle;
+
+      // Breathing: a little taller and thinner, then shorter and wider. Swaying. The small ones bounce on their toes.
+      const breath = Math.sin(time * 2.1 + phase);
+      const tall = 1 + 0.022 * breath;
+      const wide = 1 - 0.011 * breath;
+      const hop = small ? 0.09 * Math.max(0, Math.sin(time * 3.3 + phase)) ** 2 : 0;
+      const sway = 0.035 * Math.sin(time * 0.9 + phase * 1.3);
+      const y = feet[i] + hop;
+      // Out of the camera's way: down to nothing where it would cut them open.
+      const there = smooth(DUCK_TO, DUCK_FROM, Math.hypot(person.x - cameraX, feet[i] + 0.6 * person.size - cameraY, person.z - cameraZ));
+      if (present.getX(i) !== there) {
+        present.setX(i, there);
+        ducked = true;
+      }
+      const size = person.size * there;
+      euler.set(0, person.facing + turned[i] * BODY_FOLLOWS, sway);
+      quaternion.setFromEuler(euler);
+      matrix.compose(position.set(person.x, y, person.z), quaternion, scale.set(size * wide, size * tall, size * wide));
+      bodies.setMatrixAt(i, matrix);
+      // The head rides on the body as it sways.
+      headOffset.set(0, FIGURE.headHeight * size * tall, 0).applyQuaternion(quaternion);
+      const headX = person.x + headOffset.x;
+      const headY = y + headOffset.y;
+      const headZ = person.z + headOffset.z;
+      headTurn.setFromAxisAngle(up, person.facing + turned[i]);
+      matrix.compose(position.set(headX, headY, headZ), headTurn, scale.setScalar(size));
+      heads.setMatrixAt(i, matrix);
+      // The eyes: two dots pressed flat on the front of the head, which close for a moment every few seconds.
+      const every = 3.1 + 2.6 * ((i * 0.618) % 1);
+      const since = (time + phase * 1.9) % every;
+      const open = since < 0.14 ? Math.max(0.1, Math.abs(since / 0.07 - 1)) : 1;
+      for (const side of [-1, 1]) {
+        const ex = (side * FIGURE.eyeSpacing) / 2;
+        const ey = FIGURE.eyeRaise;
+        eyeOffset.set(ex, ey, -Math.sqrt(FIGURE.headRadius ** 2 - ex * ex - ey * ey) + 0.004);
+        eyeTurn.setFromUnitVectors(toward, outward.copy(eyeOffset).normalize()).premultiply(headTurn);
+        eyeOffset.multiplyScalar(size).applyQuaternion(headTurn);
+        matrix.compose(position.set(headX + eyeOffset.x, headY + eyeOffset.y, headZ + eyeOffset.z), eyeTurn, scale.set(size, size * open, size * 0.4));
+        eyes.setMatrixAt(i * 2 + (side < 0 ? 0 : 1), matrix);
+      }
+    }
+    bodies.instanceMatrix.needsUpdate = true;
+    heads.instanceMatrix.needsUpdate = true;
+    eyes.instanceMatrix.needsUpdate = true;
+    if (ducked) present.needsUpdate = true;
+  }
+
+  return {
+    group,
+    shade(collision, ceiling) {
+      // The colour shade takes on under the sky, against ground in full sun (as the walker's shadow has it).
+      const { sun, ambient } = options;
+      const direct = sun.intensity * Math.max(0, options.toLight.y);
+      const sky = [ambient.color.r * ambient.intensity, ambient.color.g * ambient.intensity, ambient.color.b * ambient.intensity];
+      shadeTint.value.setRGB(sky[0] / Math.max(1e-4, sky[0] + sun.color.r * direct), sky[1] / Math.max(1e-4, sky[1] + sun.color.g * direct), sky[2] / Math.max(1e-4, sky[2] + sun.color.b * direct));
+      const centre = new THREE.Vector3();
+      PEOPLE.forEach((person, i) => {
+        if (underRoof(person.x, person.z)) return;
+        const [x, z] = toWorld(person.x, person.z);
+        sunlit.setX(i, sunlightAt(collision, centre.set(x, feet[i] + 0.7 * person.size, z), options.toLight, 1, ceiling));
+      });
+      sunlit.needsUpdate = true;
+    },
+    update,
+    dispose() {
+      group.removeFromParent();
+      for (const item of owned) item.dispose();
+    },
+  };
+}
+
+/**
+ * What the people's shadow sheets are drawn with. A sheet runs across the feet from -0.5 to 0.5 and from
+ * its back (0) to its far end (1), away from the light; `along` is how many metres a shadow runs along
+ * the ground for each metre of height, `reach` how far the sheet reaches past the feet at a figure's
+ * full size. The ground under the sheet is multiplied by its colour: white leaves it as it is.
+ */
+function createShadowMaterial(along: number, reach: number, shadeTint: THREE.Node<"color">): THREE.MeshBasicNodeMaterial {
+  const material = createMultiplyMaterial();
+
+  // Metres on the ground at a figure's full size: across the feet, and away from the light from the feet. Read
+  // from the sheet's own corners: each person's sheet is one copy of it, placed and stretched for them.
+  const point = vec2(positionGeometry.x.mul(SHADOW_WIDTH), positionGeometry.y.mul(reach + SHADOW_BEHIND).sub(SHADOW_BEHIND));
+  // The cone's shadow: from its round base at the feet to where its neck meets the head, a capsule that narrows.
+  const neckHeight = FIGURE.headHeight - FIGURE.headRadius * 0.9;
+  const neckRadius = FIGURE.bodyRadius * (1 - neckHeight / FIGURE.bodyHeight);
+  const span = Math.max(0.01, along * neckHeight);
+  const b = Math.min(0.99, Math.max(-0.99, (FIGURE.bodyRadius - neckRadius) / span));
+  const a = Math.sqrt(1 - b * b);
+  const cone = Fn(() => {
+    const q = vec2(abs(point.x), point.y);
+    const k = dot(q, vec2(-b, a));
+    const toBase = length(q).sub(FIGURE.bodyRadius);
+    const toNeck = length(q.sub(vec2(0, span))).sub(neckRadius);
+    const toSide = dot(q, vec2(a, b)).sub(FIGURE.bodyRadius);
+    return select(k.lessThan(0), toBase, select(k.greaterThan(a * span), toNeck, toSide));
+  })();
+  // The head's shadow: a ball's, an ellipse stretched away from the light.
+  const high = 1 / Math.sqrt(1 + along * along);
+  const head = length(point.sub(vec2(0, along * FIGURE.headHeight)).div(vec2(FIGURE.headRadius, FIGURE.headRadius / high)))
+    .sub(1)
+    .mul(FIGURE.headRadius);
+  const edge = mix(float(0.025), float(0.09), point.y.div(reach).clamp(0, 1));
+  const present = attribute<"float">("present", "float");
+  const cast = float(1).sub(smoothstep(edge.negate(), edge, cone.min(head))).mul(attribute<"float">("sunlit", "float")).mul(present);
+  // Where little light gets in, right under them.
+  const contact = float(1).sub(smoothstep(0.0, 0.48, length(point))).pow(1.6).mul(CONTACT).mul(present);
+  material.colorNode = mix(vec3(1, 1, 1), shadeTint, cast).mul(mix(float(1), float(0.55), contact));
+  return material;
+}
+
+/** A material that darkens what is already drawn under it by its colour: white leaves the ground as it is. For shadows laid on the ground. */
+function createMultiplyMaterial(): THREE.MeshBasicNodeMaterial {
+  const material = new THREE.MeshBasicNodeMaterial({ depthWrite: false, transparent: true });
+  material.blending = THREE.CustomBlending;
+  material.blendSrc = THREE.ZeroFactor;
+  material.blendDst = THREE.SrcColorFactor;
+  material.blendSrcAlpha = THREE.ZeroFactor;
+  material.blendDstAlpha = THREE.OneFactor;
+  material.polygonOffset = true;
+  material.polygonOffsetFactor = -2;
+  material.polygonOffsetUnits = -2;
+  material.opacityNode = float(1);
+  return material;
+}
+
+/** The board over the booth's window, lettered in gold. Null where there is no canvas to letter it on. */
+function createSign(): { mesh: THREE.Mesh; dispose(): void } | null {
+  if (typeof document === "undefined") return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = 640;
+  canvas.height = 128;
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  context.fillStyle = "#1c0f0a";
+  context.fillRect(0, 0, 640, 128);
+  context.strokeStyle = "#d9a441";
+  context.lineWidth = 6;
+  context.strokeRect(9, 9, 622, 110);
+  context.fillStyle = "#e3b04f";
+  context.font = "bold 72px Georgia, 'Times New Roman', serif";
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillText("TICKETS", 320, 68);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 8;
+  const material = new THREE.MeshStandardNodeMaterial({ map: texture, roughness: 0.55, metalness: 0 });
+  const geometry = new THREE.PlaneGeometry(2.0, 0.4);
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.name = "gate-sign";
+  mesh.receiveShadow = true;
+  return {
+    mesh,
+    dispose() {
+      geometry.dispose();
+      material.dispose();
+      texture.dispose();
+    },
+  };
+}

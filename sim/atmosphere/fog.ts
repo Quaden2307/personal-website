@@ -50,6 +50,19 @@ export interface FogOptions {
    */
   lightSamples?: number;
   skySample?: boolean;
+  /**
+   * Light that the air in one place scatters toward the camera, which the mist and the haze know nothing of
+   * (the glow of a low sun's beam through an arch, say): called with the view ray through a pixel, it gives
+   * that light, which is added over the frame.
+   */
+  glow?: (ray: ViewRay) => Vec3Node;
+}
+
+/** The view through one pixel: from the camera, along a direction (a unit vector), as far as what the scene shows there (the far plane, in the sky). In world space, metres. */
+export interface ViewRay {
+  origin: Vec3Node;
+  direction: Vec3Node;
+  length: FloatNode;
 }
 
 /** Where the samples toward the light lie, metres from the point being lit, and the stretch of ray each stands for. */
@@ -456,8 +469,8 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
     (smoothed ??= rtt(smooth(smallMist(sceneDepth), sceneDepth), null, null, { type: THREE.HalfFloatType, resolutionScale }));
 
   /** The scene behind the mist, faded by the haze over its own distance. The sky is left as it is: its colour already stands for the air in front of it. */
-  const hazedScene = (sceneColor: THREE.TextureNode, sceneDepth: THREE.TextureNode): Vec3Node => {
-    const { direction, surfaceDistance, isSky } = viewRay(sceneDepth);
+  const hazedScene = (sceneColor: THREE.TextureNode, ray: ReturnType<typeof viewRay>): Vec3Node => {
+    const { direction, surfaceDistance, isSky } = ray;
     const hazeDistance = isSky.select(float(0), surfaceDistance);
     const through = hazeTransmittance(direction, hazeDistance);
     return mix(hazeColorToward(direction), sceneColor.sample(screenUV).rgb, through);
@@ -466,7 +479,11 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
   /** Scene colour seen through the mist and the haze. */
   const apply = (sceneColor: THREE.TextureNode, sceneDepth: THREE.TextureNode): Vec3Node => {
     const enlarged = enlarge(smallMist(sceneDepth), smoothedMist(sceneDepth), sceneDepth);
-    return Fn(() => hazedScene(sceneColor, sceneDepth).mul(enlarged.a).add(enlarged.rgb))();
+    return Fn(() => {
+      const ray = viewRay(sceneDepth);
+      const aired = hazedScene(sceneColor, ray).mul(enlarged.a).add(enlarged.rgb);
+      return options.glow ? aired.add(options.glow({ origin: cameraPosition, direction: ray.direction, length: ray.surfaceDistance })) : aired;
+    })();
   };
 
   /**
@@ -477,7 +494,7 @@ export function createFog(settings: AtmosphereSettings, sky: Sky, noise: THREE.D
   const glowSource = (sceneColor: THREE.TextureNode, sceneDepth: THREE.TextureNode): Vec3Node =>
     Fn(() => {
       const mist = smallMist(sceneDepth).sample(screenUV);
-      return hazedScene(sceneColor, sceneDepth).mul(mist.a).add(mist.rgb);
+      return hazedScene(sceneColor, viewRay(sceneDepth)).mul(mist.a).add(mist.rgb);
     })();
 
   return {

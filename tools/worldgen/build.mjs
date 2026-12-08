@@ -79,7 +79,25 @@ const chunks = [
     lodScale: 2.4,
   },
 ];
-const specs = [...SHAPES, ...chunks].filter((spec) => !only || only.has(spec.id));
+// The gate where the visit starts (lib/gate.mjs), baked in its own frame and stood on the plateau by
+// the layout. A walker stands at its foot and under its arch, so it is meshed finer than the cliff
+// blocks of the rim and keeps more triangles. The plane flies out through the arch, and can fly back
+// through it, so its collision data is sampled more closely than a cliff block's, and as closely upward
+// as across; the layout stands it as it is baked, so its upward distances need no squashing.
+const gate = {
+  id: "gate",
+  kind: "gate",
+  voxelScale: 1.1,
+  canopyVoxelScale: 1.1,
+  rockBudget: 4,
+  budget: 3,
+  forestScale: 1.3,
+  topTrees: 1.4,
+  wallPlants: 1.2,
+  collisionStep: 2.6,
+  collisionGrid: { squash: 1, upward: 1 },
+};
+const specs = [...SHAPES, ...chunks, gate].filter((spec) => !only || only.has(spec.id));
 const outDir = path.resolve(args.out);
 await mkdir(outDir, { recursive: true });
 

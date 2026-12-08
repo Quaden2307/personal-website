@@ -1,77 +1,386 @@
 import type { WalkToPlane } from "../../core/types";
 
 /**
- * The gate where the visit starts: Heaven's Gate, a great arch through a wall of rock on the plateau
- * south of the main viewpoint, as at Tianmen Mountain. The walker starts on a flat paved plaza with a
- * ticket booth, climbs a short flight of stairs to the arch, and boards the plane waiting in it, which
- * leaves through the arch to the north, over the viewpoint and out above the valley.
+ * The gate where the visit starts: Heaven's Gate, a great arch through a mountain of rock on the
+ * plateau south of the main viewpoint, as at Tianmen Mountain. The walker starts on a raised paved
+ * plaza with a ticket booth, climbs a stairway up the forested slope at the mountain's foot, and boards
+ * the plane waiting just inside the arch, which flies out through it toward the setting sun.
  *
- * Everything here is in world metres. The arch's axis runs north and south along x = AXIS_X; north is
- * toward -z. This file has no imports other than types, so a script can load it in Node.
+ * The arch faces the sun: from the plaza the sun hangs low in the opening, as in the photo of the real
+ * one, and the flight starts into the hazy view toward it. It stands far enough south-west of the
+ * viewpoint that its shadow (the scenery is lit from the south-west, see look.ts) falls east of it and
+ * the photo views do not change.
+ *
+ * The sizes follow from the first view. The camera that follows the walker shows no more than about 40
+ * degrees above level with the walker's feet still in the picture (sim/walk/camera.ts), and the whole
+ * opening has to fit under that from the far end of the plaza with rock above it, or it reads as a gap
+ * between two cliffs and not as an arch. So the opening is 54 m tall, not the real one's 131, and the
+ * walker starts 107 m from it, from where its top is 35 degrees up.
+ *
+ * Everything is laid out in the gate's own frame, in metres: x across the arch (positive to the right
+ * of a walker facing out through it), z along it (positive back toward the plaza, so the way out is
+ * toward -z, as a heading of 0 flies toward -z), and y the world's height. `toWorld` and `toLocal` turn
+ * positions between that frame and the world's. tools/worldgen bakes the mountain in the same frame
+ * (lib/gate.mjs), so this file has no imports other than types and a script can load it in Node.
  */
-
-/** The line the stairs climb and the plane leaves along: x, metres. */
-export const AXIS_X = 40;
-
-/** The plaza: its floor's height and its edges. The stairs leave from the middle of its north edge. */
-export const PLAZA = { y: 341.5, north: 2195, south: 2275, halfWidth: 34 };
 
 /**
- * The stairs: two flights with a landing between, each step RISE high and RUN deep, HALF_WIDTH either
- * side of the axis. Short enough to climb in a few seconds: 20 m up in all, 100 steps.
+ * Which way the arch faces, the way out through it: radians, as a SpawnPoint's heading. The sun's is 58
+ * degrees, so from the plaza the sun stands just left of the middle of the opening.
  */
-export const STAIRS = { rise: 0.2, run: 0.4, stepsPerFlight: 50, landing: 6, halfWidth: 5 };
+export const HEADING = (57 * Math.PI) / 180;
 
-/** Height gained up one flight, and the ground it covers. */
-const FLIGHT_RISE = STAIRS.rise * STAIRS.stepsPerFlight;
-const FLIGHT_RUN = STAIRS.run * STAIRS.stepsPerFlight;
+/** The middle of the arch's passage, world x and z: the origin of the gate's frame. */
+export const CENTRE = [36, 2094] as const;
 
-/** The floor through the arch: its height and its edges, from the top of the stairs to the north lip. */
-export const GATE_FLOOR = {
-  y: PLAZA.y + 2 * FLIGHT_RISE,
-  south: PLAZA.north - 2 * FLIGHT_RUN - STAIRS.landing,
-  north: 2040,
-  halfWidth: 18,
-};
+/** The height of the plateau's ground around the gate's foot, metres: the baked mountain's own y = 0. */
+export const FOOT = 338;
 
-/** Where the plane waits in the arch, facing out to the north, and how near the walker must come to board it. */
-const PLANE = { x: AXIS_X, z: 2068, reach: 7, halfLength: 5, halfSpan: 5.5 };
+/**
+ * The mountain's footprint, roughly: an ellipse `radiusU` across the arch and `radiusV` through it, its
+ * middle `offsetX` to the left of the arch's, so that the greater mass of rock stands on that side.
+ */
+export const MOUNTAIN = { offsetX: -15, radiusU: 110, radiusV: 36 } as const;
 
-/** The ticket booth: the middle of its window, which faces the axis from the east, and how near to stand. */
-const BOOTH = { x: AXIS_X + 15, z: 2214, halfWidth: 2, halfDepth: 2.5, reach: 3 };
+const cosH = Math.cos(HEADING);
+const sinH = Math.sin(HEADING);
 
-/** Height of the stairs' walking line at z, from the plaza's edge up to the arch's floor. */
-function stairHeight(z: number): number {
-  const along = PLAZA.north - z;
-  if (along <= FLIGHT_RUN) return PLAZA.y + (along / FLIGHT_RUN) * FLIGHT_RISE;
-  if (along <= FLIGHT_RUN + STAIRS.landing) return PLAZA.y + FLIGHT_RISE;
-  return PLAZA.y + FLIGHT_RISE + (Math.min(along - FLIGHT_RUN - STAIRS.landing, FLIGHT_RUN) / FLIGHT_RUN) * FLIGHT_RISE;
+/** World x and z of a point given in the gate's frame. */
+export function toWorld(x: number, z: number): [number, number] {
+  // The frame turns about the vertical by HEADING, as three's rotation about +y does.
+  return [CENTRE[0] + x * cosH + z * sinH, CENTRE[1] - x * sinH + z * cosH];
 }
 
-/** Whether (x, z) lies within an axis-aligned box. */
-function inside(x: number, z: number, cx: number, cz: number, halfX: number, halfZ: number): boolean {
-  return Math.abs(x - cx) <= halfX && Math.abs(z - cz) <= halfZ;
+/** The gate's frame x and z of a point given in world x and z. */
+export function toLocal(x: number, z: number): [number, number] {
+  const dx = x - CENTRE[0];
+  const dz = z - CENTRE[1];
+  return [dx * cosH - dz * sinH, dx * sinH + dz * cosH];
+}
+
+/**
+ * The passage through the mountain: it runs from z = south to z = north, and its opening is 2 x halfWidth
+ * wide at the floor; the walls rise straight for `wall` metres above the floor, then curve in to the
+ * crown of the arch `top` metres higher (32 m wide and 54 m tall in all; the real one is 57 by 131).
+ */
+export const PASSAGE = { south: 30, north: -30, halfWidth: 16, wall: 18, top: 36 } as const;
+
+/** The paved floor at the top of the stairs and through the arch: its height and its edges. Flat, so the plane stands level on it. */
+export const FLOOR = { y: 362, halfWidth: 10, north: -24, south: 44 } as const;
+
+/**
+ * The stairs, from the plaza up to the floor: two flights of 50 steps, each step `rise` high and `run`
+ * deep, with a landing between; `halfWidth` of steps either side of the axis, between low walls. A
+ * short climb, 22 m in all, as Caden asked: the real stairway has 999 steps.
+ */
+export const STAIRS = { rise: 0.22, run: 0.38, stepsPerFlight: 50, landing: 5, halfWidth: 4 } as const;
+
+/** How far one flight reaches along the axis: the last riser of a flight leads straight onto the landing or the floor. */
+export const FLIGHT_RUN = (STAIRS.stepsPerFlight - 1) * STAIRS.run;
+/** How high one flight climbs. */
+export const FLIGHT_RISE = STAIRS.stepsPerFlight * STAIRS.rise;
+/** The stairs' whole reach along the axis, from the plaza's edge to the floor's. */
+export const STAIRS_RUN = 2 * FLIGHT_RUN + STAIRS.landing;
+
+/** The plaza: a raised paved terrace at the foot of the stairs, its top `y`, its edges in the gate's frame. */
+export const PLAZA = { y: FLOOR.y - 2 * FLIGHT_RISE, north: FLOOR.south + STAIRS_RUN, south: FLOOR.south + STAIRS_RUN + 60, halfWidth: 30 } as const;
+
+/** How far in from an edge of the plaza or the floor its balustrade stands, so the walker keeps clear of it, metres. */
+export const RAIL_INSET = 0.7;
+/** How far the walker stays from the paved floor's far edge, which has no balustrade, metres. */
+const OPEN_EDGE = 0.5;
+
+/**
+ * The ticket booth: a small pavilion on the plaza to the right of the way up, its middle at (x, z), its
+ * window in the wall facing the axis. The walker is served standing within `reach` of the window.
+ */
+export const BOOTH = { x: 19, z: PLAZA.north + 25, halfWidth: 2.6, halfDepth: 3.6, reach: 2.6 } as const;
+
+/** Two open pavilions flanking the foot of the stairs, as at the foot of the real stairway: their middles and half-widths. */
+export const PAVILIONS = [
+  { x: -11, z: PLAZA.north + 4.5, half: 2.3 },
+  { x: 11, z: PLAZA.north + 4.5, half: 2.3 },
+] as const;
+
+/** Each pavilion stands on a stone base this high, which the walker steps up onto, and this much wider than the pavilion all round, metres. */
+export const PAVILION_BASE = { height: 0.3, margin: 0.3 } as const;
+
+/** Radius of the round stone table in the middle of each pavilion, metres. */
+export const TABLE_RADIUS = 0.55;
+
+/**
+ * Stone lanterns, each on a post about as tall as a person: pairs along the way across the plaza to the
+ * foot of the stairs, a pair at their top, and a pair where the plane leaves the paved floor. Their
+ * middles, and half their width.
+ */
+export const LANTERNS: readonly { x: number; z: number }[] = [
+  ...[1.3, 19, 37, 55].flatMap((back) => [
+    { x: -5.7, z: PLAZA.north + back },
+    { x: 5.7, z: PLAZA.north + back },
+  ]),
+  { x: -5.7, z: FLOOR.south - 1.3 },
+  { x: 5.7, z: FLOOR.south - 1.3 },
+  { x: -FLOOR.halfWidth + 1.3, z: FLOOR.north + 1.3 },
+  { x: FLOOR.halfWidth - 1.3, z: FLOOR.north + 1.3 },
+];
+export const LANTERN_HALF = 0.3;
+
+/** Where the plane waits, on the axis just inside the arch, facing out, and how near the walker must come to board it. */
+export const PLANE = { z: PASSAGE.south - 12, reach: 9 } as const;
+
+/**
+ * Where the flight starts: on the axis in the arch's far mouth, `height` above the paved floor. The plane
+ * is carried there from where it waits, along the floor and up: a vehicle flying on its own needs more
+ * room under it than it has standing on the floor (see the vehicles' radius in sim/flight/profile.ts).
+ */
+export const TAKEOFF = { z: PASSAGE.north + 2, height: 9 } as const;
+
+/** The sight the walk's camera turns up toward (WalkToPlane.landmark): this far above the paved floor, in the middle of the passage. */
+const LANDMARK_HEIGHT = 38;
+
+/** Where the walker starts: on the plaza near its back edge, facing up the stairs toward the arch. */
+export const START = { x: 0, z: PLAZA.south - 9 } as const;
+
+/**
+ * The people about the gate: where each stands in the gate's frame, which way they face (radians, as a
+ * heading, in the gate's frame: 0 faces out through the arch), their size (1 = the walker's own, see
+ * sim/walk/figure.ts: a figure 1.25 m tall) and the colour of their body, in linear RGB. The ticket
+ * seller in the booth and the attendant by the plane wear the same dark blue. Nobody wears the walker's red.
+ */
+export interface Person {
+  x: number;
+  z: number;
+  facing: number;
+  size: number;
+  colour: readonly [number, number, number];
+}
+
+/** Radius of a person's body at the ground at size 1, metres: FIGURE.bodyRadius in sim/walk/figure.ts. */
+export const PERSON_RADIUS = 0.3;
+
+const UNIFORM = [0.07, 0.16, 0.42] as const;
+const QUEUE_X = BOOTH.x - BOOTH.halfWidth - 1.3;
+/** The middle of the tread of step `step` (from 1) of flight `flight` (1 the lower, 2 the upper), z in the gate's frame. */
+const onStep = (flight: number, step: number) => PLAZA.north - (flight - 1) * (FLIGHT_RUN + STAIRS.landing) - (step - 0.5) * STAIRS.run;
+const LANDING_Z = PLAZA.north - FLIGHT_RUN - STAIRS.landing / 2;
+
+export const PEOPLE: readonly Person[] = [
+  // The ticket seller in the booth, and the queue beside its window, which is left free for the walker.
+  { x: BOOTH.x - BOOTH.halfWidth + 1.0, z: BOOTH.z, facing: Math.PI / 2, size: 0.95, colour: UNIFORM },
+  { x: QUEUE_X, z: BOOTH.z + 1.5, facing: -Math.PI / 2 + 0.45, size: 1, colour: [0.2, 0.52, 0.86] },
+  { x: QUEUE_X - 0.25, z: BOOTH.z + 2.6, facing: -Math.PI / 2 + 0.7, size: 0.62, colour: [0.98, 0.78, 0.18] },
+  { x: QUEUE_X - 0.1, z: BOOTH.z + 3.8, facing: -Math.PI / 2 + 0.8, size: 1.04, colour: [0.55, 0.32, 0.78] },
+  // About the plaza, from its far end to the stairs: some looking up at the arch, two talking, a child running about.
+  { x: -8.5, z: PLAZA.north + 46, facing: 0.1, size: 1.02, colour: [0.25, 0.32, 0.72] },
+  { x: 11, z: PLAZA.north + 43, facing: 0.2, size: 1, colour: [0.92, 0.42, 0.6] },
+  { x: 12.1, z: PLAZA.north + 43.8, facing: 0.05, size: 0.6, colour: [0.35, 0.75, 0.32] },
+  { x: -20, z: PLAZA.north + 34, facing: -0.9, size: 0.98, colour: [0.72, 0.24, 0.62] },
+  { x: -10.5, z: PLAZA.north + 26, facing: 2.4, size: 1, colour: [0.96, 0.6, 0.14] },
+  { x: -9.1, z: PLAZA.north + 27.4, facing: -0.8, size: 0.97, colour: [0.18, 0.66, 0.58] },
+  { x: 9.5, z: PLAZA.north + 14, facing: 2.9, size: 0.64, colour: [0.4, 0.62, 0.95] },
+  { x: -PLAZA.halfWidth + 1.6, z: PLAZA.north + 17, facing: Math.PI / 2, size: 1, colour: [0.98, 0.66, 0.25] },
+  { x: 24, z: PLAZA.north + 9, facing: 1.1, size: 1.01, colour: [0.56, 0.74, 0.3] },
+  // At the stone table in the left pavilion.
+  { x: PAVILIONS[0].x - 1.0, z: PAVILIONS[0].z + 0.25, facing: -Math.PI / 2, size: 0.98, colour: [0.3, 0.7, 0.75] },
+  // On the stairs: one on the way up, two resting on the landing, one coming down.
+  { x: 2.3, z: onStep(1, 17), facing: 0.1, size: 1, colour: [0.62, 0.36, 0.22] },
+  { x: -2.9, z: LANDING_Z + 0.3, facing: 2.7, size: 1.02, colour: [0.24, 0.6, 0.4] },
+  { x: -1.9, z: LANDING_Z - 0.7, facing: -2.2, size: 0.63, colour: [0.95, 0.5, 0.55] },
+  { x: -2.2, z: onStep(2, 31), facing: 3.05, size: 0.99, colour: [0.9, 0.85, 0.3] },
+  // At the top, looking out through the arch.
+  { x: -7.4, z: PASSAGE.south + 9, facing: 0.3, size: 1, colour: [0.3, 0.55, 0.8] },
+  { x: -6.3, z: PASSAGE.south + 9.7, facing: 0.15, size: 0.62, colour: [0.98, 0.72, 0.2] },
+  { x: 7.6, z: PASSAGE.south + 6, facing: -0.3, size: 1.01, colour: [0.86, 0.5, 0.2] },
+  // The attendant by the plane's tail, turned to whoever comes up the stairs.
+  { x: -7.2, z: PLANE.z + 2.5, facing: -2.3, size: 1, colour: UNIFORM },
+];
+
+/**
+ * Height of the walking line up the stairs at z in the gate's frame: through the front edges of the
+ * steps, so a walker carried at this height never sinks into a step, ramped in over the first step of
+ * each flight so that it leaves the plaza and the landing without a jump.
+ */
+export function stairHeight(z: number): number {
+  const d = PLAZA.north - z;
+  const slope = STAIRS.rise / STAIRS.run;
+  const flight = (s: number, base: number) =>
+    s <= STAIRS.run ? base + (s * 2 * STAIRS.rise) / STAIRS.run : base + Math.min(FLIGHT_RISE, STAIRS.rise + s * slope);
+  if (d <= 0) return PLAZA.y;
+  if (d <= FLIGHT_RUN + STAIRS.landing) return flight(Math.min(d, FLIGHT_RUN), PLAZA.y);
+  return flight(Math.min(d - FLIGHT_RUN - STAIRS.landing, FLIGHT_RUN), PLAZA.y + FLIGHT_RISE);
+}
+
+/**
+ * Height of the step under z in the gate's frame, where the stairs are drawn: the plaza, each tread, the
+ * landing, the floor. The walker is carried along `stairHeight`, a ramp through the steps' front edges,
+ * up to a step's rise above this; the people standing on the stairs stand on it.
+ */
+export function treadAt(z: number): number {
+  const d = PLAZA.north - z;
+  if (d <= 0) return PLAZA.y;
+  const steps = (s: number) => Math.min(STAIRS.stepsPerFlight, Math.floor(s / STAIRS.run) + 1) * STAIRS.rise;
+  if (d < FLIGHT_RUN + STAIRS.landing) return PLAZA.y + steps(Math.min(d, FLIGHT_RUN));
+  return PLAZA.y + FLIGHT_RISE + steps(Math.min(d - FLIGHT_RUN - STAIRS.landing, FLIGHT_RUN));
+}
+
+/** Height of the plaza's top at (x, z) in the gate's frame: its paving, or a pavilion's base. */
+function plazaHeight(x: number, z: number): number {
+  const reach = (p: (typeof PAVILIONS)[number]) => p.half + PAVILION_BASE.margin;
+  return PLAZA.y + (PAVILIONS.some((p) => Math.abs(x - p.x) <= reach(p) && Math.abs(z - p.z) <= reach(p)) ? PAVILION_BASE.height : 0);
+}
+
+/** Height of what a person stands on at (x, z) in the gate's frame: the plaza, a pavilion's base, a step, the floor. */
+export function standingAt(x: number, z: number): number {
+  return z >= PLAZA.north ? plazaHeight(x, z) : z <= FLOOR.south ? FLOOR.y : treadAt(z);
+}
+
+/** Whether (x, z) in the gate's frame is within the plane's outline, as it stands facing out: wing, body and tail. */
+function onPlane(x: number, z: number): boolean {
+  const along = z - PLANE.z;
+  return (Math.abs(x) < 5.7 && Math.abs(along + 0.1) < 1.2) || (Math.abs(x) < 1.0 && along > -4.2 && along < 5.2) || (Math.abs(x) < 2.0 && along > 3.8 && along < 5.2);
+}
+
+/** Whether (x, z) in the gate's frame is somewhere the walker may not stand: the booth, a pavilion's columns or its table, a stone lantern, a person. */
+function blocked(x: number, z: number): boolean {
+  if (Math.abs(x - BOOTH.x) < BOOTH.halfWidth + 0.35 && Math.abs(z - BOOTH.z) < BOOTH.halfDepth + 0.35) return true;
+  for (const p of PAVILIONS) {
+    for (const cx of [-1, 1]) for (const cz of [-1, 1]) if (Math.hypot(x - (p.x + cx * (p.half - 0.25)), z - (p.z + cz * (p.half - 0.25))) < 0.45) return true;
+    if (Math.hypot(x - p.x, z - p.z) < TABLE_RADIUS + 0.1) return true;
+  }
+  for (const lantern of LANTERNS) if (Math.abs(x - lantern.x) < LANTERN_HALF + 0.1 && Math.abs(z - lantern.z) < LANTERN_HALF + 0.1) return true;
+  // A person's own body and a hand's breadth round it: the walker's own half-width is the walking code's affair.
+  for (const person of PEOPLE) if (Math.hypot(x - person.x, z - person.z) < PERSON_RADIUS * person.size + 0.12) return true;
+  return false;
+}
+
+/** Height of the ground the walker may stand on at (x, z) in the gate's frame, or null (see WalkToPlane.floor). */
+export function floorAt(x: number, z: number): number | null {
+  const off = Math.abs(x);
+  // Between the stairs' walls the plaza and the floor run straight onto the steps; either side of them stands a balustrade.
+  const onStairs = off <= STAIRS.halfWidth - 0.35;
+  if (z >= PLAZA.north + (onStairs ? 0 : RAIL_INSET) && z <= PLAZA.south - RAIL_INSET && off <= PLAZA.halfWidth - RAIL_INSET) {
+    return blocked(x, z) ? null : plazaHeight(x, z);
+  }
+  if (z > FLOOR.south && z < PLAZA.north && onStairs) return blocked(x, z) ? null : stairHeight(z);
+  // The floor's far end is open, for the plane: the walker stops short of its edge.
+  if (z >= FLOOR.north + OPEN_EDGE && z <= FLOOR.south - (onStairs ? 0 : RAIL_INSET) && off <= FLOOR.halfWidth - RAIL_INSET) {
+    return onPlane(x, z) || blocked(x, z) ? null : FLOOR.y;
+  }
+  return null;
+}
+
+/** A point in the gate's frame at height y, in world coordinates. */
+function worldPoint(x: number, y: number, z: number): [number, number, number] {
+  const [wx, wz] = toWorld(x, z);
+  return [wx, y, wz];
 }
 
 /** The walk from the plaza to the plane (see WalkToPlane). */
 export function createWalk(): WalkToPlane {
   return {
-    start: { position: [AXIS_X, PLAZA.y, PLAZA.south - 12], heading: 0 },
+    start: { position: worldPoint(START.x, PLAZA.y, START.z), heading: HEADING },
     floor(x, z) {
-      const off = Math.abs(x - AXIS_X);
-      if (z <= PLAZA.south && z >= PLAZA.north && off <= PLAZA.halfWidth) {
-        if (inside(x, z, BOOTH.x + BOOTH.halfWidth, BOOTH.z, BOOTH.halfWidth, BOOTH.halfDepth)) return null;
-        return PLAZA.y;
-      }
-      if (z < PLAZA.north && z > GATE_FLOOR.south && off <= STAIRS.halfWidth) return stairHeight(z);
-      if (z <= GATE_FLOOR.south && z >= GATE_FLOOR.north && off <= GATE_FLOOR.halfWidth) {
-        if (inside(x, z, PLANE.x, PLANE.z, PLANE.halfSpan, PLANE.halfLength)) return null;
-        return GATE_FLOOR.y;
-      }
-      return null;
+      const [lx, lz] = toLocal(x, z);
+      return floorAt(lx, lz);
     },
-    ticket: { position: [BOOTH.x, PLAZA.y, BOOTH.z], reach: BOOTH.reach },
-    plane: { position: [PLANE.x, GATE_FLOOR.y, PLANE.z], heading: 0, reach: PLANE.reach },
-    takeoff: { position: [PLANE.x, GATE_FLOOR.y + 3, PLANE.z - 8], heading: 0, speed: 45 },
+    ticket: { position: worldPoint(BOOTH.x - BOOTH.halfWidth - 0.9, PLAZA.y, BOOTH.z), reach: BOOTH.reach },
+    plane: { position: worldPoint(0, FLOOR.y, PLANE.z), heading: HEADING, reach: PLANE.reach },
+    takeoff: { position: worldPoint(0, FLOOR.y + TAKEOFF.height, TAKEOFF.z), heading: HEADING, speed: 45 },
+    // High in the opening, so that from the plaza the camera turns up as far as it will and the arch's crown is in the view.
+    landmark: worldPoint(0, FLOOR.y + LANDMARK_HEIGHT, 0),
   };
+}
+
+/** How far in front of the arch's middle the mountain's front face stands at x in the gate's frame, roughly; 0 past its ends. */
+export function faceAt(x: number): number {
+  const u = (x - MOUNTAIN.offsetX) / MOUNTAIN.radiusU;
+  return MOUNTAIN.radiusV * Math.sqrt(Math.max(0, 1 - u * u));
+}
+
+/**
+ * The rock lies this far under the stairs' walking line and the paved floor, metres, in a bed a little
+ * wider than they are, and the stairway and the floor stand on walls in it. The camera that follows the walker asks the collision data how
+ * near the rock is from a metre above the walker's feet, and those data put the gate's rock up to 2.2 m
+ * nearer than it is (see bakeDistanceGrid in tools/worldgen/lib/collision.mjs), so rock just under the
+ * paving would seem to be all round the walker and the camera would press up against their back.
+ */
+export const ROCK_UNDER = 2.9;
+/** The slope of the bank at the mountain's foot, rise over run: about that of the stairs. */
+const BANK_SLOPE = 0.56;
+/** Beside the stairs the forest floor lies this far below the line of the steps' edges, metres. */
+const STAIRS_PROUD = 0.6;
+/** The sides of the bed under the stairs and the floor climb back to the forest floor over this far, metres. */
+const BED_BANK = 6;
+
+/**
+ * Height above FOOT of the slope at the mountain's foot, at (x, z) in the gate's frame: a bank of fallen
+ * rock along the mountain's front face, as high as the arch's floor where the stairs meet it, lumpy, sinking
+ * into the ground past the mountain's ends and before the plaza; and the bed cut in it just under the stairs
+ * and the paved floor. tools/worldgen bakes the rock to this height (lib/gate.mjs) and the forest of the
+ * plain stands on it (see `forest`), so the lumps are made of sines, which need no noise library.
+ */
+export function slopeHeight(x: number, z: number): number {
+  const off = Math.abs(x);
+  const front = faceAt(x);
+  const floor = FLOOR.y - FOOT;
+  // How high the bank reaches up the face: about the floor's height, more or less along the mountain,
+  // nothing past its ends, and by the stairs no higher than lets it run out before the plaza.
+  const ends = smooth(1.22, 0.9, Math.abs(x - MOUNTAIN.offsetX) / MOUNTAIN.radiusU);
+  const reach = Math.min((floor + 2 + 5.5 * Math.sin(x / 29 + 0.6) + 3.5 * Math.sin(x / 13.7 + 2.1)) * ends, 25 + 35 * smooth(36, 52, off));
+  // Past the mountain's ends there is no bank: it sinks under the ground.
+  let bank = reach - 14 * (1 - ends) - BANK_SLOPE * Math.max(0, z - front - 4);
+  // Either side of the stairs the bank runs up with them, a little below the steps' edges: the stairway lies in
+  // the slope between the trees, as in the photo, rather than standing high over it on walls.
+  const line = z <= FLOOR.south ? floor : z < PLAZA.north ? stairHeight(z) - FOOT : PLAZA.y - FOOT - 0.9 * (z - PLAZA.north);
+  bank += (line - STAIRS_PROUD - bank) * (1 - smooth(14, 34, off)) * smooth(FLOOR.south - 4, FLOOR.south + 2, z);
+  bank += (1.3 * Math.sin(x / 8.3 + 1.1) * Math.cos(z / 7.1 - 0.4) + 0.5 * Math.sin(x / 3.3 + z / 4.7) * Math.cos(z / 2.9 - x / 5.3)) * smooth(0, 10, reach);
+  // It comes down to the plaza's wall below the paving, so that no rock stands in the balustrade.
+  if (off < PLAZA.halfWidth + 3) bank = Math.min(bank, PLAZA.y - FOOT - 0.4 + 0.7 * Math.max(0, PLAZA.north - 1 - z));
+  // Under the stairs and the paving: the walking line, ROCK_UNDER lower. Wider at the top, where the floor is.
+  const bed = line - ROCK_UNDER;
+  const width = FLOOR.halfWidth + 3 + (STAIRS.halfWidth + 1.8 - FLOOR.halfWidth - 3) * smooth(FLOOR.south - 1, FLOOR.south + 5, z);
+  const cut = 1 - smooth(width, width + BED_BANK, off);
+  // The bank ends inside the mountain: its top must not come out of the other face or into the passage.
+  return bank + (bed - bank) * cut - 3 * Math.max(0, front - 6 - z);
+}
+
+/** How much smaller the trees grow in front of the arch, where the plane flies out low over them: scrub, a quarter of their size. */
+const WAY_OUT_CLEARED = 0.75;
+
+/**
+ * How the forest of the plain grows at the gate (see CrownMap in crownLayout.ts), at world x and z. Its
+ * trees stand on the slope at the mountain's foot as they do on the plain around it, so the forest the
+ * walker climbs through is the one that surrounds the plaza.
+ */
+export const forest = {
+  /**
+   * How far the forest is cleared, 0 (not at all) to 1 (no trees). Wholly from the plaza and a margin
+   * round it, from a strip along the stairs, from the paved floor, and from under the mountain itself;
+   * and mostly in front of the arch, out to the edge of the plateau, so that the plane leaves with room
+   * to spare over what grows there.
+   */
+  clearing(x: number, z: number): number {
+    const [lx, lz] = toLocal(x, z);
+    const off = Math.abs(lx);
+    if (off > 180 || lz > PLAZA.south + 12 || lz < -262) return 0;
+    const plaza = (1 - smooth(PLAZA.halfWidth + 3, PLAZA.halfWidth + 11, off)) * smooth(PLAZA.north - 9, PLAZA.north - 3, lz) * (1 - smooth(PLAZA.south + 3, PLAZA.south + 11, lz));
+    const stairs = lz < PLAZA.north ? 1 - smooth(STAIRS.halfWidth + 1.5, STAIRS.halfWidth + 7.5, off) : 0;
+    const floor = (1 - smooth(FLOOR.halfWidth + 1.5, FLOOR.halfWidth + 8, off)) * (1 - smooth(FLOOR.south + 1, FLOOR.south + 7, lz));
+    const front = faceAt(lx);
+    const under = front > 4 ? 1 - smooth(front - 1, front + 3, Math.abs(lz)) : 0;
+    const out = WAY_OUT_CLEARED * (1 - smooth(26, 40, off)) * smooth(PASSAGE.north, PASSAGE.north - 8, lz) * smooth(-260, -200, lz);
+    return Math.max(plaza, stairs, floor, under, out);
+  },
+  /** Height of the slope at the mountain's foot, metres, for the trees to stand on where it lies above the plain; null away from it. */
+  ground(x: number, z: number): number | null {
+    const [lx, lz] = toLocal(x, z);
+    if (lz < 0 || lz > PLAZA.north + 30 || Math.abs(lx - MOUNTAIN.offsetX) > 1.3 * MOUNTAIN.radiusU) return null;
+    // Under the mountain the slope carries on level from the face, so that a tree at the face's foot is not let down into it.
+    return FOOT + slopeHeight(lx, Math.max(lz, faceAt(lx)));
+  },
+};
+
+function smooth(edge0: number, edge1: number, x: number): number {
+  const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
 }

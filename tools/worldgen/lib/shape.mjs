@@ -10,7 +10,7 @@
 import { createCanopy, findSites } from "./canopy.mjs";
 import { bakeDistanceGrid, bakeHeightMap } from "./collision.mjs";
 import { dropSmallParts, simplifyMesh } from "./lod.mjs";
-import { orientOutward, sampleGrid, sdfNormals, sdfOcclusion, skyVisibility, surfaceNets } from "./mesher.mjs";
+import { dropLooseParts, orientOutward, sampleGrid, sdfNormals, sdfOcclusion, skyVisibility, surfaceNets } from "./mesher.mjs";
 import { clamp, smoothstep } from "./noise.mjs";
 import { createPillar } from "./pillar.mjs";
 import { createRng, hashString, mix32 } from "./rng.mjs";
@@ -33,7 +33,11 @@ export async function buildShape(spec, seed, options) {
 }
 
 /**
- * The same, for any solid: `solid` needs sdf(), bounds, height and skirtTop.
+ * The same, for any solid: `solid` needs sdf(), bounds, height and skirtTop. It may also give
+ * `clearings` (circles with no trees), `keepSite` (which tree sites to keep), `clip` (a ground
+ * chunk's region), `dropParts` (leave out separate parts of the rock smaller than this, metres),
+ * `cover` (how much of the rock at a point is overgrown, 0 to 1, where its own plants do not say) and
+ * `shade` (how much of the light reaches the rock at a point, 0 to 1, under trees the bake does not see).
  * @param {{sdf: Function, bounds: {min: number[], max: number[]}, height: number, skirtTop: number}} pillar
  */
 export async function buildSolid(pillar, spec, seed, options) {
@@ -52,6 +56,8 @@ export async function buildSolid(pillar, spec, seed, options) {
 
   // --- Rock --------------------------------------------------------------------------------
   const grid = sampleGrid(pillar.sdf, pillar.bounds, options.voxel);
+  // Flakes of rock left hanging in the air are taken out of the grid, and so out of the mesh and the collisions (the gate).
+  if (pillar.dropParts) dropLooseParts(grid, pillar.dropParts);
   lap("rockGrid");
   const full = surfaceNets(grid);
   if (pillar.clip) {
@@ -77,6 +83,8 @@ export async function buildSolid(pillar, spec, seed, options) {
   let sites = findSites(full, pillar, rng, mix32(seed, hashString("sites:" + spec.id)));
   // Clearings: no trees there (the viewpoint itself, for one).
   for (const c of pillar.clearings ?? []) sites = sites.filter((site) => Math.hypot(site.x - c.x, site.z - c.z) > c.r + site.r);
+  // And none where the solid itself says so (the gate's stairs and floor).
+  if (pillar.keepSite) sites = sites.filter(pillar.keepSite);
   if (pillar.clip) {
     const { x0, x1, z0, z1 } = pillar.clip;
     sites = sites.filter((site) => site.x >= x0 && site.x <= x1 && site.z >= z0 && site.z <= z1);
@@ -100,9 +108,11 @@ export async function buildSolid(pillar, spec, seed, options) {
       const x = rock.positions[i * 3];
       const y = rock.positions[i * 3 + 1];
       const z = rock.positions[i * 3 + 2];
-      const cover = 1 - smoothstep(-0.2, 2.6, canopy.sdf(x, y, z));
-      rock.colors[i * 4] = Math.round(ao[i] * 255);
-      rock.colors[i * 4 + 1] = Math.round(sky[i] * 255);
+      let cover = 1 - smoothstep(-0.2, 2.6, canopy.sdf(x, y, z));
+      if (pillar.cover) cover = Math.max(cover, pillar.cover(x, y, z));
+      const shade = pillar.shade ? pillar.shade(x, y, z) : 1;
+      rock.colors[i * 4] = Math.round(ao[i] * shade * 255);
+      rock.colors[i * 4 + 1] = Math.round(sky[i] * shade * 255);
       rock.colors[i * 4 + 2] = Math.round(cover * 255);
       rock.colors[i * 4 + 3] = 255;
     }
@@ -172,10 +182,10 @@ export async function buildSolid(pillar, spec, seed, options) {
 
   // --- Collision: a distance grid for a pillar, a height map for a ground chunk -------------
   // Pillar grids are spaced by the shape's size: fine for the small heads near the viewpoint,
-  // coarse for the cliff blocks of the rim. See collision.mjs.
+  // coarse for the cliff blocks of the rim, unless the shape asks for its own. See collision.mjs.
   const collision = pillar.clip
     ? { kind: "height", ...bakeHeightMap([rockLevels[0], canopyLevels[0]], pillar.clip, 2) }
-    : { kind: "grid", ...bakeDistanceGrid(grid, canopyGrid, Math.max(1.4, Math.min(5.8, 2.8 * (spec.voxelScale ?? 1)))) };
+    : { kind: "grid", ...bakeDistanceGrid(grid, canopyGrid, spec.collisionStep ?? Math.max(1.4, Math.min(5.8, 2.8 * (spec.voxelScale ?? 1))), spec.collisionGrid) };
   lap("collision");
 
   // --- Tree sites: where each tree stands, kept for `--sites` and for the tree counts ------

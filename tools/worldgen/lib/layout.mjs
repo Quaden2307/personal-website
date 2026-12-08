@@ -1,18 +1,20 @@
 /**
  * Where every pillar stands.
  *
- * Three parts:
+ * Four parts:
  *   1. the hero group, placed by hand to copy the composition of the main
  *      reference photo as seen from the viewpoint spur. Each entry gives a
  *      direction and distance from the viewpoint and the altitude of the top;
  *   2. the rest of the valley, filled by a seeded scatter that leaves the
  *      hero group's sight lines open and bunches pillars into "stone forests"
  *      with clearings between them;
- *   3. cliff blocks along the plateau rim.
+ *   3. cliff blocks along the plateau rim;
+ *   4. the gate where the visit starts, on the plateau behind the viewpoint.
  *
  * An instance is [shape index, x, y, z, turn, scale, vertical scale, tint].
  * (x, y, z) is the foot of the pillar; turn is a rotation about +Y in radians.
  */
+import { CENTRE, FOOT, HEADING } from "../../../sim/worlds/zhangjiajie/gate.ts";
 import { createNoise, clamp } from "./noise.mjs";
 import { rngFor } from "./rng.mjs";
 import { WORLD } from "./terrain.mjs";
@@ -210,9 +212,14 @@ export function createLayout(shapes, terrain, seed) {
     }
   }
 
+  // --- 4. The gate: where it was designed to stand (sim/worlds/zhangjiajie/gate.ts) -------------
+  // Last, and without a random number, so that it moves nothing else.
+  const gate = shapes.findIndex((shape) => shape.kind === "gate");
+  if (gate >= 0) instances.push([gate, CENTRE[0], FOOT, CENTRE[1], round(HEADING, 4), 1, 1, 0.5]);
+
   return {
     instances,
-    counts: { chunks: chunkCount, heroes: heroCount, scatter: scatterCount, rim: rimCount },
+    counts: { chunks: chunkCount, heroes: heroCount, scatter: scatterCount, rim: rimCount, gate: gate >= 0 ? 1 : 0 },
   };
 }
 

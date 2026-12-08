@@ -12,7 +12,9 @@ import { loadWorldAssets, type WorldAssets } from "./assets";
 import { createCollisionField, GroundMesh } from "./collision";
 import { CrownMap, canopyGrid, type ChunkArea } from "./crownLayout";
 import { CrownField } from "./crowns";
-import { createWalk } from "./gate";
+import { createWalk, forest as gateForest } from "./gate";
+import { createGateGlow } from "./gateGlow";
+import { createGateScene, type GateScene } from "./gateScene";
 import { LeafCards, type LeafSource, type NearCover } from "./leaves";
 import { atmosphere } from "./look";
 import { createCanopyMaterial, createRockMaterial } from "./materials";
@@ -51,6 +53,8 @@ const NEAR_LEAVES: Record<QualityTier, { cover: NearCover; capacity: number } | 
   high: { cover: { full: 50, range: 260 }, capacity: 262_144 },
   ultra: { cover: { full: 65, range: 320 }, capacity: 393_216 },
 };
+/** Nothing in the world stands higher than this, metres. */
+const CEILING = 900;
 /** Half-width of the area around the camera that gets sun shadows, metres. */
 const SHADOW_REACH = 950;
 /**
@@ -96,6 +100,7 @@ const createWorld: WorldFactory = () => {
   let leaves: LeafCards | null = null;
   let rockLeaves: RockLeaves | null = null;
   let crowns: CrownField | null = null;
+  let gate: GateScene | null = null;
   let fog: Fog | null = null;
   let sun: THREE.DirectionalLight | null = null;
   let collision: (CollisionField & { pillarCount: number }) | undefined;
@@ -125,7 +130,7 @@ const createWorld: WorldFactory = () => {
     // The flight holds a vehicle inside this radius like a soft wall and tells the pilot to
     // turn back from 85% of it, about 2,040 m out, near the rim (2,080 m) and well outside the
     // spawn, which is 1,700 m from the centre.
-    bounds: { center: [0, 0], radius: 2400, ceiling: 900 },
+    bounds: { center: [0, 0], radius: 2400, ceiling: CEILING },
     // The visit starts on foot at the gate on the plateau behind the viewpoint (see gate.ts).
     walk: createWalk(),
     bookmarks: [
@@ -236,6 +241,11 @@ const createWorld: WorldFactory = () => {
       pillars = new PillarField(assets, rock, canopy, fading, shadowSize > 0);
       scene.add(pillars.group);
 
+      // What is built at the gate, on the mountain and the slope baked with the pillars: the plaza, the
+      // stairs, the paved floor through the arch, the ticket booth and the people.
+      gate = createGateScene({ castShadow: shadowSize > 0, toLight: lightVector, sun, ambient, sky });
+      scene.add(gate.group);
+
       // Sprays of leaves on the crowns around the viewpoint: the ground there, and the
       // pillars that stand in it. The cliff blocks of the rim are left out: they are mostly
       // behind the viewpoint. Skipped on the lowest quality.
@@ -282,10 +292,11 @@ const createWorld: WorldFactory = () => {
       }
 
       // Crowns standing on the plain ground around the camera, everywhere but in the chunks,
-      // which have their own trees.
+      // which have their own trees. At the gate they keep off what is built and climb the slope
+      // at the mountain's foot.
       const chunks: ChunkArea[] = [];
       for (const shape of assets.data.shapes) if (shape.box) chunks.push([shape.box[0], shape.box[2], shape.box[3], shape.box[5]]);
-      const crownMap = new CrownMap(groundPoints, groundIndex.array, chunks);
+      const crownMap = new CrownMap(groundPoints, groundIndex.array, chunks, gateForest);
       crowns = new CrownField(crownMap, { direction: sunVector, color: sunColor }, light, {
         detail: ctx.quality !== "low",
         sprays: ctx.quality === "high" || ctx.quality === "ultra",
@@ -318,6 +329,7 @@ const createWorld: WorldFactory = () => {
           ground: groundMesh,
           canopy: canopyGrid(crownMap),
         });
+        gate.shade(collision, CEILING + 100);
       }
 
       // Air.
@@ -328,6 +340,8 @@ const createWorld: WorldFactory = () => {
         resolutionScale: MIST_SCALE[ctx.quality],
         lightSamples: MIST_LIGHT[ctx.quality].samples,
         skySample: MIST_LIGHT[ctx.quality].sky,
+        // The low sun's beam through the gate lights the air in its passage.
+        glow: createGateGlow(sky.uniforms.sunDirection, camera),
       });
       owned.push(fog);
 
@@ -360,6 +374,7 @@ const createWorld: WorldFactory = () => {
       leaves?.update(camera);
       rockLeaves?.update(camera);
       crowns?.update(camera);
+      gate?.update(time, camera);
 
       // Sun shadows follow the camera: the lit area sits a little ahead of it.
       if (sun?.castShadow) {
@@ -407,6 +422,8 @@ const createWorld: WorldFactory = () => {
       rockLeaves?.dispose();
       rockLeaves = null;
       crowns = null;
+      gate?.dispose();
+      gate = null;
       for (const item of owned) item.dispose();
       owned.length = 0;
       assets?.dispose();

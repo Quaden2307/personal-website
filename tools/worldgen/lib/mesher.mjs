@@ -42,6 +42,63 @@ export function sampleGrid(sdf, bounds, h) {
 }
 
 /**
+ * Empties the separate parts of the solid in a grid that are smaller than `minSize` metres across:
+ * each group of samples inside the solid that touch one another, other than the largest, is made
+ * air. The mesh made from the grid and the collision data baked from it then agree that the part
+ * is not there.
+ * @param {Grid} grid
+ * @param {number} minSize
+ * @returns {number} How many parts were emptied.
+ */
+export function dropLooseParts(grid, minSize) {
+  const { values, dims, h } = grid;
+  const [nx, ny, nz] = dims;
+  const steps = [1, -1, nx, -nx, nx * ny, -nx * ny];
+  // 0 for a sample not yet reached, else the number of its part, from 1.
+  const part = new Int32Array(values.length);
+  const queue = new Int32Array(values.length);
+  const parts = [];
+  for (let start = 0; start < values.length; start++) {
+    if (values[start] >= 0 || part[start] !== 0) continue;
+    const id = parts.length + 1;
+    const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+    let head = 0;
+    let tail = 0;
+    queue[tail++] = start;
+    part[start] = id;
+    while (head < tail) {
+      const n = queue[head++];
+      const i = n % nx;
+      const j = Math.floor(n / nx) % ny;
+      const k = Math.floor(n / (nx * ny));
+      if (i < box[0]) box[0] = i;
+      if (j < box[1]) box[1] = j;
+      if (k < box[2]) box[2] = k;
+      if (i > box[3]) box[3] = i;
+      if (j > box[4]) box[4] = j;
+      if (k > box[5]) box[5] = k;
+      for (let s = 0; s < 6; s++) {
+        // Not across the grid's faces: a step along x must stay in its row, and so on.
+        if ((s === 0 && i === nx - 1) || (s === 1 && i === 0) || (s === 2 && j === ny - 1) || (s === 3 && j === 0) || (s === 4 && k === nz - 1) || (s === 5 && k === 0)) continue;
+        const m = n + steps[s];
+        if (values[m] < 0 && part[m] === 0) {
+          part[m] = id;
+          queue[tail++] = m;
+        }
+      }
+    }
+    parts.push({ count: tail, size: h * Math.hypot(box[3] - box[0] + 1, box[4] - box[1] + 1, box[5] - box[2] + 1) });
+  }
+  let largest = 0;
+  for (let p = 1; p < parts.length; p++) if (parts[p].count > parts[largest].count) largest = p;
+  const drop = parts.map((p, index) => index !== largest && p.size < minSize);
+  for (let n = 0; n < values.length; n++) {
+    if (part[n] !== 0 && drop[part[n] - 1]) values[n] = Math.max(-values[n], 0.05 * h);
+  }
+  return drop.filter(Boolean).length;
+}
+
+/**
  * Surface nets.
  * @param {Grid} grid
  * @returns {{positions: Float32Array, indices: Uint32Array}}

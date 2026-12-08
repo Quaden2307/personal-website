@@ -147,10 +147,15 @@ function sampleGridAt(grid, x, y, z, outside) {
  * @param {{values: Float32Array, dims: number[], origin: number[], h: number}} rockGrid  The sampled rock.
  * @param {{values: Float32Array, dims: number[], origin: number[], h: number} | null} canopyGrid  The sampled crowns.
  * @param {number} target  Wanted spacing of the samples across, metres, rounded to a whole number of
- *                         cells. Upward they are twice as far apart.
+ *                         cells. Upward they are twice as far apart, unless `options.upward` says otherwise.
+ * @param {{squash?: number, upward?: number}} [options]  For a shape the layout never squashes and that is
+ *                         flown close to (the gate, whose arch the plane flies through): `squash` 1 measures
+ *                         upward steps at their full length, and `upward` 1 samples as closely upward as
+ *                         across, so that less is taken off the distances.
  * @returns {{origin: number[], dims: number[], step: number, stepY: number, squash: number, data: Uint8Array, boundary: number}}
  */
-export function bakeDistanceGrid(rockGrid, canopyGrid, target) {
+export function bakeDistanceGrid(rockGrid, canopyGrid, target, options = {}) {
+  const squash = options.squash ?? SQUASH;
   const h = rockGrid.h;
   // The cells: the rock grid's lattice, widened to take in the crowns.
   const min = [...rockGrid.origin];
@@ -190,14 +195,14 @@ export function bakeDistanceGrid(rockGrid, canopyGrid, target) {
     }
   }
 
-  const toSolid = squaredDistances(solid, dims, 1, SQUASH);
-  const toAir = squaredDistances(solid, dims, 0, SQUASH);
+  const toSolid = squaredDistances(solid, dims, 1, squash);
+  const toAir = squaredDistances(solid, dims, 0, squash);
 
   // Samples every `m` cells, in a box around the solid with two samples of air on each side:
   // the runtime works out the distance to anything outside the box from the box itself.
   const m = Math.max(1, Math.round(target / h + 1e-6));
   const step = m * h;
-  const my = 2 * m;
+  const my = (options.upward ?? 2) * m;
   const stepY = my * h;
   const every = [m, my, m];
   const lo = [Infinity, Infinity, Infinity];
@@ -222,7 +227,7 @@ export function bakeDistanceGrid(rockGrid, canopyGrid, target) {
   // What can be wrong is taken off. The drawn surface can lie up to a cell from the centre of
   // the nearest solid cell (taken off each distance below), and between samples the runtime
   // interpolates, which can overshoot by up to about half a sample spacing near an edge.
-  const margin = 0.5 * Math.max(step, SQUASH * stepY);
+  const margin = 0.5 * Math.max(step, squash * stepY);
   let n = 0;
   let boundary = Infinity;
   for (let k = 0; k < sdims[2]; k++) {
@@ -242,7 +247,7 @@ export function bakeDistanceGrid(rockGrid, canopyGrid, target) {
   const origin = start.map((v, a) => min[a] + v * h);
   // `boundary` is the least distance stored on the faces of the box: anything outside the box
   // (beside or above it) is at least that far from the solid, plus its distance from the box.
-  return { origin, dims: sdims, step, stepY, squash: SQUASH, data, boundary };
+  return { origin, dims: sdims, step, stepY, squash, data, boundary };
 }
 
 /**

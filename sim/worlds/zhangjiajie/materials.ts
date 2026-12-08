@@ -77,7 +77,7 @@ const rgb = (value: readonly [number, number, number]) => vec3(value[0], value[1
  * surface-gradient bump mapping, from screen-space derivatives), so procedural
  * detail catches the light without any extra geometry.
  */
-const bumpNormal = Fn(([height]: [FloatNode]) => {
+export const bumpNormal = Fn(([height]: [FloatNode]) => {
   const sigmaX = dFdx(positionView);
   const sigmaY = dFdy(positionView);
   const r1 = cross(sigmaY, normalView);

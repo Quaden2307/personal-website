@@ -56,6 +56,10 @@ import { createNoise, clamp, lerp, smoothstep, smin } from "./noise.mjs";
  * @property {number} [voxelScale]  Grid spacing for this shape, as a multiple of the usual one.
  * @property {number} [crownEdge]   Radius in metres of the rounded edge along the top of each column (1.1). A
  *                                  bigger one weathers a head of rock round, as on the stubs near the viewpoint.
+ * @property {(u: number, v: number, fraction: number) => number} [columnHeight]
+ *                                  Given a column's place in the joints' own axes and the height picked for it
+ *                                  (as a fraction of `height`), the height it is to have. A spec with this
+ *                                  cannot be handed to a worker thread: the shape that needs it sets it there.
  */
 
 const DEPTH_BELOW_FOOT = 40;
@@ -191,6 +195,8 @@ export function createPillar(spec, seed) {
         if (rng.chance(fingers)) frac = rng.range(0.66, 0.93); // a detached finger beside the tower
       }
       if (spec.kind === "massif" && t < 0.05) frac = lerp(frac, 1, 0.8);
+      // A shape built around a pillar (the gate) may set its skyline: its columns' heights by where they stand.
+      if (spec.columnHeight) frac = spec.columnHeight(cu, cv, frac);
       const top = snapToBed(clamp(frac, 0.08, 1.02) * H);
 
       present[c] = 1;
@@ -434,6 +440,9 @@ export function createPillar(spec, seed) {
     spec,
     sdf,
     macro,
+    /** For a shape that cuts into the pillar and wants the cut faces weathered like the rest: the displacement and its limit. */
+    weathering,
+    maxDisp,
     height: tallest,
     skirtTop,
     bounds: {

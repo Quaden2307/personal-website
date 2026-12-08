@@ -51,6 +51,7 @@ async function loadZhangjiajie() {
   const { createTerrain } = await load("tools/worldgen/lib/terrain.mjs");
   const { createCollisionField, GroundMesh } = await load("sim/worlds/zhangjiajie/collision.ts");
   const { CrownMap, canopyGrid } = await load("sim/worlds/zhangjiajie/crownLayout.ts");
+  const { forest: gateForest } = await load("sim/worlds/zhangjiajie/gate.ts");
   const baked = path.join(root, "public/sim/zhangjiajie");
   const data = JSON.parse(await readFile(path.join(baked, "world.json"), "utf8"));
   const bytes = new Uint8Array(gunzipSync(await readFile(path.join(baked, "collision.bin"))));
@@ -60,9 +61,10 @@ async function loadZhangjiajie() {
     .filter((shape) => shape.kind === "chunk")
     .map((shape) => ({ x0: shape.box[0], x1: shape.box[3], z0: shape.box[2], z1: shape.box[5], drop: 16 }));
   const ground = buildGround(terrain, data.seed, cutouts);
-  // The crowns as the world lays them out: on the plain ground everywhere but in the chunks, which have their own trees.
+  // The crowns as the world lays them out: on the plain ground everywhere but in the chunks, which have their own trees,
+  // and at the gate as its layout has them.
   const chunks = data.shapes.filter((shape) => shape.box).map((shape) => [shape.box[0], shape.box[2], shape.box[3], shape.box[5]]);
-  const canopy = canopyGrid(new CrownMap(ground.positions, ground.indices, chunks));
+  const canopy = canopyGrid(new CrownMap(ground.positions, ground.indices, chunks, gateForest));
   return {
     collision: createCollisionField({
       shapes: data.shapes,

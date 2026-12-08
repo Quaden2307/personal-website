@@ -1,0 +1,327 @@
+import * as THREE from "three/webgpu";
+import { abs, attribute, cameraPosition, clamp, cos, dFdx, dFdy, diffuseColor, dot, float, floor, fract, hash, length, max, min, mix, normalWorldGeometry, positionLocal, positionWorld, pow, reflect, smoothstep, step, vec2, vec3 } from "three/tsl";
+import { noise3 } from "../../atmosphere/noise";
+import type { Sky } from "../../atmosphere/sky";
+import { FLOOR, FOOT, HEADING, MOUNTAIN, PASSAGE } from "./gate";
+import { PANEL_HEIGHT, TIMBER } from "./gateMasonry";
+import { bumpNormal } from "./materials";
+
+/**
+ * What the gate's masonry is drawn with (its shapes are in gateMasonry.ts): paving, steps, coursed walls
+ * and carved balustrades, timber and plaster, and glazed roof tiles. The patterns are worked out in
+ * the shader from what each corner of the mesh carries (`tone`, `finish` and `lit`, see gateMasonry.ts),
+ * so there are no textures to load, and a joint or a rib of tile fades into the stone's or the roof's
+ * even colour where it is too fine for the pixels that draw it, instead of sparkling.
+ */
+
+type FloatNode = THREE.Node<"float">;
+type Vec3Node = THREE.Node<"vec3">;
+
+const tone = attribute<"vec3">("tone", "vec3");
+const finish = attribute<"vec4">("finish", "vec4");
+const lit = attribute<"float">("lit", "float");
+
+/** The strip of paler, worn stone up the middle of the way, from the plaza to the plane: half its width, metres, and how much paler it is. */
+const PATH_HALF = 3.2;
+const PATH_TINT = vec3(1.27, 1.23, 1.16);
+/** The width of a joint between two stones, metres. */
+const JOINT = 0.012;
+
+/** How many metres of a measure one pixel spans. */
+const span = (measure: FloatNode): FloatNode => abs(dFdx(measure)).add(abs(dFdy(measure))).max(1e-4);
+
+/** The share of a pixel `pixel` wide that a line `width` wide covers, the line's middle `away` from the pixel's. */
+const lineShare = (away: FloatNode, width: number, pixel: FloatNode): FloatNode =>
+  clamp(
+    min(away.add(width / 2), pixel.mul(0.5))
+      .sub(max(away.sub(width / 2), pixel.mul(-0.5)))
+      .div(pixel),
+    0,
+    1,
+  );
+
+/**
+ * Lines `width` wide every `period` metres along a measure: how much of the pixel they cover. Where a
+ * pixel spans more than a period it takes the share the lines are of everything.
+ */
+function lines(measure: FloatNode, period: number, width: number, pixel: FloatNode = span(measure)): FloatNode {
+  const away = fract(measure.div(period).add(0.5)).sub(0.5).abs().mul(period);
+  return mix(lineShare(away, width, pixel), float(width / period), smoothstep(period * 0.4, period, pixel));
+}
+
+/**
+ * Stones `long` by `deep` laid in rows, each row half a stone along from the last: a number from 0 to 1
+ * for each stone, and how much of the pixel is joint.
+ */
+function stones(along: FloatNode, across: FloatNode, long: number, deep: number): { each: FloatNode; joint: FloatNode } {
+  const pixelAlong = span(along);
+  // Counted from well below zero, so that the stones' numbers are whole and positive for the hash.
+  const row = floor(across.div(deep)).add(4000);
+  const shifted = along.div(long).add(row.mul(0.5)).add(4000);
+  const each = hash(floor(shifted).add(row.mul(613)));
+  const away = fract(shifted.add(0.5)).sub(0.5).abs().mul(long);
+  const side = mix(lineShare(away, JOINT, pixelAlong), float(JOINT / long), smoothstep(long * 0.4, long, pixelAlong));
+  return { each, joint: max(side, lines(across, deep, JOINT)) };
+}
+
+const COS = Math.cos(HEADING);
+const SIN = Math.sin(HEADING);
+
+/**
+ * The sky as smooth stone and glazed tiles show it at a glancing view: looking across the plaza toward
+ * the arch, the paving shines with the bright sky seen through it. `gloss` is how much of a mirror the
+ * surface is, 0 to 1.
+ *
+ * What the surface would mirror is the sky's colour in the mirrored direction, unless the mountain
+ * stands in the way: a ray that crosses the mountain's front or its back counts only if it passes
+ * through the arch's opening there. (The mountain is far too large and too near for the sun and the sky
+ * round it to be mirrored in the plaza otherwise: they show only up the middle, through the arch.)
+ */
+function skyShine(sky: Sky, gloss: FloatNode | number): Vec3Node {
+  const toSurface = positionWorld.sub(cameraPosition).normalize();
+  const facing = clamp(dot(toSurface.negate(), normalWorldGeometry), 0, 1);
+  // Schlick's Fresnel for stone or glaze: a few percent head on, nearly all at a glancing view.
+  const mirrored = pow(facing.oneMinus(), 5).mul(0.96).add(0.04);
+  const away = reflect(toSurface, normalWorldGeometry).normalize();
+  // The mirrored ray in the gate's frame, from the point being drawn.
+  const from = positionLocal;
+  const ray = vec3(away.x.mul(COS).sub(away.z.mul(SIN)), away.y, away.x.mul(SIN).add(away.z.mul(COS)));
+  const spring = FLOOR.y + PASSAGE.wall;
+  const half = PASSAGE.halfWidth + 2;
+  const through = (plane: number): FloatNode => {
+    const reach = float(plane).sub(from.z).div(ray.z.add(1e-5));
+    const x = from.x.add(ray.x.mul(reach));
+    const y = from.y.add(ray.y.mul(reach));
+    // Metres outside the opening's outline (below zero inside it): straight walls, then half an ellipse.
+    const outline = length(vec2(x.div(half), y.sub(spring).max(0).div(PASSAGE.top)))
+      .sub(1)
+      .mul(half);
+    const outside = max(outline, float(FLOOR.y).sub(y));
+    // The mirror is not a perfect one: its picture of the opening's edge is soft, and softer the farther off.
+    const soft = reach.abs().mul(0.03).add(1.5);
+    const open = float(1).sub(smoothstep(soft.negate(), soft, outside));
+    const mountain = float(1)
+      .sub(smoothstep(MOUNTAIN.radiusU * 0.88, MOUNTAIN.radiusU * 1.02, x.sub(MOUNTAIN.offsetX).abs()))
+      .mul(float(1).sub(smoothstep(FOOT + 150, FOOT + 232, y)));
+    // Only a crossing ahead along the ray counts.
+    return mix(float(1), float(1).sub(mountain.mul(open.oneMinus())), step(0, reach));
+  };
+  const seen = through(PASSAGE.south).mul(through(PASSAGE.north));
+  // Low over the ground the forest and the far ridges stand in the way.
+  const clear = smoothstep(0.02, 0.16, away.y);
+  return sky.color(away).mul(mirrored).mul(seen).mul(clear).mul(gloss);
+}
+
+/** The gold of the lit air in the passage (see gateGlow.ts) as it falls on stonework there from every side, linear RGB. */
+const PASSAGE_GLOW = vec3(0.95, 0.5, 0.17);
+/** How much of the open sky's light reaches the stonework deep in the passage, under the mountain. */
+const PASSAGE_SKY = 0.35;
+
+/**
+ * Lights a material as the passage through the mountain is lit: the sky's light is mostly shut out
+ * there, and the glowing air takes its place. `colour` is the material's colour, `shine` what it gives
+ * off already, `share` how much of the change it takes (1 for stonework). Out on the stairs and the
+ * plaza nothing changes.
+ */
+function lightPassage(material: THREE.MeshStandardNodeMaterial, colour: Vec3Node, shine?: Vec3Node, share = 1): void {
+  const z = positionLocal.z;
+  // 0 out on the stairs, 1 from a little inside the near mouth to the far end of the floor.
+  const inside = smoothstep(PASSAGE.south - 6, PASSAGE.south + 14, z).oneMinus().mul(smoothstep(PASSAGE.north - 10, PASSAGE.north + 6, z)).mul(share);
+  material.aoNode = mix(float(1), float(PASSAGE_SKY), inside);
+  const glow = colour.mul(PASSAGE_GLOW).mul(inside);
+  material.emissiveNode = shine ? shine.add(glow) : glow;
+}
+
+/** How much of the passage's light the people take: all of it would turn a pale head as orange as the stone, and a blue coat grey. */
+const FIGURE_SHARE = 0.55;
+
+/**
+ * What the people are drawn with: one even colour each (their instance's), lit in the passage much as
+ * the stonework is, so that whoever waits by the plane stands in the gold light of the floor under them.
+ */
+export function createFigureMaterial(roughness: number): THREE.MeshStandardNodeMaterial {
+  const material = new THREE.MeshStandardNodeMaterial({ color: 0xffffff, roughness, metalness: 0 });
+  // In an instanced mesh `positionLocal` is where the corner stands in the gate's frame once its
+  // instance is placed, which is what lightPassage measures along.
+  lightPassage(material, diffuseColor.rgb, undefined, FIGURE_SHARE);
+  return material;
+}
+
+/** The sun's shadow on a material, and the shadows worked out for it where the mesh was built (`lit`), together. */
+function withBuiltShadows(material: THREE.MeshStandardNodeMaterial): void {
+  // three.js hands the material the shadow it would draw and takes back the one to draw (not in its typings).
+  const received = (shadow: THREE.Node) => (shadow as FloatNode).mul(lit);
+  material.receivedShadowNode = received as unknown as () => THREE.Node;
+}
+
+/** Fine and broad unevenness in a stone's colour at a point of the gate's frame, about -0.1 to 0.1. */
+function mottle(pixel: FloatNode): FloatNode {
+  const p = positionLocal;
+  const broad = noise3(vec3(p.x.mul(0.31), p.y.mul(0.31).add(3.7), p.z.mul(0.31))).mul(0.06);
+  const fine = noise3(vec3(p.x.mul(2.9), p.y.mul(2.9).add(9.1), p.z.mul(2.9))).mul(0.04);
+  return broad.add(fine.mul(float(1).sub(smoothstep(0.08, 0.3, pixel))));
+}
+
+/**
+ * The paving of the plaza, the landing and the floor: slabs a metre by half a metre in rows across the
+ * way, every slab its own tone of grey, with the worn strip up the middle.
+ */
+export function createPavingMaterial(sky: Sky): THREE.MeshStandardNodeMaterial {
+  const material = new THREE.MeshStandardNodeMaterial({ metalness: 0 });
+  const x = positionLocal.x;
+  const z = positionLocal.z;
+  const pixel = span(x);
+  const { each, joint } = stones(x, z, 1.0, 0.5);
+  const path = float(1).sub(smoothstep(PATH_HALF - 0.03, PATH_HALF + 0.03, abs(x)));
+  // A line of darker stone along each edge of the strip.
+  const border = lineShare(abs(x).sub(PATH_HALF).abs(), 0.06, pixel);
+  const stone = tone.mul(mix(vec3(1, 1, 1), PATH_TINT, path)).mul(each.mul(0.2).add(0.9).add(mottle(pixel)));
+  const colour = stone.mul(joint.mul(-0.45).add(1)).mul(border.mul(-0.3).add(1));
+  material.colorNode = colour;
+  material.roughnessNode = mix(float(0.86), float(0.72), path);
+  lightPassage(material, colour, skyShine(sky, mix(float(0.14), float(0.26), path).mul(joint.oneMinus())));
+  withBuiltShadows(material);
+  return material;
+}
+
+/**
+ * The stairs: every step a row of long stones, its front edge worn pale and the back of its tread dark
+ * where it meets the next riser; a riser is darker under the step's edge above it and at its foot.
+ */
+export function createStepsMaterial(sky: Sky): THREE.MeshStandardNodeMaterial {
+  const material = new THREE.MeshStandardNodeMaterial({ metalness: 0, roughness: 0.84 });
+  const riser = step(0.5, finish.x);
+  const x = finish.y;
+  const across = finish.z;
+  const id = floor(finish.w.add(0.5));
+  const pixel = span(x);
+  // Stones 1.6 m long, each step's row starting somewhere of its own.
+  const along = x.add(hash(id.add(11)).mul(1.6)).div(1.6).add(500);
+  const each = hash(floor(along).add(id.mul(97)).add(1000));
+  const away = fract(along.add(0.5)).sub(0.5).abs().mul(1.6);
+  const joint = mix(lineShare(away, JOINT, pixel), float(JOINT / 1.6), smoothstep(0.64, 1.6, pixel));
+  // Across a tread, from its front edge: worn pale, then even, then dark at the back. Up a riser, from its
+  // foot: grimy, then even, then in the shade of the edge above. Flattened to their average where a step
+  // is only a pixel or two tall.
+  const worn = float(1).sub(smoothstep(0.0, 0.18, across));
+  const corner = smoothstep(0.75, 1.0, across);
+  const onTread = worn.mul(0.2).add(1).mul(corner.mul(-0.32).add(1));
+  const onRiser = float(0.9).mul(float(1).sub(smoothstep(0.0, 0.2, across)).mul(-0.18).add(1)).mul(smoothstep(0.8, 1.0, across).mul(-0.4).add(1));
+  const fine = float(1).sub(smoothstep(0.25, 0.7, span(across)));
+  const shade = mix(mix(float(0.98), float(0.85), riser), mix(onTread, onRiser, riser), fine);
+  const path = float(1).sub(smoothstep(PATH_HALF - 0.03, PATH_HALF + 0.03, abs(x)));
+  const tint = mix(vec3(1, 1, 1), PATH_TINT, path.mul(mix(float(1), float(0.5), riser)));
+  const colour = tone.mul(tint).mul(each.mul(0.18).add(0.91).add(mottle(pixel))).mul(shade).mul(joint.mul(-0.45).add(1));
+  material.colorNode = colour;
+  lightPassage(material, colour, skyShine(sky, mix(float(0.14), float(0.26), path).mul(joint.oneMinus())));
+  withBuiltShadows(material);
+  return material;
+}
+
+/**
+ * Walls, piers and balustrades. A coursed wall is laid in blocks, stained under its top and damp toward
+ * its foot; a balustrade's panel has a sunk field inside a groove; the rest is plain dressed stone.
+ */
+export function createWallMaterial(): THREE.MeshStandardNodeMaterial {
+  const material = new THREE.MeshStandardNodeMaterial({ metalness: 0, roughness: 0.86 });
+  const kind = finish.x;
+  const isCoursed = float(1).sub(abs(kind.sub(1)).min(1));
+  const isPanel = float(1).sub(abs(kind.sub(2)).min(1));
+  const along = finish.y;
+  const up = finish.z;
+  const third = finish.w;
+
+  // Coursed: blocks 0.8 m by 0.32 m. `third` is the depth below the wall's top.
+  const { each, joint } = stones(along, up, 0.8, 0.32);
+  const streak = noise3(vec3(along.mul(2.7), up.mul(0.3), 5.3)).mul(0.5).add(0.5);
+  const stain = float(1).sub(smoothstep(0.0, 1.8, third)).mul(smoothstep(0.35, 0.8, streak)).mul(0.26);
+  const damp = smoothstep(1.2, 4.5, third).mul(0.3);
+  const blocks = tone
+    .mul(each.mul(0.2).add(0.9))
+    .mul(joint.mul(-0.5).add(1))
+    .mul(stain.oneMinus())
+    .mul(mix(vec3(1, 1, 1), vec3(0.72, 0.86, 0.66), damp));
+
+  // A panel: `third` is its length. A groove 7 cm in from its edges, and the field inside it a little darker.
+  const inset = min(min(along, third.sub(along)), min(up, float(PANEL_HEIGHT).sub(up))).sub(0.07);
+  const groove = lineShare(inset.abs(), 0.018, max(span(along), span(up)));
+  const panel = tone.mul(groove.mul(-0.38).add(1)).mul(smoothstep(-0.005, 0.005, inset).mul(-0.06).add(1));
+
+  const stone = mix(mix(tone, blocks, isCoursed), panel, isPanel);
+  const colour = stone.mul(mottle(span(positionLocal.x).max(span(positionLocal.y))).add(1));
+  material.colorNode = colour;
+  lightPassage(material, colour);
+  return material;
+}
+
+const BLUE = vec3(0.03, 0.07, 0.3);
+const GILT = vec3(0.65, 0.4, 0.08);
+const PAPER = vec3(0.6, 0.47, 0.3);
+const LATTICE_WOOD = vec3(0.1, 0.02, 0.014);
+
+/**
+ * Timber, plaster and what is painted or lit: plain lacquer, boards with a groove between each, mottled
+ * plaster, a lattice over lit paper, a painted beam (blue and green lengths with gilt edges and gilt
+ * discs), the glowing paper of a lantern, and rafters under a roof. Each face's fourth `finish` number
+ * is how rough it is.
+ */
+export function createTimberMaterial(): THREE.MeshStandardNodeMaterial {
+  const material = new THREE.MeshStandardNodeMaterial({ metalness: 0 });
+  const kind = finish.x;
+  const along = finish.y;
+  const up = finish.z;
+  const is = (which: number): FloatNode => float(1).sub(abs(kind.sub(which)).min(1));
+
+  const boards = tone.mul(hash(floor(along.div(0.16)).add(3000)).mul(0.16).add(0.92)).mul(lines(along, 0.16, 0.012).mul(-0.55).add(1));
+  const plaster = tone.mul(noise3(vec3(along.mul(1.9), up.mul(1.9), 1.7)).mul(0.06).add(1)).mul(mix(float(0.86), float(1), smoothstep(0.0, 0.6, up)));
+  const bars = max(lines(along.add(0.065), 0.13, 0.03), lines(up.add(0.065), 0.13, 0.03));
+  const lattice = mix(PAPER, LATTICE_WOOD, bars);
+  // The painted beam is 0.3 m tall: gilt along its edges, a gilt disc every 0.42 m, blue and green by turns.
+  const edges = float(1).sub(smoothstep(0.03, 0.04, min(up, float(0.3).sub(up))));
+  const disc = float(1).sub(smoothstep(0.05, 0.062, length(vec2(fract(along.div(0.42)).sub(0.5).mul(0.42), up.sub(0.15)))));
+  const painted = mix(mix(tone, BLUE, step(0.5, fract(along.div(0.84)))), GILT, max(edges, disc));
+  const ribs = lines(along, 0.07, 0.014);
+  const rafters = tone.mul(lines(along, 0.28, 0.1).mul(-0.6).add(1));
+
+  material.colorNode = tone
+    .mul(is(TIMBER.plain))
+    .add(boards.mul(is(TIMBER.boards)))
+    .add(plaster.mul(is(TIMBER.plaster)))
+    .add(lattice.mul(is(TIMBER.lattice)))
+    .add(painted.mul(is(TIMBER.painted)))
+    .add(tone.mul(0.55).mul(is(TIMBER.glow)))
+    .add(rafters.mul(is(TIMBER.rafters)));
+  material.roughnessNode = finish.w;
+  // Paper lit from behind: the lattice's windows, and the lanterns, a little darker along their ribs.
+  const windows = vec3(1.0, 0.62, 0.28).mul(bars.oneMinus()).mul(0.9).mul(is(TIMBER.lattice));
+  const lanterns = tone.mul(ribs.mul(-0.4).add(1)).mul(1.25).mul(is(TIMBER.glow));
+  material.emissiveNode = windows.add(lanterns);
+  withBuiltShadows(material);
+  return material;
+}
+
+/** Roof tiles: how far apart the ribs are across the slope, and the rows down it, metres. */
+const RIB = 0.21;
+const ROW = 0.3;
+
+/**
+ * The roofs: dark glazed tiles in ribs that run down each slope, row lapped over row, which catch the
+ * light along their crests and mirror the sky at a glancing view. The ridges are the same glaze, smooth.
+ */
+export function createRoofMaterial(sky: Sky): THREE.MeshStandardNodeMaterial {
+  const material = new THREE.MeshStandardNodeMaterial({ metalness: 0, roughness: 0.6 });
+  const tiled = float(1).sub(finish.x.min(1));
+  const along = finish.y;
+  const down = finish.z;
+  const pixel = max(span(along), span(down));
+  const seen = float(1).sub(smoothstep(RIB * 0.3, RIB * 0.9, pixel)).mul(tiled);
+  // 1 along a rib's crest, -1 along the channel between two.
+  const rib = cos(along.mul((Math.PI * 2) / RIB));
+  const each = hash(floor(along.div(RIB).add(3000)).add(floor(down.div(ROW).add(3000)).mul(131)));
+  const lap = lines(down, ROW, 0.02);
+  const detailed = smoothstep(-1.0, 0.2, rib).mul(0.45).add(0.55).mul(each.mul(0.3).add(0.85)).mul(lap.mul(-0.5).add(1));
+  material.colorNode = tone.mul(mix(mix(float(0.78), float(1), tiled.oneMinus()), detailed, seen));
+  material.normalNode = bumpNormal(rib.mul(0.022).mul(seen));
+  material.emissiveNode = skyShine(sky, 0.5);
+  return material;
+}

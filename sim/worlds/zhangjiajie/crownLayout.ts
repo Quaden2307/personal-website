@@ -146,12 +146,20 @@ function fromHalf(bits: number): number {
  * made from the ground mesh, read by the GPU to place the crowns (as `data`) and by
  * canopyGrid for collisions.
  */
+/** Something built on the plain that changes how its forest grows there (the gate), at world x and z. */
+export interface BuiltGround {
+  /** How far the forest is cleared, from 0, not at all, to 1, wholly: crowns grow that much smaller there. */
+  clearing(x: number, z: number): number;
+  /** Height of ground raised above the plain, such as a bank of rock, for the crowns to stand on, metres; null where there is none. */
+  ground(x: number, z: number): number | null;
+}
+
 export class CrownMap {
   /** The ground's height, metres. */
   readonly ground: Float32Array;
   /** Where a crown's foot goes: the ground, lowered on slopes (see SLOPE_SINK), metres. */
   readonly foot: Float32Array;
-  /** How fully a crown grows, 0 to 1: not at all in the chunks, on cliffs or at the map's edge. */
+  /** How fully a crown grows, 0 to 1: not at all in the chunks, on cliffs or at the map's edge, and less where the forest is cleared. */
   readonly growth: Float32Array;
   /** How much bigger a crown grows for the steepness of the ground, 1 to 1 + SLOPE_SPREAD. */
   readonly spread: Float32Array;
@@ -162,8 +170,10 @@ export class CrownMap {
    * @param positions World-space vertex positions of the ground mesh, three numbers each.
    * @param indices   Three vertex numbers per triangle.
    * @param chunks    Areas where no crowns grow.
+   * @param built     What is built on the plain: where it clears the forest, and ground it raises for the
+   *                  crowns to stand on. Left out, the forest grows on the ground mesh alone.
    */
-  constructor(positions: ArrayLike<number>, indices: ArrayLike<number>, chunks: readonly ChunkArea[]) {
+  constructor(positions: ArrayLike<number>, indices: ArrayLike<number>, chunks: readonly ChunkArea[], built?: BuiltGround) {
     const size = MAP_SIZE;
     const texel = (2 * MAP_HALF) / size;
     const heights = new Float32Array(size * size).fill(Number.NaN);
@@ -197,6 +207,15 @@ export class CrownMap {
     // The mesh covers the whole map but for the chunks' cut-outs, where no crowns grow:
     // any texel it missed takes its neighbour's height.
     for (let i = 0; i < heights.length; i++) if (Number.isNaN(heights[i])) heights[i] = heights[i - 1] ?? MAP_BASE;
+    // Ground built up over the mesh takes its place.
+    if (built) {
+      for (let j = 0; j < size; j++) {
+        for (let i = 0; i < size; i++) {
+          const raised = built.ground(-MAP_HALF + (i + 0.5) * texel, -MAP_HALF + (j + 0.5) * texel);
+          if (raised !== null && raised > heights[j * size + i]) heights[j * size + i] = raised;
+        }
+      }
+    }
 
     const data = new Uint16Array(size * size * 4);
     this.ground = new Float32Array(size * size);
@@ -229,6 +248,7 @@ export class CrownMap {
         for (const [x0, z0, x1, z1] of chunks) {
           if (x > x0 && x < x1 && z > z0 && z < z1) grow = 0;
         }
+        if (built && grow > 0) grow *= 1 - Math.min(1, Math.max(0, built.clearing(x, z)));
         data[k * 4] = toHalf(heights[k] - MAP_BASE);
         data[k * 4 + 1] = toHalf(grow);
         data[k * 4 + 2] = toHalf(heights[k] + (low - heights[k]) * SLOPE_SINK - MAP_BASE);

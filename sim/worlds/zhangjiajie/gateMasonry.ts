@@ -1,0 +1,1069 @@
+import * as THREE from "three/webgpu";
+import {
+  BOOTH,
+  FLIGHT_RISE,
+  FLIGHT_RUN,
+  FLOOR,
+  LANTERNS,
+  LANTERN_HALF,
+  PAVILIONS,
+  PAVILION_BASE,
+  PLAZA,
+  ROCK_UNDER,
+  STAIRS,
+  TABLE_RADIUS,
+  standingAt,
+} from "./gate";
+
+/**
+ * The shapes of what is built at the gate: the plaza, the stairway, the paved floor through the arch,
+ * their balustrades, the ticket booth, the two pavilions and the stone lanterns. Made when the world
+ * loads, about thirty thousand triangles in all (half of them the balustrades), in the gate's own frame
+ * (see gate.ts) with heights in world metres. gateMaterials.ts draws the stonework, timber and tiles on
+ * them, and gateScene.ts puts them in the world with the people.
+ *
+ * Every corner carries, besides its place and the way its face looks:
+ * - `tone`, its colour, in linear RGB;
+ * - `finish`, four numbers that tell its material what to draw there: which pattern, and where on that
+ *   pattern the corner is (see the lists below);
+ * - `lit`, 1 in the open and 0 in the shadow of a balustrade or of a wall beside the stairs. The sun's
+ *   own shadows are drawn far too coarsely for a wall a metre high (see index.ts), so those shadows are
+ *   worked out here from where the light comes from, and the paving and the steps are cut along them.
+ *
+ * A lantern's post and a pavilion's column are slimmer still and stand in the middle of the paving, so
+ * their shadows are built as flat sheets lying on it (`shadows`, see ShadowBuilder), which gateScene.ts
+ * draws to darken the paving under them.
+ */
+
+export type Colour = readonly [number, number, number];
+export type Point = readonly [number, number, number];
+/** Which pattern, then three numbers that say where on it (each list below says what they are). */
+export type Finish = readonly [number, number, number, number];
+
+/** Stone walls and balustrades. `coursed`: metres along the wall, height, depth below the wall's top. `panel`: metres along and up the panel, its length. */
+export const WALL = { plain: 0, coursed: 1, panel: 2 } as const;
+/** Steps. Both: x, how far across the face (a tread from its front edge to its back, a riser from its foot to its top, 0 to 1), the step's number. */
+export const STEP = { tread: 0, riser: 1 } as const;
+/**
+ * Timber, plaster and what is painted or lit. All: metres along, metres up, and how rough the surface is
+ * (0 mirror-smooth to 1 matt). `plain` uses only the roughness.
+ */
+export const TIMBER = { plain: 0, boards: 1, plaster: 2, lattice: 3, painted: 4, glow: 5, rafters: 6 } as const;
+/** Roofs. `tiles`: metres along the eave and down the slope from the ridge. */
+export const ROOF = { tiles: 0, ridge: 1 } as const;
+
+const GRANITE: Colour = [0.2, 0.195, 0.185];
+const GRANITE_PALE: Colour = [0.27, 0.262, 0.245];
+const PAVING: Colour = [0.215, 0.208, 0.195];
+const STEP_STONE: Colour = [0.235, 0.228, 0.212];
+const MARBLE: Colour = [0.5, 0.485, 0.45];
+const LACQUER: Colour = [0.31, 0.033, 0.021];
+const LACQUER_DARK: Colour = [0.2, 0.02, 0.014];
+const PLASTER: Colour = [0.5, 0.455, 0.37];
+const TILE: Colour = [0.046, 0.058, 0.056];
+const WOOD: Colour = [0.1, 0.055, 0.032];
+const GOLD: Colour = [0.65, 0.4, 0.08];
+const TEAL: Colour = [0.03, 0.2, 0.22];
+const PAPER_GLOW: Colour = [1.0, 0.62, 0.28];
+const LANTERN_RED: Colour = [1.0, 0.13, 0.05];
+
+/** How rough each timber surface is. */
+const ROUGH = { lacquer: 0.42, boards: 0.5, plaster: 0.92, wood: 0.78, gold: 0.36, paper: 0.8 } as const;
+
+/** Toward the scenery's direct light, in the gate's frame: a unit vector. */
+export interface GateLight {
+  x: number;
+  y: number;
+  z: number;
+}
+
+/** The balustrades: half-widths and heights above what they stand on, metres. */
+const RAIL = { post: 0.08, postTop: 0.92, kerbHalf: 0.1, kerb: 0.1, panelHalf: 0.035, panelTop: 0.68, railHalf: 0.07, railTop: 0.8, bay: 1.5, inset: 0.3 } as const;
+/** How tall a balustrade's carved panel is, metres. */
+export const PANEL_HEIGHT = RAIL.panelTop - RAIL.kerb;
+/** The walls beside the stairs: half their thickness, how far their tops stand above the line of the steps' edges, how far down they reach. */
+const STAIR_WALL = { half: 0.25, top: 0.3, depth: ROCK_UNDER + 1.7 } as const;
+/** Half the width of the soft edge of a wall's shadow, metres. */
+const SOFT = 0.09;
+/** The stone lip that stands out round the top of the plaza and the floor, metres, and its depth. */
+const LEDGE = 0.1;
+const COPING = 0.28;
+
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
+
+function normalOf(a: Point, b: Point, d: Point): Point {
+  const ux = b[0] - a[0];
+  const uy = b[1] - a[1];
+  const uz = b[2] - a[2];
+  const vx = d[0] - a[0];
+  const vy = d[1] - a[1];
+  const vz = d[2] - a[2];
+  const x = uy * vz - uz * vy;
+  const y = uz * vx - ux * vz;
+  const z = ux * vy - uy * vx;
+  const length = Math.hypot(x, y, z) || 1;
+  return [x / length, y / length, z / length];
+}
+
+/** What a face's corners are finished as, given how far along the face a corner is, its height, and the height of the face's top above it. */
+type Skin = (along: number, y: number, top: number) => Finish;
+
+/** Collects faces into one mesh. Flat faces have corners of their own; `grid` and `lathe` make rounded ones. */
+export class Builder {
+  private readonly positions: number[] = [];
+  private readonly normals: number[] = [];
+  private readonly tones: number[] = [];
+  private readonly finishes: number[] = [];
+  private readonly lits: number[] = [];
+  private readonly indices: number[] = [];
+
+  /** `plain` is the finish of faces that are given none. */
+  constructor(private readonly plain: Finish = [0, 0, 0, 0]) {}
+
+  get triangles(): number {
+    return this.indices.length / 3;
+  }
+
+  private vertex(p: Point, n: Point, tone: Colour, finish: Finish, lit: number): number {
+    const index = this.positions.length / 3;
+    this.positions.push(p[0], p[1], p[2]);
+    this.normals.push(n[0], n[1], n[2]);
+    this.tones.push(tone[0], tone[1], tone[2]);
+    this.finishes.push(finish[0], finish[1], finish[2], finish[3]);
+    this.lits.push(lit);
+    return index;
+  }
+
+  /** A flat four-sided face. Its corners go round it anticlockwise as seen from the side it faces. */
+  quad(a: Point, b: Point, c: Point, d: Point, tone: Colour, finish?: Finish | readonly [Finish, Finish, Finish, Finish], lit?: readonly [number, number, number, number]): void {
+    const n = normalOf(a, b, d);
+    const each = finish && typeof finish[0] !== "number" ? (finish as readonly Finish[]) : null;
+    const corners = [a, b, c, d];
+    const first = this.positions.length / 3;
+    for (let k = 0; k < 4; k++) this.vertex(corners[k], n, tone, each ? each[k] : ((finish as Finish | undefined) ?? this.plain), lit ? lit[k] : 1);
+    this.indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
+  }
+
+  /** A flat three-sided face, its corners anticlockwise as seen from the side it faces. */
+  triangle(a: Point, b: Point, c: Point, tone: Colour, finish?: Finish): void {
+    const n = normalOf(a, b, c);
+    const first = this.positions.length / 3;
+    for (const p of [a, b, c]) this.vertex(p, n, tone, finish ?? this.plain, 1);
+    this.indices.push(first, first + 1, first + 2);
+  }
+
+  /** An upright face from (ax, az) to (bx, bz), facing the left of that direction as seen from above with z toward the viewer. Its foot and top may slope. */
+  wall(ax: number, az: number, bx: number, bz: number, footA: number, topA: number, footB: number, topB: number, tone: Colour, skin?: Skin, lit = 1): void {
+    const length = Math.hypot(bx - ax, bz - az);
+    const finish = skin ? ([skin(0, footA, topA - footA), skin(length, footB, topB - footB), skin(length, topB, 0), skin(0, topA, 0)] as const) : undefined;
+    this.quad([ax, footA, az], [bx, footB, bz], [bx, topB, bz], [ax, topA, az], tone, finish, [lit, lit, lit, lit]);
+  }
+
+  /**
+   * A box. `skin` finishes its four sides; `top` and `bottom` say whether it has those faces (a top by default,
+   * no bottom); `indoors` names the sides that face a room the sun does not reach ("-x", "+x", "-z", "+z").
+   */
+  box(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, tone: Colour, options: { skin?: Skin; top?: boolean; bottom?: boolean; capTone?: Colour; indoors?: string } = {}): void {
+    const { skin } = options;
+    const lit = (side: string) => (options.indoors?.includes(side) ? 0 : 1);
+    this.wall(x1, z0, x0, z0, y0, y1, y0, y1, tone, skin, lit("-z")); // toward -z
+    this.wall(x0, z1, x1, z1, y0, y1, y0, y1, tone, skin, lit("+z")); // toward +z
+    this.wall(x1, z1, x1, z0, y0, y1, y0, y1, tone, skin, lit("+x")); // toward +x
+    this.wall(x0, z0, x0, z1, y0, y1, y0, y1, tone, skin, lit("-x")); // toward -x
+    const cap = options.capTone ?? tone;
+    if (options.top !== false) this.quad([x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0], cap);
+    if (options.bottom) this.quad([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], cap);
+  }
+
+  /**
+   * A bar along the line from a to b, which may slope: `half` wide either side of it, from `low` to `high`
+   * above it. `skin` finishes its two sides.
+   */
+  beam(a: Point, b: Point, half: number, low: number, high: number, tone: Colour, options: { skin?: Skin; top?: boolean; bottom?: boolean; caps?: boolean } = {}): void {
+    const dx = b[0] - a[0];
+    const dz = b[2] - a[2];
+    const length = Math.hypot(dx, dz) || 1;
+    const nx = (-dz / length) * half;
+    const nz = (dx / length) * half;
+    const { skin } = options;
+    this.wall(a[0] + nx, a[2] + nz, b[0] + nx, b[2] + nz, a[1] + low, a[1] + high, b[1] + low, b[1] + high, tone, skin);
+    this.wall(b[0] - nx, b[2] - nz, a[0] - nx, a[2] - nz, b[1] + low, b[1] + high, a[1] + low, a[1] + high, tone, skin);
+    const corner = (p: Point, side: number, y: number): Point => [p[0] + side * nx, p[1] + y, p[2] + side * nz];
+    if (options.top !== false) this.quad(corner(a, 1, high), corner(b, 1, high), corner(b, -1, high), corner(a, -1, high), tone);
+    if (options.bottom) this.quad(corner(a, -1, low), corner(b, -1, low), corner(b, 1, low), corner(a, 1, low), tone);
+    if (options.caps !== false) {
+      this.quad(corner(a, -1, low), corner(a, 1, low), corner(a, 1, high), corner(a, -1, high), tone);
+      this.quad(corner(b, 1, low), corner(b, -1, low), corner(b, -1, high), corner(b, 1, high), tone);
+    }
+  }
+
+  /**
+   * A horn: the end of a bar drawn out to a point. From the bar's section at `a` (`half` wide either side of
+   * it, from `low` to `high` above it, square to the way from a to b) to the point `b`.
+   */
+  horn(a: Point, b: Point, half: number, low: number, high: number, tone: Colour, finish?: Finish): void {
+    const dx = b[0] - a[0];
+    const dz = b[2] - a[2];
+    const length = Math.hypot(dx, dz) || 1;
+    const nx = (-dz / length) * half;
+    const nz = (dx / length) * half;
+    const corner = (side: number, y: number): Point => [a[0] + side * nx, a[1] + y, a[2] + side * nz];
+    this.triangle(corner(1, low), b, corner(1, high), tone, finish);
+    this.triangle(corner(-1, high), b, corner(-1, low), tone, finish);
+    this.triangle(corner(1, high), b, corner(-1, high), tone, finish);
+    this.triangle(corner(-1, low), b, corner(1, low), tone, finish);
+  }
+
+  /** A square block that narrows or widens upward, from `half0` at y0 to `half1` at y1 (a point if that is 0), with a top if it has room for one. */
+  taper(cx: number, cz: number, y0: number, half0: number, y1: number, half1: number, tone: Colour): void {
+    const ring = (half: number, y: number): Point[] => [
+      [cx - half, y, cz - half],
+      [cx + half, y, cz - half],
+      [cx + half, y, cz + half],
+      [cx - half, y, cz + half],
+    ];
+    const low = ring(half0, y0);
+    const high = ring(half1, y1);
+    for (let k = 0; k < 4; k++) {
+      const next = (k + 1) % 4;
+      if (half1 > 0) this.quad(low[next], low[k], high[k], high[next], tone);
+      else this.triangle(low[next], low[k], high[k], tone);
+    }
+    if (half1 > 0) this.quad(high[0], high[3], high[2], high[1], tone);
+  }
+
+  /**
+   * A rounded surface over a grid of points: `at(i, j)` gives the point at column i of `columns + 1` and
+   * row j of `rows + 1`, the way the surface faces there, and its finish. The faces are turned to face
+   * that way.
+   */
+  grid(columns: number, rows: number, at: (i: number, j: number) => { p: Point; n: Point; finish?: Finish }, tone: Colour): void {
+    const first = this.positions.length / 3;
+    const points: Point[] = [];
+    const facing: Point[] = [];
+    for (let j = 0; j <= rows; j++) {
+      for (let i = 0; i <= columns; i++) {
+        const { p, n, finish } = at(i, j);
+        points.push(p);
+        facing.push(n);
+        this.vertex(p, n, tone, finish ?? this.plain, 1);
+      }
+    }
+    const add = (a: number, b: number, c: number) => {
+      const n = normalOf(points[a], points[b], points[c]);
+      const area = Math.hypot(points[b][0] - points[a][0], points[b][1] - points[a][1], points[b][2] - points[a][2]) * Math.hypot(points[c][0] - points[a][0], points[c][1] - points[a][1], points[c][2] - points[a][2]);
+      if (area < 1e-10) return;
+      const want = facing[a];
+      if (n[0] * want[0] + n[1] * want[1] + n[2] * want[2] >= 0) this.indices.push(first + a, first + b, first + c);
+      else this.indices.push(first + a, first + c, first + b);
+    };
+    for (let j = 0; j < rows; j++) {
+      for (let i = 0; i < columns; i++) {
+        const a = j * (columns + 1) + i;
+        const b = a + 1;
+        const c = a + columns + 1;
+        const d = c + 1;
+        add(a, b, d);
+        add(a, d, c);
+      }
+    }
+  }
+
+  /**
+   * A shape turned on a lathe about an upright axis through (cx, cz): `profile` lists its radius at each
+   * height above y0, from the bottom up. `skin` gives each point's finish from how far round it is (metres
+   * at the widest) and its height above y0.
+   */
+  lathe(cx: number, y0: number, cz: number, profile: readonly (readonly [number, number])[], sides: number, tone: Colour, skin?: (around: number, up: number) => Finish): void {
+    const last = profile.length - 1;
+    const widest = Math.max(...profile.map(([radius]) => radius));
+    this.grid(
+      sides,
+      last,
+      (i, j) => {
+        const angle = (i / sides) * Math.PI * 2;
+        const [radius, up] = profile[j];
+        const before = profile[Math.max(j - 1, 0)];
+        const after = profile[Math.min(j + 1, last)];
+        const dr = after[0] - before[0];
+        const dh = after[1] - before[1];
+        const length = Math.hypot(dr, dh) || 1;
+        // Outward by how fast the profile climbs, upward by how fast it narrows.
+        const out = dh / length;
+        const n: Point = [out * Math.cos(angle), -dr / length, out * Math.sin(angle)];
+        return { p: [cx + radius * Math.cos(angle), y0 + up, cz + radius * Math.sin(angle)], n, finish: skin ? skin(angle * widest, up) : undefined };
+      },
+      tone,
+    );
+  }
+
+  /**
+   * A level sheet at height y over the rectangle the first and last of `xs` and `zs` span, cut along every
+   * x and z between, so that `lit` (1 in the open, 0 in shadow) can change along those cuts.
+   */
+  sheet(xs: readonly number[], zs: readonly number[], y: number, tone: Colour, lit: (x: number, z: number) => number = () => 1): void {
+    const cuts = (values: readonly number[]) => {
+      const low = Math.min(...values);
+      const high = Math.max(...values);
+      const sorted = [...new Set(values.map((value) => clamp(value, low, high)))].sort((a, b) => a - b);
+      return sorted.filter((value, i) => i === 0 || value - sorted[i - 1] > 1e-4);
+    };
+    const x = cuts(xs);
+    const z = cuts(zs);
+    for (let i = 0; i + 1 < x.length; i++) {
+      for (let j = 0; j + 1 < z.length; j++) {
+        this.quad([x[i], y, z[j]], [x[i], y, z[j + 1]], [x[i + 1], y, z[j + 1]], [x[i + 1], y, z[j]], tone, undefined, [lit(x[i], z[j]), lit(x[i], z[j + 1]), lit(x[i + 1], z[j + 1]), lit(x[i + 1], z[j])]);
+      }
+    }
+  }
+
+  build(): THREE.BufferGeometry {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.Float32BufferAttribute(this.positions, 3));
+    geometry.setAttribute("normal", new THREE.Float32BufferAttribute(this.normals, 3));
+    geometry.setAttribute("tone", new THREE.Float32BufferAttribute(this.tones, 3));
+    geometry.setAttribute("finish", new THREE.Float32BufferAttribute(this.finishes, 4));
+    geometry.setAttribute("lit", new THREE.Float32BufferAttribute(this.lits, 1));
+    geometry.setIndex(this.indices);
+    geometry.computeBoundingSphere();
+    return geometry;
+  }
+}
+
+/** The meshes the gate is built into, one for each material and for whether it casts a shadow. */
+export interface GateParts {
+  /** The flat paving of the plaza, the landing and the floor. */
+  paving: Builder;
+  /** The stairs' treads and risers. */
+  steps: Builder;
+  /** Walls, bases, piers, tables and lantern posts. */
+  walls: Builder;
+  /** The balustrades: stone like the walls, but too fine to cast the sun's coarse shadows. */
+  rails: Builder;
+  /** Columns, beams, boards, plaster, lanterns and the undersides of the roofs. */
+  timber: Builder;
+  /** The roofs' tiles and ridges. */
+  roofs: Builder;
+}
+
+/** Collects shadows drawn flat on the ground under things too slim for the sun's own coarse shadows: each corner says how dark the shadow is there, 0 (none) to 1. */
+class ShadowBuilder {
+  private readonly positions: number[] = [];
+  private readonly shades: number[] = [];
+  private readonly indices: number[] = [];
+
+  quad(a: Point, b: Point, c: Point, d: Point, shades: readonly [number, number, number, number]): void {
+    const first = this.positions.length / 3;
+    for (const p of [a, b, c, d]) this.positions.push(p[0], p[1], p[2]);
+    this.shades.push(...shades);
+    this.indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
+  }
+
+  build(): THREE.BufferGeometry {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.Float32BufferAttribute(this.positions, 3));
+    geometry.setAttribute("shade", new THREE.Float32BufferAttribute(this.shades, 1));
+    geometry.setIndex(this.indices);
+    geometry.computeBoundingSphere();
+    return geometry;
+  }
+}
+
+/** How far above the ground a drawn shadow lies, metres. */
+const SHADOW_LIFT = 0.012;
+
+/**
+ * The shadow of something upright and slim that stands at (x, z) on level ground at height `ground`. `profile`
+ * lists, from the bottom up, its half-width at each height above the ground and how dark its shadow is there
+ * (1 unless given). The shadow's edge is soft, and softer the higher the part that casts it.
+ */
+function castShadow(shadows: ShadowBuilder, light: GateLight, x: number, z: number, ground: number, profile: readonly (readonly [height: number, half: number, dark?: number])[]): void {
+  const level = Math.hypot(light.x, light.z);
+  if (level < 1e-4 || light.y < 0.05) return;
+  // Away from the light along the ground, and across that; metres along the ground for each metre of height.
+  const ax = -light.x / level;
+  const az = -light.z / level;
+  const reach = level / light.y;
+  const y = ground + SHADOW_LIFT;
+  const rows = profile.map(([height, half, dark = 1]) => {
+    const soft = 0.03 + 0.035 * height;
+    const inner = Math.max(0, half - soft / 2);
+    const outer = half + soft / 2;
+    const peak = dark * Math.min(1, half / (soft / 2));
+    const cx = x + ax * height * reach;
+    const cz = z + az * height * reach;
+    const at = (across: number): Point => [cx - az * across, y, cz + ax * across];
+    return { points: [at(-outer), at(-inner), at(inner), at(outer)], shades: [0, peak, peak, 0] };
+  });
+  for (let i = 0; i + 1 < rows.length; i++) {
+    const a = rows[i];
+    const b = rows[i + 1];
+    for (let k = 0; k < 3; k++) shadows.quad(a.points[k], a.points[k + 1], b.points[k + 1], b.points[k], [a.shades[k], a.shades[k + 1], b.shades[k + 1], b.shades[k]]);
+  }
+}
+
+const coursed: Skin = (along, y, top) => [WALL.coursed, along, y, top];
+/** A timber finish laid over a face: `base` is the height the pattern is measured from. */
+const timberSkin =
+  (kind: number, rough: number, base = 0): Skin =>
+  (along, y) => [kind, along, y - base, rough];
+const plainTimber = (rough: number): Finish => [TIMBER.plain, 0, 0, rough];
+
+/** 0 in a wall's shadow to 1 clear of it, across the soft edge at `edge`; `from` is which side the shadow lies on (-1: toward smaller values). */
+function litAcross(value: number, edge: number, from: number): number {
+  return clamp(0.5 + (0.5 * from * (value - edge)) / SOFT, 0, 1);
+}
+
+/**
+ * A balustrade of white stone along a line of points on top of what it stands on: a post about every
+ * metre and a half with a bud on top, and between the posts a kerb, a carved panel and a rail, all
+ * sloping where the line does. Where a pier stands at an end of the line, that end has no post.
+ */
+function balustrade(rails: Builder, line: readonly Point[], ends: { first?: boolean; last?: boolean } = {}): void {
+  const post = ([x, y, z]: Point) => {
+    const h = RAIL.post;
+    rails.box(x - h, y - 0.06, z - h, x + h, y + RAIL.postTop, z + h, MARBLE, { top: false });
+    rails.box(x - h - 0.025, y + RAIL.postTop, z - h - 0.025, x + h + 0.025, y + RAIL.postTop + 0.05, z + h + 0.025, MARBLE);
+    rails.taper(x, z, y + RAIL.postTop + 0.05, 0.07, y + RAIL.postTop + 0.1, 0.085, MARBLE);
+    rails.taper(x, z, y + RAIL.postTop + 0.1, 0.085, y + RAIL.postTop + 0.2, 0, MARBLE);
+  };
+  for (let s = 0; s + 1 < line.length; s++) {
+    const a = line[s];
+    const b = line[s + 1];
+    const length = Math.hypot(b[0] - a[0], b[2] - a[2]);
+    const bays = Math.max(1, Math.round(length / RAIL.bay));
+    const along = (t: number): Point => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+    for (let k = 0; k < bays; k++) {
+      if (k > 0 || s > 0 || ends.first !== false) post(along(k / bays));
+      // Between this post and the next, from the one's face to the other's.
+      const inset = RAIL.post / length;
+      const from = along(k / bays + inset);
+      const to = along((k + 1) / bays - inset);
+      const span = Math.hypot(to[0] - from[0], to[2] - from[2]);
+      rails.beam(from, to, RAIL.kerbHalf, -0.02, RAIL.kerb, MARBLE, { caps: false });
+      rails.beam(from, to, RAIL.panelHalf, RAIL.kerb, RAIL.panelTop, MARBLE, {
+        caps: false,
+        top: false,
+        // Measured from the panel's own foot, which slopes with the line.
+        skin: (u, y) => [WALL.panel, u, y - (lerp(from[1], to[1], u / span) + RAIL.kerb), span],
+      });
+      rails.beam(from, to, RAIL.railHalf, RAIL.panelTop, RAIL.railTop, MARBLE, { caps: false, bottom: true });
+    }
+  }
+  if (ends.last !== false) post(line[line.length - 1]);
+}
+
+/** A stone ball, for the top of a pier. */
+function ball(walls: Builder, x: number, y: number, z: number, radius: number, tone: Colour): void {
+  const rings = 6;
+  const profile: [number, number][] = [];
+  for (let j = 0; j <= rings; j++) {
+    const angle = (j / rings) * Math.PI;
+    profile.push([Math.sin(angle) * radius, radius - Math.cos(angle) * radius]);
+  }
+  walls.lathe(x, y, z, profile, 10, tone);
+}
+
+/** A square pier where a balustrade ends or turns onto the stairs: coursed stone with a cap and a ball. */
+function pier(walls: Builder, x: number, z: number, foot: number, top: number): void {
+  const half = 0.3;
+  walls.box(x - half, foot, z - half, x + half, top, z + half, GRANITE_PALE, { skin: coursed, top: false });
+  walls.box(x - half - 0.06, top, z - half - 0.06, x + half + 0.06, top + 0.09, z + half + 0.06, MARBLE, { bottom: true });
+  ball(walls, x, top + 0.11, z, 0.17, MARBLE);
+}
+
+/** The plaza: a raised terrace of dressed stone with a balustrade round it, open where the stairs leave it. */
+function buildPlaza(parts: GateParts, light: GateLight): void {
+  const { y, north, south, halfWidth } = PLAZA;
+  // How far a shadow reaches along x and z for each metre its caster stands above the paving.
+  const reachX = -light.x / light.y;
+  const reachZ = -light.z / light.y;
+  // The balustrade toward the light throws a band of shadow onto the paving: along the left or the right
+  // edge, and along the near or the far one.
+  const sideEdge = (reachX > 0 ? -1 : 1) * (halfWidth - RAIL.inset - RAIL.railHalf) + RAIL.railTop * reachX;
+  const endEdge = (reachZ > 0 ? north + RAIL.inset + RAIL.railHalf : south - RAIL.inset - RAIL.railHalf) + RAIL.railTop * reachZ;
+  const gap = STAIRS.halfWidth + STAIR_WALL.half;
+  const lit = (x: number, z: number) => {
+    const side = litAcross(x, sideEdge, reachX > 0 ? 1 : -1);
+    // The near edge has no balustrade where the stairs leave the plaza.
+    const balustraded = reachZ > 0 ? clamp((Math.abs(x) - gap + 0.1) / 0.2, 0, 1) : 1;
+    const end = 1 - balustraded * (1 - litAcross(z, endEdge, reachZ > 0 ? 1 : -1));
+    return Math.min(side, end);
+  };
+  parts.paving.sheet(
+    [-halfWidth - LEDGE, halfWidth + LEDGE, sideEdge - SOFT, sideEdge + SOFT, -gap - 0.1, -gap + 0.1, gap - 0.1, gap + 0.1],
+    [north, south + LEDGE, endEdge - SOFT, endEdge + SOFT],
+    y,
+    PAVING,
+    lit,
+  );
+  // Its walls, down into the ground, and a course of paler stone that stands a little proud along their top.
+  const foot = y - 6.5;
+  parts.walls.box(-halfWidth, foot, north, halfWidth, y - COPING, south, GRANITE, { skin: coursed, top: false });
+  parts.walls.box(-halfWidth - LEDGE, y - COPING, north, halfWidth + LEDGE, y, south + LEDGE, GRANITE_PALE, { top: false, bottom: true });
+  const inset = RAIL.inset;
+  const pierAt = STAIRS.halfWidth + STAIR_WALL.half;
+  balustrade(
+    parts.rails,
+    [
+      [pierAt + 0.3, y, north + inset],
+      [halfWidth - inset, y, north + inset],
+      [halfWidth - inset, y, south - inset],
+      [-halfWidth + inset, y, south - inset],
+      [-halfWidth + inset, y, north + inset],
+      [-pierAt - 0.3, y, north + inset],
+    ],
+    { first: false, last: false },
+  );
+}
+
+/** The stairs: two flights of steps between low walls with a balustrade on each, the landing between them, and a pier at each end of each wall. */
+function buildStairs(parts: GateParts, light: GateLight): void {
+  const half = STAIRS.halfWidth;
+  const pitch = STAIRS.rise / STAIRS.run;
+  const wallX = half + STAIR_WALL.half;
+  // The wall toward the light throws its shadow across the steps. A point that lies `below` the line of the
+  // steps' edges, where that line climbs at `slope`, is in it out to this x: the shadow's edge zigzags
+  // down the stairs, farther out on each tread's back than on its front.
+  const side = light.x < 0 ? -1 : 1;
+  const casterX = side * (wallX - RAIL.railHalf);
+  const shadowEdge = (below: number, slope: number, wallTop: number) => casterX - (light.x * (wallTop + RAIL.railTop + below)) / Math.max(0.05, light.y + light.z * slope);
+  const cuts = (edge: number) => [-half, clamp(edge - SOFT, -half, half), clamp(edge + SOFT, -half, half), half];
+  const lit = (x: number, edge: number) => litAcross(x, edge, -side);
+
+  for (let flight = 0; flight < 2; flight++) {
+    const base = PLAZA.y + flight * FLIGHT_RISE;
+    const foot = PLAZA.north - flight * (FLIGHT_RUN + STAIRS.landing);
+    const top = foot - FLIGHT_RUN;
+    for (let k = 0; k < STAIRS.stepsPerFlight; k++) {
+      const z = foot - k * STAIRS.run;
+      const low = base + k * STAIRS.rise;
+      const high = low + STAIRS.rise;
+      const id = flight * STAIRS.stepsPerFlight + k;
+      // The riser: its foot lies a step's rise below the line of the edges, its top on it.
+      const atFoot = cuts(shadowEdge(STAIRS.rise, pitch, STAIR_WALL.top));
+      const atTop = cuts(shadowEdge(0, pitch, STAIR_WALL.top));
+      const footEdge = shadowEdge(STAIRS.rise, pitch, STAIR_WALL.top);
+      const topEdge = shadowEdge(0, pitch, STAIR_WALL.top);
+      for (let i = 0; i < 3; i++) {
+        if (atFoot[i + 1] - atFoot[i] < 1e-4 && atTop[i + 1] - atTop[i] < 1e-4) continue;
+        parts.steps.quad(
+          [atFoot[i], low, z],
+          [atFoot[i + 1], low, z],
+          [atTop[i + 1], high, z],
+          [atTop[i], high, z],
+          STEP_STONE,
+          [
+            [STEP.riser, atFoot[i], 0, id],
+            [STEP.riser, atFoot[i + 1], 0, id],
+            [STEP.riser, atTop[i + 1], 1, id],
+            [STEP.riser, atTop[i], 1, id],
+          ],
+          [lit(atFoot[i], footEdge), lit(atFoot[i + 1], footEdge), lit(atTop[i + 1], topEdge), lit(atTop[i], topEdge)],
+        );
+      }
+      // The tread behind it: its front on the line, its back a rise below it. The last riser of a flight
+      // leads straight onto the landing or the floor.
+      if (k === STAIRS.stepsPerFlight - 1) continue;
+      const back = z - STAIRS.run;
+      const atFront = atTop;
+      const atBack = atFoot;
+      for (let i = 0; i < 3; i++) {
+        if (atFront[i + 1] - atFront[i] < 1e-4 && atBack[i + 1] - atBack[i] < 1e-4) continue;
+        parts.steps.quad(
+          [atBack[i], high, back],
+          [atFront[i], high, z],
+          [atFront[i + 1], high, z],
+          [atBack[i + 1], high, back],
+          STEP_STONE,
+          [
+            [STEP.tread, atBack[i], 1, id],
+            [STEP.tread, atFront[i], 0, id],
+            [STEP.tread, atFront[i + 1], 0, id],
+            [STEP.tread, atBack[i + 1], 1, id],
+          ],
+          [lit(atBack[i], footEdge), lit(atFront[i], topEdge), lit(atFront[i + 1], topEdge), lit(atBack[i + 1], footEdge)],
+        );
+      }
+    }
+    // The walls either side, their tops a little above the line of the steps' edges, their feet in the slope.
+    const lineAtFoot = base + STAIRS.rise;
+    const lineAtTop = lineAtFoot + FLIGHT_RUN * pitch;
+    for (const sign of [-1, 1]) {
+      const x = sign * wallX;
+      const a: Point = [x, lineAtFoot, foot];
+      const b: Point = [x, lineAtTop, top];
+      parts.walls.beam(a, b, STAIR_WALL.half, -STAIR_WALL.depth, STAIR_WALL.top, GRANITE, { skin: coursed, caps: false });
+      // Between the piers at the wall's two ends.
+      const inset = 0.6 / FLIGHT_RUN;
+      const from: Point = [x, lerp(lineAtFoot, lineAtTop, flight === 0 ? 0 : inset) + STAIR_WALL.top, lerp(foot, top, flight === 0 ? 0 : inset)];
+      const to: Point = [x, lerp(lineAtFoot, lineAtTop, 1 - (flight === 1 ? 0 : inset)) + STAIR_WALL.top, lerp(foot, top, 1 - (flight === 1 ? 0 : inset))];
+      balustrade(parts.rails, [from, to], { first: false, last: false });
+    }
+  }
+
+  // The landing, with the walls beside it as high as the upper flight's wall where it starts.
+  const landingY = PLAZA.y + FLIGHT_RISE;
+  const landingSouth = PLAZA.north - FLIGHT_RUN;
+  const landingNorth = landingSouth - STAIRS.landing;
+  const landingWall = STAIRS.rise + STAIR_WALL.top;
+  const landingEdge = shadowEdge(0, 0, landingWall);
+  parts.paving.sheet([-half, half, landingEdge - SOFT, landingEdge + SOFT], [landingNorth, landingSouth], landingY, PAVING, (x) => lit(x, landingEdge));
+  for (const sign of [-1, 1]) {
+    const x = sign * wallX;
+    parts.walls.beam([x, landingY, landingNorth], [x, landingY, landingSouth], STAIR_WALL.half, -STAIR_WALL.depth, landingWall, GRANITE, { skin: coursed, caps: false });
+    balustrade(
+      parts.rails,
+      [
+        [x, landingY + landingWall, landingNorth + 0.6],
+        [x, landingY + landingWall, landingSouth - 0.6],
+      ],
+      { first: false, last: false },
+    );
+    // Piers: at the foot of the stairs, either end of the landing, and the top.
+    const pierTop = 0.95;
+    pier(parts.walls, x, PLAZA.north + RAIL.inset, PLAZA.y - 5, PLAZA.y + landingWall + pierTop);
+    pier(parts.walls, x, landingSouth - 0.3, landingY - STAIR_WALL.depth, landingY + landingWall + pierTop);
+    pier(parts.walls, x, landingNorth + 0.3, landingY - STAIR_WALL.depth, landingY + landingWall + pierTop);
+    pier(parts.walls, x, FLOOR.south - RAIL.inset, FLOOR.y - STAIR_WALL.depth, FLOOR.y + STAIR_WALL.top + pierTop);
+  }
+}
+
+/** The paved floor at the top of the stairs and through the arch, on walls of its own, with a balustrade along its sides. Its far end is open, for the plane. */
+function buildFloor(parts: GateParts): void {
+  const { y, halfWidth, north, south } = FLOOR;
+  parts.paving.sheet([-halfWidth - LEDGE, halfWidth + LEDGE], [north - LEDGE, south], y, PAVING);
+  parts.walls.box(-halfWidth, y - ROCK_UNDER - 1.7, north, halfWidth, y - COPING, south, GRANITE, { skin: coursed, top: false });
+  parts.walls.box(-halfWidth - LEDGE, y - COPING, north - LEDGE, halfWidth + LEDGE, y, south, GRANITE_PALE, { top: false, bottom: true });
+  const inset = RAIL.inset;
+  const pierAt = STAIRS.halfWidth + STAIR_WALL.half;
+  for (const side of [-1, 1]) {
+    balustrade(
+      parts.rails,
+      [
+        [side * (pierAt + 0.3), y, south - inset],
+        [side * (halfWidth - inset), y, south - inset],
+        [side * (halfWidth - inset), y, north + inset],
+      ],
+      { first: false },
+    );
+  }
+}
+
+/**
+ * A tiled roof with a sweeping slope and upturned corners over a rectangle about (cx, cz): its eaves
+ * `halfX` and `halfZ` out and at height `eave`, its ridge `rise` higher, its corners lifted by `lift`.
+ * Square, it comes to a point; longer one way, it has a ridge along that way. Each of its four slopes
+ * is a patch of its own, so that the rows of tiles run straight down it. Returns the height of its top.
+ */
+function roof(parts: GateParts, cx: number, cz: number, eave: number, halfX: number, halfZ: number, rise: number, lift: number): number {
+  const ridgeHalf = Math.abs(halfX - halfZ);
+  const alongZ = halfZ > halfX;
+  const slopeLength = Math.hypot(Math.min(halfX, halfZ), rise);
+  /** The corners curl up over about this many metres of eave. */
+  const CURL = 1.1;
+  /** The underside lies this far below the tiles. */
+  const DEPTH = 0.13;
+  const corners: (readonly [number, number])[] = [
+    [-halfX, -halfZ],
+    [halfX, -halfZ],
+    [halfX, halfZ],
+    [-halfX, halfZ],
+  ];
+  const ridgeEnd = ([x, z]: readonly [number, number]): readonly [number, number] => (alongZ ? [0, Math.sign(z) * ridgeHalf] : [Math.sign(x) * ridgeHalf, 0]);
+  // Gentle at the eaves, steeper toward the ridge.
+  const sweep = (t: number) => 0.3 * t + 0.7 * t * t;
+
+  for (let k = 0; k < 4; k++) {
+    const a = corners[k];
+    const b = corners[(k + 1) % 4];
+    const ra = ridgeEnd(a);
+    const rb = ridgeEnd(b);
+    const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const ex = (b[0] - a[0]) / length;
+    const ez = (b[1] - a[1]) / length;
+    const point = (s: number, t: number, drop = 0): Point => {
+      const x = lerp(lerp(a[0], b[0], s), lerp(ra[0], rb[0], s), t);
+      const z = lerp(lerp(a[1], b[1], s), lerp(ra[1], rb[1], s), t);
+      const curl = lift * (Math.exp((-s * length) / CURL) + Math.exp((-(1 - s) * length) / CURL)) * (1 - t) ** 2;
+      return [cx + x, eave + rise * sweep(t) + curl - drop, cz + z];
+    };
+    const facing = (s: number, t: number): Point => {
+      const e = 2e-3;
+      // A slope that narrows to a point has no width at its top to measure across: look just below it.
+      const tt = Math.min(t, 0.97);
+      const p0 = point(Math.max(0, s - e), tt);
+      const p1 = point(Math.min(1, s + e), tt);
+      const q0 = point(s, Math.max(0, tt - e));
+      const q1 = point(s, tt + e);
+      const n = normalOf([0, 0, 0], [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]], [q1[0] - q0[0], q1[1] - q0[1], q1[2] - q0[2]]);
+      return n[1] >= 0 ? n : [-n[0], -n[1], -n[2]];
+    };
+    const columns = Math.max(8, Math.round(length / 0.42));
+    const rows = 8;
+    const place = (i: number, j: number, drop: number) => {
+      const s = i / columns;
+      const t = j / rows;
+      const p = point(s, t, drop);
+      const along = (p[0] - cx - a[0]) * ex + (p[2] - cz - a[1]) * ez;
+      return { s, t, p, along, down: (1 - t) * slopeLength };
+    };
+    parts.roofs.grid(
+      columns,
+      rows,
+      (i, j) => {
+        const { s, t, p, along, down } = place(i, j, 0);
+        return { p, n: facing(s, t), finish: [ROOF.tiles, along, down, 0] };
+      },
+      TILE,
+    );
+    // The underside, where the rafters show, and the board along the eave between the two.
+    parts.timber.grid(
+      columns,
+      rows,
+      (i, j) => {
+        const { s, t, p, along, down } = place(i, j, DEPTH);
+        const n = facing(s, t);
+        return { p, n: [-n[0], -n[1], -n[2]], finish: [TIMBER.rafters, along, down, ROUGH.wood] };
+      },
+      WOOD,
+    );
+    for (let i = 0; i < columns; i++) {
+      const p = point(i / columns, 0);
+      const q = point((i + 1) / columns, 0);
+      parts.timber.quad([q[0], q[1] - DEPTH - 0.03, q[2]], [p[0], p[1] - DEPTH - 0.03, p[2]], [p[0], p[1] + 0.02, p[2]], [q[0], q[1] + 0.02, q[2]], LACQUER_DARK, plainTimber(ROUGH.boards));
+    }
+    // The ridge down the corner between this slope and the last, ending in a horn that sweeps up past the eave to a point.
+    const hip: Point[] = [];
+    for (let j = rows; j >= 0; j--) hip.push(point(0, j / rows));
+    const out = Math.hypot(a[0], a[1]);
+    const tip = hip[hip.length - 1];
+    for (let j = 0; j + 1 < hip.length; j++) parts.roofs.beam(hip[j], hip[j + 1], 0.065, -0.02, 0.085, TILE, { skin: () => RIDGE, caps: false });
+    parts.roofs.horn(tip, [tip[0] + (a[0] / out) * 0.42, tip[1] + 0.3, tip[2] + (a[1] / out) * 0.42], 0.065, -0.02, 0.085, TILE, RIDGE);
+  }
+
+  const top = eave + rise;
+  if (ridgeHalf > 0.05) {
+    // The ridge along the top. Each end sweeps up and out to a point, as the corners do.
+    const from: Point = alongZ ? [cx, top, cz - ridgeHalf] : [cx - ridgeHalf, top, cz];
+    const to: Point = alongZ ? [cx, top, cz + ridgeHalf] : [cx + ridgeHalf, top, cz];
+    parts.roofs.beam(from, to, 0.085, -0.05, 0.16, TILE, { skin: () => RIDGE, caps: false });
+    for (const [end, other] of [
+      [from, to],
+      [to, from],
+    ]) {
+      const away = Math.hypot(end[0] - other[0], end[2] - other[2]) || 1;
+      const ox = (end[0] - other[0]) / away;
+      const oz = (end[2] - other[2]) / away;
+      parts.roofs.horn(end, [end[0] + ox * 0.5, top + 0.52, end[2] + oz * 0.5], 0.085, -0.05, 0.16, TILE, RIDGE);
+    }
+  }
+  return top;
+}
+
+/** The finish of a roof's ridges: the tiles' glaze, smooth. */
+const RIDGE: Finish = [ROOF.ridge, 0, 0, 0];
+
+/** A round timber column. */
+function column(timber: Builder, x: number, z: number, y0: number, y1: number, radius: number, tone: Colour): void {
+  timber.lathe(
+    x,
+    y0,
+    z,
+    [
+      [radius, 0],
+      [radius, y1 - y0],
+    ],
+    14,
+    tone,
+    () => plainTimber(ROUGH.lacquer),
+  );
+}
+
+/** A red paper lantern hung from (x, y, z): a round body that glows, gilded caps, a cord above and a tassel below. */
+function paperLantern(timber: Builder, x: number, y: number, z: number): void {
+  const body: [number, number][] = [
+    [0.05, 0],
+    [0.12, 0.04],
+    [0.165, 0.12],
+    [0.175, 0.2],
+    [0.165, 0.28],
+    [0.12, 0.36],
+    [0.05, 0.4],
+  ];
+  const foot = y - 0.62;
+  timber.lathe(x, foot, z, body, 14, LANTERN_RED, (around, up) => [TIMBER.glow, around, up, ROUGH.paper]);
+  for (const at of [foot - 0.03, foot + 0.4]) {
+    timber.lathe(
+      x,
+      at,
+      z,
+      [
+        [0.06, 0],
+        [0.06, 0.03],
+        [0, 0.03],
+      ],
+      10,
+      GOLD,
+      () => plainTimber(ROUGH.gold),
+    );
+  }
+  timber.box(x - 0.008, foot + 0.43, z - 0.008, x + 0.008, y, z + 0.008, WOOD, { top: false });
+  timber.box(x - 0.02, foot - 0.25, z - 0.02, x + 0.02, foot - 0.03, z + 0.02, LACQUER, { top: false, bottom: true });
+}
+
+/** The ticket booth: a small house of red timber and plaster under a tiled roof, with a window and a counter toward the way up, and a lantern either side of it. */
+function buildBooth(parts: GateParts): void {
+  const { x, z, halfWidth: hw, halfDepth: hd } = BOOTH;
+  const ground = PLAZA.y;
+  const floor = ground + 0.25;
+  const top = ground + 2.95;
+  const wall = 0.16;
+  const { timber, walls } = parts;
+  // A stone base, and a timber floor on it.
+  walls.box(x - hw - 0.3, ground, z - hd - 0.3, x + hw + 0.3, floor, z + hd + 0.3, GRANITE_PALE);
+  // The room is in the shade of its roof and walls: the sun's own shadows are far too coarse to draw the patch of
+  // light the window lets in, so what faces the room takes none.
+  timber.quad([x - hw, floor + 0.02, z - hd], [x - hw, floor + 0.02, z + hd], [x + hw, floor + 0.02, z + hd], [x + hw, floor + 0.02, z - hd], WOOD, plainTimber(ROUGH.wood), [0, 0, 0, 0]);
+
+  // Walls: red boards to the height of the counter, plaster above. The wall toward the way up has the window.
+  const sill = floor + 0.62;
+  const head = floor + 1.72;
+  const w0 = z - 1.5;
+  const w1 = z + 1.5;
+  const boards = timberSkin(TIMBER.boards, ROUGH.boards, floor);
+  const plaster = timberSkin(TIMBER.plaster, ROUGH.plaster, sill);
+  const closed: [number, number, number, number, string][] = [
+    [x + hw - wall, z - hd, x + hw, z + hd, "-x"], // the back
+    [x - hw, z - hd, x + hw, z - hd + wall, "+z"], // the ends
+    [x - hw, z + hd - wall, x + hw, z + hd, "-z"],
+  ];
+  for (const [x0, z0, x1, z1, indoors] of closed) {
+    timber.box(x0, floor, z0, x1, sill, z1, LACQUER, { skin: boards, top: false, indoors });
+    timber.box(x0, sill, z0, x1, top, z1, PLASTER, { skin: plaster, top: false, indoors });
+  }
+  timber.box(x - hw, floor, z - hd, x - hw + wall, sill, z + hd, LACQUER, { skin: boards, indoors: "+x" });
+  timber.box(x - hw, sill, z - hd, x - hw + wall, head, w0, PLASTER, { skin: plaster, top: false, indoors: "+x" });
+  timber.box(x - hw, sill, w1, x - hw + wall, head, z + hd, PLASTER, { skin: plaster, top: false, indoors: "+x" });
+  timber.box(x - hw, head, z - hd, x - hw + wall, top, z + hd, PLASTER, { skin: plaster, top: false, bottom: true, indoors: "+x" });
+  // The counter, its edge toward the walker, and the window's frame.
+  timber.box(x - hw - 0.4, sill - 0.06, w0 - 0.14, x - hw + 0.34, sill + 0.02, w1 + 0.14, WOOD, { bottom: true });
+  timber.box(x - hw - 0.05, sill + 0.02, w0 - 0.09, x - hw + wall + 0.02, head + 0.09, w0, LACQUER, { bottom: true });
+  timber.box(x - hw - 0.05, sill + 0.02, w1, x - hw + wall + 0.02, head + 0.09, w1 + 0.09, LACQUER, { bottom: true });
+  timber.box(x - hw - 0.05, head, w0, x - hw + wall + 0.02, head + 0.09, w1, LACQUER, { bottom: true });
+
+  // A window of paper behind a wooden lattice in each end wall, lit from inside, and a door of dark boards at the back.
+  const lattice = (u: number, v: number): Finish => [TIMBER.lattice, u, v, ROUGH.paper];
+  for (const side of [-1, 1]) {
+    const face = z + side * (hd + 0.012);
+    const x0 = x - 0.8;
+    const x1 = x + 0.8;
+    const y0 = floor + 0.95;
+    const y1 = floor + 1.8;
+    const corners: [Point, Point, Point, Point] = side > 0 ? [[x0, y0, face], [x1, y0, face], [x1, y1, face], [x0, y1, face]] : [[x1, y0, face], [x0, y0, face], [x0, y1, face], [x1, y1, face]];
+    timber.quad(...corners, PLASTER, [lattice(0, 0), lattice(1.6, 0), lattice(1.6, 0.85), lattice(0, 0.85)]);
+    const f0 = Math.min(face, face + side * 0.04);
+    const f1 = Math.max(face, face + side * 0.04);
+    timber.box(x0 - 0.07, y0 - 0.07, f0, x1 + 0.07, y0, f1, LACQUER, { bottom: true });
+    timber.box(x0 - 0.07, y1, f0, x1 + 0.07, y1 + 0.07, f1, LACQUER, { bottom: true });
+    timber.box(x0 - 0.07, y0, f0, x0, y1, f1, LACQUER, { top: false });
+    timber.box(x1, y0, f0, x1 + 0.07, y1, f1, LACQUER, { top: false });
+  }
+  const door = timberSkin(TIMBER.boards, ROUGH.boards, floor);
+  timber.box(x + hw, floor, z - 0.5, x + hw + 0.03, floor + 1.7, z + 0.5, LACQUER_DARK, { skin: door });
+  timber.box(x + hw, floor + 1.7, z - 0.58, x + hw + 0.05, floor + 1.78, z + 0.58, LACQUER, { bottom: true });
+  for (const side of [-1, 1]) timber.box(x + hw, floor, z + side * 0.54 - 0.04, x + hw + 0.05, floor + 1.7, z + side * 0.54 + 0.04, LACQUER, { top: false });
+
+  // Posts at the corners, and round the top a painted beam with a plain one under it.
+  for (const cx of [-1, 1]) for (const cz of [-1, 1]) column(timber, x + cx * (hw - 0.04), z + cz * (hd - 0.04), floor, top, 0.14, LACQUER);
+  const band = timberSkin(TIMBER.painted, ROUGH.boards, top - 0.28);
+  timber.box(x - hw - 0.09, top - 0.28, z - hd - 0.09, x + hw + 0.09, top + 0.02, z + hd + 0.09, TEAL, { skin: band, bottom: true });
+  timber.box(x - hw - 0.06, top - 0.4, z - hd - 0.06, x + hw + 0.06, top - 0.28, z + hd + 0.06, LACQUER, { top: false, bottom: true });
+
+  const eave = top - 0.04;
+  roof(parts, x, z, eave, hw + 1.05, hd + 1.05, 1.5, 0.45);
+  // A lantern under the eave either side of the window.
+  for (const side of [-1, 1]) paperLantern(timber, x - hw - 0.72, eave - 0.1, z + side * 2.25);
+}
+
+/** A stone table like a drum, in the middle of a pavilion. */
+function table(walls: Builder, x: number, y: number, z: number): void {
+  walls.lathe(
+    x,
+    y,
+    z,
+    [
+      [0.3, 0],
+      [0.34, 0.05],
+      [0.23, 0.13],
+      [0.21, 0.3],
+      [0.26, 0.46],
+      [TABLE_RADIUS - 0.04, 0.52],
+      [TABLE_RADIUS, 0.55],
+      [TABLE_RADIUS, 0.62],
+      [0, 0.62],
+    ],
+    20,
+    MARBLE,
+  );
+}
+
+/** An open pavilion: four red columns on a stone base under a tiled roof that comes to a gilded point, with a stone table in the middle. */
+function buildPavilion(parts: GateParts, shadows: ShadowBuilder, light: GateLight, x: number, z: number, half: number): void {
+  const { timber, walls } = parts;
+  const ground = PLAZA.y;
+  const base = ground + PAVILION_BASE.height;
+  const top = base + 2.45;
+  const reach = half + PAVILION_BASE.margin;
+  walls.box(x - reach, ground, z - reach, x + reach, base, z + reach, GRANITE_PALE, { skin: coursed });
+  const at = half - 0.25;
+  // The roof's shadow on the base: the square of its eaves, moved away from the light by their height.
+  const level = Math.hypot(light.x, light.z);
+  const along = level / light.y;
+  const eaves = half + 1.0;
+  const eaveHeight = top - 0.04 - base;
+  const shadeX = x - (light.x / level) * along * eaveHeight;
+  const shadeZ = z - (light.z / level) * along * eaveHeight;
+  const roofed = (px: number, pz: number) => Math.abs(px - shadeX) < eaves && Math.abs(pz - shadeZ) < eaves;
+  for (const cx of [-1, 1]) {
+    for (const cz of [-1, 1]) {
+      // Each column stands on a round stone foot.
+      walls.lathe(
+        x + cx * at,
+        base,
+        z + cz * at,
+        [
+          [0.24, 0],
+          [0.24, 0.06],
+          [0.19, 0.12],
+          [0, 0.12],
+        ],
+        12,
+        MARBLE,
+      );
+      column(timber, x + cx * at, z + cz * at, base + 0.1, top, 0.15, LACQUER);
+      // Its shadow across the base, from its foot to where the roof's shadow takes over (the sun draws that one,
+      // softly: the column's fades out into it).
+      const px = x + cx * at;
+      const pz = z + cz * at;
+      if (roofed(px, pz)) continue;
+      let height = 0;
+      while (height < top - base && !roofed(px - (light.x / level) * along * height, pz - (light.z / level) * along * height)) height += 0.02;
+      if (height > 0.5) {
+        castShadow(shadows, light, px, pz, base, [
+          [0, 0.15],
+          [height - 0.4, 0.15],
+          [height + 0.05, 0.15, 0],
+        ]);
+      }
+    }
+  }
+  const beam = at + 0.19;
+  const band = timberSkin(TIMBER.painted, ROUGH.boards, top - 0.28);
+  // A ring of beams between the columns' heads: painted outside, plain red inside and under.
+  timber.box(x - beam, top - 0.28, z - beam, x + beam, top + 0.02, z + beam, TEAL, { skin: band, top: false });
+  const inner = at - 0.19;
+  timber.wall(x - inner, z - inner, x + inner, z - inner, top - 0.4, top, top - 0.4, top, LACQUER);
+  timber.wall(x + inner, z + inner, x - inner, z + inner, top - 0.4, top, top - 0.4, top, LACQUER);
+  timber.wall(x + inner, z - inner, x + inner, z + inner, top - 0.4, top, top - 0.4, top, LACQUER);
+  timber.wall(x - inner, z + inner, x - inner, z - inner, top - 0.4, top, top - 0.4, top, LACQUER);
+  timber.box(x - beam + 0.03, top - 0.4, z - beam + 0.03, x + beam - 0.03, top - 0.28, z + beam - 0.03, LACQUER, { top: false, bottom: true });
+  const apex = roof(parts, x, z, top - 0.04, half + 1.0, half + 1.0, 1.7, 0.5);
+  // The finial: gilded, a neck and two balls, the upper one drawn to a point.
+  timber.lathe(
+    x,
+    apex - 0.12,
+    z,
+    [
+      [0.2, 0],
+      [0.22, 0.1],
+      [0.1, 0.2],
+      [0.09, 0.26],
+      [0.17, 0.34],
+      [0.19, 0.42],
+      [0.15, 0.5],
+      [0.06, 0.56],
+      [0.1, 0.63],
+      [0.09, 0.7],
+      [0.02, 0.84],
+      [0, 0.9],
+    ],
+    14,
+    GOLD,
+    () => plainTimber(ROUGH.gold),
+  );
+  table(walls, x, base, z);
+}
+
+/** A stone lantern on a post, as tall as a person: a lamp of lit paper between four little posts under a cap that comes to a point. */
+function buildLantern(parts: GateParts, shadows: ShadowBuilder, light: GateLight, x: number, z: number): void {
+  const { walls, timber } = parts;
+  const y = standingAt(x, z);
+  // Its shadow, on the plaza (the floor through the arch is in the mountain's). It is square, and the light comes
+  // at a slant to its sides, so its shadow is wider than it is.
+  if (z > PLAZA.north) {
+    const level = Math.hypot(light.x, light.z) || 1;
+    const wider = (Math.abs(light.x) + Math.abs(light.z)) / level;
+    const profile: [number, number][] = [
+      [0, LANTERN_HALF],
+      [0.1, LANTERN_HALF],
+      [0.1, 0.15],
+      [0.66, 0.11],
+      [0.66, 0.22],
+      [0.73, 0.22],
+      [0.73, 0.17],
+      [0.98, 0.17],
+      [0.98, 0.25],
+      [1.03, 0.29],
+      [1.22, 0.05],
+      [1.31, 0],
+    ];
+    castShadow(
+      shadows,
+      light,
+      x,
+      z,
+      y,
+      profile.map(([height, half]) => [height, half * wider] as const),
+    );
+  }
+  walls.box(x - LANTERN_HALF, y, z - LANTERN_HALF, x + LANTERN_HALF, y + 0.1, z + LANTERN_HALF, GRANITE_PALE);
+  walls.taper(x, z, y + 0.1, 0.15, y + 0.66, 0.11, GRANITE_PALE);
+  walls.box(x - 0.22, y + 0.66, z - 0.22, x + 0.22, y + 0.73, z + 0.22, GRANITE_PALE, { bottom: true });
+  for (const cx of [-1, 1]) for (const cz of [-1, 1]) walls.box(x + cx * 0.15 - 0.03, y + 0.73, z + cz * 0.15 - 0.03, x + cx * 0.15 + 0.03, y + 0.98, z + cz * 0.15 + 0.03, GRANITE_PALE, { top: false });
+  timber.box(x - 0.13, y + 0.74, z - 0.13, x + 0.13, y + 0.97, z + 0.13, PAPER_GLOW, { skin: (u, v) => [TIMBER.glow, u, v - (y + 0.74), ROUGH.paper], top: false });
+  walls.box(x - 0.25, y + 0.98, z - 0.25, x + 0.25, y + 1.03, z + 0.25, GRANITE_PALE, { bottom: true });
+  walls.taper(x, z, y + 1.03, 0.29, y + 1.22, 0.05, GRANITE_PALE);
+  walls.taper(x, z, y + 1.22, 0.05, y + 1.31, 0, GRANITE_PALE);
+}
+
+/** Builds everything, lit from `light`. */
+export function buildGate(light: GateLight): Record<keyof GateParts, THREE.BufferGeometry> & { shadows: THREE.BufferGeometry; triangles: number } {
+  const parts: GateParts = {
+    paving: new Builder(),
+    steps: new Builder(),
+    walls: new Builder(),
+    rails: new Builder(),
+    timber: new Builder(plainTimber(ROUGH.lacquer)),
+    roofs: new Builder(),
+  };
+  buildPlaza(parts, light);
+  buildStairs(parts, light);
+  buildFloor(parts);
+  buildBooth(parts);
+  const shadows = new ShadowBuilder();
+  for (const pavilion of PAVILIONS) buildPavilion(parts, shadows, light, pavilion.x, pavilion.z, pavilion.half);
+  for (const lantern of LANTERNS) buildLantern(parts, shadows, light, lantern.x, lantern.z);
+  const triangles = Object.values(parts).reduce((sum, part) => sum + part.triangles, 0);
+  return {
+    paving: parts.paving.build(),
+    steps: parts.steps.build(),
+    walls: parts.walls.build(),
+    rails: parts.rails.build(),
+    timber: parts.timber.build(),
+    roofs: parts.roofs.build(),
+    shadows: shadows.build(),
+    triangles,
+  };
+}
