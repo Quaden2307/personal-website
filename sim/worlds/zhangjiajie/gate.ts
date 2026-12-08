@@ -237,10 +237,15 @@ export function standingAt(x: number, z: number): number {
   return z >= PLAZA.north ? plazaHeight(x, z) : z <= FLOOR.south ? FLOOR.y : treadAt(z);
 }
 
-/** Whether (x, z) in the gate's frame is within the plane's outline, as it stands facing out: wing, body and tail. */
+/**
+ * Whether (x, z) in the gate's frame is within the plane's outline, as it stands facing out: wing, body and tail.
+ * No edge of it lies on a multiple of half a metre from the plane's middle: the takeoff run looks for level
+ * floor along lines half a metre apart (sim/flight/takeoff.ts), and a line lying along an edge would find
+ * floor and no floor by turns, as rounding fell, and take that for something standing in the way.
+ */
 function onPlane(x: number, z: number): boolean {
   const along = z - PLANE.z;
-  return (Math.abs(x) < 5.7 && Math.abs(along + 0.1) < 1.2) || (Math.abs(x) < 1.0 && along > -4.2 && along < 5.2) || (Math.abs(x) < 2.0 && along > 3.8 && along < 5.2);
+  return (Math.abs(x) < 5.7 && Math.abs(along + 0.1) < 1.2) || (Math.abs(x) < 1.05 && along > -4.2 && along < 5.2) || (Math.abs(x) < 2.05 && along > 3.8 && along < 5.2);
 }
 
 /** Whether (x, z) in the gate's frame is somewhere the walker may not stand: the booth, a pavilion's columns or its table, a stone lantern, a person. */
