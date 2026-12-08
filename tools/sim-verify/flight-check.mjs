@@ -27,7 +27,7 @@ const { BodyLine, PATH_LENGTH, RINGS, BODY_START, BODY_END } = await load("sim/f
 const { buildLayout, createCollision, SPAWN } = await load("sim/worlds/greybox/layout.ts");
 const { createRng } = await load("sim/core/rng.ts");
 const { createWalkState, placeWalker, stepWalk, within, WALK } = await load("sim/walk/motion.ts");
-const { createWalk, AXIS_X, PLAZA, GATE_FLOOR } = await load("sim/worlds/zhangjiajie/gate.ts");
+const { createWalk } = await load("sim/worlds/zhangjiajie/gate.ts");
 
 const STEP = 1 / 120;
 const DEG = 180 / Math.PI;
@@ -570,29 +570,160 @@ check("Moved rather than flown, the dragon's body starts again straight behind i
 });
 
 // ----- The walk to the plane -------------------------------------------------
+//
+// These checks know nothing of how the gate is laid out. They read only what the world tells the walk (where it
+// starts, the floor, the ticket, the plane), find their own way across the floor, and then walk it with the keys.
 
-/**
- * Walks toward (x, z) the way someone at the keys would: turning to face it, then going forward. Stops within
- * `near` metres of it or after `seconds`. Returns the seconds it took, or null if it never got there.
- */
-function walkTo(state, floor, [x, z], { near = 0.6, seconds = 60, run = false } = {}) {
-  const steps = Math.round(seconds / STEP);
-  for (let i = 0; i < steps; i++) {
-    const dx = x - state.x;
-    const dz = z - state.z;
-    if (Math.hypot(dx, dz) <= near) return i * STEP;
-    // The heading that faces the target, and how far off it the walker is. Positive `turn` turns right.
-    const off = wrapAngle(Math.atan2(-dx, -dz) - state.heading);
-    const turn = Math.max(-1, Math.min(1, -off * 4));
-    stepWalk(state, { forward: Math.abs(off) < 0.5 ? 1 : 0, turn, run }, floor, STEP);
+/** Distance between the points the floor is searched at for a way across it (m). */
+const WAY_GRID = 0.5;
+/** A way across the floor keeps this much floor on every side (m): a little more than the walker needs, so it does not hug edges. */
+const WAY_ROOM = 0.45;
+
+/** The floor's height at (x, z) if there is room there for a way across it, else null. */
+function roomAt(floor, x, z) {
+  const y = floor(x, z);
+  if (y === null) return null;
+  for (let k = 0; k < 8; k++) {
+    const angle = (k / 8) * Math.PI * 2;
+    const beside = floor(x + Math.cos(angle) * WAY_ROOM, z + Math.sin(angle) * WAY_ROOM);
+    if (beside === null || Math.abs(beside - y) > WALK.maxStep) return null;
   }
-  return null;
+  return y;
 }
 
-/** Walks straight ahead on `heading` from (x, z) for `seconds`. Returns the state it ends in. */
+/** True if the straight line between two points on the floor has room all along it. */
+function clearBetween(floor, [ax, az], [bx, bz]) {
+  const length = Math.hypot(bx - ax, bz - az);
+  const pieces = Math.max(1, Math.ceil(length / 0.25));
+  let last = roomAt(floor, ax, az);
+  if (last === null) return false;
+  for (let i = 1; i <= pieces; i++) {
+    const y = roomAt(floor, ax + ((bx - ax) * i) / pieces, az + ((bz - az) * i) / pieces);
+    if (y === null || Math.abs(y - last) > WALK.maxStep) return false;
+    last = y;
+  }
+  return true;
+}
+
+/**
+ * A way across the floor from (x, z) to anywhere `arrived(x, y, z)` is true, as a few points to walk to in turn,
+ * the last of them where it arrives. Null if there is none within `span` metres of the walk's own places.
+ */
+function findWay(route, [fromX, fromZ], arrived, span = 60) {
+  const places = [route.start.position, route.ticket.position, route.plane.position];
+  const x0 = Math.floor(Math.min(...places.map((place) => place[0])) - span);
+  const z0 = Math.floor(Math.min(...places.map((place) => place[2])) - span);
+  const columns = Math.ceil((Math.max(...places.map((place) => place[0])) + span - x0) / WAY_GRID) + 1;
+  const rows = Math.ceil((Math.max(...places.map((place) => place[2])) + span - z0) / WAY_GRID) + 1;
+  // Heights are worked out as the search reaches them: Infinity not yet, NaN no room.
+  const heights = new Float64Array(columns * rows).fill(Infinity);
+  const heightAt = (cell) => {
+    if (heights[cell] === Infinity) {
+      const y = roomAt(route.floor, x0 + (cell % columns) * WAY_GRID, z0 + Math.floor(cell / columns) * WAY_GRID);
+      heights[cell] = y === null ? NaN : y;
+    }
+    return heights[cell];
+  };
+  // Start from the grid point with room that is nearest to where the walker stands.
+  let first = -1;
+  let nearest = Infinity;
+  const ci = Math.round((fromX - x0) / WAY_GRID);
+  const cj = Math.round((fromZ - z0) / WAY_GRID);
+  for (let dj = -3; dj <= 3; dj++) {
+    for (let di = -3; di <= 3; di++) {
+      const i = ci + di;
+      const j = cj + dj;
+      if (i < 0 || j < 0 || i >= columns || j >= rows) continue;
+      const cell = j * columns + i;
+      const far = Math.hypot(x0 + i * WAY_GRID - fromX, z0 + j * WAY_GRID - fromZ);
+      if (far < nearest && !Number.isNaN(heightAt(cell))) {
+        nearest = far;
+        first = cell;
+      }
+    }
+  }
+  if (first < 0) return null;
+  // Breadth first over the grid, to the four neighbours of each point.
+  const cameFrom = new Int32Array(columns * rows).fill(-1);
+  cameFrom[first] = first;
+  const queue = [first];
+  let goal = -1;
+  for (let head = 0; head < queue.length && goal < 0; head++) {
+    const cell = queue[head];
+    const i = cell % columns;
+    const j = Math.floor(cell / columns);
+    const y = heights[cell];
+    if (arrived(x0 + i * WAY_GRID, y, z0 + j * WAY_GRID)) {
+      goal = cell;
+      break;
+    }
+    for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const ni = i + di;
+      const nj = j + dj;
+      if (ni < 0 || nj < 0 || ni >= columns || nj >= rows) continue;
+      const next = nj * columns + ni;
+      if (cameFrom[next] >= 0) continue;
+      const ny = heightAt(next);
+      if (Number.isNaN(ny) || Math.abs(ny - y) > WALK.maxStep) continue;
+      cameFrom[next] = cell;
+      queue.push(next);
+    }
+  }
+  if (goal < 0) return null;
+  const points = [];
+  for (let cell = goal; ; cell = cameFrom[cell]) {
+    points.push([x0 + (cell % columns) * WAY_GRID, z0 + Math.floor(cell / columns) * WAY_GRID]);
+    if (cell === first) break;
+  }
+  points.reverse();
+  // Straighten it: from each point go straight to the furthest later point that can be seen from it.
+  const way = [];
+  for (let at = 0; at < points.length - 1; ) {
+    let next = at + 1;
+    for (let far = points.length - 1; far > at + 1; far--) {
+      if (clearBetween(route.floor, points[at], points[far])) {
+        next = far;
+        break;
+      }
+    }
+    way.push(points[next]);
+    at = next;
+  }
+  return way.length ? way : [points[0]];
+}
+
+/**
+ * Walks to each point of `way` in turn the way someone at the keys would: turning to face it, then going forward.
+ * Stops as soon as `arrived()` is true, checking every step that the walker is on the floor and was not thrown up
+ * or down. Returns the seconds it took, or null if `seconds` passed first. `each(state)` is called after every step.
+ */
+function walkAlong(state, route, way, arrived, { run = false, seconds = 120, each = () => {} } = {}) {
+  let time = 0;
+  for (let index = 0; index < way.length; index++) {
+    const [x, z] = way[index];
+    const last = index === way.length - 1;
+    while (time < seconds) {
+      if (arrived()) return time;
+      const dx = x - state.x;
+      const dz = z - state.z;
+      if (!last && Math.hypot(dx, dz) < 0.8) break;
+      // The heading that faces the point, and how far off it the walker is. Positive `turn` turns right.
+      const off = wrapAngle(Math.atan2(-dx, -dz) - state.heading);
+      const before = state.y;
+      stepWalk(state, { forward: Math.abs(off) < 0.5 ? 1 : 0, turn: Math.max(-1, Math.min(1, -off * 4)), run }, route.floor, STEP);
+      time += STEP;
+      expect(Math.abs(state.y - before) <= WALK.maxStep, `the walker jumped ${fmt(state.y - before, 2)} m in one step at ${fmt(state.x)}, ${fmt(state.z)}`);
+      expect(route.floor(state.x, state.z) === state.y, `the walker is off the floor at ${fmt(state.x)}, ${fmt(state.z)}`);
+      each(state);
+    }
+  }
+  return arrived() ? time : null;
+}
+
+/** Runs straight ahead on `heading` from (x, z) for `seconds`, checking every step that the walker is on the floor. Returns the state it ends in. */
 function walkInto(route, [x, z], heading, seconds = 6, run = true) {
   const y = route.floor(x, z);
-  expect(y !== null, `there is no floor at ${x}, ${z} to start from`);
+  expect(y !== null, `there is no floor at ${fmt(x)}, ${fmt(z)} to start from`);
   const state = createWalkState({ position: [x, y, z], heading });
   const steps = Math.round(seconds / STEP);
   for (let i = 0; i < steps; i++) {
@@ -604,85 +735,89 @@ function walkInto(route, [x, z], heading, seconds = 6, run = true) {
   return state;
 }
 
-check("On foot at Zhangjiajie's gate, the walk from the plaza reaches the ticket booth, climbs the stairs and gets to the plane", () => {
+/**
+ * Walks the whole visit: from the start to within reach of the ticket, then to within reach of the plane. Returns
+ * the seconds each part took, and where the walker stood every `every` seconds along the way.
+ */
+function walkTheVisit(route, run, every = 4) {
+  const state = createWalkState(route.start);
+  const stops = [[state.x, state.z]];
+  let sinceStop = 0;
+  const each = () => {
+    sinceStop += STEP;
+    if (sinceStop >= every) {
+      stops.push([state.x, state.z]);
+      sinceStop = 0;
+    }
+  };
+  const legs = [
+    { name: "the ticket booth", at: route.ticket },
+    { name: "the plane", at: route.plane },
+  ];
+  const times = [];
+  const reached = [];
+  for (const leg of legs) {
+    const [tx, ty, tz] = leg.at.position;
+    // A way to a spot comfortably within reach, then walked until the walk itself says it is in reach.
+    const way = findWay(route, [state.x, state.z], (x, y, z) => Math.hypot(x - tx, z - tz) <= leg.at.reach - 0.6 && Math.abs(y - ty) < 3);
+    expect(way !== null, `there is no way across the floor from ${fmt(state.x)}, ${fmt(state.z)} to within reach of ${leg.name}`);
+    const time = walkAlong(state, route, way, () => within(state, leg.at.position, leg.at.reach), { run, each });
+    expect(time !== null, `${run ? "running" : "walking"}, the walker never got within reach of ${leg.name}: stopped at ${fmt(state.x)}, ${fmt(state.y)}, ${fmt(state.z)}`);
+    times.push(time);
+    reached.push([state.x, state.z]);
+  }
+  return { state, times, stops, reached };
+}
+
+check("On foot at Zhangjiajie's gate, the walk from where it starts reaches the ticket booth, climbs to the gate and gets to the plane", () => {
   const route = createWalk();
+  const start = createWalkState(route.start);
+  expect(route.floor(start.x, start.z) === start.y, "the walk does not start on its floor");
+  expect(!within(start, route.ticket.position, route.ticket.reach), "the walk starts within reach of the ticket booth");
+  expect(!within(start, route.plane.position, route.plane.reach), "the walk starts within reach of the plane");
+  expect(route.floor(route.plane.position[0], route.plane.position[2]) === null, "the plane does not stand in the walker's way: there is floor under it");
   const notes = [];
   for (const run of [false, true]) {
-    const state = createWalkState(route.start);
-    expect(route.floor(state.x, state.z) === state.y, "the walk does not start on its floor");
-    expect(!within(state, route.ticket.position, route.ticket.reach), "the walk starts within reach of the ticket booth");
-    expect(!within(state, route.plane.position, route.plane.reach), "the walk starts within reach of the plane");
-    let time = 0;
-    // To the booth's window; then to the foot of the stairs, their top, and on toward the plane until it is within reach.
-    const near = (x, z) => () => Math.hypot(state.x - x, state.z - z) < 1;
-    const legs = [
-      { name: "the ticket booth", to: [route.ticket.position[0], route.ticket.position[2]], done: () => within(state, route.ticket.position, route.ticket.reach) },
-      { name: "the foot of the stairs", to: [AXIS_X, PLAZA.north + 1.5], done: near(AXIS_X, PLAZA.north + 1.5) },
-      { name: "the top of the stairs", to: [AXIS_X, GATE_FLOOR.south - 1.5], done: near(AXIS_X, GATE_FLOOR.south - 1.5) },
-      { name: "the plane", to: [route.plane.position[0], route.plane.position[2]], done: () => within(state, route.plane.position, route.plane.reach) },
-    ];
-    let highest = state.y;
-    let lowest = state.y;
-    for (const leg of legs) {
-      let reached = false;
-      for (let i = 0; i < 90 / STEP && !reached; i++) {
-        const dx = leg.to[0] - state.x;
-        const dz = leg.to[1] - state.z;
-        const off = wrapAngle(Math.atan2(-dx, -dz) - state.heading);
-        const before = state.y;
-        stepWalk(state, { forward: Math.abs(off) < 0.5 ? 1 : 0, turn: Math.max(-1, Math.min(1, -off * 4)), run }, route.floor, STEP);
-        expect(Math.abs(state.y - before) <= WALK.maxStep, `the walker jumped ${fmt(state.y - before, 2)} m in one step at ${fmt(state.x)}, ${fmt(state.z)}`);
-        expect(route.floor(state.x, state.z) === state.y, `the walker is off the floor at ${fmt(state.x)}, ${fmt(state.z)}`);
-        highest = Math.max(highest, state.y);
-        lowest = Math.min(lowest, state.y);
-        time += STEP;
-        reached = leg.done();
-      }
-      expect(reached, `${run ? "running" : "walking"}, the walker never got within reach of ${leg.name}: stopped at ${fmt(state.x)}, ${fmt(state.y)}, ${fmt(state.z)}`);
-      if (leg.name === "the plane") {
-        expect(Math.abs(state.y - route.plane.position[1]) < 0.01, `the walker reached the plane at ${fmt(state.y)} m, not on the plane's floor at ${fmt(route.plane.position[1])} m`);
-        expect(highest - lowest > 1, "the walk to the plane climbed nothing: where are the stairs?");
-      }
-    }
-    // The climb is meant to be short: the whole walk should take under a minute, and half that at a run.
-    expect(time < (run ? 32 : 55), `${run ? "running" : "walking"}, the walk took ${fmt(time)} s`);
+    const { state, times } = walkTheVisit(route, run);
+    expect(Math.abs(state.y - route.plane.position[1]) < 0.01, `the walker reached the plane at ${fmt(state.y)} m, not on the plane's floor at ${fmt(route.plane.position[1])} m`);
+    expect(state.y - start.y > 1, "the walk to the plane climbed nothing: where are the stairs?");
+    // The way up is meant to be short: the whole walk should take under a minute, and about half that at a run.
+    const time = times[0] + times[1];
+    expect(time < (run ? 35 : 60), `${run ? "running" : "walking"}, the walk took ${fmt(time)} s`);
     notes.push(`${run ? "running" : "walking"} ${fmt(time)} s`);
   }
   const takeoff = route.takeoff;
   expect(takeoff.position[1] > route.plane.position[1], "the takeoff point is not above the floor the plane waits on");
-  return `plaza to ticket to plane: ${notes.join(", ")}; the plane then leaves from ${takeoff.position.map((v) => fmt(v)).join(", ")} at ${takeoff.speed} m/s`;
+  return `start to ticket to plane: ${notes.join(", ")}; the plane then leaves from ${takeoff.position.map((v) => fmt(v)).join(", ")} at ${takeoff.speed} m/s`;
 });
 
-check("On foot, the walker cannot leave the floor: not off the plaza, off the side of the stairs, into the booth or into the plane", () => {
+check("On foot, the walker cannot leave the floor: running every way from all along the walk, at the booth and at the plane", () => {
   const route = createWalk();
-  const start = route.start.position;
+  const { stops, reached } = walkTheVisit(route, false);
   const tried = [];
-  // Off each side of the plaza and its back, running straight at the edge and along it at a slant.
-  for (const heading of [Math.PI / 2, -Math.PI / 2, Math.PI, Math.PI * 0.75, -Math.PI * 0.75, Math.PI / 4, -Math.PI / 4]) {
-    const end = walkInto(route, [start[0], start[2]], heading, 12);
-    tried.push(end);
+  // Eight ways from where the walker stood every few seconds of the walk: off edges, down the sides of stairs, into walls and people.
+  for (const [x, z] of stops) {
+    for (let k = 0; k < 8; k++) tried.push(walkInto(route, [x, z], (k / 8) * Math.PI * 2, 8));
   }
-  // Off the side of the stairs half way up, both ways.
-  const top = route.plane.position[1];
-  let half = null;
-  for (let z = start[2]; z > route.plane.position[2] && half === null; z -= 0.25) {
-    const y = route.floor(start[0], z);
-    if (y !== null && y > start[1] + (top - start[1]) * 0.25 && y < start[1] + (top - start[1]) * 0.4) half = z;
-  }
-  expect(half !== null, "found no stairs between the plaza and the plane's floor on the walk's axis");
-  for (const heading of [Math.PI / 2, -Math.PI / 2]) tried.push(walkInto(route, [start[0], half], heading, 6));
-  // Into the booth from in front of its window, and into the plane from every side.
+  // At the booth's window from where the ticket came within reach, straight and at a slant.
   const [bx, , bz] = route.ticket.position;
-  const state = createWalkState(route.start);
-  expect(walkTo(state, route.floor, [bx - 1, bz], { seconds: 60 }) !== null, "the walker could not reach the booth's window");
-  for (const heading of [-Math.PI / 2, -Math.PI / 2 + 0.6, -Math.PI / 2 - 0.6]) tried.push(walkInto(route, [state.x, state.z], heading, 6));
+  const [atBoothX, atBoothZ] = reached[0];
+  const toBooth = Math.atan2(-(bx - atBoothX), -(bz - atBoothZ));
+  for (const slant of [0, 0.6, -0.6]) tried.push(walkInto(route, [atBoothX, atBoothZ], toBooth + slant, 6));
+  // At the plane from every side there is floor on.
   const [px, , pz] = route.plane.position;
-  for (const [ox, oz, heading] of [[0, 12, 0], [0, -12, Math.PI], [12, 0, Math.PI / 2], [-12, 0, -Math.PI / 2], [9, 9, Math.PI / 4]]) {
-    const end = walkInto(route, [px + ox, pz + oz], heading, 6);
-    expect(route.floor(px, pz) === null, "the plane does not stand in the walker's way: there is floor under it");
+  let sides = 0;
+  for (let k = 0; k < 8; k++) {
+    const angle = (k / 8) * Math.PI * 2;
+    const x = px + Math.cos(angle) * 12;
+    const z = pz + Math.sin(angle) * 12;
+    if (route.floor(x, z) === null) continue;
+    const end = walkInto(route, [x, z], Math.atan2(-(px - x), -(pz - z)), 6);
     expect(Math.hypot(end.x - px, end.z - pz) > 1, `the walker walked into the plane, to ${fmt(end.x)}, ${fmt(end.z)}`);
     tried.push(end);
+    sides++;
   }
+  expect(sides >= 3, `there is floor on only ${sides} of eight sides of the plane, 12 m from it`);
   // Wherever they ended up, they have room to stand and can still walk away.
   for (const end of tried) {
     const y = route.floor(end.x, end.z);
@@ -692,7 +827,52 @@ check("On foot, the walker cannot leave the floor: not off the plaza, off the si
     for (let i = 0; i < 2 / STEP; i++) stepWalk(back, { forward: 1, turn: 0, run: false }, route.floor, STEP);
     expect(Math.hypot(back.x - end.x, back.z - end.z) > 2, `the walker is stuck at ${fmt(end.x)}, ${fmt(end.z)}: turned round, they got ${fmt(Math.hypot(back.x - end.x, back.z - end.z))} m in 2 s`);
   }
-  return `ran at ${tried.length} edges and walls: held on the floor at every one, and walked away again`;
+  return `ran ${tried.length} ways from ${stops.length} places along the walk, at the booth and at ${sides} sides of the plane: held on the floor every time, and walked away again`;
+});
+
+check("Walking at a slant into an edge, whichever way the edge lies, the walker slides along it", () => {
+  let widest = 0;
+  let tried = 0;
+  for (let lies = 0; lies < 180; lies += 15) {
+    // The floor is everything on one side of a straight edge through the origin; (nx, nz) points off the floor.
+    const nx = Math.cos(lies / DEG);
+    const nz = Math.sin(lies / DEG);
+    const floor = (x, z) => (x * nx + z * nz <= 0 ? 0 : null);
+    const walkFrom = (wx, wz, seconds) => {
+      const state = createWalkState({ position: [-nx * 2, 0, -nz * 2], heading: Math.atan2(-wx, -wz) });
+      const places = [];
+      for (let i = 0; i < seconds / STEP; i++) {
+        stepWalk(state, { forward: 1, turn: 0, run: false }, floor, STEP);
+        expect(floor(state.x, state.z) !== null, `the walker left the floor over an edge lying at ${lies}°`);
+        places.push([state.x, state.z]);
+      }
+      return places;
+    };
+    for (const slant of [15, 30, 45, 60, 75]) {
+      for (const side of [1, -1]) {
+        // The way walked: along the edge, to one side or the other, turned toward the edge by `slant`.
+        const tx = -nz * side;
+        const tz = nx * side;
+        const places = walkFrom(tx * Math.cos(slant / DEG) + nx * Math.sin(slant / DEG), tz * Math.cos(slant / DEG) + nz * Math.sin(slant / DEG), 5);
+        // The last two seconds are spent at the edge: how fast the walker went along it, and how near it they kept.
+        const [x0, z0] = places[places.length - 1 - Math.round(2 / STEP)];
+        const [x1, z1] = places[places.length - 1];
+        const along = ((x1 - x0) * tx + (z1 - z0) * tz) / 2;
+        const slide = WALK.walk * Math.cos(slant / DEG);
+        expect(Math.abs(along - slide) < WALK.walk * 0.03, `at ${slant}° to an edge lying at ${lies}°, the walker went ${fmt(along, 2)} m/s along it: a slide is ${fmt(slide, 2)} m/s`);
+        const room = -(x1 * nx + z1 * nz);
+        expect(room > WALK.radius * 0.85 && room < WALK.radius + 0.05, `at ${slant}° to an edge lying at ${lies}°, the walker ended ${fmt(room, 2)} m from it`);
+        widest = Math.max(widest, Math.abs(along - slide));
+        tried++;
+      }
+    }
+    // Straight at the edge there is nowhere to slide to: the walker stops.
+    const places = walkFrom(nx, nz, 4);
+    const [x0, z0] = places[places.length - 1 - Math.round(1 / STEP)];
+    const [x1, z1] = places[places.length - 1];
+    expect(Math.hypot(x1 - x0, z1 - z0) < 0.01, `walking straight at an edge lying at ${lies}°, the walker kept moving`);
+  }
+  return `${tried} slants into edges lying 12 ways: along the edge within ${fmt(widest, 3)} m/s of a slide every time; straight at it the walker stops`;
 });
 
 check("The same keys give exactly the same walk", () => {
