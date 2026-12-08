@@ -191,6 +191,11 @@ export interface WalkToPlane {
   plane: { position: Vec3Tuple; heading: number; reach: number };
   /** Where the flight starts once the walker is aboard: the plane leaves the gate along this. */
   takeoff: SpawnPoint;
+  /**
+   * The sight the walk leads up to, if it is something to look up at: the middle of the gate's opening. While the
+   * walker faces it from a distance the camera tips up toward it, so it is in the view without the mouse.
+   */
+  landmark?: Vec3Tuple;
 }
 
 /**

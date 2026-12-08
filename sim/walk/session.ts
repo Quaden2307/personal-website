@@ -17,9 +17,8 @@ import type { Pilot, Sim } from "../core/sim";
 import type { WalkToPlane } from "../core/types";
 import type { FlightSession } from "../flight/session";
 import type { LookInput } from "../input/controls";
-import type { Mesh } from "three/webgpu";
 import { WalkCamera } from "./camera";
-import { createFloorPreview } from "./floor-preview";
+import { createFloorPreview, type FloorPreview } from "./floor-preview";
 import { createWalkState, placeWalker, stepWalk, within, wrapHeading, type WalkInput, type WalkState } from "./motion";
 import { Walker, type WalkerPose } from "./walker";
 
@@ -61,7 +60,7 @@ export interface WalkDebugHandle {
   restart(): void;
   /** Holds the view turned this far around the walker (degrees), as the mouse would; null lets it swing back. */
   setLook(angles: { yaw: number; pitch: number } | null): void;
-  /** Draws the floor the walker may stand on as a chequered sheet, to check it against the scenery (sim/walk/floor-preview.ts). */
+  /** Draws the floor the walker may stand on as a chequered sheet and the landmark as a marker, to check them against the scenery (sim/walk/floor-preview.ts). */
   showFloor(on: boolean): void;
 }
 
@@ -94,7 +93,7 @@ export class WalkSession implements Pilot {
   private jumped = true;
   private listener: WalkListener = {};
   /** The walkable floor drawn for checking (WalkDebugHandle.showFloor). */
-  private floorPreview: Mesh | null = null;
+  private floorPreview: FloorPreview | null = null;
 
   constructor(
     private readonly sim: Sim,
@@ -104,7 +103,7 @@ export class WalkSession implements Pilot {
     const world = sim.world;
     this.state = createWalkState(route.start);
     this.walker = new Walker(sim.scene, world.collision, world.bounds.ceiling + 100);
-    this.camera = new WalkCamera(sim.camera, world.collision, route.floor);
+    this.camera = new WalkCamera(sim.camera, world.collision, route.floor, route.landmark);
     flight.park(route.plane);
     this.camera.avoid(flight.parkedPlane);
     this.refresh();
@@ -195,12 +194,8 @@ export class WalkSession implements Pilot {
   dispose(): void {
     if (window.__sim?.walk) delete window.__sim.walk;
     this.listener = {};
-    if (this.floorPreview) {
-      this.floorPreview.removeFromParent();
-      this.floorPreview.geometry.dispose();
-      (this.floorPreview.material as { dispose(): void }).dispose();
-      this.floorPreview = null;
-    }
+    this.floorPreview?.dispose();
+    this.floorPreview = null;
     this.walker.dispose();
     this.flight.dispose();
   }
@@ -343,9 +338,9 @@ export class WalkSession implements Pilot {
       showFloor: (on) => {
         if (on) {
           this.floorPreview ??= createFloorPreview(this.route);
-          this.sim.scene.add(this.floorPreview);
+          this.sim.scene.add(this.floorPreview.object);
         } else {
-          this.floorPreview?.removeFromParent();
+          this.floorPreview?.object.removeFromParent();
         }
         this.sim.requestFrame();
       },

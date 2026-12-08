@@ -409,6 +409,15 @@
   background-color: rgba(8, 12, 16, 0.3);
 }
 
+/* At the gate the start card stands to one side of a wide window, so the stairs and the gate show beside it. */
+@media (min-width: 80rem) {
+  .centre[data-aside="true"] {
+    justify-items: start;
+    padding-inline-start: clamp(2rem, 5vw, 6rem);
+    background: linear-gradient(90deg, rgba(8, 12, 16, 0.42), rgba(8, 12, 16, 0.08) 55%, rgba(8, 12, 16, 0));
+  }
+}
+
 .card {
   inline-size: min(31rem, 100%);
   padding: 1.6rem 1.7rem 1.5rem;

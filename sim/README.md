@@ -26,7 +26,7 @@ The simulator behind `/fly`: a small plane, a magic carpet or a Chinese dragon f
 - Nothing calls `Math.random()`. Random numbers come from `ctx.rng(label)`, which is derived from the seed, so any frame can be reproduced.
 - A world adds everything it shows to the scene itself, lights and sky included, and exposes a distance field if the plane can collide with it. See `WorldModule` in `sim/core/types.ts`.
 - The vehicle takes its light from the world's first directional light (the sun) and first hemisphere light (the sky). It has a sun of its own that copies the world's, casts the vehicle's shadow onto itself from a small shadow map, and dims where the world's distance field puts rock between the vehicle and the sun (`sim/flight/lighting.ts`). The vehicle's parts are on layer 5 as well as layer 0, so keep layer 5 free in worlds.
-- A world that wants the visit to start on foot describes the walk in `WorldModule.walk` (`WalkToPlane` in `sim/core/types.ts`): where the walker starts, the floor they may stand on, where the ticket is taken, where the plane waits and where it takes off from. The world draws the place; `sim/walk/` draws the walker and the waiting plane. The walker takes the world's own lights, like the scenery, and draws their own shadow on the ground; the plane's shadow on the ground under it comes from the vehicle's own sun (`VehicleLighting.groundShadow`), so the floor under the plane must be flat.
+- A world that wants the visit to start on foot describes the walk in `WorldModule.walk` (`WalkToPlane` in `sim/core/types.ts`): where the walker starts, the floor they may stand on, where the ticket is taken, where the plane waits and where it takes off from, and optionally a `landmark` (the middle of the gate's opening) that the camera tips up toward while the walker faces it from a distance. The world draws the place; `sim/walk/` draws the walker and the waiting plane. The walker takes the world's own lights, like the scenery, and draws their own shadow on the ground; the plane's shadow on the ground under it comes from the vehicle's own sun (`VehicleLighting.groundShadow`), so the floor under the plane must be flat.
 - A paused view is not drawn over and over. It is drawn for half a second after something changes (the camera, the clock, the window's size, the vehicle), and about once a second after that, less often where a frame is expensive. Code that changes the picture while the simulation is paused calls `sim.requestFrame()`. A pilot that keeps moving the camera while paused (looking around does) does it in `Pilot.whilePaused()`, which returns true when the view changed.
 - Reference photos are stock images. They are never committed.
 
@@ -67,7 +67,7 @@ With `walk=1` the visit starts on foot on the plaza below the gate. The walker n
 | `Esc` or `P` | Pause |
 | `R` | Back to where the walk starts, without a ticket |
 
-The walker keeps to the floor the world allows, with a little room all round, and slides along its edges and walls. Once in the air, `R` starts the flight again from the gate's takeoff point, and the pause menu has "Walk from the plaza again".
+The walker keeps to the floor the world allows, with a little room all round, and slides along its edges and walls. Where the world names a landmark, the view tips up toward it by itself while the walker faces it from a distance, as far as it can with the walker's feet still in the view; the mouse looks around from there. Once in the air, `R` starts the flight again from the gate's takeoff point, and the pause menu has "Walk from the plaza again".
 
 ## Flying
 
@@ -155,6 +155,6 @@ With the visit starting on foot there is also `__sim.walk`, for walking by scrip
 | `__sim.walk.board()` | Straight into the air from the gate, without the walk or the fade |
 | `__sim.walk.restart()` | Back to the plaza, on foot, without a ticket |
 | `__sim.walk.setLook({ yaw, pitch })` | Holds the view turned around the walker (degrees), as the mouse would; `null` lets it swing back |
-| `__sim.walk.showFloor(true)` | Draws the floor the walker may stand on as a chequered sheet, to check it against the drawn plaza, stairs and gate |
+| `__sim.walk.showFloor(true)` | Draws the floor the walker may stand on as a chequered sheet, to check it against the drawn plaza, stairs and gate, and the landmark as a bright marker |
 
 A flight starts paused behind its start card. For an exact, repeatable flight, keep it paused and step it: `__sim.pause()`, `__sim.flight.setInput({ turn: 1 })`, then `__sim.step(1 / 60)` as many times as needed and `await __sim.renderOnce()`.

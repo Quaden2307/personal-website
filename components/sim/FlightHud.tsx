@@ -472,7 +472,7 @@ export default function FlightHud({
       {tuningOpen && flying && <TuningPanel key={options.vehicle} flight={flight} onClose={() => setTuningOpen(false)} />}
 
       {phase === "start" && (
-        <div className={styles.centre}>
+        <div className={styles.centre} data-aside={walk ? "true" : undefined}>
           <section className={styles.card} data-sim-ui data-sim-start role="dialog" aria-labelledby="fly-start-title">
             <h1 id="fly-start-title" className={styles.title}>
               {walk ? "At the gate" : "Flight test"}

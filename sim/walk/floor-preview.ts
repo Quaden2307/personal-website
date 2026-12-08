@@ -1,9 +1,10 @@
 /**
- * The floor the walker may stand on, drawn as a pale chequered sheet. It is
- * only for checking: where the scenery of the walk is not drawn yet it shows
- * what there is to walk on, and where it is drawn it shows whether the drawn
- * plaza, stairs and gate sit where the walk says they do. Shown with
- * `__sim.walk.showFloor(true)`.
+ * The floor the walker may stand on, drawn as a pale chequered sheet, and the
+ * sight the camera tips up toward (WalkToPlane.landmark), drawn as a bright
+ * marker. It is only for checking: where the scenery of the walk is not drawn
+ * yet it shows what there is to walk on, and where it is drawn it shows
+ * whether the drawn plaza, stairs and gate sit where the walk says they do.
+ * Shown with `__sim.walk.showFloor(true)`.
  */
 import * as THREE from "three/webgpu";
 import { float, mix, mod, positionWorld, vec3 } from "three/tsl";
@@ -16,8 +17,15 @@ const MARGIN = 45;
 const LIFT = 0.03;
 /** A square of the sheet is left out where the floor steps by more than this across it (m): a wall or a drop. */
 const MOST_STEP = 0.45;
+/** The landmark's marker is this far across (m): it is seen from a hundred metres and more. */
+const MARKER_SIZE = 3;
 
-export function createFloorPreview(route: WalkToPlane): THREE.Mesh {
+export interface FloorPreview {
+  readonly object: THREE.Object3D;
+  dispose(): void;
+}
+
+export function createFloorPreview(route: WalkToPlane): FloorPreview {
   // The walk's own places say roughly where its floor is.
   const places = [route.start.position, route.ticket.position, route.plane.position, route.takeoff.position];
   const x0 = Math.floor(Math.min(...places.map((place) => place[0])) - MARGIN);
@@ -60,5 +68,26 @@ export function createFloorPreview(route: WalkToPlane): THREE.Mesh {
   mesh.name = "walk floor preview";
   mesh.castShadow = false;
   mesh.receiveShadow = false;
-  return mesh;
+  const owned: { dispose(): void }[] = [geometry, material];
+
+  if (route.landmark) {
+    const markerGeometry = new THREE.OctahedronGeometry(MARKER_SIZE / 2);
+    const markerMaterial = new THREE.MeshBasicNodeMaterial({ color: 0xff3df2, depthTest: false, transparent: true });
+    const marker = new THREE.Mesh(markerGeometry, markerMaterial);
+    marker.name = "walk landmark";
+    marker.position.set(...route.landmark);
+    marker.renderOrder = 2;
+    marker.castShadow = false;
+    marker.receiveShadow = false;
+    mesh.add(marker);
+    owned.push(markerGeometry, markerMaterial);
+  }
+
+  return {
+    object: mesh,
+    dispose() {
+      mesh.removeFromParent();
+      for (const thing of owned) thing.dispose();
+    },
+  };
 }
