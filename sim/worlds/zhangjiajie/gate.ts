@@ -129,11 +129,14 @@ export const LANTERN_HALF = 0.3;
 export const PLANE = { z: PASSAGE.south - 12, reach: 9 } as const;
 
 /**
- * Where the flight starts: on the axis in the arch's far mouth, `height` above the paved floor. The plane
- * is carried there from where it waits, along the floor and up: a vehicle flying on its own needs more
- * room under it than it has standing on the floor (see the vehicles' radius in sim/flight/profile.ts).
+ * Where the plane is handed to the flight model: on the axis 30 m out past the arch's far mouth, `height`
+ * above the paved floor. After boarding it runs along the paving from where it waits, lifts off a little
+ * before the paving's far end and climbs gently to this point (sim/flight/takeoff.ts). Out here the run
+ * is the whole paving and the climb is shallow; with the point in the mouth itself the plane had to hop
+ * up within a few metres. There is room all round it: the mountain's far face falls away from the end of
+ * the passage, and what grows in front of the arch is kept low (see `forest`).
  */
-export const TAKEOFF = { z: PASSAGE.north + 2, height: 9 } as const;
+export const TAKEOFF = { z: PASSAGE.north - 30, height: 5.5 } as const;
 
 /** The sight the walk's camera turns up toward (WalkToPlane.landmark): this far above the paved floor, in the middle of the passage. */
 const LANDMARK_HEIGHT = 38;
