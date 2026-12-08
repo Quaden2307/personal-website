@@ -337,15 +337,17 @@ const createWorld: WorldFactory = () => {
       // Air.
       const noise = await createNoiseVolume(ctx.rng("zhangjiajie/mist"));
       owned.push(noise);
+      // The low sun's beam through the gate lights the air in its passage.
+      const gateGlow = createGateGlow(sky.uniforms.sunDirection, camera);
+      scene.add(gateGlow.study);
       fog = createFog(atmosphere, sky, noise, camera, {
         steps: MIST_STEPS[ctx.quality],
         resolutionScale: MIST_SCALE[ctx.quality],
         lightSamples: MIST_LIGHT[ctx.quality].samples,
         skySample: MIST_LIGHT[ctx.quality].sky,
-        // The low sun's beam through the gate lights the air in its passage.
-        glow: createGateGlow(sky.uniforms.sunDirection, camera),
+        glow: gateGlow.light,
       });
-      owned.push(fog);
+      owned.push(fog, gateGlow);
 
       if (ctx.debug) {
         const { x, z } = assets.data.viewpoint;

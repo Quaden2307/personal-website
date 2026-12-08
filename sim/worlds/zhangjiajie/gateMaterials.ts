@@ -2,6 +2,7 @@ import * as THREE from "three/webgpu";
 import { abs, attribute, cameraPosition, clamp, cos, dFdx, dFdy, diffuseColor, dot, float, floor, fract, hash, length, max, min, mix, normalWorldGeometry, positionLocal, positionWorld, pow, reflect, smoothstep, step, vec2, vec3 } from "three/tsl";
 import { noise3 } from "../../atmosphere/noise";
 import type { Sky } from "../../atmosphere/sky";
+import type { StudyVariants } from "../../core/types";
 import { FLOOR, FOOT, HEADING, MOUNTAIN, PASSAGE } from "./gate";
 import { PANEL_HEIGHT, TIMBER } from "./gateMasonry";
 import { bumpNormal } from "./materials";
@@ -324,4 +325,49 @@ export function createRoofMaterial(sky: Sky): THREE.MeshStandardNodeMaterial {
   material.normalNode = bumpNormal(rib.mul(0.022).mul(seen));
   material.emissiveNode = skyShine(sky, 0.5);
   return material;
+}
+
+/** The colour of a part drawn flat for the frame study: a mid grey-green, as the study's own flat colour is (sim/core/perf-study.ts), so that the mist and the glow over it do about the same work as over the gate. */
+const STUDY_FLAT = 0x6b7466;
+
+/** The other ways the gate offers to draw a part of it (see offerStudy), as the frame study names them. */
+const STUDY_WAYS = {
+  flat: { name: "flat", label: "one flat colour (same shapes, no shading)" },
+  hidden: { name: "hidden", label: "not drawn" },
+} as const;
+
+/**
+ * Offers the frame study (`?perf=study`; see StudyVariants in sim/core/types.ts) another way to draw one
+ * part of what is built at the gate, on every material the part is drawn with, so that the study can say
+ * what the part costs where it fills the view:
+ * - "flat": one colour on the same shapes, with no light, shadow or pattern worked out. The time it saves
+ *   is what shading the part costs.
+ * - "hidden": not drawn at all, in the view or in the sun's shadows.
+ * Each material's other one is made when first asked for, and freed with it.
+ */
+export function offerStudy(part: string, way: keyof typeof STUDY_WAYS, materials: readonly THREE.Material[]): void {
+  const ways = [STUDY_WAYS[way]];
+  for (const material of materials) {
+    let other: THREE.MeshBasicNodeMaterial | null = null;
+    const study: StudyVariants = {
+      part,
+      ways,
+      get(name) {
+        if (name !== way) return undefined;
+        if (!other) {
+          other = new THREE.MeshBasicNodeMaterial({ color: STUDY_FLAT });
+          other.name = `${part} (${way})`;
+          other.side = material.side;
+          // three.js leaves out of every pass whatever is drawn with a material that is not visible.
+          other.visible = way !== "hidden";
+        }
+        return other;
+      },
+    };
+    material.userData.studyVariants = study;
+    material.addEventListener("dispose", () => {
+      other?.dispose();
+      other = null;
+    });
+  }
 }

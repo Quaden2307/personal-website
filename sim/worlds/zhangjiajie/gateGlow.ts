@@ -1,6 +1,7 @@
 import * as THREE from "three/webgpu";
 import { Fn, If, dot, exp, float, max, min, uniform, vec3 } from "three/tsl";
 import type { ViewRay } from "../../atmosphere/fog";
+import type { StudyVariants } from "../../core/types";
 import { CENTRE, FLOOR, HEADING, PASSAGE, ROCK_UNDER } from "./gate";
 
 type Vec3Node = THREE.Node<"vec3">;
@@ -31,18 +32,44 @@ const SEEN_WITHIN = 1500;
 const LOW = [-(PASSAGE.halfWidth + 8), FLOOR.y - ROCK_UNDER - 1, PASSAGE.north + 2] as const;
 const HIGH = [PASSAGE.halfWidth + 8, FLOOR.y + PASSAGE.wall + PASSAGE.top + 5, PASSAGE.south - 2] as const;
 
+/** The glow, as createGateGlow gives it: the light for the fog, and a switch for the frame study. */
+export interface GateGlow {
+  /** What to hand the fog as its `glow`. */
+  light(ray: ViewRay): Vec3Node;
+  /**
+   * A mesh that draws nothing, to put in the scene, through which the frame study (`?perf=study`) can time
+   * the glow. The glow is worked out in the fog's pass, not by a material on any mesh, and the study only
+   * knows how to give meshes another material (StudyVariants in sim/core/types.ts). So this mesh's material
+   * offers the study the way "off", and for as long as the mesh is drawn that way the sum is skipped for
+   * every pixel, as it is far from the gate: the time that saves is what the glow costs.
+   */
+  readonly study: THREE.Mesh;
+  dispose(): void;
+}
+
 /**
  * @param sunDirection Toward the sun, in the world: a unit vector, as the sky has it.
  * @param camera       The camera the frame is drawn from.
- * @returns What to hand the fog as its `glow`.
  */
-export function createGateGlow(sunDirection: THREE.Node<"vec3">, camera: THREE.Camera): (ray: ViewRay) => Vec3Node {
+export function createGateGlow(sunDirection: THREE.Node<"vec3">, camera: THREE.Camera): GateGlow {
   const cosH = Math.cos(HEADING);
   const sinH = Math.sin(HEADING);
-  const near = uniform(0).onRenderUpdate(() => (Math.hypot(camera.position.x - CENTRE[0], camera.position.z - CENTRE[1]) < SEEN_WITHIN ? 1 : 0));
+
+  const on = new THREE.MeshBasicNodeMaterial();
+  on.name = "gate glow";
+  const off = new THREE.MeshBasicNodeMaterial();
+  off.name = "gate glow (off)";
+  const offer: StudyVariants = { part: "gate glow", ways: [{ name: "off", label: "left out" }], get: (name) => (name === "off" ? off : undefined) };
+  on.userData.studyVariants = offer;
+  const nothing = new THREE.BufferGeometry();
+  const study = new THREE.Mesh(nothing, on);
+  study.name = "gate-glow";
+  study.visible = false;
+
+  const near = uniform(0).onRenderUpdate(() => (study.material !== off && Math.hypot(camera.position.x - CENTRE[0], camera.position.z - CENTRE[1]) < SEEN_WITHIN ? 1 : 0));
   // Into the gate's frame: x across the arch, z along it, heights as in the world.
   const turned = (v: Vec3Node): Vec3Node => vec3(v.x.mul(cosH).sub(v.z.mul(sinH)), v.y, v.x.mul(sinH).add(v.z.mul(cosH)));
-  return (ray) =>
+  const light = (ray: ViewRay): Vec3Node =>
     Fn(() => {
       const glow = vec3(0).toVar();
       If(near.greaterThan(0.5), () => {
@@ -71,4 +98,15 @@ export function createGateGlow(sunDirection: THREE.Node<"vec3">, camera: THREE.C
       });
       return glow;
     })();
+
+  return {
+    light,
+    study,
+    dispose() {
+      study.removeFromParent();
+      nothing.dispose();
+      on.dispose();
+      off.dispose();
+    },
+  };
 }

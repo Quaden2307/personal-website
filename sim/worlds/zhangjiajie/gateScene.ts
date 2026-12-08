@@ -6,7 +6,7 @@ import { sunlightAt } from "../../flight/lighting";
 import { FIGURE } from "../../walk/figure";
 import { BOOTH, CENTRE, FLOOR, HEADING, PAVILIONS, PEOPLE, PLAZA, STAIRS, stairHeight, standingAt, toLocal, toWorld } from "./gate";
 import { buildGate } from "./gateMasonry";
-import { createFigureMaterial, createPavingMaterial, createRoofMaterial, createStepsMaterial, createTimberMaterial, createWallMaterial } from "./gateMaterials";
+import { createFigureMaterial, createPavingMaterial, createRoofMaterial, createStepsMaterial, createTimberMaterial, createWallMaterial, offerStudy } from "./gateMaterials";
 
 /**
  * What is built at the gate, put in the world: the plaza, the stairway, the paved floor through the
@@ -111,6 +111,8 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   const stone = createWallMaterial();
   const materials = { paving: createPavingMaterial(options.sky), steps: createStepsMaterial(options.sky), walls: stone, rails: stone, timber: createTimberMaterial(), roofs: createRoofMaterial(options.sky) };
   owned.push(materials.paving, materials.steps, stone, materials.timber, materials.roofs);
+  // The frame study can draw all of it in one flat colour, to time what its patterns and its light cost.
+  offerStudy("gate stonework", "flat", [materials.paving, materials.steps, stone, materials.timber, materials.roofs]);
   // The paving and the steps lie flat on what they are built on, and a balustrade's posts are far finer
   // than the texels of the sun's shadows: none of them is drawn into those.
   const casts = { paving: false, steps: false, walls: true, rails: false, timber: true, roofs: true };
@@ -209,6 +211,9 @@ export function createGateScene(options: GateSceneOptions): GateScene {
       if (underRoof(person.x, person.z)) sunlit.setX(i, 0);
     });
   }
+
+  // The frame study can leave the people out, shadows and all, to time what drawing them costs.
+  offerStudy("gate people", "hidden", [bodyMaterial, headMaterial, eyeMaterial, shadowMaterial]);
 
   bodies.name = "gate-bodies";
   heads.name = "gate-heads";
