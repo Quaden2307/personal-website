@@ -54,8 +54,16 @@ export interface VehicleLighting {
    * coarsely to show a vehicle's. Lay it on the ground under the vehicle, inside the sphere given to `update`. Null
    * where the vehicle draws no shadow of its own (low quality).
    */
-  groundShadow(size: number): THREE.Mesh | null;
+  groundShadow(size: number): GroundShadow | null;
   dispose(): void;
+}
+
+/** The vehicle's shadow on flat ground (VehicleLighting.groundShadow). */
+export interface GroundShadow {
+  /** The sheet the shadow is drawn on: lay it on the ground under the vehicle. */
+  readonly sheet: THREE.Mesh;
+  /** How much of the shadow shows, 0 to 1: all of it on the ground, less as the vehicle leaves the ground. */
+  show(share: number): void;
 }
 
 export interface VehicleLightingOptions {
@@ -350,7 +358,8 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
       geometry.rotateX(-Math.PI / 2);
       // Black, as much as the sky's own light on the ground leaves of it; drawn over the ground it lies on.
       const material = new THREE.ShadowNodeMaterial({ color: 0x0a0e18, depthWrite: false });
-      material.opacityNode = groundDarkness;
+      const shown = uniform(1);
+      material.opacityNode = groundDarkness.mul(shown);
       material.lightsNode = lightsNode;
       material.polygonOffset = true;
       material.polygonOffsetFactor = -2;
@@ -360,7 +369,12 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
       sheet.receiveShadow = true;
       sheet.castShadow = false;
       sheets.push(sheet);
-      return sheet;
+      return {
+        sheet,
+        show(share) {
+          shown.value = Math.min(1, Math.max(0, share));
+        },
+      };
     },
     dispose() {
       for (const sheet of sheets) {

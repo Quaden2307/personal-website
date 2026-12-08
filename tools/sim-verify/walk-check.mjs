@@ -6,9 +6,10 @@
 // same way every time. It knows nothing of how the world lays the walk out: it
 // asks the page where the walk starts, for its floor, the ticket and the plane,
 // finds a way across the floor (way.mjs), and holds the keys that walk it. It
-// presses E for the ticket and Enter to board, flies out hands off, and comes
-// back to walk again from the pause menu. A frame of the page is saved at each
-// stop and every few seconds of the walk.
+// presses E for the ticket and Enter to board, watches the plane's run from the
+// gate where the gate has room for one, flies out hands off, and comes back to
+// walk again from the pause menu. A frame of the page is saved at each stop and
+// every few seconds of the walk.
 //
 //   npm run build && npx next start               (in one terminal)
 //   node tools/sim-verify/walk-check.mjs --world zhangjiajie --quality low
@@ -281,26 +282,57 @@ try {
         if (!flying) {
           problems.push("Three seconds after boarding the plane had still not taken off.");
         } else {
-          await step(1);
-          await frame("airborne", "a second after takeoff");
-          const flight = await page.evaluate(
-            ({ seconds, tick }) => {
-              const sim = window.__sim;
-              let crashed = null;
-              let broken = null;
-              for (let i = 0; i < Math.round(seconds / tick); i++) {
-                sim.step(tick);
-                const s = sim.flight.state();
-                if (broken === null && ![s.x, s.y, s.z, s.speed, s.yaw, s.pitch, s.roll].every(Number.isFinite)) broken = JSON.stringify(s);
-                if (crashed === null && s.crash > 0) crashed = { after: (i + 1) * tick, x: s.x, y: s.y, z: s.z };
-              }
-              return { crashed, broken, state: sim.flight.state() };
-            },
-            { seconds: flyFor, tick: TICK },
-          );
-          if (flight.broken) problems.push(`In the air the flight's state is not a number: ${flight.broken}`);
-          if (flight.crashed) problems.push(`Flown hands off from the takeoff, the plane crashed after ${fmt(flight.crashed.after)} s at ${spot(flight.crashed)}.`);
-          await frame("flying", `${fmt(flyFor + 1, 0)} s after takeoff, hands off: at ${spot(flight.state)}, ${fmt(flight.state.speed)} m/s`);
+          /**
+           * Steps the flight hands off until `done(state)` or for `seconds`, watching for rock and for numbers that
+           * are not numbers. Returns what happened and the seconds it took.
+           */
+          const flyOn = (seconds, until = null) =>
+            page.evaluate(
+              ({ seconds, until, tick }) => {
+                const sim = window.__sim;
+                let crashed = null;
+                let scraped = null;
+                let broken = null;
+                let time = 0;
+                while (time < seconds && !(until !== null && sim.flight.state().takeoff >= until)) {
+                  sim.step(tick);
+                  time += tick;
+                  const s = sim.flight.state();
+                  if (broken === null && ![s.x, s.y, s.z, s.speed, s.yaw, s.pitch, s.roll].every(Number.isFinite)) broken = JSON.stringify(s);
+                  if (crashed === null && s.crash > 0) crashed = { after: time, x: s.x, y: s.y, z: s.z };
+                  if (scraped === null && s.shake > 0) scraped = { after: time, x: s.x, y: s.y, z: s.z };
+                }
+                return { crashed, scraped, broken, time, state: sim.flight.state() };
+              },
+              { seconds, until, tick: TICK },
+            );
+          const report = (flight, when) => {
+            if (flight.broken) problems.push(`${when} the flight's state is not a number: ${flight.broken}`);
+            if (flight.crashed) problems.push(`${when} the plane crashed after ${fmt(flight.crashed.after)} s at ${spot(flight.crashed)}.`);
+            else if (flight.scraped) problems.push(`${when} the plane scraped rock after ${fmt(flight.scraped.after)} s at ${spot(flight.scraped)}.`);
+          };
+
+          // Where the gate has room, the plane first runs along the ground to the takeoff point (sim/flight/takeoff.ts).
+          const ran = (await page.evaluate(() => window.__sim.info().pilotInfo.takeoffRun)) ?? "";
+          if (ran === "yes") {
+            await step(0.6);
+            await frame("run-start", "the plane about to run from the gate");
+            const half = await flyOn(30, 0.6);
+            await frame("run", `on its run: at ${spot(half.state)}, ${fmt(half.state.speed)} m/s`);
+            const rest = await flyOn(30, 1);
+            report(half, "On its run from the gate");
+            report(rest, "On its run from the gate");
+            if (rest.state.takeoff < 1) problems.push("Half a minute after boarding the plane was still on its run from the gate.");
+            console.log(`The plane ran from the gate for ${fmt(half.time + rest.time + 0.6)} s and left the ground behind at ${spot(rest.state)}, ${fmt(rest.state.speed)} m/s.`);
+            await frame("airborne", "at the end of the run, the flight now the pilot's");
+          } else {
+            console.log(`The plane flies from the takeoff point at once (${String(ran).replace(/^no: /, "")}).`);
+            await step(1);
+            await frame("airborne", "a second after takeoff");
+          }
+          const flight = await flyOn(flyFor);
+          report(flight, "Flown hands off from the takeoff,");
+          await frame("flying", `${fmt(flyFor, 0)} s on, hands off: at ${spot(flight.state)}, ${fmt(flight.state.speed)} m/s`);
 
           // ----- Back to the plaza from the pause menu ----------------------
 

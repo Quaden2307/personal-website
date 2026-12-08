@@ -7,7 +7,8 @@
 // nothing but the pilot steers, the world's edge holds the plane in without
 // turning it, a crash puts it back somewhere safe. The walk to the plane is
 // arithmetic too, so it is walked here as well: from the plaza to the ticket
-// booth, up the stairs and to the plane, and into everything in the way.
+// booth, up the stairs and to the plane, and into everything in the way. So is
+// the plane's run from the gate into the air, which is followed step by step.
 //
 //   npm run sim:flight-check
 //
@@ -27,6 +28,7 @@ const { FlightPath, pullShare, upVector } = await load("sim/flight/path.ts");
 const { BodyLine, PATH_LENGTH, RINGS, BODY_START, BODY_END } = await load("sim/flight/dragon/body.ts");
 const { buildLayout, createCollision, SPAWN } = await load("sim/worlds/greybox/layout.ts");
 const { createRng } = await load("sim/core/rng.ts");
+const { planTakeoff, takeoffAt, emptyMoment } = await load("sim/flight/takeoff.ts");
 const { createWalkState, placeWalker, stepWalk, within, WALK } = await load("sim/walk/motion.ts");
 const { createWalk } = await load("sim/worlds/zhangjiajie/gate.ts");
 
@@ -568,6 +570,166 @@ check("Moved rather than flown, the dragon's body starts again straight behind i
   const along = (last.x - 5000) * Math.sin(0.5) + (last.z - 5000) * Math.cos(0.5);
   expect(Math.abs(along - wanted) < 1e-6, "the new path is not straight behind the new heading");
   return `${path.count} points laid ${fmt(wanted, 2)} m straight back from the new spot`;
+});
+
+// ----- The run from the gate ---------------------------------------------------
+
+/** The plane's wing tips are this far from its middle (m), and its origin stands this far above its wheels (m). */
+const HALF_SPAN = 5.5;
+const ABOVE_WHEELS = 1.5;
+
+/**
+ * A gate laid out for a run: level ground at 100 m that ends `ground` m ahead of the plane, which faces north, and a
+ * takeoff point `ahead` m on. A `person` ([x, z]) stands on the ground, which leaves a gap in the floor around them.
+ */
+function gateSite({ ahead = 80, up = 3, ground = 50, speed = 45, aside = 0, heading = 0, collision, person = null } = {}) {
+  return {
+    parked: { x: 0, y: 100 + ABOVE_WHEELS, z: 0, heading: 0 },
+    ground: 100,
+    takeoff: { position: [aside, 100 + ABOVE_WHEELS + up, -ahead], heading, speed },
+    cruiseSpeed: plane.cruiseSpeed,
+    slowestSpeed: plane.minSpeed,
+    halfSpan: HALF_SPAN,
+    // No floor under the plane itself, as at a real gate.
+    floor: (x, z) => {
+      if (Math.abs(x) < 6 && Math.abs(z) < 5) return null;
+      if (person && Math.hypot(x - person[0], z - person[1]) < 0.6) return null;
+      return z > -ground && z < 30 && Math.abs(x) < 20 ? 100 : null;
+    },
+    collision,
+  };
+}
+
+/** Follows a run step by step, checking that it is one smooth motion. Returns what it found on the way. */
+function followRun(run) {
+  const now = emptyMoment();
+  const steps = Math.ceil(run.duration / STEP);
+  let last = { ...takeoffAt(run, 0, now) };
+  expect(last.x === run.from.x && last.y === run.from.y && last.z === run.from.z && last.speed === 0, "the run does not start standing where the plane waits");
+  let steepest = 0;
+  let liftedAt = null;
+  for (let i = 1; i <= steps; i++) {
+    takeoffAt(run, i * STEP, now);
+    const moved = Math.hypot(now.x - last.x, now.z - last.z);
+    expect(now.speed >= last.speed - 1e-9, `the plane lost speed ${fmt(i * STEP, 2)} s into the run`);
+    expect(moved <= Math.max(now.speed, last.speed) * STEP * 1.01 + 1e-9, `the plane jumped ${fmt(moved, 2)} m in one step ${fmt(i * STEP, 2)} s into the run`);
+    expect(now.y >= last.y - 1e-9, `the plane sank ${fmt(i * STEP, 2)} s into the run`);
+    expect(now.pitch >= 0, `the nose pointed down ${fmt(i * STEP, 2)} s into the run`);
+    // The nose points along the way the plane is going.
+    if (moved > 1e-6) expect(Math.abs(Math.atan2(now.y - last.y, moved) - (now.pitch + last.pitch) / 2) < 0.01, `the nose is off the path ${fmt(i * STEP, 2)} s into the run`);
+    if (liftedAt === null && now.y > run.from.y + 1e-6) liftedAt = Math.hypot(last.x - run.from.x, last.z - run.from.z);
+    steepest = Math.max(steepest, now.pitch);
+    last = { ...now };
+  }
+  expect(Math.hypot(last.x - run.to.x, last.y - run.to.y, last.z - run.to.z) < 1e-9, "the run does not end at the takeoff point");
+  expect(Math.abs(wrapAngle(last.yaw - run.endHeading)) < 1e-9, "the run does not end on the heading the flight leaves on");
+  expect(Math.abs(last.speed - run.speed) < 1e-9 && last.done === 1, "the run does not end at its speed");
+  return { liftedAt: liftedAt ?? run.length, steepest, end: last };
+}
+
+/** The flight as it is handed the plane at the end of a run (FlightSession.stepRun). */
+function flightFromRun(run, end) {
+  const s = createFlightState({ x: end.x, y: end.y, z: end.z, yaw: end.yaw }, plane);
+  s.pitch = end.pitch;
+  s.speed = end.speed / Math.cos(end.pitch);
+  s.vx = -Math.sin(run.heading) * end.speed;
+  s.vy = Math.tan(end.pitch) * end.speed;
+  s.vz = -Math.cos(run.heading) * end.speed;
+  return s;
+}
+
+check("From the gate the plane runs along the ground, lifts off and reaches the takeoff point at speed, in one smooth motion", () => {
+  const run = planTakeoff(gateSite());
+  expect(typeof run !== "string", `no run was laid out: ${run}`);
+  const { liftedAt, steepest, end } = followRun(run);
+  expect(liftedAt <= 50 - 1.5 && liftedAt >= 0.15 * run.length, `the wheels left the ground ${fmt(liftedAt)} m along: the ground ends at 50 m`);
+  expect(steepest * DEG <= 25, `the run climbs at ${fmt(steepest * DEG)}°`);
+  // The flight model takes the plane from the end of the run without a jolt, and climbs away.
+  const s = flightFromRun(run, end);
+  const before = { x: s.x, y: s.y, z: s.z };
+  stepFlight(s, NEUTRAL, plane, openAir, STEP);
+  const first = Math.hypot(s.x - before.x, s.y - before.y, s.z - before.z);
+  expect(Math.abs(first - s.speed * STEP) < 0.02 * s.speed * STEP, `the first step of flight moved ${fmt(first, 3)} m, not ${fmt(s.speed * STEP, 3)} m`);
+  fly(s, plane, openAir, 6);
+  expect(s.y > end.y + 1, `hands off after the run the plane rose only ${fmt(s.y - end.y)} m`);
+  expect(Math.abs(s.pitch) < 0.01 && Math.abs(s.roll) < 1e-9, `six seconds on the plane is not level: pitch ${fmt(s.pitch * DEG)}°`);
+  // A longer and a shorter gate, a higher takeoff point, one a little to the side, and one with people standing clear of the wheels.
+  const others = [
+    gateSite({ ahead: 160, ground: 120, up: 8 }),
+    gateSite({ ahead: 32, ground: 30, up: 1 }),
+    gateSite({ ahead: 60, ground: 20, up: 6 }),
+    gateSite({ aside: 4, heading: 0.05 }),
+    gateSite({ person: [3.4, -30] }),
+    gateSite({ person: [-4, -12] }),
+  ];
+  for (const site of others) {
+    const other = planTakeoff(site);
+    expect(typeof other !== "string", `no run was laid out to a takeoff point ${-site.takeoff.position[2]} m ahead: ${other}`);
+    followRun(other);
+  }
+  return `${fmt(run.length)} m in ${fmt(run.duration)} s: wheels up ${fmt(liftedAt)} m along, climbing ${fmt(steepest * DEG)}° at the end at ${fmt(end.speed)} m/s; then the flight rises ${fmt(s.y - end.y)} m more and levels off`;
+});
+
+check("Where a gate has no room for a run, the plane is told why", () => {
+  const wall = { distance: (x, y, z) => Math.abs(z + 40) - 1, normal: (x, y, z, out) => out };
+  const cases = [
+    [gateSite({ ahead: 8 }), /too short/],
+    [gateSite({ aside: 30 }), /off the way the plane faces/],
+    [gateSite({ heading: 0.4 }), /off the line/],
+    [gateSite({ up: -2 }), /lower/],
+    [gateSite({ ground: 9 }), /too little level ground/],
+    [gateSite({ person: [0.2, -30] }), /something stands on the ground 30 m along/],
+    [gateSite({ person: [-2.2, -8] }), /something stands on the ground 8 m along/],
+    [gateSite({ up: 40 }), /too high/],
+    [gateSite({ collision: wall }), /rock stands in the way/],
+  ];
+  const reasons = [];
+  for (const [site, wanted] of cases) {
+    const answer = planTakeoff(site);
+    expect(typeof answer === "string", "a run was laid out where there is no room for one");
+    expect(wanted.test(answer), `the reason given was "${answer}"`);
+    reasons.push(answer);
+  }
+  return reasons.join("; ");
+});
+
+check("At Zhangjiajie's gate the plane's way out is clear: along the run where there is one, and hands off from the takeoff point", () => {
+  const route = createWalk();
+  const [x, ground, z] = route.plane.position;
+  const run = planTakeoff({
+    parked: { x, y: ground + ABOVE_WHEELS, z, heading: route.plane.heading },
+    ground,
+    takeoff: route.takeoff,
+    cruiseSpeed: plane.cruiseSpeed,
+    slowestSpeed: plane.minSpeed,
+    halfSpan: HALF_SPAN,
+    floor: route.floor,
+    collision: zhangjiajie.collision,
+  });
+  let s;
+  let note;
+  if (typeof run === "string") {
+    // No run: the flight starts at the takeoff point, at its speed.
+    const [tx, ty, tz] = route.takeoff.position;
+    s = createFlightState({ x: tx, y: ty, z: tz, yaw: route.takeoff.heading }, plane);
+    s.speed = route.takeoff.speed ?? plane.cruiseSpeed;
+    s.vx = -Math.sin(s.yaw) * s.speed;
+    s.vz = -Math.cos(s.yaw) * s.speed;
+    note = `no run (${run}): the plane flies from the takeoff point`;
+  } else {
+    const { liftedAt, steepest, end } = followRun(run);
+    s = flightFromRun(run, end);
+    note = `a run of ${fmt(run.length)} m in ${fmt(run.duration)} s, wheels up ${fmt(liftedAt)} m along, ${fmt(steepest * DEG)}° at the end`;
+  }
+  const clear = zhangjiajie.collision.distance(s.x, s.y, s.z);
+  expect(clear > plane.radius, `the flight begins ${fmt(clear)} m from rock, nearer than the plane's ${plane.radius} m`);
+  let nearest = clear;
+  const tally = fly(s, plane, zhangjiajie, 8, (time, state) => {
+    nearest = Math.min(nearest, zhangjiajie.collision.distance(state.x, state.y, state.z));
+    return NEUTRAL;
+  });
+  expect(tally.crashes === 0 && tally.grazes === 0, `flown hands off from the gate the plane touched rock (${tally.grazes} scrapes, ${tally.crashes} crashes)`);
+  return `${note}; hands off for 8 s it came no nearer than ${fmt(nearest)} m to rock`;
 });
 
 // ----- The walk to the plane -------------------------------------------------

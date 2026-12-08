@@ -42,6 +42,11 @@ const PITCH_SHARE = 0.6;
 const LOOK_PITCH_SHARE = 0.55;
 /** The camera keeps at least this far from rock (m). */
 const CLEARANCE = 2.5;
+/**
+ * A vehicle on the ground stands nearer to it than that. The room for the camera is then looked for only from this
+ * far (m) back along the line to the camera, where that line has risen clear of the ground the vehicle stands on.
+ */
+const GROUND_SKIP = 9;
 /** How far the camera keeps from the vehicle's own body, where it is long enough to swing through the view (m). */
 const BODY_CLEARANCE = 1.5;
 /**
@@ -135,6 +140,8 @@ export class ChaseCamera {
   private aside = 0;
   private asideSide = 0;
   private settled = false;
+  /** The vehicle is on the ground (the plane's run at the gate), so the ground under it is not rock in the camera's way. */
+  onGround = false;
 
   constructor(
     private readonly camera: THREE.PerspectiveCamera,
@@ -207,7 +214,7 @@ export class ChaseCamera {
     const field = this.field;
     if (field) {
       const length = Math.hypot(offsetX, offsetY, offsetZ);
-      let travelled = 0;
+      let travelled = this.onGround ? Math.min(length, GROUND_SKIP) : 0;
       for (let i = 0; i < 16 && travelled < length; i++) {
         const along = travelled / length;
         const free = field.distance(pose.x + offsetX * along, pose.y + offsetY * along, pose.z + offsetZ * along) - CLEARANCE;

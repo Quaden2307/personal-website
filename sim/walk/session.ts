@@ -277,15 +277,19 @@ export class WalkSession implements Pilot {
     if (this.arriving > 0) this.arriving = Math.max(0, this.arriving - frameSeconds);
     if (this.boarding === null) return;
     this.boarding += frameSeconds;
-    if (this.stage === "boarding" && this.boarding >= FADE_OUT + FADE_HOLD / 2) this.takeOff();
+    if (this.stage === "boarding" && this.boarding >= FADE_OUT + FADE_HOLD / 2) this.takeOff(true);
     if (this.boarding >= FADE_OUT + FADE_HOLD + FADE_IN) this.boarding = null;
   }
 
-  /** The walker is aboard: they go from the view, and the plane flies from the gate's takeoff point. */
-  private takeOff(): void {
+  /**
+   * The walker is aboard: they go from the view, and the plane leaves the gate for its takeoff point, along the
+   * ground if `run` is asked for and the gate has room for it (FlightSession.depart), else from the takeoff point
+   * at once.
+   */
+  private takeOff(run: boolean): void {
     this.walker.visible = false;
     this.stage = "flying";
-    this.flight.depart(this.route.takeoff);
+    this.flight.depart(this.route.takeoff, run ? this.route.floor : undefined);
     this.listener.onEvent?.("boarded");
   }
 
@@ -338,7 +342,7 @@ export class WalkSession implements Pilot {
         this.ticket = true;
         this.boarding = null;
         this.arriving = 0;
-        this.takeOff();
+        this.takeOff(false);
       },
       restart: () => this.restart(),
       hop: () => this.walker.hop(),
