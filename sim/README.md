@@ -54,7 +54,7 @@ The simulator behind `/fly`: a small plane, a magic carpet or a Chinese dragon f
 
 ## Walking
 
-With `walk=1` the visit starts on foot on the plaza below the gate. The walker needs a ticket from the booth before the plane will take them; with it, they climb the stairs, walk up to the plane waiting in the gate, and board. The view fades out, and fades in again on the plane taking off through the gate.
+With `walk=1` the visit starts on foot on the plaza below the gate. The walker needs a ticket from the booth before the plane will take them; with it, they climb the stairs, walk up to the plane waiting in the gate, and board. The view fades out, and fades in again behind the plane, which runs along the gate's floor gathering speed, lifts off, and is the pilot's from the gate's takeoff point.
 
 | Control | What it does |
 | --- | --- |
@@ -68,6 +68,17 @@ With `walk=1` the visit starts on foot on the plaza below the gate. The walker n
 | `R` | Back to where the walk starts, without a ticket |
 
 The walker keeps to the floor the world allows, with a little room all round, and slides along its edges and walls. Where the world names a landmark, the view tips up toward it by itself while the walker faces it from a distance, as far as it can with the walker's feet still in the view, and for a tall one the camera also stands further back and takes in a little more (the top of a wide window is then about 40 degrees above level); the mouse looks around from there. Once in the air, `R` starts the flight again from the gate's takeoff point, and the pause menu has "Walk from the plaza again".
+
+The run from the gate is laid out beforehand as a straight line with a time for every place on it (`sim/flight/takeoff.ts`), since the flight model can neither roll along the ground nor fly slower than the plane's slowest speed; the pilot's keys do nothing until it is over, a few seconds later. A gate has room for a run when:
+
+- the takeoff point lies straight ahead of the waiting plane, within 6 degrees of the way it faces, and the flight leaves it within 6 degrees of that line;
+- it is at least 29 m ahead, which is what the plane needs to reach a speed it can fly at, and no lower than the plane's own origin as it waits (1.5 m above its wheels);
+- the walk's floor is level with the ground under the wheels (within 0.2 m), 2 m to either side of the line, for the first part of the way: at least 15% of it and 2 m more. It may be missing at the start, for up to 12 m, since it has none under the plane itself. The wheels leave the ground 2 m before it ends at the latest;
+- nobody and nothing stands on that ground: a gap in the floor with floor again within 8 m beyond it is taken for a person or a thing in the way. People can stand beside the run, under the wings, 3 m or more from the line;
+- the takeoff point is not so high above that ground that the run would end steeper than 25 degrees;
+- no rock in the world's distance field comes within half a metre of the plane's middle or of either wing tip (taken a metre wider than they are) anywhere along the line. What the world draws beyond the floor's end without putting it in the distance field (a railing, say) is not looked for: keep the line free of it.
+
+Where a gate has no room, the flight starts from the takeoff point at once, as soon as the view has faded out, and `__sim.info().pilotInfo.takeoffRun` says why (`no: 8 m is too short a run to reach flying speed`); after a run it says `yes`.
 
 ## Flying
 
@@ -100,7 +111,7 @@ The model is plain arithmetic with no three.js in it, so it can be flown without
 npm run sim:flight-check
 ```
 
-This flies scripted inputs for a few hundred simulated minutes in about twenty seconds and checks what the model promises: level flight stays level, a held turn is steady, nothing steers the vehicle but the pilot (flown hands off at a pillar it holds its line until it hits; low among Zhangjiajie's pillars, using the baked rock in `public/sim/zhangjiajie/`, all three vehicles keep their heading until they touch rock and are never left inside it), the edge of the world holds the vehicle in without turning it, a crash puts the plane back somewhere safe, the same inputs give the same flight. It also checks that the dragon's body lies on the flown path at its full length, and that turning on the spot, rising or sliding never folds it. The walk is arithmetic too (`sim/walk/motion.ts`), so the same script walks Zhangjiajie's gate. It knows nothing of how the gate is laid out: it reads where the walk starts, its floor, the ticket and the plane, finds its own way across the floor, and walks it with the keys to within reach of the ticket booth and then of the plane, which must take under a minute (35 seconds at a run). From where the walker stood every few seconds of that, from the booth and from round the plane, it then runs off every way: the walker must stay on the floor and be able to walk away again. It walks at a slant into an edge lying each way round the compass, which the walker must slide along as fast as a slide would be. And it walks twice with the same keys, which must end in the same place. It needs Node 22.18 or newer, which runs TypeScript files directly.
+This flies scripted inputs for a few hundred simulated minutes in about twenty seconds and checks what the model promises: level flight stays level, a held turn is steady, nothing steers the vehicle but the pilot (flown hands off at a pillar it holds its line until it hits; low among Zhangjiajie's pillars, using the baked rock in `public/sim/zhangjiajie/`, all three vehicles keep their heading until they touch rock and are never left inside it), the edge of the world holds the vehicle in without turning it, a crash puts the plane back somewhere safe, the same inputs give the same flight. It also checks that the dragon's body lies on the flown path at its full length, and that turning on the spot, rising or sliding never folds it. The walk is arithmetic too (`sim/walk/motion.ts`), so the same script walks Zhangjiajie's gate. It knows nothing of how the gate is laid out: it reads where the walk starts, its floor, the ticket and the plane, finds its own way across the floor, and walks it with the keys to within reach of the ticket booth and then of the plane, which must take under a minute (35 seconds at a run). From where the walker stood every few seconds of that, from the booth and from round the plane, it then runs off every way: the walker must stay on the floor and be able to walk away again. It walks at a slant into an edge lying each way round the compass, which the walker must slide along as fast as a slide would be. And it walks twice with the same keys, which must end in the same place. The plane's run from the gate is arithmetic as well (`sim/flight/takeoff.ts`). At a made-up gate the script follows a run step by step: it must start standing where the plane waits, never lose speed, sink or jump, keep the nose along its path, leave the ground before the ground ends, and end at the takeoff point at speed, from where the flight model must carry on without a jolt, climb away and level off. Gates without room for a run (too short, off to the side, too little ground, someone standing on it, too high, rock in the way) must each be told why. At Zhangjiajie's own gate it lays the run out against the baked rock and, run or no run, flies on hands off from the takeoff point, which must not touch rock. It needs Node 22.18 or newer, which runs TypeScript files directly.
 
 ## Checking frames
 
@@ -121,7 +132,7 @@ Where a world has a walk to the plane, one script goes through the whole visit i
 npm run sim:walk-check -- --world zhangjiajie --quality low
 ```
 
-It knows nothing of how the world lays the walk out. It asks the page where the walk starts, for its floor, the ticket and the plane, finds a way across the floor (`tools/sim-verify/way.mjs`, which `sim:flight-check` uses too) and holds the keys that walk it, with the clock stepped by hand so that it goes the same way every time. It checks that the plane cannot be boarded without a ticket, presses `E` for the ticket at the booth and `Enter` to board at the plane, flies out hands off for a few seconds, which must not end in rock, and comes back to walk again from the pause menu. A frame of the page is saved at each stop and every few seconds of the walk, to `.sim-verify/walk/`, so the same run also shows how the walk looks. It needs the site running and Playwright, and takes about half a minute at low quality in a browser that draws in software. Every option is described at the top of `tools/sim-verify/walk-check.mjs`.
+It knows nothing of how the world lays the walk out. It asks the page where the walk starts, for its floor, the ticket and the plane, finds a way across the floor (`tools/sim-verify/way.mjs`, which `sim:flight-check` uses too) and holds the keys that walk it, with the clock stepped by hand so that it goes the same way every time. It checks that the plane cannot be boarded without a ticket, presses `E` for the ticket at the booth and `Enter` to board at the plane, watches the plane's run from the gate (or says why the gate has none), flies on hands off for a few seconds, which must not touch rock, and comes back to walk again from the pause menu. A frame of the page is saved at each stop and every few seconds of the walk, to `.sim-verify/walk/`, so the same run also shows how the walk looks. It needs the site running and Playwright, and takes about half a minute at low quality in a browser that draws in software. Every option is described at the top of `tools/sim-verify/walk-check.mjs`.
 
 ## window.__sim
 
@@ -146,7 +157,7 @@ With a flight in progress there is also `__sim.flight`, for flying by script:
 
 | Call | What it does |
 | --- | --- |
-| `__sim.flight.state()` | Position, attitude (degrees), speed, height, how close rock is (`proximity`) and the edge (`edge`), and how far the view is turned (`lookYaw`, `lookPitch`) |
+| `__sim.flight.state()` | Position, attitude (degrees), speed, height, how close rock is (`proximity`) and the edge (`edge`), how far the view is turned (`lookYaw`, `lookPitch`), and the share of the run from the gate that is done (`takeoff`: 1 once the flight is the pilot's) |
 | `__sim.flight.setInput({ turn, pitch, throttle, strafe })` | Flies with these controls, each from -1 to 1, instead of the keys and the pointer; `null` hands control back |
 | `__sim.flight.place(x, y, z, yaw)` | Puts the vehicle somewhere, level, at cruise speed |
 | `__sim.flight.reset()` | Back to the starting point |
@@ -162,7 +173,7 @@ With the visit starting on foot there is also `__sim.walk`, for walking by scrip
 | `__sim.walk.setInput({ forward, turn, run })` | Walks with these controls (`forward` and `turn` from -1 to 1, positive `turn` to the right) instead of the keys and the pointer; `null` hands control back |
 | `__sim.walk.place(x, z, heading)` | Puts the walker on the floor at a spot, facing `heading` (radians: 0 north, positive left) |
 | `__sim.walk.use()` | What `E` does |
-| `__sim.walk.board()` | Straight into the air from the gate, without the walk or the fade |
+| `__sim.walk.board()` | Straight into the air at the gate's takeoff point, without the walk, the fade or the plane's run along the ground |
 | `__sim.walk.restart()` | Back to the plaza, on foot, without a ticket |
 | `__sim.walk.hop()` | The walker's little jump for joy, as on taking the ticket and on boarding |
 | `__sim.walk.setLook({ yaw, pitch })` | Holds the view turned around the walker (degrees), as the mouse would; `null` lets it swing back |

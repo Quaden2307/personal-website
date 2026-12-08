@@ -26,9 +26,10 @@ import { FlightPath, pullShare } from "./path";
 import { tunables, vehicles, type TunableKey, type VehicleProfile } from "./profile";
 import { Trail } from "./trails";
 import { createVehicleMesh, type MeshMotion, type VehicleMesh } from "./vehicle-mesh";
-import { createVehicleLighting, type VehicleLighting } from "./lighting";
+import { createVehicleLighting, type GroundShadow, type VehicleLighting } from "./lighting";
 import { airSway, type Sway } from "./air";
 import { Settle } from "./settle";
+import { emptyMoment, planTakeoff, takeoffAt, type TakeoffRun } from "./takeoff";
 
 export interface FlightOptions extends ControlOptions {
   /** Which vehicle is flown: a key of `vehicles`. */
@@ -158,6 +159,14 @@ const SHRUNK = 1e-5;
  */
 const PARKED_REACH = 9.5;
 const PARKED_SHADOW_SIZE = 26;
+/** The plane stands for this long after boarding before its run begins (s), while the view comes back. */
+const RUN_WAIT = 0.4;
+/**
+ * On its run the plane's shadow has gone by the time the plane is this far (m) short of where the level ground ends,
+ * having faded over this much (m) before that, so that none of it is drawn out past the edge, on the air.
+ */
+const SHADOW_GONE = 6;
+const SHADOW_FADE = 7;
 
 /**
  * The box around a vehicle's solid parts in its own frame, standing level at its origin (m): +X to its right, +Y up,
@@ -244,10 +253,23 @@ export class FlightSession implements Pilot {
   private readonly calm: boolean;
   /** The speed a flight starts at (m/s), from the world's spawn point or the gate's takeoff; the vehicle's cruise speed if not given. */
   private spawnSpeed: number | undefined;
-  /** Where the plane waits on the ground for the walker, its origin raised by its wheels (see `park`); null while flying. */
-  private parked: { x: number; y: number; z: number; heading: number } | null = null;
-  /** The sheet that shows the waiting plane's shadow on the ground (VehicleLighting.groundShadow). */
-  private parkedShadow: Mesh | null = null;
+  /**
+   * Where the plane waits on the ground for the walker, its origin raised by its wheels above the `ground` there
+   * (see `park`); null while flying.
+   */
+  private parked: { x: number; y: number; z: number; heading: number; ground: number } | null = null;
+  /** The waiting plane's shadow on the ground (VehicleLighting.groundShadow). */
+  private parkedShadow: GroundShadow | null = null;
+  /**
+   * The plane's run from the gate into the air (sim/flight/takeoff.ts): the run as laid out, the seconds since it
+   * began (below zero while the plane still stands), and the height of the ground it runs along. Null while the
+   * plane waits and once the flight is the pilot's.
+   */
+  private run: { plan: TakeoffRun; time: number; ground: number } | null = null;
+  /** Where the run has the plane now. */
+  private readonly runMoment = emptyMoment();
+  /** Why the last departure from the gate had no run along the ground, in a few words; empty if it had one. */
+  private noRun = "the plane has not left a gate";
   /** Seconds the plane has waited, for its blinking lights and turning propeller. */
   private parkedTime = 0;
   /** The box around the plane's solid parts in its own frame, worked out once: its underside is where the wheels stand. */
@@ -297,6 +319,10 @@ export class FlightSession implements Pilot {
 
   step(dt: number): void {
     this.copyState(this.previous);
+    if (this.run) {
+      this.stepRun(dt);
+      return;
+    }
     const s = this.state;
     const events = stepFlight(s, this.controls.read(this.input), this.currentProfile, this.env, dt);
     if (events.respawned) {
@@ -349,11 +375,14 @@ export class FlightSession implements Pilot {
 
     const p = this.currentProfile;
     const pace = s.speed / Math.max(1, p.cruiseSpeed);
-    // The vehicle is drawn riding a little unsteady air; the camera keeps to the smooth path.
+    // The vehicle is drawn riding a little unsteady air; the camera keeps to the smooth path. On its run at the gate
+    // nothing rocks the plane while its wheels are on the ground: the air comes in as it leaves the ground.
+    const run = this.run;
+    const aloft = run ? this.runMoment.airborne : 1;
     const sway = this.calm ? this.sway : airSway(p.id, s.time, pace, s.proximity, p.minSpeed <= 0, this.sway);
     const object = this.mesh.object;
-    object.position.set(pose.x, pose.y + sway.lift, pose.z);
-    object.rotation.set(pose.pitch + sway.pitch, pose.yaw + sway.yaw, -pose.roll - sway.roll);
+    object.position.set(pose.x, pose.y + sway.lift * aloft, pose.z);
+    object.rotation.set(pose.pitch + sway.pitch * aloft, pose.yaw + sway.yaw * aloft, -pose.roll - sway.roll * aloft);
     object.updateMatrixWorld();
     const motion = this.motion;
     motion.dt = frameSeconds;
@@ -363,6 +392,19 @@ export class FlightSession implements Pilot {
     motion.boost = clamp((s.speed - p.cruiseSpeed) / Math.max(1, p.boostSpeed - p.cruiseSpeed), -1, 1.5);
     this.mesh.update(motion);
     this.mesh.bounds(this.reach);
+    if (run) {
+      // Still at the gate: the plane's shadow goes along the ground under it and fades as it leaves the ground, and
+      // the light takes in the plane and the ground around it, as while it waited.
+      if (this.parkedShadow) {
+        const plan = run.plan;
+        const along = Math.hypot(pose.x - plan.from.x, pose.z - plan.from.z);
+        const gone = plan.groundLength - SHADOW_GONE;
+        this.parkedShadow.sheet.position.set(pose.x, run.ground + 0.015, pose.z);
+        this.parkedShadow.show(Math.min(1 - smooth(0, 0.6, aloft), 1 - smooth(gone - SHADOW_FADE, gone, along)));
+      }
+      this.reach.center.set(pose.x, pose.y - 0.7, pose.z);
+      this.reach.radius = PARKED_REACH;
+    }
     this.lighting?.update(this.reach, frameSeconds);
 
     // The view: behind the vehicle, turned by however far the mouse has looked around.
@@ -415,12 +457,12 @@ export class FlightSession implements Pilot {
   }
 
   debugInfo(): Record<string, unknown> {
-    return { vehicle: this.currentProfile.id, ...this.numbers() };
+    return { vehicle: this.currentProfile.id, takeoffRun: this.noRun === "" ? "yes" : `no: ${this.noRun}`, ...this.numbers() };
   }
 
   dispose(): void {
     if (window.__sim?.flight) delete window.__sim.flight;
-    this.parkedShadow?.removeFromParent();
+    this.parkedShadow?.sheet.removeFromParent();
     this.parkedShadow = null;
     this.controls.dispose();
     this.finishPreparing();
@@ -454,7 +496,7 @@ export class FlightSession implements Pilot {
 
   setVehicle(id: string): void {
     // The plane waiting at the gate stays a plane until it has taken off.
-    if (this.parked) return;
+    if (this.parked || this.run) return;
     if (!(id in this.profiles) || id === this.currentProfile.id) return;
     this.currentOptions = { ...this.currentOptions, vehicle: id };
     save(OPTIONS_KEY, this.currentOptions);
@@ -496,9 +538,10 @@ export class FlightSession implements Pilot {
       this.listener.onEvent?.("vehicle");
     }
     this.planeBox ??= standingBox(this.mesh.object);
+    this.endRun();
     const [x, ground, z] = at.position;
     const y = ground + Math.max(0, -this.planeBox.min.y);
-    this.parked = { x, y, z, heading: at.heading };
+    this.parked = { x, y, z, heading: at.heading, ground };
     resetFlight(this.state, { x, y, z, yaw: at.heading }, this.currentProfile);
     const s = this.state;
     s.speed = 0;
@@ -510,8 +553,9 @@ export class FlightSession implements Pilot {
     this.parkedShadow ??= this.lighting?.groundShadow(PARKED_SHADOW_SIZE) ?? null;
     if (this.parkedShadow) {
       // A finger's width above the ground it lies on, so the two never flicker through each other.
-      this.parkedShadow.position.set(x, ground + 0.015, z);
-      this.sim.scene.add(this.parkedShadow);
+      this.parkedShadow.sheet.position.set(x, ground + 0.015, z);
+      this.parkedShadow.show(1);
+      this.sim.scene.add(this.parkedShadow.sheet);
     }
     this.frameParked(0);
     this.sim.requestFrame();
@@ -553,10 +597,15 @@ export class FlightSession implements Pilot {
     this.lighting?.update(this.reach, frameSeconds);
   }
 
-  /** The plane takes off from the gate: flying from `from`, at its speed, with the camera behind it. */
-  depart(from: SpawnPoint): void {
+  /**
+   * The plane takes off from the gate, with the camera behind it. Given the `floor` it stands on, and where the gate
+   * allows it (sim/flight/takeoff.ts), it runs along the ground from where it waits to `from`, gathering speed and
+   * lifting off, and the pilot has it from there. Otherwise it flies from `from` at once, at its speed.
+   */
+  depart(from: SpawnPoint, floor?: (x: number, z: number) => number | null): void {
+    const waiting = this.parked;
     this.parked = null;
-    this.parkedShadow?.removeFromParent();
+    this.endRun();
     const [x, y, z] = from.position;
     // From now on, starting again starts here.
     this.start.x = x;
@@ -564,11 +613,76 @@ export class FlightSession implements Pilot {
     this.start.z = z;
     this.start.yaw = from.heading;
     this.spawnSpeed = from.speed;
-    resetFlight(this.state, this.start, this.currentProfile);
-    this.applySpawnSpeed();
-    this.path.reset(x, y, z, from.heading);
+    const p = this.currentProfile;
+    const box = this.planeBox;
+    const plan =
+      waiting && floor
+        ? planTakeoff({
+            parked: waiting,
+            ground: waiting.ground,
+            takeoff: from,
+            cruiseSpeed: p.cruiseSpeed,
+            slowestSpeed: p.minSpeed,
+            halfSpan: box ? Math.max(-box.min.x, box.max.x) : 5.5,
+            floor,
+            collision: this.env.collision,
+          })
+        : "it was not asked for";
+    if (typeof plan === "string") {
+      this.noRun = plan;
+      this.parkedShadow?.sheet.removeFromParent();
+      resetFlight(this.state, this.start, p);
+      this.applySpawnSpeed();
+      this.path.reset(x, y, z, from.heading);
+    } else {
+      // Standing at the start of the run, engine running: `stepRun` takes it from here.
+      this.noRun = "";
+      this.run = { plan, time: -RUN_WAIT, ground: waiting ? waiting.ground : plan.from.y };
+      this.chase.onGround = true;
+      resetFlight(this.state, { x: plan.from.x, y: plan.from.y, z: plan.from.z, yaw: plan.heading }, p);
+      const s = this.state;
+      s.speed = 0;
+      s.vx = 0;
+      s.vz = 0;
+      takeoffAt(plan, 0, this.runMoment);
+      this.path.reset(plan.from.x, plan.from.y, plan.from.z, plan.heading);
+    }
     this.jumped = true;
     this.refresh();
+  }
+
+  /**
+   * One step of the run from the gate. The plane goes where the run has it at this moment; when the run is over it
+   * is at the takeoff point, at speed and nose up, and from the next step it is flown like any other flight.
+   */
+  private stepRun(dt: number): void {
+    const run = this.run;
+    if (!run) return;
+    const s = this.state;
+    run.time += dt;
+    s.time += dt;
+    const now = takeoffAt(run.plan, run.time, this.runMoment);
+    s.x = now.x;
+    s.y = now.y;
+    s.z = now.z;
+    s.yaw = now.yaw;
+    s.pitch = now.pitch;
+    s.roll = 0;
+    // The speed along the nose that gives the run's speed across the ground, and the velocity that goes with it.
+    s.speed = now.speed / Math.cos(now.pitch);
+    s.vx = -Math.sin(run.plan.heading) * now.speed;
+    s.vy = Math.tan(now.pitch) * now.speed;
+    s.vz = -Math.cos(run.plan.heading) * now.speed;
+    this.path.record(s.x, s.y, s.z, s.yaw, s.pitch, s.roll);
+    if (now.done >= 1) this.endRun();
+  }
+
+  /** The run from the gate is over, or is called off: the plane's shadow on the gate's ground goes with it. */
+  private endRun(): void {
+    if (!this.run) return;
+    this.run = null;
+    this.chase.onGround = false;
+    this.parkedShadow?.sheet.removeFromParent();
   }
 
   /**
@@ -581,6 +695,7 @@ export class FlightSession implements Pilot {
 
   /** Back to the world's starting point. */
   reset(): void {
+    this.endRun();
     resetFlight(this.state, this.start, this.currentProfile);
     this.applySpawnSpeed();
     this.path.reset(this.start.x, this.start.y, this.start.z, this.start.yaw);
@@ -810,6 +925,8 @@ export class FlightSession implements Pilot {
       crash: s.crash,
       shake: s.shake,
       time: s.time,
+      // The share of the run from the gate that is done: 1 when the flight is the pilot's.
+      takeoff: this.run ? this.runMoment.done : 1,
       lookYaw: this.look.yaw * DEG,
       lookPitch: this.look.pitch * DEG,
     };
@@ -820,6 +937,7 @@ export class FlightSession implements Pilot {
       state: () => this.numbers(),
       setInput: (input) => this.controls.setScripted(input),
       place: (x, y, z, yaw) => {
+        this.endRun();
         resetFlight(this.state, { x, y, z, yaw }, this.currentProfile);
         this.path.reset(x, y, z, yaw);
         this.jumped = true;
