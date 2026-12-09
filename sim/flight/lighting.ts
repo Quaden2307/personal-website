@@ -26,13 +26,19 @@
  *   far less than drawing the scenery into a second shadow map, and gives a
  *   soft edge as wide as the vehicle.
  *
+ * Where the world says a spot is lit otherwise than by its sun and its open
+ * sky (`lightBy`: in the passage through Zhangjiajie's gate the mountain shuts
+ * most of the sky out and lit gold air fills it from every side), the vehicle
+ * there is lit as the walker and the people standing there are: less of the
+ * sky in its surroundings, and that light from every side.
+ *
  * Nothing here is specific to one world: it reads the colours and the sun's
  * direction from whatever lights the world has put in the scene.
  */
 import * as THREE from "three/webgpu";
 import { lights, uniform } from "three/tsl";
 import { LeanShadowNode } from "../core/shadows";
-import type { CollisionField, QualityTier } from "../core/types";
+import type { CollisionField, QualityTier, WalkLight } from "../core/types";
 
 export interface VehicleLighting {
   /** Gives every lit material under `object` the sun and the sky's reflection, and lets its solid parts cast shadows. */
@@ -55,8 +61,16 @@ export interface VehicleLighting {
    * where the vehicle draws no shadow of its own (low quality).
    */
   groundShadow(size: number): GroundShadow | null;
+  /**
+   * How the world says a spot is lit beyond its sun and its open sky (as WalkToPlane.light): from the next `update`
+   * the vehicle is lit so at the middle of the sphere it is given. Null: the sun and the sky are the whole of it.
+   */
+  lightBy(light: LocalLight | null): void;
   dispose(): void;
 }
+
+/** How a world says a spot is lit beyond its sun and its open sky: writes into `out` and returns it. */
+export type LocalLight = (x: number, y: number, z: number, out: WalkLight) => WalkLight;
 
 /** The vehicle's shadow on flat ground (VehicleLighting.groundShadow). */
 export interface GroundShadow {
@@ -210,13 +224,25 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
     options.renderer.shadowMap.enabled = true;
   }
   scene.add(own, own.target);
-  const lightsNode = sun ? lights([own]) : null;
+  // The light from every side where the world says there is some (lightBy). An ambient light of intensity pi has
+  // a surface give off its own colour times the light's colour, as the world's own stonework does in that light.
+  const fill = new THREE.AmbientLight(0x000000, Math.PI);
+  fill.layers.set(VEHICLE_LAYER);
+  const lightsNode = sun ? lights([own, fill]) : null;
   /** How dark the sheets from groundShadow draw the vehicle's shadow: less in the scenery's shade, where there is no sun to block. */
   const groundDarkness = uniform(GROUND_SHADOW);
   const sheets: THREE.Mesh[] = [];
   let shade = 1;
   let reach = 0;
   const sunBrightness = new THREE.Color(1, 0.95, 0.85);
+  /** The sky and the ground as paint() found them, before any share of them is shut out (lightBy). */
+  const skyLight = new THREE.Color(0.25, 0.3, 0.36);
+  const groundLight = new THREE.Color(0.12, 0.11, 0.09);
+  /** How the world says the vehicle's spot is lit, if it says (lightBy), what it said last, and how strongly each material reflected its surroundings as it came. */
+  let localLight: LocalLight | null = null;
+  const here: WalkLight = { sky: 1, glow: [0, 0, 0] };
+  let skyShare = 1;
+  const envStrength = new Map<THREE.Material, number>();
 
   function readSun(): void {
     if (!sun) return;
@@ -234,8 +260,9 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
     const skyColour = sky ? sky.color.clone().multiplyScalar(sky.intensity / Math.PI) : new THREE.Color(0.25, 0.3, 0.36);
     const groundColour = sky ? sky.groundColor.clone().multiplyScalar(sky.intensity / Math.PI) : new THREE.Color(0.12, 0.11, 0.09);
     const sunColour = sun ? sun.color.clone().multiplyScalar(sun.intensity / Math.PI) : new THREE.Color(1, 0.95, 0.85);
-    surroundings.sky.value.copy(skyColour);
-    surroundings.ground.value.copy(groundColour);
+    skyLight.copy(skyColour);
+    groundLight.copy(groundColour);
+    lightSurroundings();
     sunBrightness.copy(sunColour);
     // Overhead the sky is deeper; toward the horizon it is brighter and takes on a little of the sun's colour, as haze does.
     const zenith = skyColour.clone().multiplyScalar(0.8);
@@ -292,6 +319,29 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
     painted.copy(sunDirection);
   }
 
+  /** The sky and the ground around the vehicle for shaders that light what no light reaches (`surroundings`), less what the world shuts out, with its light from every side. */
+  function lightSurroundings(): void {
+    const [r, g, b] = here.glow;
+    surroundings.sky.value.copy(skyLight).multiplyScalar(here.sky);
+    surroundings.ground.value.copy(groundLight).multiplyScalar(here.sky);
+    surroundings.sky.value.r += r;
+    surroundings.sky.value.g += g;
+    surroundings.sky.value.b += b;
+    surroundings.ground.value.r += r;
+    surroundings.ground.value.g += g;
+    surroundings.ground.value.b += b;
+  }
+
+  /** Lights the vehicle as `here` says: its reflection of the sky dimmed by the share shut out, and the light from every side. */
+  function lightHere(): void {
+    if (here.sky !== skyShare) {
+      skyShare = here.sky;
+      for (const material of lit) material.envMapIntensity = (envStrength.get(material) ?? 1) * skyShare;
+    }
+    fill.color.setRGB(here.glow[0], here.glow[1], here.glow[2]);
+    lightSurroundings();
+  }
+
   readSun();
   paint();
   surroundings.sun.value.copy(sunBrightness);
@@ -311,6 +361,8 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
         for (const material of materials) {
           if (!isLit(material) || lit.includes(material)) continue;
           material.envMap = texture;
+          envStrength.set(material, material.envMapIntensity);
+          material.envMapIntensity *= skyShare;
           if (lightsNode) material.lightsNode = lightsNode;
           material.needsUpdate = true;
           lit.push(material);
@@ -325,8 +377,12 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
       readSun();
       litFrom.copy(sunDirection);
       if (sunDirection.dot(painted) < SUN_MOVED) paint();
-      if (!sun) return;
       const { center, radius } = bounds;
+      if (localLight) {
+        localLight(center.x, center.y, center.z, here);
+        lightHere();
+      }
+      if (!sun) return;
       const sunlit = options.collision ? sunlightAt(options.collision, center, sunDirection, radius, options.ceiling) : 1;
       shade += (sunlit - shade) * (1 - Math.exp(-dt / SHADE_TIME));
       own.color.copy(sun.color);
@@ -351,6 +407,13 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
         camera.far = distance + radius + 1;
         camera.updateProjectionMatrix();
       }
+    },
+    lightBy(light) {
+      localLight = light;
+      if (light) return;
+      here.sky = 1;
+      here.glow[0] = here.glow[1] = here.glow[2] = 0;
+      lightHere();
     },
     groundShadow(size) {
       if (!lightsNode || !own.castShadow) return null;
@@ -386,8 +449,10 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
       for (const material of lit) {
         if (material.envMap === texture) material.envMap = null;
         if (material.lightsNode === lightsNode) material.lightsNode = null;
+        material.envMapIntensity = envStrength.get(material) ?? material.envMapIntensity;
       }
       lit.length = 0;
+      envStrength.clear();
       texture.dispose();
       shadowNode?.dispose();
       own.shadow.dispose();

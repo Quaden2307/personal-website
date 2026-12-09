@@ -816,12 +816,18 @@ export class FlightSession implements Pilot {
     // Yaw, then pitch, then roll: the order in which an aircraft's attitude is read.
     mesh.object.rotation.order = "YXZ";
     // The world has put its lights in the scene by now; the vehicle takes its sun and sky from them.
-    this.lighting ??= createVehicleLighting(this.sim.scene, {
-      renderer: this.sim.renderer,
-      quality: this.sim.quality,
-      collision: this.env.collision,
-      ceiling: this.env.bounds.ceiling + 100,
-    });
+    if (!this.lighting) {
+      this.lighting = createVehicleLighting(this.sim.scene, {
+        renderer: this.sim.renderer,
+        quality: this.sim.quality,
+        collision: this.env.collision,
+        ceiling: this.env.bounds.ceiling + 100,
+      });
+      // Where the world's walk says a spot is lit beyond its sun and sky (the gold passage through Zhangjiajie's
+      // gate), the plane waiting there, and any vehicle flown through, is lit so too, as the walker is.
+      const walk = this.sim.world.walk;
+      if (walk?.light) this.lighting.lightBy((x, y, z, out) => walk.light!(x, y, z, out));
+    }
     this.lighting.applyTo(mesh.object);
     if (mesh.loose) this.lighting.applyTo(mesh.loose);
     const { tint, length, widthNear, widthFar, look } = mesh.streaks;

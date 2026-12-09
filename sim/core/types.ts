@@ -221,9 +221,11 @@ export interface WalkToPlane {
    */
   headroom?(x: number, z: number): number | null;
   /**
-   * How the walker is lit at (x, y, z), where the sun and the sky are not all there is to it: in a passage under
-   * a mountain, say, that the sky hardly reaches and lit air fills. Writes into `out` and returns it. Left out,
-   * the walker takes the world's lights as they are everywhere.
+   * How what stands or passes at (x, y, z) is lit, where the sun and the sky are not all there is to it: in a
+   * passage under a mountain, say, that the sky hardly reaches and lit air fills. The walker is lit by it, and so
+   * are the plane waiting at the gate and any vehicle flown through, so it must say the sun and the sky are the
+   * whole of it (sky 1, no glow) wherever else (x, y, z) may be, the air included. Writes into `out` and returns
+   * it. Left out, everything takes the world's lights as they are everywhere.
    */
   light?(x: number, y: number, z: number, out: WalkLight): WalkLight;
 }

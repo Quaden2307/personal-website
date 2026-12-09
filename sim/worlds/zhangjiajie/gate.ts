@@ -446,9 +446,13 @@ export function createWalk(): WalkToPlane {
       const [lx, lz] = toLocal(x, z);
       return headroomAt(lx, lz);
     },
-    // In the passage the walker takes its gold light as the people there do.
-    light(x, _y, z, out) {
-      const inside = passageInside(toLocal(x, z)[1]) * PASSAGE_LIGHT.figures;
+    // In the passage the walker, the plane and whatever flies through take its gold light as the people there do:
+    // between its walls and under its roof, beyond which (in the air beside or above the mountain) is the open sky.
+    light(x, y, z, out) {
+      const [lx, lz] = toLocal(x, z);
+      const top = FLOOR.y + PASSAGE.wall + PASSAGE.top;
+      const within = (1 - smooth(PASSAGE.halfWidth - 2, PASSAGE.halfWidth + 2, Math.abs(lx))) * (1 - smooth(top - 6, top, y));
+      const inside = passageInside(lz) * within * PASSAGE_LIGHT.figures;
       out.sky = 1 - (1 - PASSAGE_LIGHT.sky) * inside;
       out.glow[0] = PASSAGE_LIGHT.glow[0] * inside;
       out.glow[1] = PASSAGE_LIGHT.glow[1] * inside;
