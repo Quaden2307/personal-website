@@ -76,7 +76,7 @@ export interface WalkState {
 }
 
 /** Metres to one of Roblox's studs. */
-const STUD = 0.28;
+export const STUD = 0.28;
 
 /** How the walker moves. Speeds in m/s, accelerations in m/s², turns in rad/s, times in seconds, sizes in metres. */
 export const WALK = {

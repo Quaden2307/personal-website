@@ -1,4 +1,4 @@
-import type { SolidBox, WalkToPlane } from "../../core/types";
+import type { SolidBox, WalkToPlane, WalkVoice } from "../../core/types";
 
 /**
  * The gate where the visit starts: Heaven's Gate, a great arch through a mountain of rock on the
@@ -220,6 +220,8 @@ export const START = { x: 0, z: PLAZA.south - 9 } as const;
  * heading, in the gate's frame: 0 faces out through the arch), their size (1 = the walker's own, see
  * sim/walk/figure.ts: a figure 1.25 m tall) and the colour of their body, in linear RGB. The ticket
  * seller in the booth and the attendant by the plane wear the same dark blue. Nobody wears the walker's red.
+ * Some have something to say to a walker who comes near (`says`), in a bubble over their head as Roblox's
+ * characters chat; the ticket seller and the attendant point the way.
  */
 export interface Person {
   x: number;
@@ -227,7 +229,11 @@ export interface Person {
   facing: number;
   size: number;
   colour: readonly [number, number, number];
+  says?: Omit<WalkVoice, "head">;
 }
+
+/** How high the booth's floor stands over the plaza, metres: the ticket seller stands on it. */
+export const BOOTH_FLOOR = 0.27;
 
 /** Radius of a person's body at the ground at size 1, metres: FIGURE.bodyRadius in sim/walk/figure.ts. */
 export const PERSON_RADIUS = 0.3;
@@ -245,35 +251,63 @@ const onStep = (flight: number, step: number) => PLAZA.north - (flight - 1) * (F
 const LANDING_Z = PLAZA.north - FLIGHT_RUN - STAIRS.landing / 2;
 
 export const PEOPLE: readonly Person[] = [
-  // The ticket seller in the booth, and the queue beside its window, which is left free for the walker.
-  { x: BOOTH.x - BOOTH.halfWidth + 1.0, z: BOOTH.z, facing: Math.PI / 2, size: 0.95, colour: UNIFORM },
+  // The ticket seller in the booth, calling out to whoever comes near its window, and the queue beside it, which is left free for the walker.
+  {
+    x: BOOTH.x - BOOTH.halfWidth + 1.0,
+    z: BOOTH.z,
+    facing: Math.PI / 2,
+    size: 0.95,
+    colour: UNIFORM,
+    says: { lines: ["Tickets here! Step up to the window."], ticketLines: ["Have a lovely flight!"], reach: 7 },
+  },
   { x: QUEUE_X, z: BOOTH.z + 1.5, facing: -Math.PI / 2 + 0.45, size: 1, colour: [0.2, 0.52, 0.86] },
-  { x: QUEUE_X - 0.25, z: BOOTH.z + 2.6, facing: -Math.PI / 2 + 0.7, size: 0.62, colour: [0.98, 0.78, 0.18] },
-  { x: QUEUE_X - 0.1, z: BOOTH.z + 3.8, facing: -Math.PI / 2 + 0.8, size: 1.04, colour: [0.55, 0.32, 0.78] },
+  { x: QUEUE_X - 0.25, z: BOOTH.z + 2.6, facing: -Math.PI / 2 + 0.7, size: 0.62, colour: [0.98, 0.78, 0.18], says: { lines: ["I'm going to fly the dragon!"], reach: 3.5, after: 1.5 } },
+  { x: QUEUE_X - 0.1, z: BOOTH.z + 3.8, facing: -Math.PI / 2 + 0.8, size: 1.04, colour: [0.55, 0.32, 0.78], says: { lines: ["They say the view through the arch is amazing."], reach: 3.5 } },
   // About the plaza, from its far end to the stairs: some looking up at the arch, two talking, a child running about.
-  { x: -8.5, z: PLAZA.north + 46, facing: 0.1, size: 1.02, colour: [0.25, 0.32, 0.72] },
-  { x: 11, z: PLAZA.north + 43, facing: 0.2, size: 1, colour: [0.92, 0.42, 0.6] },
-  { x: 12.1, z: PLAZA.north + 43.8, facing: 0.05, size: 0.6, colour: [0.35, 0.75, 0.32] },
-  { x: -20, z: PLAZA.north + 34, facing: -0.9, size: 0.98, colour: [0.72, 0.24, 0.62] },
-  { x: -10.5, z: PLAZA.north + 26, facing: 2.4, size: 1, colour: [0.96, 0.6, 0.14] },
-  { x: -9.1, z: PLAZA.north + 27.4, facing: -0.8, size: 0.97, colour: [0.18, 0.66, 0.58] },
-  { x: 9.5, z: PLAZA.north + 14, facing: 2.9, size: 0.64, colour: [0.4, 0.62, 0.95] },
-  { x: -PLAZA.halfWidth + 1.6, z: PLAZA.north + 17, facing: Math.PI / 2, size: 1, colour: [0.98, 0.66, 0.25] },
-  { x: 24, z: PLAZA.north + 9, facing: 1.1, size: 1.01, colour: [0.56, 0.74, 0.3] },
+  { x: -8.5, z: PLAZA.north + 46, facing: 0.1, size: 1.02, colour: [0.25, 0.32, 0.72], says: { lines: ["Look at the size of that arch!"] } },
+  { x: 11, z: PLAZA.north + 43, facing: 0.2, size: 1, colour: [0.92, 0.42, 0.6], says: { lines: ["Stay close, it's a long way up."] } },
+  { x: 12.1, z: PLAZA.north + 43.8, facing: 0.05, size: 0.6, colour: [0.35, 0.75, 0.32], says: { lines: ["Can we ride the magic carpet?"], after: 1.8 } },
+  { x: -20, z: PLAZA.north + 34, facing: -0.9, size: 0.98, colour: [0.72, 0.24, 0.62], says: { lines: ["Perfect weather for flying."] } },
+  { x: -10.5, z: PLAZA.north + 26, facing: 2.4, size: 1, colour: [0.96, 0.6, 0.14], says: { lines: ["Did you hear? Someone flew a dragon through the arch!"] } },
+  { x: -9.1, z: PLAZA.north + 27.4, facing: -0.8, size: 0.97, colour: [0.18, 0.66, 0.58], says: { lines: ["Through the arch? No way!"], after: 2.2 } },
+  { x: 9.5, z: PLAZA.north + 14, facing: 2.9, size: 0.64, colour: [0.4, 0.62, 0.95], says: { lines: ["Race you to the top!"] } },
+  { x: -PLAZA.halfWidth + 1.6, z: PLAZA.north + 17, facing: Math.PI / 2, size: 1, colour: [0.98, 0.66, 0.25], says: { lines: ["You can see the whole forest from here."] } },
+  { x: 24, z: PLAZA.north + 9, facing: 1.1, size: 1.01, colour: [0.56, 0.74, 0.3], says: { lines: ["Psst. You can jump onto the lanterns."] } },
   // At the stone table in the left pavilion.
-  { x: PAVILIONS[0].x - 1.0, z: PAVILIONS[0].z + 0.25, facing: -Math.PI / 2, size: 0.98, colour: [0.3, 0.7, 0.75] },
-  // On the stairs: one on the way up, two resting on the landing, one coming down.
-  { x: 2.3, z: onStep(1, 17), facing: 0.1, size: 1, colour: [0.62, 0.36, 0.22] },
-  { x: -2.9, z: LANDING_Z + 0.3, facing: 2.7, size: 1.02, colour: [0.24, 0.6, 0.4] },
-  { x: -1.9, z: LANDING_Z - 0.7, facing: -2.2, size: 0.63, colour: [0.95, 0.5, 0.55] },
-  { x: -2.2, z: onStep(2, 31), facing: 3.05, size: 0.99, colour: [0.9, 0.85, 0.3] },
+  { x: PAVILIONS[0].x - 1.0, z: PAVILIONS[0].z + 0.25, facing: -Math.PI / 2, size: 0.98, colour: [0.3, 0.7, 0.75], says: { lines: ["Lovely spot for a cup of tea."] } },
+  // On the stairs: one on the way up, two resting on the landing, one coming down, who reminds a walker without a ticket.
+  { x: 2.3, z: onStep(1, 17), facing: 0.1, size: 1, colour: [0.62, 0.36, 0.22], says: { lines: ["Phew, so many steps!"] } },
+  { x: -2.9, z: LANDING_Z + 0.3, facing: 2.7, size: 1.02, colour: [0.24, 0.6, 0.4], says: { lines: ["Just catching my breath."] } },
+  { x: -1.9, z: LANDING_Z - 0.7, facing: -2.2, size: 0.63, colour: [0.95, 0.5, 0.55], says: { lines: ["Are we there yet?"], after: 1.5 } },
+  {
+    x: -2.2,
+    z: onStep(2, 31),
+    facing: 3.05,
+    size: 0.99,
+    colour: [0.9, 0.85, 0.3],
+    says: { lines: ["Got your ticket? The booth's down on the plaza."], ticketLines: ["The plane's waiting at the top!"] },
+  },
   // At the top, looking out through the arch.
-  { x: -7.4, z: PASSAGE.south + 9, facing: 0.3, size: 1, colour: [0.3, 0.55, 0.8] },
-  { x: -6.3, z: PASSAGE.south + 9.7, facing: 0.15, size: 0.62, colour: [0.98, 0.72, 0.2] },
-  { x: 7.6, z: PASSAGE.south + 6, facing: -0.3, size: 1.01, colour: [0.86, 0.5, 0.2] },
+  { x: -7.4, z: PASSAGE.south + 9, facing: 0.3, size: 1, colour: [0.3, 0.55, 0.8], says: { lines: ["What a view."], reach: 5 } },
+  { x: -6.3, z: PASSAGE.south + 9.7, facing: 0.15, size: 0.62, colour: [0.98, 0.72, 0.2], says: { lines: ["Is that our plane?"], reach: 5, after: 1.6 } },
+  { x: 7.6, z: PASSAGE.south + 6, facing: -0.3, size: 1.01, colour: [0.86, 0.5, 0.2], says: { lines: ["The sun sets right through the arch."], reach: 5 } },
   // The attendant by the plane's tail, turned to whoever comes up the stairs.
-  { x: -7.2, z: PLANE.z + 2.5, facing: -2.3, size: 1, colour: UNIFORM },
+  {
+    x: -7.2,
+    z: PLANE.z + 2.5,
+    facing: -2.3,
+    size: 1,
+    colour: UNIFORM,
+    // From as far as the plane's own reach, so they speak up as its prompt comes up.
+    says: { lines: ["Ticket, please! The booth is down on the plaza."], ticketLines: ["Welcome aboard!"], reach: 10 },
+  },
 ];
+
+/** Height of a person's feet in the gate's frame: what they stand on, and in the booth its floor. */
+export function feetOf(person: Person): number {
+  const inBooth = Math.abs(person.x - BOOTH.x) < BOOTH.halfWidth && Math.abs(person.z - BOOTH.z) < BOOTH.halfDepth;
+  return standingAt(person.x, person.z) + (inBooth ? BOOTH_FLOOR : 0);
+}
 
 /**
  * Height of the walking line up the stairs at z in the gate's frame: through the front edges of the
@@ -489,6 +523,10 @@ export function createWalk(): WalkToPlane {
       const [lx, lz] = toLocal(x, z);
       return headroomAt(lx, lz);
     },
+    // Whoever has something to say says it in a bubble over their head as the walker comes near.
+    voices: PEOPLE.flatMap((person) =>
+      person.says ? [{ ...person.says, head: worldPoint(person.x, feetOf(person) + PERSON_HEAD_TOP * person.size, person.z) }] : [],
+    ),
     // In the passage the walker, the plane and whatever flies through take its gold light as the people there do:
     // between its walls and under its roof, beyond which (in the air beside or above the mountain) is the open sky.
     light(x, y, z, out) {

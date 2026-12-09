@@ -19,8 +19,10 @@ import type { Vec3Tuple, WalkLight, WalkToPlane } from "../core/types";
 import type { FlightSession } from "../flight/session";
 import type { LookInput, WalkKeys } from "../input/controls";
 import { WalkCamera } from "./camera";
+import { Vector3 } from "three/webgpu";
 import { createFloorPreview, type FloorPreview } from "./floor-preview";
-import { createWalkState, HEAD_MIDDLE, placeWalker, stepWalk, WALK, walkingGround, within, wrapHeading, type WalkInput, type WalkState } from "./motion";
+import { createWalkState, HEAD_MIDDLE, placeWalker, STUD, stepWalk, WALK, walkingGround, within, wrapHeading, type WalkInput, type WalkState } from "./motion";
+import { bubbleLook, Voices } from "./voices";
 import { Walker, type WalkerPose } from "./walker";
 
 /** On foot; boarding, while the view fades out; in the air. */
@@ -43,6 +45,25 @@ export interface WalkReadout {
   ticket: boolean;
   /** 0 to 1: how far the view should be faded out, around boarding and starting again. */
   fade: number;
+}
+
+/**
+ * A bubble over someone's head as the page should draw it this frame (WalkSession.showBubbles): what it says,
+ * where the point its tail touches is on the screen (x and y from -1 to 1 across and up the view), how much of
+ * it shows (0 to 1) and how big it is (1 when fully up). `id` is new for every bubble. A speaker's bubbles share
+ * `voice` and the point, and stack: `stack` 0 is their newest, drawn at the point with the tail, and each older
+ * one goes above the one after it. Far from the camera a speaker has one bubble, `minimized`, drawn as "...".
+ */
+export interface BubbleView {
+  id: number;
+  voice: number;
+  text: string;
+  x: number;
+  y: number;
+  shown: number;
+  size: number;
+  stack: number;
+  minimized: boolean;
 }
 
 /** Scripted walking, for checks and for the browser console: window.__sim.walk. */
@@ -90,6 +111,8 @@ export interface WalkDebugHandle {
   floorAt(x: number, z: number): number | null;
   /** The height of the top of what stands on the floor at (x, z), if a jump can land on it, or null (WalkToPlane.top). */
   topAt(x: number, z: number): number | null;
+  /** The bubbles up over people's heads: who says each (their place in the world's voices), what, and for how long it has been up (s). */
+  said(): { voice: number; text: string; age: number }[];
 }
 
 /** Boarding: the view fades out, stays out while the walker goes and the flight begins, and fades in again (s). */
@@ -113,6 +136,20 @@ const KEY_ZOOM = 6;
  */
 const STEP_NOTICED = 0.08;
 const STEP_EASE = 0.05;
+
+/**
+ * A bubble's tail points at this far over the speaker's head (m). Nearer the camera than BUBBLE_NEAREST it is not
+ * drawn (the camera is about inside them). As in Roblox's bubble chat, further from the camera than BUBBLE_MINIMIZE
+ * (MinimizeDistance, 40 studs) a speaker's bubbles become one "..." bubble, and none is drawn beyond BUBBLE_FAR
+ * (MaxDistance, 100 studs); they fade over the last BUBBLE_FADE rather than vanish.
+ */
+const BUBBLE_ABOVE = 0.25;
+const BUBBLE_NEAREST = 0.6;
+const BUBBLE_MINIMIZE = 40 * STUD;
+const BUBBLE_FAR = 100 * STUD;
+const BUBBLE_FADE = 2;
+/** A bubble turns to "..." this much beyond BUBBLE_MINIMIZE and back to its words this much within it (m), so it does not flicker between them as the camera sways. */
+const BUBBLE_SWAP = 0.4;
 
 export class WalkSession implements Pilot {
   private readonly walker: Walker;
@@ -143,6 +180,14 @@ export class WalkSession implements Pilot {
   private listener: WalkListener = {};
   /** The walkable floor drawn for checking (WalkDebugHandle.showFloor). */
   private floorPreview: FloorPreview | null = null;
+  /** What the people about the walk say (WalkToPlane.voices), or null where nobody says anything. */
+  private readonly voices: Voices | null;
+  /** The page's drawing of the bubbles, how many it was last given, and a point to work with. */
+  private bubbleViewer: ((bubbles: readonly BubbleView[]) => void) | null = null;
+  private bubblesPassed = 0;
+  /** Per bubble drawn: whether it is drawn as "...", and how old it was when it last changed between that and its words (-1 if never). */
+  private bubbleFar = new Map<number, { minimized: boolean; at: number }>();
+  private readonly bubbleAt = new Vector3();
 
   constructor(
     private readonly sim: Sim,
@@ -153,6 +198,7 @@ export class WalkSession implements Pilot {
     this.state = createWalkState(route.start);
     this.ground = walkingGround(route);
     this.walker = new Walker(sim.scene, world.collision, world.bounds.ceiling + 100);
+    this.voices = route.voices && route.voices.length > 0 ? new Voices(route.voices) : null;
     this.camera = new WalkCamera(sim.camera, world.collision, route, HEAD_MIDDLE);
     flight.park(route.plane);
     this.camera.avoid(flight.parkedPlane);
@@ -165,6 +211,16 @@ export class WalkSession implements Pilot {
   /** Tells the page what happens on the walk. */
   listen(listener: WalkListener): void {
     this.listener = listener;
+  }
+
+  /**
+   * Has the page draw the bubbles over people's heads: `viewer` is told where they are on the screen each frame
+   * the view is drawn while there are any, and once more with none when the last goes. Null stops it.
+   */
+  showBubbles(viewer: ((bubbles: readonly BubbleView[]) => void) | null): void {
+    this.bubbleViewer = viewer;
+    this.bubblesPassed = -1;
+    this.passBubbles();
   }
 
   // ----- The frame loop (Pilot) -------------------------------------------
@@ -230,6 +286,9 @@ export class WalkSession implements Pilot {
     this.walker.fade(this.camera.walkerShown, frameSeconds);
     if (this.route.light) this.walker.light(this.route.light(pose.x, pose.y + HEAD_MIDDLE / 2, pose.z, this.lightHere));
     this.walker.update(pose, this.route.floor, frameSeconds);
+    // Whoever the walker comes near says something.
+    if (this.stage === "walking") this.voices?.update(s.x, s.z, this.ticket, frameSeconds);
+    this.passBubbles();
   }
 
   /** While paused the walker stands still, but the view can still be looked around. */
@@ -248,6 +307,7 @@ export class WalkSession implements Pilot {
     if (!moved && !this.camera.settling && !this.walker.fading) return changed;
     this.camera.update(this.pose, frameSeconds);
     this.walker.fade(this.camera.walkerShown, frameSeconds);
+    this.passBubbles();
     return true;
   }
 
@@ -294,12 +354,16 @@ export class WalkSession implements Pilot {
     if (prompt === "ticket") {
       this.ticket = true;
       this.walker.hop();
+      this.voices?.ticketTaken(this.state.x, this.state.z);
       this.listener.onEvent?.("ticket");
     } else if (prompt === "board") {
       this.stage = "boarding";
       this.boarding = 0;
       this.arriving = 0;
       this.walker.hop();
+      // Talk stops as the walker boards.
+      this.voices?.hush();
+      this.passBubbles();
       // From here the walker is not theirs to walk, and the mouse is given back for the flight.
       this.flight.controls.setOnFoot(false);
       this.listener.onEvent?.("boarding");
@@ -312,6 +376,7 @@ export class WalkSession implements Pilot {
     this.camera.avoid(this.flight.parkedPlane);
     placeWalker(this.state, this.route.start.position, this.route.start.heading);
     this.camera.reset(this.state, this.state.heading);
+    this.voices?.reset();
     this.stage = "walking";
     this.ticket = false;
     this.boarding = null;
@@ -366,6 +431,48 @@ export class WalkSession implements Pilot {
     this.camera.release();
     this.flight.depart(this.route.takeoff, run ? this.route.floor : undefined);
     this.listener.onEvent?.("boarded");
+  }
+
+  /**
+   * Tells the page where the bubbles over people's heads are on the screen, from the camera as it is about to be
+   * drawn, so that they keep to the heads as the view turns. Once the last has gone, it is told so once.
+   */
+  private passBubbles(): void {
+    const viewer = this.bubbleViewer;
+    if (!viewer) return;
+    const views: BubbleView[] = [];
+    if (this.stage === "walking" && this.voices) {
+      const camera = this.sim.camera;
+      camera.updateMatrixWorld();
+      const bubbles = this.voices.bubbles;
+      const far = new Map<number, { minimized: boolean; at: number }>();
+      for (let i = 0; i < bubbles.length; i++) {
+        const bubble = bubbles[i];
+        const at = this.bubbleAt.set(bubble.head[0], bubble.head[1] + BUBBLE_ABOVE, bubble.head[2]).applyMatrix4(camera.matrixWorldInverse);
+        // Not behind the camera, nor with the camera all but inside the speaker, nor too far off.
+        const depth = -at.z;
+        const away = at.length();
+        if (depth < BUBBLE_NEAREST || away >= BUBBLE_FAR) continue;
+        // Words or "...", and when it last changed between them: it swells again then, as when it came up.
+        const before = this.bubbleFar.get(bubble.id);
+        const minimized = before ? away > BUBBLE_MINIMIZE + (before.minimized ? -BUBBLE_SWAP : BUBBLE_SWAP) : away > BUBBLE_MINIMIZE;
+        const swapped = before && before.minimized !== minimized ? bubble.age : (before?.at ?? -1);
+        far.set(bubble.id, { minimized, at: swapped });
+        // How many of the speaker's bubbles are newer (the list is oldest first). Far off only the newest is drawn.
+        let stack = 0;
+        for (let j = i + 1; j < bubbles.length; j++) if (bubbles[j].voice === bubble.voice) stack++;
+        if (minimized && stack > 0) continue;
+        at.applyMatrix4(camera.projectionMatrix);
+        const look = bubbleLook(bubble.age);
+        const size = swapped >= 0 ? Math.min(look.size, bubbleLook(bubble.age - swapped).size) : look.size;
+        const fade = Math.min(1, (BUBBLE_FAR - away) / BUBBLE_FADE);
+        views.push({ id: bubble.id, voice: bubble.voice, text: bubble.text, x: at.x, y: at.y, shown: look.shown * fade, size, stack, minimized });
+      }
+      this.bubbleFar = far;
+    }
+    if (views.length === 0 && this.bubblesPassed === 0) return;
+    this.bubblesPassed = views.length;
+    viewer(views);
   }
 
   /** Puts the walker and the camera where the walk now says they are and has the view drawn again. */
@@ -478,6 +585,7 @@ export class WalkSession implements Pilot {
       },
       floorAt: (x, z) => this.route.floor(x, z),
       topAt: (x, z) => this.route.top?.(x, z) ?? null,
+      said: () => (this.voices?.bubbles ?? []).map(({ voice, text, age }) => ({ voice, text, age })),
     };
   }
 }

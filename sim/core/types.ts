@@ -237,6 +237,25 @@ export interface WalkToPlane {
    * it. Left out, everything takes the world's lights as they are everywhere.
    */
   light?(x: number, y: number, z: number, out: WalkLight): WalkLight;
+  /**
+   * The people about the walk who have something to say to a walker who comes near, said in a bubble over their
+   * heads as Roblox's characters chat. Left out, nobody says anything.
+   */
+  voices?: readonly WalkVoice[];
+}
+
+/** Someone about the walk with something to say to a walker who comes near (WalkToPlane.voices). */
+export interface WalkVoice {
+  /** The top of their head (m, world space): the bubble's tail points down at it from a little above. */
+  head: Vec3Tuple;
+  /** What they say as the walker comes near: a line each time, in turn. Short, so a bubble holds it on a line or two. */
+  lines: readonly string[];
+  /** What they say instead once the walker has their ticket, and straight away if they are near as it is taken. Left out, `lines`. */
+  ticketLines?: readonly string[];
+  /** How near the walker must come, along the ground (m). Left out, a few metres. */
+  reach?: number;
+  /** How long after the walker comes near they speak (s), so that one of two can answer the other. Left out, at once. */
+  after?: number;
 }
 
 /** A solid thing as a box turned about the vertical: the waiting plane, a booth, a roof. */

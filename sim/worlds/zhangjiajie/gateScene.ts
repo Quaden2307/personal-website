@@ -4,7 +4,7 @@ import type { Sky } from "../../atmosphere/sky";
 import type { CollisionField } from "../../core/types";
 import { sunlightAt } from "../../flight/lighting";
 import { FIGURE } from "../../walk/figure";
-import { BOOTH, CENTRE, FLOOR, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, STAIRS, stairHeight, standingAt, toLocal, toWorld } from "./gate";
+import { BOOTH, CENTRE, feetOf, FLOOR, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, STAIRS, stairHeight, toLocal, toWorld } from "./gate";
 import { buildGate } from "./gateMasonry";
 import { createFigureMaterial, createGrain, createPavingMaterial, createRoofMaterial, createStepsMaterial, createTimberMaterial, createWallMaterial, offerStudy } from "./gateMaterials";
 
@@ -194,7 +194,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   });
 
   // Where each stands. The ticket seller stands on the booth's floor.
-  const feet = PEOPLE.map((person) => standingAt(person.x, person.z) + (Math.abs(person.x - BOOTH.x) < BOOTH.halfWidth && Math.abs(person.z - BOOTH.z) < BOOTH.halfDepth ? 0.27 : 0));
+  const feet = PEOPLE.map(feetOf);
 
   // Their shadows: a sheet for each on the ground at their feet, pointing away from the light.
   const high = Math.max(light.y, 0.12);

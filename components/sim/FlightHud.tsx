@@ -6,7 +6,7 @@ import type { WalkToPlane } from "@/sim/core/types";
 import { vehicles } from "@/sim/flight/profile";
 import type { FlightOptions, FlightReadout, FlightSession } from "@/sim/flight/session";
 import { LOOK_SPEEDS, type ControlOptions, type Controls, type MenuAction } from "@/sim/input/controls";
-import type { WalkPrompt, WalkReadout, WalkSession, WalkStage } from "@/sim/walk/session";
+import type { BubbleView, WalkPrompt, WalkReadout, WalkSession, WalkStage } from "@/sim/walk/session";
 import TuningPanel from "./TuningPanel";
 import styles from "./FlightHud.module.css";
 
@@ -19,6 +19,8 @@ const vehicleIds = Object.keys(vehicles);
 const HINT_TIME = 12000;
 /** How long the name of a newly chosen vehicle stays up (ms). */
 const VEHICLE_NAME_TIME = 1600;
+/** The gap between one speaker's stacked bubbles (CSS pixels; Roblox's BubblesSpacing). */
+const BUBBLE_GAP = 6;
 
 function Key({ children }: { children: string }) {
   return <kbd className={styles.key}>{children}</kbd>;
@@ -368,6 +370,7 @@ export default function FlightHud({
   const stageRef = useRef<WalkStage>(stage);
 
   const flashRef = useRef<HTMLDivElement>(null);
+  const bubblesRef = useRef<HTMLDivElement>(null);
   const noticeRef = useRef<HTMLParagraphElement>(null);
   const stickRef = useRef<HTMLDivElement>(null);
   const lineRef = useRef<HTMLDivElement>(null);
@@ -516,6 +519,69 @@ export default function FlightHud({
     return () => window.clearTimeout(timer);
   }, [vehicleShown]);
 
+  // The bubbles over people's heads on the walk, moved by the walk itself each frame it draws, so they keep to the heads as the view turns.
+  useEffect(() => {
+    const box = bubblesRef.current;
+    if (!walk || !box) return;
+    const shown = new Map<number, HTMLDivElement>();
+    // How tall each bubble is (CSS pixels, before its scale), measured once whenever what it says changes.
+    const tall = new Map<number, number>();
+    let width = box.clientWidth;
+    let height = box.clientHeight;
+    const resized = new ResizeObserver(() => {
+      width = box.clientWidth;
+      height = box.clientHeight;
+      tall.clear();
+    });
+    resized.observe(box);
+    const draw = (bubbles: readonly BubbleView[]) => {
+      // First what each bubble says, then how tall each is, then where it goes: a speaker's newest bubble at the
+      // point over their head and each older one BUBBLE_GAP above the one after it, as Roblox stacks them.
+      const now = new Map<number, HTMLDivElement>();
+      for (const bubble of bubbles) {
+        let element = shown.get(bubble.id);
+        if (!element) {
+          element = document.createElement("div");
+          element.className = styles.bubble;
+          element.dataset.simBubble = "";
+          box.appendChild(element);
+          shown.set(bubble.id, element);
+        }
+        const text = bubble.minimized ? "\u22ef" : bubble.text;
+        if (element.textContent !== text) {
+          element.textContent = text;
+          element.toggleAttribute("data-minimized", bubble.minimized);
+          tall.delete(bubble.id);
+        }
+        element.toggleAttribute("data-older", bubble.stack > 0);
+        now.set(bubble.id, element);
+      }
+      for (const [id, element] of shown) {
+        if (now.has(id)) continue;
+        element.remove();
+        shown.delete(id);
+        tall.delete(id);
+      }
+      for (const [id, element] of now) if (!tall.has(id)) tall.set(id, element.offsetHeight);
+      const lifted = new Map<number, number>();
+      for (const bubble of [...bubbles].sort((a, b) => a.stack - b.stack)) {
+        const element = now.get(bubble.id)!;
+        const below = lifted.get(bubble.voice) ?? 0;
+        lifted.set(bubble.voice, below + (tall.get(bubble.id)! + BUBBLE_GAP) * bubble.size);
+        const x = ((bubble.x + 1) / 2) * width;
+        const y = ((1 - bubble.y) / 2) * height - below;
+        element.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -100%) scale(${bubble.size.toFixed(3)})`;
+        element.style.opacity = bubble.shown.toFixed(3);
+      }
+    };
+    walk.showBubbles(draw);
+    return () => {
+      walk.showBubbles(null);
+      resized.disconnect();
+      for (const element of shown.values()) element.remove();
+    };
+  }, [walk]);
+
   // Speed, height, the fades, the walk's prompt, the pointer and a finger's stick, once per frame and only when they change.
   useEffect(() => {
     const readout: FlightReadout = { speed: 0, altitude: 0, heading: 0, throttle: 0, fade: 0, edge: 0 };
@@ -632,6 +698,7 @@ export default function FlightHud({
 
   return (
     <div className={styles.hud} data-phase={phase} data-stage={stage} data-pad={usingPad ? "" : undefined} onPointerUp={releaseFocus}>
+      <div ref={bubblesRef} className={styles.bubbles} aria-hidden="true" />
       <div ref={flashRef} className={styles.flash} aria-hidden="true" />
 
       <div ref={stickRef} className={styles.stick} data-state="off" data-sim-stick aria-hidden="true">

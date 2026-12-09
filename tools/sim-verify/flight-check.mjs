@@ -34,6 +34,7 @@ const { createRng } = await load("sim/core/rng.ts");
 const { planTakeoff, takeoffAt, emptyMoment } = await load("sim/flight/takeoff.ts");
 const { createWalkState, placeWalker, stepWalk, walkingGround, within, WALK, HEAD_MIDDLE } = await load("sim/walk/motion.ts");
 const { WalkCamera, NEAR } = await load("sim/walk/camera.ts");
+const { Voices, VOICE_REACH, VOICE_LEAVE, VOICE_QUIET, BUBBLE_TIME, MOST_TALKING, MOST_EACH } = await load("sim/walk/voices.ts");
 const gate = await load("sim/worlds/zhangjiajie/gate.ts");
 const { createWalk } = gate;
 
@@ -826,17 +827,24 @@ function walkInto(route, [x, z], heading, seconds = 6, { run = true, jump = fals
  * Walks the whole visit: from the start to within reach of the ticket, then to within reach of the plane. Returns
  * the seconds each part took, and where the walker stood every `every` seconds along the way.
  */
-function walkTheVisit(route, run, every = 4) {
+/**
+ * Walks the visit as a visitor would: to the ticket booth, then up to the plane, each until the walk says it is in
+ * reach. `hooks.each(state, leg)` is called every step of the way and `hooks.reached(leg, state)` at the end of
+ * each leg (0 the booth, 1 the plane).
+ */
+function walkTheVisit(route, run, every = 4, hooks = {}) {
   const state = createWalkState(route.start);
   const eyes = { view: route.start.heading };
   const stops = [[state.x, state.z]];
   let sinceStop = 0;
+  let onLeg = 0;
   const each = () => {
     sinceStop += STEP;
     if (sinceStop >= every) {
       stops.push([state.x, state.z]);
       sinceStop = 0;
     }
+    hooks.each?.(state, onLeg);
   };
   const { findWay } = wayFinder(route.floor, WALK.maxStep);
   const places = [route.start.position, route.ticket.position, route.plane.position];
@@ -846,7 +854,8 @@ function walkTheVisit(route, run, every = 4) {
   ];
   const times = [];
   const reached = [];
-  for (const leg of legs) {
+  for (const [index, leg] of legs.entries()) {
+    onLeg = index;
     const [tx, ty, tz] = leg.at.position;
     // A way to a spot comfortably within reach, then walked until the walk itself says it is in reach.
     const way = findWay(places, [state.x, state.z], (x, y, z) => Math.hypot(x - tx, z - tz) <= leg.at.reach - 0.6 && Math.abs(y - ty) < 3);
@@ -855,6 +864,7 @@ function walkTheVisit(route, run, every = 4) {
     expect(time !== null, `${run ? "running" : "walking"}, the walker never got within reach of ${leg.name}: stopped at ${fmt(state.x)}, ${fmt(state.y)}, ${fmt(state.z)}`);
     times.push(time);
     reached.push([state.x, state.z]);
+    hooks.reached?.(index, state);
   }
   return { state, times, stops, reached };
 }
@@ -1721,6 +1731,130 @@ check("Up and down the gate's stairs, walking, running and jumping, the camera n
     notes.push(`${window}: climbing with the view from above the camera holds its place over the walker to ${fmt(Math.max(steady.arm, steady.height) * 1000, 0)} mm; other ways round it comes in by up to ${fmt(other.arm, 2)} m in a frame, to ${fmt(other.nearest, 2)} m at the nearest`);
   }
   return `${walks.length} ways up and down; ${notes.join("; ")}; the view's bottom edge stays over the steps`;
+});
+
+check("The people at Zhangjiajie's gate speak as Roblox's characters chat: once as the walker comes near, not again for a while, two of those near at once, a speaker's bubbles stacked, and the ticket seller and the plane's attendant point the way", () => {
+  // The rules, on people standing about an open floor.
+  const voices = new Voices([
+    { head: [0, 1.25, 0], lines: ["one", "two"] },
+    { head: [40, 1.25, 0], lines: ["late"], after: 1 },
+    { head: [0, 1.25, 40], lines: ["ticket?"], ticketLines: ["thanks"] },
+    { head: [-40, 1.25, 0], lines: ["a"] },
+    { head: [-40, 1.25, 0.5], lines: ["b"] },
+    { head: [-40, 1.25, -0.5], lines: ["c"] },
+  ]);
+  const said = () => voices.bubbles.map((bubble) => bubble.text).join(", ");
+  const theirs = (voice) => voices.bubbles.filter((bubble) => bubble.voice === voice).map((bubble) => bubble.text).join(", ");
+  // How many people within reach of the walker at (x, z) have a bubble up.
+  const talking = (x, z) => new Set(voices.bubbles.filter((bubble) => Math.hypot(x - bubble.head[0], z - bubble.head[2]) < VOICE_REACH).map((bubble) => bubble.voice)).size;
+  const stand = (x, z, seconds, ticket = false) => {
+    for (let i = 0; i < Math.round(seconds / FRAME); i++) {
+      voices.update(x, z, ticket, FRAME);
+      expect(talking(x, z) <= MOST_TALKING, `${talking(x, z)} people near the walker talking at once: ${said()}`);
+    }
+  };
+  stand(0, 20, 2);
+  expect(voices.bubbles.length === 0, `with nobody near, bubbles came up: ${said()}`);
+  stand(0, VOICE_REACH - 1, 0.5);
+  expect(said() === "one", `coming near someone brought up "${said()}", not their first line`);
+  stand(0, VOICE_REACH - 1, BUBBLE_TIME);
+  expect(voices.bubbles.length === 0, `after ${BUBBLE_TIME} s the bubble is still up: ${said()}`);
+  // Away and straight back: still quiet. Away for longer than they keep quiet, and back: their next line.
+  stand(0, VOICE_REACH + VOICE_LEAVE + 1, 1);
+  stand(0, VOICE_REACH - 1, 1);
+  expect(voices.bubbles.length === 0, `coming straight back brought up "${said()}"`);
+  stand(0, VOICE_REACH + VOICE_LEAVE + 1, VOICE_QUIET);
+  stand(0, VOICE_REACH - 1, 0.5);
+  expect(said() === "two", `coming back after a while brought up "${said()}", not their second line`);
+  // Someone who speaks a moment after the walker comes near.
+  stand(40, 2, 0.6);
+  const early = said();
+  stand(40, 2, 0.6);
+  expect(!early.includes("late") && said().includes("late"), `someone who speaks a second after the walker comes near said "${early}" at 0.6 s and "${said()}" at 1.2 s`);
+  // Three together: two speak at once, whatever is still up behind the walker, and the third once one of them has finished.
+  stand(-40, 1, 0.5);
+  const first = said();
+  stand(-40, 1, BUBBLE_TIME);
+  const after = said();
+  expect(first === "two, late, a, b" && after === "c", `three people together said "${first}", then "${after}"`);
+  // The ticket: asked for without one, thanked at once on taking it under the question, and three bubbles of one speaker at most.
+  stand(0, 40 - 2, 0.5);
+  expect(theirs(2) === "ticket?", `without the ticket they said "${theirs(2)}"`);
+  voices.ticketTaken(0, 40 - 2);
+  expect(theirs(2) === "ticket?, thanks", `on taking the ticket they had "${theirs(2)}" up`);
+  voices.ticketTaken(0, 40 - 2);
+  voices.ticketTaken(0, 40 - 2);
+  expect(theirs(2) === "thanks, thanks, thanks", `saying more than ${MOST_EACH} things, they had "${theirs(2)}" up`);
+  voices.reset();
+  expect(voices.bubbles.length === 0, "starting again left bubbles up");
+  stand(0, VOICE_REACH - 1, 0.5);
+  expect(said() === "one", `after starting again they said "${said()}", not their first line again`);
+
+  // The gate's people: lines that fit a bubble, over heads at a person's height above the floor around them
+  // (the middle of the floor's heights on a ring round the speaker, which on the stairs is the slope's height there).
+  const route = createWalk();
+  const gateVoices = route.voices ?? [];
+  expect(gateVoices.length >= 12, `only ${gateVoices.length} people at the gate have something to say`);
+  let lowest = Infinity;
+  let highest = -Infinity;
+  for (const voice of gateVoices) {
+    for (const line of [...voice.lines, ...(voice.ticketLines ?? [])]) expect(line.length > 0 && line.length <= 56, `"${line}" does not fit a bubble`);
+    const [x, y, z] = voice.head;
+    const ring = [];
+    for (let a = 0; a < 16; a++) {
+      const floor = route.floor(x + Math.cos((a * Math.PI) / 8), z + Math.sin((a * Math.PI) / 8));
+      if (floor !== null) ring.push(floor);
+    }
+    if (ring.length === 0) continue;
+    ring.sort((p, q) => p - q);
+    const above = y - ring[Math.floor(ring.length / 2)];
+    lowest = Math.min(lowest, above);
+    highest = Math.max(highest, above);
+    expect(above > 0.6 && above < 1.7, `"${voice.lines[0]}" comes from ${fmt(above, 2)} m above the floor round its speaker`);
+  }
+  // The visit as walked: the seller calls out before the walker is served and thanks them for taking the ticket,
+  // people on the stairs speak, and the attendant welcomes them aboard before they are in reach of the plane.
+  const heard = new Voices(gateVoices);
+  const lines = [];
+  const known = new Set();
+  let ticket = false;
+  let most = 0;
+  const at = { x: 0, z: 0 };
+  const note = (leg) => {
+    for (const bubble of heard.bubbles) {
+      if (known.has(bubble.id)) continue;
+      known.add(bubble.id);
+      lines.push({ text: bubble.text, leg });
+    }
+    const near = heard.bubbles.filter((bubble) => {
+      const voice = gateVoices[bubble.voice];
+      return Math.hypot(at.x - voice.head[0], at.z - voice.head[2]) < (voice.reach ?? VOICE_REACH);
+    });
+    most = Math.max(most, new Set(near.map((bubble) => bubble.voice)).size);
+  };
+  walkTheVisit(route, false, 4, {
+    each(state, leg) {
+      at.x = state.x;
+      at.z = state.z;
+      heard.update(state.x, state.z, ticket, STEP);
+      note(leg);
+    },
+    reached(leg, state) {
+      if (leg !== 0) return;
+      ticket = true;
+      heard.ticketTaken(state.x, state.z);
+      note(0.5);
+    },
+  });
+  const when = (start) => lines.find((line) => line.text.startsWith(start))?.leg;
+  expect(when("Tickets here") === 0, "the ticket seller said nothing as the walker came to the booth");
+  expect(when("Have a lovely flight") === 0.5, "the ticket seller said nothing as the ticket was taken");
+  expect(when("Welcome aboard") === 1, "the attendant said nothing as the walker came up to the plane with their ticket");
+  expect(when("Ticket, please") === undefined, "the attendant asked a walker with a ticket for one");
+  const climbing = lines.filter((line) => line.leg === 1).length;
+  expect(climbing >= 3, `on the way up to the plane only ${climbing} people spoke`);
+  expect(most <= MOST_TALKING, `${most} people near the walker were talking at once`);
+  return `the rules hold; ${gateVoices.length} people have something to say, from ${fmt(lowest, 2)} to ${fmt(highest, 2)} m above the floor; walking the visit: ${lines.map((line) => `"${line.text}"`).join(", ")}`;
 });
 
 check("The same keys give exactly the same walk", () => {
