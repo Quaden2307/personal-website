@@ -98,6 +98,8 @@ With `walk=0`, or in a world without a walk, the flight starts in the air at the
 | `V` | Switch between the plane, the magic carpet and the dragon |
 | `T` | The tuning panel |
 
+A phone has no keys. Where a finger is the only pointer, the start card, the hints at the bottom of the view and the pause menu say what a finger does and leave the keys out (`touchOnly` and `pointerOnly` in `components/sim/FlightHud.module.css`). By finger there is steering only: the vehicle is changed from the pause menu, and nothing changes its speed. In a short window, such as a phone held sideways, the cards are laid out tighter so that they fit without scrolling.
+
 The dragon flies the same model as the others; only its body is different. Its head is the vehicle, and its body is laid along the path the head has flown (`sim/flight/path.ts`, `sim/flight/dragon/body.ts`), so in flight it follows the head through every turn. When the dragon slows to a hover the path is no longer left where it was flown: the head drags it round behind itself like a rope, so turning on the spot, rising or sliding swings the body round instead of folding the neck back over it.
 
 The flight model is arcade: the controls set where the nose should go and smoothing takes it there, the wings and the nose level themselves when let go, and there is no stall. Nothing else steers: the vehicle does only what the pilot asks. The edge of the world and the ceiling hold it in like soft walls, slowing it against them without turning it, and a notice tells the pilot to turn back. A scrape bounces; a head-on hit fades out and puts the vehicle back on a safe stretch of its own path.

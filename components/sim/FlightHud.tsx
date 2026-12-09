@@ -24,70 +24,99 @@ function Key({ children }: { children: string }) {
   return <kbd className={styles.key}>{children}</kbd>;
 }
 
-function ControlsList({ hovers }: { hovers: boolean }) {
+/**
+ * The controls while flying. Where a finger is the pointer there are no keys, so the list says what a finger does
+ * instead. `paused`: the list is on the pause menu, which itself holds what "Also" would point to.
+ */
+function ControlsList({ hovers, paused = false }: { hovers: boolean; paused?: boolean }) {
   return (
-    <dl className={styles.controls}>
-      <dt>Steer</dt>
-      <dd>
-        <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key> or the arrow keys
-      </dd>
-      <dt className={styles.pointerOnly}>Look around</dt>
-      <dd className={styles.pointerOnly}>Hold the left mouse button and move the mouse. Let go and the view swings back.</dd>
-      <dt className={styles.touchOnly}>Touch</dt>
-      <dd className={styles.touchOnly}>Drag a finger anywhere on the screen to steer.</dd>
-      <dt>Faster</dt>
-      <dd>
-        <Key>Shift</Key>
-      </dd>
-      <dt>Slower</dt>
-      <dd>
-        <Key>Space</Key>
-        {hovers && ", all the way down to a hover"}
-      </dd>
-      {hovers && (
-        <>
-          <dt>Slide</dt>
-          <dd>
-            <Key>Q</Key> <Key>E</Key> while hovering
-          </dd>
-        </>
-      )}
-      <dt>Vehicle</dt>
-      <dd>
-        <Key>V</Key> switches between the plane, the magic carpet and the dragon
-      </dd>
-      <dt>Also</dt>
-      <dd>
-        <Key>Esc</Key> pause, <Key>R</Key> start again, <Key>T</Key> tuning
-      </dd>
-    </dl>
+    <>
+      <dl className={`${styles.controls} ${styles.pointerOnly}`}>
+        <dt>Steer</dt>
+        <dd>
+          <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key> or the arrow keys
+        </dd>
+        <dt>Look around</dt>
+        <dd>Hold the left mouse button and move the mouse. Let go and the view swings back.</dd>
+        <dt>Faster</dt>
+        <dd>
+          <Key>Shift</Key>
+        </dd>
+        <dt>Slower</dt>
+        <dd>
+          <Key>Space</Key>
+          {hovers && ", all the way down to a hover"}
+        </dd>
+        {hovers && (
+          <>
+            <dt>Slide</dt>
+            <dd>
+              <Key>Q</Key> <Key>E</Key> while hovering
+            </dd>
+          </>
+        )}
+        <dt>Vehicle</dt>
+        <dd>
+          <Key>V</Key> switches between the plane, the magic carpet and the dragon
+        </dd>
+        <dt>Also</dt>
+        <dd>
+          <Key>Esc</Key> pause, <Key>R</Key> start again, <Key>T</Key> tuning
+        </dd>
+      </dl>
+      <dl className={`${styles.controls} ${styles.touchOnly}`}>
+        <dt>Steer</dt>
+        <dd>Drag a finger anywhere on the screen.</dd>
+        {!paused && (
+          <>
+            <dt>Also</dt>
+            <dd>Pause, at the top of the screen, has the magic carpet and the dragon, and a fresh start.</dd>
+          </>
+        )}
+      </dl>
+    </>
   );
 }
 
-function WalkControlsList() {
+/** The controls on foot, for keys and for a finger as in ControlsList. */
+function WalkControlsList({ paused = false }: { paused?: boolean }) {
   return (
-    <dl className={styles.controls}>
-      <dt>Walk</dt>
-      <dd>
-        <Key>W</Key> <Key>S</Key> forward and back, <Key>A</Key> <Key>D</Key> turn, or the arrow keys
-      </dd>
-      <dt className={styles.pointerOnly}>Look around</dt>
-      <dd className={styles.pointerOnly}>Hold the left mouse button and move the mouse. Let go and the view swings back.</dd>
-      <dt className={styles.touchOnly}>Touch</dt>
-      <dd className={styles.touchOnly}>Drag a finger anywhere on the screen to walk, and tap the button that appears to use things.</dd>
-      <dt>Run</dt>
-      <dd>
-        <Key>Shift</Key>
-      </dd>
-      <dt>Use</dt>
-      <dd>
-        <Key>E</Key> at the ticket booth and at the plane
-      </dd>
-      <dt>Also</dt>
-      <dd>
-        <Key>Esc</Key> pause, <Key>R</Key> back to the start
-      </dd>
-    </dl>
+    <>
+      <dl className={`${styles.controls} ${styles.pointerOnly}`}>
+        <dt>Walk</dt>
+        <dd>
+          <Key>W</Key> <Key>S</Key> forward and back, <Key>A</Key> <Key>D</Key> turn, or the arrow keys
+        </dd>
+        <dt>Look around</dt>
+        <dd>Hold the left mouse button and move the mouse. Let go and the view swings back.</dd>
+        <dt>Run</dt>
+        <dd>
+          <Key>Shift</Key>
+        </dd>
+        <dt>Use</dt>
+        <dd>
+          <Key>E</Key> at the ticket booth and at the plane
+        </dd>
+        <dt>Also</dt>
+        <dd>
+          <Key>Esc</Key> pause, <Key>R</Key> back to the start
+        </dd>
+      </dl>
+      <dl className={`${styles.controls} ${styles.touchOnly}`}>
+        <dt>Walk</dt>
+        <dd>Drag a finger anywhere on the screen: up to go forward, to the side to turn.</dd>
+        <dt>Run</dt>
+        <dd>Drag it all the way out.</dd>
+        <dt>Use</dt>
+        <dd>Tap the button that appears at the ticket booth and at the plane.</dd>
+        {!paused && (
+          <>
+            <dt>Also</dt>
+            <dd>Pause, at the top of the screen, has the way back to the start.</dd>
+          </>
+        )}
+      </dl>
+    </>
   );
 }
 
@@ -454,40 +483,42 @@ export default function FlightHud({
 
       {phase === "running" && flying && (
         <p className={styles.hints} data-on={hintsShown} data-above="readout" aria-hidden="true">
-          <span>
+          <span className={styles.pointerOnly}>
             <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key> steer
           </span>
           <span className={styles.pointerOnly}>Drag to look around</span>
-          <span>
+          <span className={styles.pointerOnly}>
             <Key>Shift</Key> faster
           </span>
-          <span>
+          <span className={styles.pointerOnly}>
             <Key>Space</Key> slower
           </span>
-          <span>
+          <span className={styles.pointerOnly}>
             <Key>V</Key> vehicle
           </span>
-          <span>
+          <span className={styles.pointerOnly}>
             <Key>Esc</Key> pause
           </span>
+          <span className={styles.touchOnly}>Drag a finger to steer</span>
         </p>
       )}
 
       {phase === "running" && stage === "walking" && prompt === null && (
         <p className={styles.hints} data-on={hintsShown} aria-hidden="true">
-          <span>
+          <span className={styles.pointerOnly}>
             <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key> walk
           </span>
           <span className={styles.pointerOnly}>Drag to look around</span>
-          <span>
+          <span className={styles.pointerOnly}>
             <Key>Shift</Key> run
           </span>
-          <span>
+          <span className={styles.pointerOnly}>
             <Key>E</Key> use
           </span>
-          <span>
+          <span className={styles.pointerOnly}>
             <Key>Esc</Key> pause
           </span>
+          <span className={styles.touchOnly}>Drag a finger to walk, all the way out to run</span>
         </p>
       )}
 
@@ -511,7 +542,7 @@ export default function FlightHud({
               <button type="button" className={`${styles.button} ${styles.primary}`} autoFocus onClick={() => go("running")}>
                 {walk ? "Start walking" : "Start flying"}
               </button>
-              <span className={styles.aside}>or press any key</span>
+              <span className={`${styles.aside} ${styles.pointerOnly}`}>or press any key</span>
             </div>
           </section>
         </div>
@@ -539,7 +570,7 @@ export default function FlightHud({
               </button>
             </div>
 
-            <WalkControlsList />
+            <WalkControlsList paused />
 
             <div className={styles.links}>
               <a className={styles.link} href="/">
@@ -604,7 +635,7 @@ export default function FlightHud({
               Invert up and down
             </label>
 
-            <ControlsList hovers={hovers} />
+            <ControlsList hovers={hovers} paused />
 
             <div className={styles.links}>
               <button type="button" className={styles.link} onClick={() => setTuningOpen((open) => !open)}>

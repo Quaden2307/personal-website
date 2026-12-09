@@ -456,7 +456,10 @@
   margin: 0;
 }
 
-/* Shown only where a finger is the pointer, or only where there is a mouse or trackpad. */
+/*
+ * Shown only where a finger is the pointer, or only where there is a mouse or trackpad. A phone has no keys, so
+ * whatever names a key is for the mouse or trackpad only.
+ */
 .touchOnly {
   display: none;
 }
@@ -464,6 +467,10 @@
 @media (hover: none) and (pointer: coarse) {
   .touchOnly {
     display: block;
+  }
+
+  .controls.touchOnly {
+    display: grid;
   }
 
   .pointerOnly {
@@ -681,6 +688,53 @@
 @media (max-width: 30rem) {
   .card {
     padding: 1.2rem 1.15rem 1.1rem;
+  }
+
+  /* So that the three vehicles' names fit on one line. */
+  .segmented button {
+    padding-inline: 0.6rem;
+  }
+}
+
+/*
+ * In a short window, such as a phone held sideways, the cards are tighter so that they fit without scrolling, and
+ * the start card, which has the most to say, is wider. The pause menu keeps its width: the buttons in the corner
+ * stay clear of it.
+ */
+@media (max-height: 30rem) {
+  .centre {
+    padding-block: 0.6rem;
+  }
+
+  .card {
+    padding: 0.9rem 1.25rem;
+  }
+
+  .card[data-sim-start] {
+    inline-size: min(46rem, 100%);
+  }
+
+  .title {
+    margin-block-end: 0.2rem;
+    font-size: 1.2rem;
+  }
+
+  .lead {
+    margin-block-end: 0.6rem;
+  }
+
+  .controls {
+    gap: 0.25rem 1rem;
+    margin-block-end: 0.75rem;
+  }
+
+  .card[data-sim-pause] .actions {
+    margin-block: 0.5rem 0.7rem;
+  }
+
+  .card[data-sim-pause] .controls {
+    margin-block-start: 0.6rem;
+    padding-block-start: 0.6rem;
   }
 }
 
