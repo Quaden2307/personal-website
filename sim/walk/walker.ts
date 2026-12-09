@@ -18,8 +18,8 @@
  * shade takes on under the sky, so it looks like the scenery's own shadows.
  */
 import * as THREE from "three/webgpu";
-import { abs, dot, float, Fn, length, mix, positionLocal, select, smoothstep, sqrt, uniform, vec2, vec3 } from "three/tsl";
-import type { CollisionField, WalkToPlane } from "../core/types";
+import { abs, dot, float, Fn, length, materialColor, mix, positionLocal, select, smoothstep, sqrt, uniform, vec2, vec3 } from "three/tsl";
+import type { CollisionField, WalkLight, WalkToPlane } from "../core/types";
 import { sunlightAt } from "../flight/lighting";
 import { createFigure, FIGURE, type FigureColours } from "./figure";
 import { WALK } from "./motion";
@@ -120,6 +120,9 @@ export class Walker {
   private readonly floorEnd = uniform(1000);
   /** The colour shade takes on under the sky, relative to ground in full sun. */
   private readonly shadeTint = uniform(new THREE.Color(0.42, 0.46, 0.56));
+  /** How the spot the walker stands on is lit beyond the sun and the sky (`light`): the share of the sky's light that reaches them, and the light from every side that they give back in their own colour. */
+  private readonly skyShare = uniform(1);
+  private readonly glow = uniform(new THREE.Color(0, 0, 0));
 
   private sun: THREE.DirectionalLight | null = null;
   private sky: THREE.HemisphereLight | null = null;
@@ -172,6 +175,12 @@ export class Walker {
       if (!material || this.materials.includes(material)) return;
       material.transparent = true;
       this.materials.push(material);
+      // The body and the head take the light of the spot they stand on (`light`); the eyes are flat black anyway.
+      const lit = material as THREE.MeshStandardNodeMaterial;
+      if (lit.isMeshStandardNodeMaterial) {
+        lit.aoNode = this.skyShare;
+        lit.emissiveNode = materialColor.mul(this.glow);
+      }
     });
 
     scene.traverse((object) => {
@@ -215,6 +224,16 @@ export class Walker {
     this.shown = next;
     this.figure.object.visible = next > UNSEEN;
     for (const material of this.materials) material.opacity = next;
+  }
+
+  /**
+   * Lights the walker as the spot they stand on is lit, where the world says the sun and the sky are not the whole
+   * of it (WalkToPlane.light): in the passage under the mountain they stand in its gold, as the people and the
+   * stone around them do.
+   */
+  light(at: Readonly<WalkLight>): void {
+    this.skyShare.value = at.sky;
+    this.glow.value.setRGB(at.glow[0], at.glow[1], at.glow[2]);
   }
 
   /** True while the walker is still fading toward what `fade` last asked for: a paused view should go on being drawn. */

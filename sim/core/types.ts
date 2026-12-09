@@ -181,6 +181,14 @@ export type WorldFactory = () => WorldModule;
  * they can stand on, where they can get a ticket, and where the plane waits for them. The world draws
  * the place and the people in it; the simulator draws the walker and the plane, and moves them.
  */
+/** How a spot on the walk is lit where the world's sun and sky do not tell the whole of it (WalkToPlane.light). */
+export interface WalkLight {
+  /** The share of the sky's light that reaches the spot: 1 in the open, less under a mountain or a deep roof. */
+  sky: number;
+  /** Light that reaches the spot from every side instead, such as lit air, in linear RGB: what stands there gives off its own colour times this. */
+  glow: [number, number, number];
+}
+
 export interface WalkToPlane {
   /** Where the walker stands at the start, feet on the ground, and which way they face (radians, as SpawnPoint's heading). */
   start: { position: Vec3Tuple; heading: number };
@@ -212,6 +220,12 @@ export interface WalkToPlane {
    * on: a roof, an awning, a lintel. Null under the open sky. A jump stops there instead of going through it.
    */
   headroom?(x: number, z: number): number | null;
+  /**
+   * How the walker is lit at (x, y, z), where the sun and the sky are not all there is to it: in a passage under
+   * a mountain, say, that the sky hardly reaches and lit air fills. Writes into `out` and returns it. Left out,
+   * the walker takes the world's lights as they are everywhere.
+   */
+  light?(x: number, y: number, z: number, out: WalkLight): WalkLight;
 }
 
 /** A solid thing as a box turned about the vertical: the waiting plane, a booth, a roof. */

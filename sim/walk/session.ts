@@ -15,7 +15,7 @@
  * starting again) and to the flight for everything about flying.
  */
 import type { Pilot, Sim } from "../core/sim";
-import type { Vec3Tuple, WalkToPlane } from "../core/types";
+import type { Vec3Tuple, WalkLight, WalkToPlane } from "../core/types";
 import type { FlightSession } from "../flight/session";
 import type { LookInput, WalkKeys } from "../input/controls";
 import { WalkCamera } from "./camera";
@@ -113,6 +113,8 @@ export class WalkSession implements Pilot {
   /** Where the walker was one step ago, and where they are drawn this frame. */
   private readonly previous: WalkerPose = { x: 0, y: 0, z: 0, heading: 0, stride: 0, ground: 0, vy: 0, aloft: false };
   private readonly pose: WalkerPose = { x: 0, y: 0, z: 0, heading: 0, stride: 0, ground: 0, vy: 0, aloft: false };
+  /** How the spot the walker stands on is lit, where the world has something to say about it. */
+  private readonly lightHere: WalkLight = { sky: 1, glow: [0, 0, 0] };
   private stage: WalkStage = "walking";
   private ticket = false;
   /** Seconds since boarding began, while the view fades out and in around it; null otherwise. */
@@ -193,6 +195,7 @@ export class WalkSession implements Pilot {
     this.turnView(frameSeconds);
     this.camera.update(pose, frameSeconds);
     this.walker.fade(this.camera.walkerShown, frameSeconds);
+    if (this.route.light) this.walker.light(this.route.light(pose.x, pose.y + HEAD_MIDDLE / 2, pose.z, this.lightHere));
     this.walker.update(pose, this.route.floor, frameSeconds);
   }
 
