@@ -439,6 +439,8 @@
 .lead {
   margin: 0 0 1.1rem;
   color: var(--soft);
+  /* Where the browser can, no last line of a word or two. */
+  text-wrap: pretty;
 }
 
 .controls {
