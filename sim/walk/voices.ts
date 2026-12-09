@@ -7,7 +7,8 @@
  * as the ticket seller wishes the walker a good flight.
  *
  * The walker can chat too, as in Roblox (`chat`): what they type goes up in a bubble over their own head, and a
- * greeting, thanks or a goodbye is answered by whoever is near.
+ * greeting, thanks or a goodbye is answered by whoever is near. A conversation with someone (sim/walk/talk.ts)
+ * speaks through these bubbles too, and whoever the walker talks with says none of their passing lines meanwhile.
  *
  * Bubbles keep Roblox's bubble chat's rules (BubbleChatConfiguration's defaults): each stays up 15 s, and a
  * speaker's newer bubble comes in under their older ones, three at most, the oldest going. Where the page draws
@@ -94,6 +95,8 @@ export class Voices {
   private time = 0;
   private made = 0;
   private answered = 0;
+  /** Whom the walker is talking with (`talkWith`), or null. */
+  private talking: number | null = null;
 
   constructor(voices: readonly WalkVoice[]) {
     this.voices = voices;
@@ -138,14 +141,16 @@ export class Voices {
         hearer.near = false;
         hearer.wait = null;
       }
+      // In a conversation with the walker they keep to it.
+      if (i === this.talking) hearer.wait = null;
       if (hearer.wait === null) continue;
       hearer.wait -= dt;
-      if (hearer.wait <= 0 && this.talking() < MOST_TALKING) this.say(i, ticket);
+      if (hearer.wait <= 0 && this.talkingNear() < MOST_TALKING) this.say(i, ticket);
     }
   }
 
   /** How many of the people near the walker have a bubble up. */
-  private talking(): number {
+  private talkingNear(): number {
     let count = 0;
     for (let i = 0; i < this.hearers.length; i++) if (this.hearers[i].near && this.up.some((bubble) => bubble.voice === i)) count++;
     return count;
@@ -187,6 +192,32 @@ export class Voices {
     return said;
   }
 
+  /**
+   * Voice `voice` says `text` now, whoever is near and whatever they said last: a line of a conversation with the
+   * walker (sim/walk/talk.ts).
+   */
+  speak(voice: number, text: string): void {
+    this.bubble(voice, text, this.voices[voice].head);
+  }
+
+  /**
+   * The walker, with their head at `head`, says `text` in a bubble, as their pick in a conversation does. Unlike what
+   * they type in the chat nobody answers it here: whom they talk with answers it through `speak`.
+   */
+  walkerSays(text: string, head: Vec3Tuple): void {
+    this.bubble(WALKER, text, head);
+  }
+
+  /**
+   * The walker is talking with voice `voice` (sim/walk/talk.ts), or with null with nobody any more: they say none of
+   * their passing lines while it lasts, and keep quiet for VOICE_QUIET after it.
+   */
+  talkWith(voice: number | null): void {
+    if (this.talking !== null && this.talking !== voice) this.hearers[this.talking].quietUntil = this.time + VOICE_QUIET;
+    this.talking = voice;
+    if (voice !== null) this.hearers[voice].wait = null;
+  }
+
   /** Takes every bubble down, as when the walker boards. Who has spoken stays quiet for their while. */
   hush(): void {
     this.up.length = 0;
@@ -198,6 +229,7 @@ export class Voices {
   reset(): void {
     this.up.length = 0;
     this.answering.length = 0;
+    this.talking = null;
     for (const hearer of this.hearers) {
       hearer.near = false;
       hearer.wait = null;

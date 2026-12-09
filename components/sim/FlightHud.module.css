@@ -485,6 +485,176 @@
   line-height: 1;
 }
 
+/* Over someone the walker can talk to, as Roblox's NPC Dialog marks them: a speech bubble with a question mark
+   (an exclamation mark for a quest, a dollar sign for a shop), rimmed in the dialog's tone. Its size (--mark) is
+   that of a bubble standing where they are, within limits; the walk moves it to their head every frame. A click or
+   a tap on it starts the conversation. */
+.mark {
+  --tone: #2f80ed;
+
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  place-items: center;
+  inline-size: calc(var(--mark, 32px) * 0.9);
+  block-size: var(--mark, 32px);
+  padding: 0 0 calc(var(--mark, 32px) * 0.16);
+  border: 0;
+  background: none;
+  color: var(--tone);
+  font: inherit;
+  cursor: pointer;
+}
+
+.mark[data-tone="friendly"] {
+  --tone: #27a35a;
+}
+
+.mark[data-tone="enemy"] {
+  --tone: #e04848;
+}
+
+/* The bubble itself, behind the glyph: white with a rim of the tone, and a tail at the bottom pointing at the head. */
+.mark::before,
+.mark::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+}
+
+.mark::before {
+  inset: 0 0 calc(var(--mark, 32px) * 0.16);
+  border: max(2px, calc(var(--mark, 32px) * 0.075)) solid var(--tone);
+  border-radius: 42%;
+  background-color: rgba(250, 250, 250, 0.96);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+
+.mark::after {
+  left: 50%;
+  bottom: 0;
+  inline-size: calc(var(--mark, 32px) * 0.26);
+  block-size: calc(var(--mark, 32px) * 0.26);
+  border-right: max(2px, calc(var(--mark, 32px) * 0.075)) solid var(--tone);
+  border-bottom: max(2px, calc(var(--mark, 32px) * 0.075)) solid var(--tone);
+  background-color: rgba(250, 250, 250, 0.96);
+  transform: translate(-50%, -18%) rotate(45deg);
+}
+
+.markGlyph {
+  font-size: calc(var(--mark, 32px) * 0.56);
+  font-weight: 800;
+  line-height: 1;
+}
+
+/* The key that talks to the nearest of them, at the bubble's left: Roblox puts a controller's X at its top left,
+   but there it would cover the bubbles of what they say, which go just over it. */
+.markKey {
+  position: absolute;
+  top: 42%;
+  right: calc(100% + 4px);
+  transform: translateY(-50%);
+  border-color: rgba(255, 255, 255, 0.6);
+  background-color: rgba(13, 18, 23, 0.82);
+  color: #fff;
+  font-size: 0.72rem;
+}
+
+.markKey[hidden] {
+  display: none;
+}
+
+/* The walker's choices in a conversation, as Roblox's dialog has them: a white box at the bottom left, rimmed in the
+   dialog's tone, a line for each choice and the goodbye last, the one pointed at shaded as Roblox shades it. */
+.talk {
+  --tone: #2f80ed;
+
+  position: absolute;
+  left: max(1.25rem, env(safe-area-inset-left));
+  bottom: max(1.25rem, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  inline-size: min(22rem, calc(100% - 2.5rem));
+  padding: 0.4rem;
+  border: 3px solid var(--tone);
+  border-radius: 14px;
+  background-color: rgba(250, 250, 250, 0.96);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3);
+  color: #393b3d;
+  animation: talk-in 160ms ease-out;
+}
+
+.talk[data-tone="friendly"] {
+  --tone: #27a35a;
+}
+
+.talk[data-tone="enemy"] {
+  --tone: #e04848;
+}
+
+@keyframes talk-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.4rem);
+  }
+}
+
+.talkChoice {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0.5rem 0.6rem;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 1.02rem;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: start;
+  cursor: pointer;
+}
+
+.talkChoice[data-picked] {
+  background-color: rgb(227, 227, 227);
+}
+
+.talkChoice[data-goodbye] {
+  color: #5b5f63;
+}
+
+/* The key that says each, a column of its own so the lines start together. */
+.talkKey {
+  flex: none;
+  min-inline-size: 1.65em;
+}
+
+.talkKey .key {
+  border-color: rgba(57, 59, 61, 0.35);
+  background-color: rgba(57, 59, 61, 0.06);
+  color: #393b3d;
+}
+
+/* Roblox's word about a conversation ("Chat ended because you walked away"), dark in the middle of the view for two seconds. */
+.talkNote {
+  position: absolute;
+  top: calc(50% - 4.5rem);
+  left: 50%;
+  margin: 0;
+  padding: 0.6rem 1.1rem;
+  border-radius: 6px;
+  background-color: rgba(31, 31, 31, 0.6);
+  color: #fff;
+  font-size: 0.95rem;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
 /* Roblox's emote wheel, in the middle of the view: dark slots round a middle that names the one pointed at. The
    layer behind it takes a click or tap outside the wheel, which closes it. */
 .wheelBack {
@@ -823,7 +993,21 @@
   .pointerOnly {
     display: none;
   }
+
+  /* On a touch screen Roblox puts the choices narrower, down in the bottom left corner where the thumbstick is, and
+     hides the stick and the jump button while they are up. */
+  .talk {
+    left: max(0.625rem, env(safe-area-inset-left));
+    bottom: max(0.625rem, env(safe-area-inset-bottom));
+    inline-size: min(17rem, calc(100% - 1.25rem));
+  }
+
+  .talkChoice {
+    padding-block: 0.7rem;
+    font-size: 0.95rem;
+  }
 }
+
 
 .actions {
   display: flex;

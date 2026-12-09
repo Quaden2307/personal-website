@@ -36,6 +36,7 @@ const { createWalkState, placeWalker, stepWalk, walkingGround, within, WALK, HEA
 const { WalkCamera, NEAR } = await load("sim/walk/camera.ts");
 const { Voices, VOICE_REACH, VOICE_LEAVE, VOICE_QUIET, BUBBLE_TIME, MOST_TALKING, MOST_EACH, WALKER, CHAT_LONGEST, ANSWER_AFTER, ANSWER_REACH } = await load("sim/walk/voices.ts");
 const { EMOTES, EMOTE_NAMES, CATCHING, EMOTE_LENGTH, EMOTE_EASE, EMOTE_KEPT, EMOTE_TURN_BACK, EmoteTrack, WHEEL, wheelSlot, emoteCommand, emoteDone, emotePose, stillPose } = await load("sim/walk/emotes.ts");
+const { Talk, TALK_REACH, TALK_NEAR, MOST_CHOICES, GOODBYE, ANSWER_WAIT, REPLY_WAIT, TALK_AGAIN, readingTime, dialogProblems } = await load("sim/walk/talk.ts");
 const gate = await load("sim/worlds/zhangjiajie/gate.ts");
 const { createWalk } = gate;
 
@@ -1917,6 +1918,198 @@ check("The walker chats as in Roblox: what they type goes up over their head, an
   wait(BUBBLE_TIME);
   expect(theirs(WALKER) === "", `after ${BUBBLE_TIME} s the walker's bubbles were still up`);
   return `"well then" went unanswered; "Hi everyone!" was answered "${first}", then by the next nearest; thanks and a goodbye by the nearest alone; nobody beyond ${ANSWER_REACH} m or their reach answers`;
+});
+
+check("Talking to someone is Roblox's NPC Dialog: started within 25 studs, their line read before the walker's choices come up, each pick answered a second later, and goodbye, walking 25 studs away or 15 s without a reply ends it", () => {
+  const people = [
+    {
+      head: [0, 1.25, 0],
+      lines: ["Hello there."],
+      reach: 3,
+      dialog: {
+        name: "the guide",
+        prompt: "Hi! Need help?",
+        choices: [
+          { say: "Where am I?", answer: "At the gate.", choices: [{ say: "Thanks!", answer: "Any time." }], goodbye: "Bye now" },
+          { say: "Bye then", answer: "Bye!" },
+        ],
+        goodbye: "See you!",
+      },
+    },
+    { head: [5, 1.25, 0], lines: ["Psst."], dialog: { prompt: "Psst!", choices: [], purpose: "quest" } },
+    { head: [20, 1.25, 0], lines: ["Nothing to talk about."] },
+  ];
+  const voices = new Voices(people);
+  const talk = new Talk(voices, people);
+  const theirs = (voice) => voices.bubbles.filter((bubble) => bubble.voice === voice).map((bubble) => bubble.text).join(", ");
+  const heard = new Set();
+  let head = [2, 1.25, 0];
+  let ended = null;
+  const step = () => {
+    voices.update(head[0], head[2], false, FRAME);
+    const end = talk.update(head, FRAME);
+    if (end) ended = end;
+    for (const bubble of voices.bubbles) heard.add(bubble.text);
+  };
+  const wait = (seconds) => {
+    for (let i = 0; i < Math.round(seconds / FRAME); i++) step();
+  };
+  // How long until `done` holds, stepping a frame at a time, or null if not within `seconds`.
+  const until = (seconds, done) => {
+    for (let i = 1; i <= Math.round(seconds / FRAME); i++) {
+      step();
+      if (done()) return i * FRAME;
+    }
+    return null;
+  };
+  const near = (a, b, what) => expect(a !== null && Math.abs(a - b) <= 2 * FRAME, `${what} after ${a === null ? "never" : `${fmt(a, 3)} s`}, not ${fmt(b, 3)} s`);
+
+  // Who shows a bubble to talk, and whom E would talk to.
+  expect(talk.marked(0) && talk.marked(1) && !talk.marked(2), "the bubbles to talk are not over exactly those with a dialog");
+  expect(talk.nearest([1.5, 1.25, 0]) === 0 && talk.nearest([3.2, 1.25, 0]) === 1 && talk.nearest([10, 1.25, 0]) === null, "E would not talk to the nearest within 10 studs");
+  // Clicked from too far away, or on someone with no dialog: no conversation.
+  expect(talk.start(0, [TALK_REACH + 0.1, 1.25, 0]) === "far" && talk.with === null, `clicked on from ${fmt(TALK_REACH + 0.1)} m, a conversation started`);
+  expect(talk.start(2, [19, 1.25, 0]) === false, "someone with no dialog was talked to");
+  // Started: their first line goes up at once, every bubble to talk goes, and nobody else can be talked to meanwhile.
+  expect(talk.start(0, head) === "started" && theirs(0) === "Hi! Need help?", `starting the conversation put up "${theirs(0)}"`);
+  expect(talk.with === 0 && !talk.marked(0) && !talk.marked(1) && talk.nearest([1.5, 1.25, 0]) === null && talk.start(1, head) === false, "during a conversation the bubbles to talk stayed up");
+  // The choices come up once the line has been read, four at most and the goodbye after them.
+  near(until(5, () => talk.view().choices !== null), readingTime("Hi! Need help?"), "the choices came up");
+  const first = talk.view();
+  expect(first.choices.join("|") === "Where am I?|Bye then" && first.goodbye === "See you!", `the choices were ${first.choices.join(", ")} and "${first.goodbye}"`);
+  // A pick goes up over the walker at once and is answered a second later; then what it leads to.
+  expect(!talk.pick(3, head) && !talk.pick(-1, head) && !talk.pick(0.5, head), "a pick that is not offered was taken");
+  expect(talk.pick(0, head) && theirs(WALKER) === "Where am I?" && talk.view().choices === null, `picking "Where am I?" put up "${theirs(WALKER)}" over the walker`);
+  expect(!talk.pick(0, head), "a second pick was taken before the answer");
+  near(until(3, () => theirs(0).includes("At the gate.")), ANSWER_WAIT, "the answer came");
+  near(until(5, () => talk.view().choices !== null), readingTime("At the gate."), "the next choices came up");
+  expect(talk.view().choices.join("|") === "Thanks!" && talk.view().goodbye === "Bye now", `after the answer the choices were ${talk.view().choices.join(", ")} and "${talk.view().goodbye}"`);
+  // A pick that leads nowhere further ends the conversation once its answer has been read.
+  talk.pick(0, head);
+  ended = null;
+  near(until(6, () => ended !== null), ANSWER_WAIT + readingTime("Any time."), `the conversation ended (${ended})`);
+  expect(ended === "done" && theirs(0).endsWith("Any time."), `after the last answer it ended "${ended}" with "${theirs(0)}" up`);
+  // The one talked with keeps their bubble hidden for a while; anyone else shows theirs again at once.
+  expect(!talk.marked(0) && talk.marked(1), "after the conversation the bubbles to talk were not as Roblox has them");
+  wait(TALK_AGAIN - 0.1);
+  expect(!talk.marked(0), `${fmt(TALK_AGAIN - 0.1)} s after the conversation the bubble over whom it was with was back`);
+  wait(0.2);
+  expect(talk.marked(0), `${fmt(TALK_AGAIN + 0.1)} s after the conversation the bubble over whom it was with was still hidden`);
+  // The goodbye says goodbye and ends it at once.
+  talk.start(0, head);
+  until(5, () => talk.view().choices !== null);
+  expect(talk.pick(2, head) && talk.with === null && theirs(WALKER).endsWith("See you!"), `the goodbye left "${theirs(WALKER)}" up and the conversation ${talk.with === null ? "over" : "going on"}`);
+  // Walking 25 studs away ends it: not a step before.
+  wait(TALK_AGAIN + 0.1);
+  talk.start(0, head);
+  ended = null;
+  wait(1);
+  head = [TALK_REACH - 0.1, 1.25, 0];
+  wait(0.5);
+  expect(ended === null && talk.with === 0, `${fmt(TALK_REACH - 0.1)} m away the conversation ended (${ended})`);
+  head = [TALK_REACH + 0.1, 1.25, 0];
+  step();
+  expect(ended === "walkedAway", `${fmt(TALK_REACH + 0.1)} m away the conversation ${ended ?? "went on"}`);
+  // 15 s without a pick ends it, from its start or from the last pick, and the bubble comes back at once.
+  head = [2, 1.25, 0];
+  wait(TALK_AGAIN + 0.1);
+  talk.start(0, head);
+  ended = null;
+  near(until(REPLY_WAIT + 1, () => ended !== null), REPLY_WAIT, `a conversation with no reply ended (${ended})`);
+  expect(ended === "noReply" && talk.marked(0), `with no reply it ended "${ended}", the bubble ${talk.marked(0) ? "back" : "hidden"}`);
+  talk.start(0, head);
+  ended = null;
+  wait(10);
+  talk.pick(0, head);
+  near(until(REPLY_WAIT + 1, () => ended !== null), REPLY_WAIT, "with no reply to the next choices the conversation ended");
+  // Someone with nothing for the walker to say back ends it once their line is read.
+  wait(TALK_AGAIN + 0.1);
+  talk.start(1, [4, 1.25, 0]);
+  ended = null;
+  near(until(5, () => ended !== null), readingTime("Psst!"), `a conversation with no choices ended (${ended})`);
+  // Whoever the walker talks with says none of their passing lines meanwhile, nor on coming back soon after.
+  expect(!heard.has("Hello there."), "someone said their passing line in the middle of a conversation with the walker");
+  head = [10, 1.25, 0];
+  wait(2);
+  head = [2, 1.25, 0];
+  wait(2);
+  expect(!heard.has("Hello there."), "someone said their passing line straight after a conversation");
+  head = [10, 1.25, 0];
+  wait(VOICE_QUIET);
+  head = [2, 1.25, 0];
+  wait(1);
+  expect(heard.has("Hello there."), "after a while someone talked with no longer said their passing line");
+  // Starting the visit again ends a conversation and brings every bubble back.
+  talk.start(0, head);
+  talk.reset();
+  expect(talk.with === null && talk.marked(0) && talk.marked(1), "starting again left a conversation going or a bubble hidden");
+
+  // What is wrong with a dialog is found: an empty line, too many choices, a line too long for a bubble.
+  const problems = dialogProblems({ prompt: " ", choices: [1, 2, 3, 4, 5].map((n) => ({ say: `${n}`, answer: n === 5 ? "x".repeat(150) : "ok" })) });
+  expect(problems.length === 3, `a dialog with three things wrong was found to have ${problems.length}: ${problems.join("; ")}`);
+  // Given more, the walker is offered Roblox's four and the goodbye after them.
+  const crowded = [{ head: [0, 1.25, 0], lines: [], dialog: { prompt: "Pick one.", choices: [1, 2, 3, 4, 5, 6].map((n) => ({ say: `${n}`, answer: "ok" })) } }];
+  const crowd = new Talk(new Voices(crowded), crowded);
+  crowd.start(0, [1, 1.25, 0]);
+  for (let i = 0; i < 120; i++) crowd.update([1, 1.25, 0], FRAME);
+  expect(crowd.view().choices.length === MOST_CHOICES && crowd.pick(MOST_CHOICES, [1, 1.25, 0]) && crowd.with === null, `of six choices ${crowd.view()?.choices.length} were offered, or the goodbye after them did not end it`);
+  // A dialog's goodbye is offered again with the choices after an answer that gives none of its own; a dialog with
+  // none anywhere offers Roblox's.
+  const deeper = (goodbye) => ({ prompt: "Hi.", goodbye, choices: [{ say: "Tell me more", answer: "Well...", choices: [{ say: "Wow", answer: "Yes." }] }] });
+  const kept = [
+    { head: [0, 1.25, 0], lines: [], dialog: deeper("Enjoy!") },
+    { head: [3, 1.25, 0], lines: [], dialog: deeper(undefined) },
+  ];
+  const keeper = new Talk(new Voices(kept), kept);
+  const at = [1.5, 1.25, 0];
+  const offered = () => {
+    for (let i = 0; i < 600 && keeper.view()?.choices === null; i++) keeper.update(at, FRAME);
+    return keeper.view()?.goodbye;
+  };
+  const goodbyes = [];
+  for (const voice of [0, 1]) {
+    keeper.start(voice, at);
+    goodbyes.push(offered());
+    keeper.pick(0, at);
+    goodbyes.push(offered());
+    keeper.pick(1, at);
+  }
+  expect(goodbyes.join("|") === `Enjoy!|Enjoy!|${GOODBYE}|${GOODBYE}`, `the goodbyes offered were ${goodbyes.join(", ")}`);
+
+  // The gate's people: lines that fit a bubble, no more than Roblox's four choices, and each can be walked up to and
+  // talked to with E from the floor, the ticket seller from where the ticket is taken.
+  const route = createWalk();
+  const gateVoices = route.voices ?? [];
+  const talkers = gateVoices.map((voice, i) => ({ voice, i })).filter(({ voice }) => voice.dialog);
+  expect(talkers.length >= 6, `only ${talkers.length} of the gate's people can be talked to`);
+  const gateTalk = new Talk(new Voices(gateVoices), gateVoices);
+  let paths = 0;
+  let deepest = 0;
+  const walkTree = (choices, depth) => {
+    deepest = Math.max(deepest, depth);
+    if (choices.length === 0) paths++;
+    for (const choice of choices) walkTree(choice.choices ?? [], depth + 1);
+  };
+  for (const { voice, i } of talkers) {
+    const wrong = dialogProblems(voice.dialog);
+    expect(wrong.length === 0, `"${voice.dialog.prompt}": ${wrong.join("; ")}`);
+    walkTree(voice.dialog.choices, 0);
+    // Somewhere on the floor within E's reach of them.
+    let reached = false;
+    for (let r = 0.4; r < TALK_NEAR && !reached; r += 0.2) {
+      for (let a = 0; a < 32 && !reached; a++) {
+        const x = voice.head[0] + r * Math.cos((a * Math.PI) / 16);
+        const z = voice.head[2] + r * Math.sin((a * Math.PI) / 16);
+        const floor = route.floor(x, z);
+        if (floor !== null && gateTalk.nearest([x, floor + WALK.height, z]) === i) reached = true;
+      }
+    }
+    expect(reached, `nowhere on the floor is within E's reach of "${voice.dialog.prompt}"`);
+  }
+  const [tx, ty, tz] = route.ticket.position;
+  const seller = gateTalk.nearest([tx, ty + WALK.height, tz]);
+  expect(seller !== null && gateVoices[seller].dialog.name === "the ticket seller", "where the ticket is taken, E would not talk to the ticket seller once it has been");
+  return `${talkers.length} of the gate's people can be talked to (${talkers.map(({ voice }) => voice.dialog.name ?? `"${voice.dialog.prompt.slice(0, 18)}..."`).join(", ")}), down ${paths} ways of up to ${deepest} picks; the rules hold, with choices ${fmt(readingTime("Hi! Need help?"), 2)} s after a ${"Hi! Need help?".length}-character line, an answer ${ANSWER_WAIT} s after a pick, and an end ${REPLY_WAIT} s after the last pick, at ${TALK_REACH} m or with "${GOODBYE}"`;
 });
 
 check("Roblox's chat emotes: /e and a name plays one, the one-offs play once and end still, the dances go on, and none jolts the figure or sinks it into the floor", () => {

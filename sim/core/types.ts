@@ -256,6 +256,43 @@ export interface WalkVoice {
   reach?: number;
   /** How long after the walker comes near they speak (s), so that one of two can answer the other. Left out, at once. */
   after?: number;
+  /**
+   * A conversation the walker can have with them, as with Roblox's NPC Dialog (sim/walk/talk.ts): a bubble over
+   * their head shows there is one, and the walker starts it from near enough. Left out, they only say their lines.
+   */
+  dialog?: WalkDialog;
+}
+
+/**
+ * A conversation with someone about the walk (WalkVoice.dialog), as Roblox's Dialog: they open with `prompt`, the
+ * walker picks what to say back from `choices`, they answer it, and so on until the walker says goodbye, a choice
+ * leads nowhere further, or the walker walks away.
+ */
+export interface WalkDialog {
+  /** Who they are, as the prompt to talk to them says it: "Talk to the ticket seller". Left out, the prompt says "Talk". */
+  name?: string;
+  /** What they open with (Roblox's InitialPrompt). Short, so a bubble holds it on a line or two. */
+  prompt: string;
+  /** What the walker may say first: four at most, as Roblox shows them, with the goodbye after them. */
+  choices: readonly WalkDialogChoice[];
+  /** What the last choice says, which ends the conversation (Roblox's GoodbyeDialog). Left out, "Goodbye!". */
+  goodbye?: string;
+  /** What the bubble over their head shows (Roblox's DialogPurpose): a question mark (help, the default), an exclamation mark (a quest) or a dollar sign (a shop). */
+  purpose?: "help" | "quest" | "shop";
+  /** The colour of that bubble and of the walker's choices (Roblox's DialogTone): blue (neutral, the default), green (friendly) or red (enemy). */
+  tone?: "neutral" | "friendly" | "enemy";
+}
+
+/** One thing the walker may say in a conversation (Roblox's DialogChoice), and what it leads to. */
+export interface WalkDialogChoice {
+  /** What the walker says (UserDialog). */
+  say: string;
+  /** What they answer (ResponseDialog). */
+  answer: string;
+  /** What the walker may say next, four at most. Left out or empty, the conversation ends with the answer, as in Roblox. */
+  choices?: readonly WalkDialogChoice[];
+  /** What the goodbye offered with those next choices says. Left out, the goodbye offered before it (Roblox would say "Goodbye!"). */
+  goodbye?: string;
 }
 
 /** A solid thing as a box turned about the vertical: the waiting plane, a booth, a roof. */

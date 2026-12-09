@@ -1,13 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import type { Sim } from "@/sim/core/sim";
 import type { WalkToPlane } from "@/sim/core/types";
 import { vehicles } from "@/sim/flight/profile";
 import type { FlightOptions, FlightReadout, FlightSession, FlightSettings } from "@/sim/flight/session";
 import { LOOK_SPEEDS, type Controls, type MenuAction, type PointingMenu } from "@/sim/input/controls";
-import type { BubbleView, WalkPrompt, WalkReadout, WalkSession, WalkStage } from "@/sim/walk/session";
+import type { BubbleView, MarkView, WalkPrompt, WalkReadout, WalkSession, WalkStage } from "@/sim/walk/session";
 import { EMOTE_NAMES, EMOTES, WHEEL, wheelSlot as slotPointedAt } from "@/sim/walk/emotes";
+import type { TalkView } from "@/sim/walk/talk";
 import { CHAT_LONGEST } from "@/sim/walk/voices";
 import TuningPanel from "./TuningPanel";
 import styles from "./FlightHud.module.css";
@@ -140,6 +141,89 @@ function EmoteWheel({
         )}
         <circle ref={dotRef} className={styles.wheelDot} r={3.5} cx={0} cy={0} visibility="hidden" />
       </svg>
+    </div>
+  );
+}
+
+// ----- Talking to someone, as with Roblox's NPC Dialog -------------------------------------------------------
+
+/** What the bubble over someone the walker can talk to shows, for each of Roblox's dialog purposes. */
+const MARK_GLYPH = { help: "?", quest: "!", shop: "$" } as const;
+/**
+ * How tall that bubble is where it stands (m): Roblox's is 2.9 studs, made a little smaller here for the gate's small
+ * people. And the least and the most it is drawn on the screen (CSS pixels): far off it can still be seen and
+ * clicked, and close up it does not fill the view.
+ */
+const MARK_SIZE = 0.62;
+const MARK_LEAST = 26;
+const MARK_MOST = 58;
+/** The gap between that bubble and the speaker's own bubbles, which go over it (CSS pixels). */
+const MARK_GAP = 4;
+/** How far the held mouse moves to point from one of the walker's choices to the next (CSS pixels). */
+const CHOICE_TRAVEL = 40;
+/** How long one of Roblox's notes about a conversation stays up (ms). */
+const TALK_NOTE_TIME = 2000;
+/** Roblox's notes, word for word, for what the walk tells of a conversation. */
+const TALK_NOTES = {
+  tooFarToTalk: "You are too far away to chat!",
+  walkedAway: "Chat ended because you walked away",
+  noReply: "Chat ended because you didn't reply",
+} as const;
+
+/** Whether two looks at a conversation show the same: the same person, choices and goodbye. */
+function sameTalk(a: TalkView | null, b: TalkView | null): boolean {
+  if (a === null || b === null) return a === b;
+  if (a.voice !== b.voice || a.goodbye !== b.goodbye || a.tone !== b.tone) return false;
+  if (a.choices === null || b.choices === null) return a.choices === b.choices;
+  return a.choices.length === b.choices.length && a.choices.every((choice, n) => choice === b.choices![n]);
+}
+
+/**
+ * The walker's choices in a conversation, as Roblox's dialog shows them: in a box at the bottom left (at the left
+ * on a touch screen), one line each to click or tap, with the goodbye last. A number key says one at once. With the
+ * mouse held by the page, or with a controller, the page moves the pointing (`picked`), and a click or A says the
+ * one pointed at.
+ */
+function TalkChoices({
+  view,
+  picked,
+  usingPad,
+  onPoint,
+  onPick,
+}: {
+  view: TalkView;
+  picked: number | null;
+  usingPad: boolean;
+  onPoint: (n: number | null) => void;
+  onPick: (n: number) => void;
+}) {
+  const lines = [...(view.choices ?? []), view.goodbye];
+  return (
+    <div className={styles.talk} data-sim-ui data-sim-talk data-tone={view.tone} role="menu" aria-label="What to say">
+      {lines.map((line, n) => (
+        <button
+          key={n}
+          type="button"
+          role="menuitem"
+          className={styles.talkChoice}
+          data-choice={n + 1}
+          data-picked={picked === n ? "" : undefined}
+          data-goodbye={n === lines.length - 1 ? "" : undefined}
+          onPointerEnter={(event) => {
+            if (event.pointerType !== "touch") onPoint(n);
+          }}
+          onPointerLeave={(event) => {
+            if (event.pointerType !== "touch") onPoint(null);
+          }}
+          onClick={() => onPick(n)}
+        >
+          {/* The key that says it; with a controller, A beside the one pointed at, as Roblox shows. */}
+          <span className={`${styles.talkKey} ${styles.pointerOnly}`} aria-hidden="true">
+            {usingPad ? picked === n && <Key>A</Key> : <Key>{String(n + 1)}</Key>}
+          </span>
+          <span>{line}</span>
+        </button>
+      ))}
     </div>
   );
 }
@@ -462,10 +546,11 @@ function boothSide(walk: WalkToPlane): string {
   return angle > 0 ? "on your right" : "on your left";
 }
 
-/** What the prompt at the bottom of the view says for each thing the walker can do. */
+/** What the prompt at the bottom of the view says for each thing the walker can do. Talking names whom to, where the world says. */
 const promptText: Record<WalkPrompt, string> = {
   ticket: "Take a ticket",
   board: "Board the plane",
+  talk: "Talk",
   needTicket: "You need a ticket to board. The booth is down on the plaza.",
 };
 
@@ -515,6 +600,18 @@ export default function FlightHud({
   const wheelDotRef = useRef<SVGCircleElement>(null);
   // Sound is on but waits for a click or a key press, as after starting with a controller, whose buttons do not count.
   const [soundLocked, setSoundLocked] = useState(false);
+  // A conversation with someone on the walk, as with Roblox's NPC Dialog: what shows of it, which of the walker's
+  // choices is pointed at, whom the prompt to talk names, and a note of Roblox's about it, as when the walker walks off.
+  const [talk, setTalk] = useState<TalkView | null>(null);
+  const [talkPicked, setTalkPicked] = useState<number | null>(null);
+  const [promptWith, setPromptWith] = useState<string | null>(null);
+  const [talkNote, setTalkNote] = useState<{ text: string; at: number } | null>(null);
+  const talkRef = useRef<TalkView | null>(null);
+  const talkPickedRef = useRef<number | null>(null);
+  /** What the held mouse and a controller point into while the walker's choices are up, kept for when the emote wheel closes over them. */
+  const talkMenuRef = useRef<PointingMenu | null>(null);
+  const talkClosedAt = useRef(-Infinity);
+  const usingPadRef = useRef(usingPad);
   const phaseRef = useRef<Phase>("start");
   const stageRef = useRef<WalkStage>(stage);
   const chattingRef = useRef(false);
@@ -604,7 +701,8 @@ export default function FlightHud({
       if (!wheelOpenRef.current) return;
       wheelOpenRef.current = false;
       if (escaped) wheelClosedAt.current = performance.now();
-      flight.controls.setMenu(null);
+      // Back to the walker's choices in a conversation, if they are up under it.
+      flight.controls.setMenu(talkMenuRef.current);
       setWheelOpen(false);
     },
     [flight],
@@ -682,6 +780,39 @@ export default function FlightHud({
     flight.controls.setMenu(menu);
   }, [walk, flight, closeChat, closeWheel, pickWheel, pointWheel]);
 
+  /** Takes what shows of the conversation from the walk again, re-drawing only if that changed. */
+  const refreshTalk = useCallback(() => {
+    const view = walk?.talkView() ?? null;
+    if (sameTalk(view, talkRef.current)) return;
+    talkRef.current = view;
+    setTalk(view);
+  }, [walk]);
+
+  /** Says which of the walker's choices is pointed at, re-drawing only when that changes. */
+  const pointTalk = useCallback((n: number | null) => {
+    if (talkPickedRef.current === n) return;
+    talkPickedRef.current = n;
+    setTalkPicked(n);
+  }, []);
+
+  /** The walker says choice `n` of those up (the goodbye is one past the last). `escaped`: by Esc, which may also have taken the mouse back. */
+  const pickTalk = useCallback(
+    (n: number, escaped = false) => {
+      if (escaped) talkClosedAt.current = performance.now();
+      if (walk?.pick(n)) refreshTalk();
+    },
+    [walk, refreshTalk],
+  );
+
+  /** Starts a conversation with voice `voice`, as a click or a tap on the bubble over their head does. */
+  const talkTo = useCallback(
+    (voice: number) => {
+      if (phaseRef.current !== "running" || !walk?.talkTo(voice)) return;
+      refreshTalk();
+    },
+    [walk, refreshTalk],
+  );
+
   const change = useCallback(
     (next: Partial<FlightSettings>) => {
       flight.setOptions(next);
@@ -710,8 +841,12 @@ export default function FlightHud({
         } else if (action === "freed") {
           // Esc, or leaving the window, took the mouse back from looking around: that pauses the walk, unless the
           // Esc was closing the chat or the emote wheel.
+          // Esc while the walker's choices are up says goodbye instead, as the wheel's closes it.
+          const choices = talkRef.current?.choices;
           if (chattingRef.current || performance.now() - chatClosedAt.current < CHAT_ESCAPE) closeChat(false);
           else if (wheelOpenRef.current || performance.now() - wheelClosedAt.current < CHAT_ESCAPE) closeWheel(true);
+          else if (choices) pickTalk(choices.length, true);
+          else if (performance.now() - talkClosedAt.current < CHAT_ESCAPE) return;
           else if (phaseRef.current === "running") go("paused");
         } else if (action === "emotes") {
           if (wheelOpenRef.current) closeWheel();
@@ -741,10 +876,13 @@ export default function FlightHud({
       },
     });
     return () => flight.listen({});
-  }, [flight, walk, go, change, closeChat, openWheel, closeWheel]);
+  }, [flight, walk, go, change, closeChat, openWheel, closeWheel, pickTalk]);
 
   useEffect(() => {
-    flight.controls.listenDevice(setUsingPad);
+    flight.controls.listenDevice((pad) => {
+      usingPadRef.current = pad;
+      setUsingPad(pad);
+    });
     return () => flight.controls.listenDevice(null);
   }, [flight]);
 
@@ -758,6 +896,7 @@ export default function FlightHud({
     walk.listen({
       onEvent(event) {
         if (event === "ticket") setTicket(true);
+        else if (event === "tooFarToTalk" || event === "walkedAway" || event === "noReply") setTalkNote({ text: TALK_NOTES[event], at: performance.now() });
         else if (event === "boarding") move("boarding");
         else if (event === "boarded") move("flying");
         else if (event === "restart") {
@@ -813,11 +952,14 @@ export default function FlightHud({
     return () => window.clearTimeout(timer);
   }, [vehicleShown]);
 
-  // The bubbles over people's heads on the walk, moved by the walk itself each frame it draws, so they keep to the heads as the view turns.
+  // The bubbles over people's heads on the walk, moved by the walk itself each frame it draws, so they keep to the
+  // heads as the view turns; and over those the walker can talk to, the bubble that says so, which a click or a tap
+  // starts the conversation with.
   useEffect(() => {
     const box = bubblesRef.current;
     if (!walk || !box) return;
     const shown = new Map<number, HTMLDivElement>();
+    const marked = new Map<number, HTMLButtonElement>();
     // How tall each bubble is (CSS pixels, before its scale), measured once whenever what it says changes.
     const tall = new Map<number, number>();
     let width = box.clientWidth;
@@ -828,10 +970,58 @@ export default function FlightHud({
       tall.clear();
     });
     resized.observe(box);
-    const draw = (bubbles: readonly BubbleView[]) => {
+    const drawMarks = (marks: readonly MarkView[]): Map<number, number> => {
+      // How far up the view each speaker's bubbles go to clear the bubble over them (CSS pixels).
+      const clear = new Map<number, number>();
+      for (const mark of marks) {
+        let element = marked.get(mark.voice);
+        if (!element) {
+          element = document.createElement("button");
+          element.type = "button";
+          element.tabIndex = -1;
+          element.className = styles.mark;
+          element.dataset.simUi = "";
+          element.dataset.simTalkMark = String(mark.voice);
+          const glyph = document.createElement("span");
+          glyph.className = styles.markGlyph;
+          element.appendChild(glyph);
+          // The key that talks to the nearest of them, as Roblox marks the one a controller's X talks to.
+          const key = document.createElement("kbd");
+          key.className = `${styles.key} ${styles.markKey} ${styles.pointerOnly}`;
+          element.appendChild(key);
+          const voice = mark.voice;
+          element.addEventListener("click", () => talkTo(voice));
+          box.appendChild(element);
+          marked.set(mark.voice, element);
+        }
+        const glyph = MARK_GLYPH[mark.purpose];
+        if (element.firstChild!.textContent !== glyph) element.firstChild!.textContent = glyph;
+        if (element.dataset.tone !== mark.tone) element.dataset.tone = mark.tone;
+        const key = element.lastChild as HTMLElement;
+        const keyText = mark.nearest ? (usingPadRef.current ? "X" : "E") : "";
+        if (key.textContent !== keyText) key.textContent = keyText;
+        key.hidden = !mark.nearest;
+        const tall = Math.min(MARK_MOST, Math.max(MARK_LEAST, (MARK_SIZE * mark.unit * height) / 2));
+        clear.set(mark.voice, tall + MARK_GAP);
+        const x = ((mark.x + 1) / 2) * width;
+        const y = ((1 - mark.y) / 2) * height;
+        element.style.setProperty("--mark", `${tall.toFixed(1)}px`);
+        element.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -100%)`;
+        element.style.opacity = mark.shown.toFixed(3);
+        element.style.zIndex = String(Math.max(0, Math.round(10000 - mark.away * 100)));
+      }
+      for (const [voice, element] of marked) {
+        if (clear.has(voice)) continue;
+        element.remove();
+        marked.delete(voice);
+      }
+      return clear;
+    };
+    const draw = (bubbles: readonly BubbleView[], marks: readonly MarkView[]) => {
+      const clear = drawMarks(marks);
       // First what each bubble says, then how tall each is, then where it goes: a speaker's newest bubble at the
-      // point over their head and each older one BUBBLE_GAP above the one after it, as Roblox stacks them, and the
-      // nearer speakers' over the further ones'.
+      // point over their head (over the bubble that says they can be talked to, if there is one) and each older one
+      // BUBBLE_GAP above the one after it, as Roblox stacks them, and the nearer speakers' over the further ones'.
       const now = new Map<number, HTMLDivElement>();
       for (const bubble of bubbles) {
         let element = shown.get(bubble.id);
@@ -861,14 +1051,16 @@ export default function FlightHud({
       const lifted = new Map<number, number>();
       for (const bubble of [...bubbles].sort((a, b) => a.stack - b.stack)) {
         const element = now.get(bubble.id)!;
-        const below = lifted.get(bubble.voice) ?? 0;
+        const below = lifted.get(bubble.voice) ?? clear.get(bubble.voice) ?? 0;
         lifted.set(bubble.voice, below + (tall.get(bubble.id)! + BUBBLE_GAP) * bubble.size);
         const x = ((bubble.x + 1) / 2) * width;
         const y = ((1 - bubble.y) / 2) * height - below;
         element.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -100%) scale(${bubble.size.toFixed(3)})`;
         element.style.opacity = bubble.shown.toFixed(3);
-        // Nearer bubbles over further ones, by the centimetre.
-        element.style.zIndex = String(Math.max(0, Math.round(10000 - bubble.away * 100)));
+        // Nearer bubbles over further ones, by the centimetre; but in a conversation, what the one talked with says
+        // over what the walker said, which the player knows already.
+        const answering = talkRef.current !== null && bubble.voice === talkRef.current.voice ? 20000 : 0;
+        element.style.zIndex = String(Math.max(0, Math.round(10000 - bubble.away * 100)) + answering);
       }
     };
     walk.showBubbles(draw);
@@ -876,8 +1068,9 @@ export default function FlightHud({
       walk.showBubbles(null);
       resized.disconnect();
       for (const element of shown.values()) element.remove();
+      for (const element of marked.values()) element.remove();
     };
-  }, [walk]);
+  }, [walk, talkTo]);
 
   // "/" opens the chat on foot, as in Roblox; pausing, boarding or starting again closes it unsent.
   useEffect(() => {
@@ -932,10 +1125,76 @@ export default function FlightHud({
     return () => window.clearTimeout(timer);
   }, [chatNote]);
 
+  // While the walker's choices are up the held mouse and a controller point into them, as into the emote wheel: the
+  // mouse points from one to the next as it moves up and down, so do the D-pad and the stick, a click or A says the
+  // one pointed at, and B says goodbye. With a controller the first is pointed at to begin with, as in Roblox: set
+  // before the choices are first drawn (a layout effect), so they never show a frame with none pointed at.
+  const choiceCount = talk?.choices ? talk.choices.length + 1 : 0;
+  useLayoutEffect(() => {
+    if (choiceCount === 0) return;
+    let at = 0;
+    pointTalk(usingPadRef.current ? 0 : null);
+    // The jump button goes while they are up, and a finger on it must not be left holding a jump.
+    flight.controls.setJump(false);
+    const menu: PointingMenu = {
+      nudge(_dx, dy) {
+        if (dy === 0) return;
+        at = Math.min(choiceCount - 1, Math.max(0, at + dy / CHOICE_TRAVEL));
+        pointTalk(Math.round(at));
+      },
+      point() {},
+      step(way) {
+        if (way !== "up" && way !== "down") return;
+        const from = talkPickedRef.current;
+        at = from === null ? 0 : Math.min(choiceCount - 1, Math.max(0, from + (way === "down" ? 1 : -1)));
+        pointTalk(at);
+      },
+      pick() {
+        const n = talkPickedRef.current;
+        if (n !== null) pickTalk(n);
+      },
+      back() {
+        pickTalk(choiceCount - 1);
+      },
+    };
+    talkMenuRef.current = menu;
+    // Under the emote wheel the choices wait for it to close (closeWheel).
+    if (!wheelOpenRef.current) flight.controls.setMenu(menu);
+    return () => {
+      talkMenuRef.current = null;
+      if (!wheelOpenRef.current) flight.controls.setMenu(null);
+      pointTalk(null);
+    };
+  }, [flight, talk, choiceCount, pickTalk, pointTalk]);
+
+  // While the walker's choices are up a number key says that one and Esc says goodbye, heard before the controls hear
+  // them, so that Esc does not pause. Not while typing in the chat, nor under the emote wheel, which has the numbers.
+  useEffect(() => {
+    if (choiceCount === 0) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || wheelOpenRef.current || phaseRef.current !== "running") return;
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+      const digit = /^(?:Digit|Numpad)([1-9])$/.exec(event.code);
+      if (digit && Number(digit[1]) <= choiceCount) pickTalk(Number(digit[1]) - 1);
+      else if (event.code === "Escape") pickTalk(choiceCount - 1, true);
+      else return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [choiceCount, pickTalk]);
+
+  useEffect(() => {
+    if (talkNote === null) return;
+    const timer = window.setTimeout(() => setTalkNote(null), TALK_NOTE_TIME);
+    return () => window.clearTimeout(timer);
+  }, [talkNote]);
+
   // Speed, height, the fades, the walk's prompt, the pointer and a finger's stick, once per frame and only when they change.
   useEffect(() => {
     const readout: FlightReadout = { speed: 0, altitude: 0, heading: 0, throttle: 0, fade: 0, edge: 0 };
-    const walking: WalkReadout = { stage: "flying", prompt: null, ticket: false, fade: 0 };
+    const walking: WalkReadout = { stage: "flying", prompt: null, ticket: false, fade: 0, with: null, talkTurn: 0 };
     const shown = {
       speed: "",
       altitude: "",
@@ -947,6 +1206,8 @@ export default function FlightHud({
       line: "",
       look: "",
       prompt: null as WalkPrompt | null,
+      with: null as string | null,
+      talkTurn: -1,
       mouseWanted: false,
       soundLocked: false,
     };
@@ -984,6 +1245,14 @@ export default function FlightHud({
       if (walking.prompt !== shown.prompt) {
         shown.prompt = walking.prompt;
         setPrompt(walking.prompt);
+      }
+      if (walking.with !== shown.with) {
+        shown.with = walking.with;
+        setPromptWith(walking.with);
+      }
+      if (walk && walking.talkTurn !== shown.talkTurn) {
+        shown.talkTurn = walking.talkTurn;
+        refreshTalk();
       }
 
       // The pointer: an open hand over the view, which closes while it holds the view to look around.
@@ -1039,7 +1308,7 @@ export default function FlightHud({
       cancelAnimationFrame(handle);
       delete host.dataset.look;
     };
-  }, [flight, walk, host]);
+  }, [flight, walk, host, refreshTalk]);
 
   // After a click on a button or a slider the keys should fly again, not press the button again.
   const releaseFocus = (event: ReactPointerEvent) => {
@@ -1142,6 +1411,16 @@ export default function FlightHud({
         </p>
       )}
 
+      {phase === "running" && stage === "walking" && talk?.choices && (
+        <TalkChoices view={talk} picked={talkPicked} usingPad={usingPad} onPoint={pointTalk} onPick={pickTalk} />
+      )}
+
+      {phase === "running" && stage === "walking" && talkNote !== null && (
+        <p key={talkNote.at} className={styles.talkNote} role="status" data-sim-talk-note>
+          {talkNote.text}
+        </p>
+      )}
+
       {phase === "running" && stage === "walking" && wheelOpen && (
         <EmoteWheel
           slot={wheelSlot}
@@ -1206,7 +1485,8 @@ export default function FlightHud({
         </p>
       )}
 
-      {phase === "running" && stage === "walking" && (
+      {/* Not while the walker's choices are up: Roblox hides its touch controls then. */}
+      {phase === "running" && stage === "walking" && !talk?.choices && (
         <button
           type="button"
           className={`${styles.jump} ${styles.touchOnly}`}
@@ -1238,7 +1518,8 @@ export default function FlightHud({
         </div>
       )}
 
-      {phase === "running" && stage === "walking" && prompt !== null && (
+      {/* Not while the walker's choices are up, which on a phone or in a narrow window would cover it. */}
+      {phase === "running" && stage === "walking" && prompt !== null && !talk?.choices && (
         <div className={styles.prompt} data-sim-prompt={prompt} aria-live="polite">
           {prompt === "needTicket" ? (
             <p className={styles.promptNote}>{promptText[prompt]}</p>
@@ -1248,7 +1529,7 @@ export default function FlightHud({
               <span className={styles.pointerOnly}>
                 <Key>{usingPad ? "X" : "E"}</Key>
               </span>
-              {promptText[prompt]}
+              {prompt === "talk" && promptWith ? `Talk to ${promptWith}` : promptText[prompt]}
             </button>
           )}
         </div>
@@ -1295,7 +1576,7 @@ export default function FlightHud({
         </p>
       )}
 
-      {phase === "running" && stage === "walking" && prompt === null && usingPad && (
+      {phase === "running" && stage === "walking" && prompt === null && !talk?.choices && usingPad && (
         <p className={styles.hints} data-on={hintsShown} aria-hidden="true">
           <span>Left stick moves</span>
           <span>Right stick looks</span>
@@ -1314,7 +1595,7 @@ export default function FlightHud({
         </p>
       )}
 
-      {phase === "running" && stage === "walking" && prompt === null && !usingPad && (
+      {phase === "running" && stage === "walking" && prompt === null && !talk?.choices && !usingPad && (
         <p className={styles.hints} data-on={hintsShown} aria-hidden="true">
           <span className={styles.pointerOnly}>
             <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key> move

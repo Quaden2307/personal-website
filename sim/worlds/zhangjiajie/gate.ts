@@ -1,4 +1,4 @@
-import type { SolidBox, WalkToPlane, WalkVoice } from "../../core/types";
+import type { SolidBox, WalkDialogChoice, WalkToPlane, WalkVoice } from "../../core/types";
 
 /**
  * The gate where the visit starts: Heaven's Gate, a great arch through a mountain of rock on the
@@ -221,7 +221,9 @@ export const START = { x: 0, z: PLAZA.south - 9 } as const;
  * sim/walk/figure.ts: a figure 1.25 m tall) and the colour of their body, in linear RGB. The ticket
  * seller in the booth and the attendant by the plane wear the same dark blue. Nobody wears the walker's red.
  * Some have something to say to a walker who comes near (`says`), in a bubble over their head as Roblox's
- * characters chat; the ticket seller and the attendant point the way.
+ * characters chat; the ticket seller and the attendant point the way. A few can be talked to as well, as Roblox's
+ * NPCs with a Dialog (`says.dialog`, sim/walk/talk.ts): the ticket seller and the attendant, and four about the
+ * plaza, who know a thing or two about the real mountain.
  */
 export interface Person {
   x: number;
@@ -250,6 +252,14 @@ const QUEUE_X = BOOTH.x - BOOTH.halfWidth - 1.3;
 const onStep = (flight: number, step: number) => PLAZA.north - (flight - 1) * (FLIGHT_RUN + STAIRS.landing) - (step - 0.5) * STAIRS.run;
 const LANDING_Z = PLAZA.north - FLIGHT_RUN - STAIRS.landing / 2;
 
+/**
+ * Questions that may be asked in any order: each answer offers those not yet asked, and the last ends the
+ * conversation, as a Roblox dialog ends where a choice leads nowhere further.
+ */
+function askAny(questions: readonly WalkDialogChoice[]): WalkDialogChoice[] {
+  return questions.map((question, i) => ({ ...question, choices: question.choices ?? askAny(questions.filter((_, j) => j !== i)) }));
+}
+
 export const PEOPLE: readonly Person[] = [
   // The ticket seller in the booth, calling out to whoever comes near its window, and the queue beside it, which is left free for the walker.
   {
@@ -258,7 +268,21 @@ export const PEOPLE: readonly Person[] = [
     facing: Math.PI / 2,
     size: 0.95,
     colour: UNIFORM,
-    says: { lines: ["Tickets here! Step up to the window."], ticketLines: ["Have a lovely flight!"], reach: 7 },
+    says: {
+      lines: ["Tickets here! Step up to the window."],
+      ticketLines: ["Have a lovely flight!"],
+      reach: 7,
+      dialog: {
+        name: "the ticket seller",
+        tone: "friendly",
+        prompt: "Hello! One seat on the plane at the top of the stairs. How can I help?",
+        choices: askAny([
+          { say: "Where does the plane go?", answer: "Out through the arch and over the forest, and you're the pilot!" },
+          { say: "Can I fly something else?", answer: "Once you're up you can switch to a magic carpet, or a dragon if you're brave." },
+          { say: "How do I get to the plane?", answer: "Up the stairs to the arch. It waits just inside." },
+        ]),
+      },
+    },
   },
   { x: QUEUE_X, z: BOOTH.z + 1.5, facing: -Math.PI / 2 + 0.45, size: 1, colour: [0.2, 0.52, 0.86] },
   { x: QUEUE_X - 0.25, z: BOOTH.z + 2.6, facing: -Math.PI / 2 + 0.7, size: 0.62, colour: [0.98, 0.78, 0.18], says: { lines: ["I'm going to fly the dragon!"], reach: 3.5, after: 1.5 } },
@@ -268,13 +292,91 @@ export const PEOPLE: readonly Person[] = [
   { x: 11, z: PLAZA.north + 43, facing: 0.2, size: 1, colour: [0.92, 0.42, 0.6], says: { lines: ["Stay close, it's a long way up."] } },
   { x: 12.1, z: PLAZA.north + 43.8, facing: 0.05, size: 0.6, colour: [0.35, 0.75, 0.32], says: { lines: ["Can we ride the magic carpet?"], after: 1.8 } },
   { x: -20, z: PLAZA.north + 34, facing: -0.9, size: 0.98, colour: [0.72, 0.24, 0.62], says: { lines: ["Perfect weather for flying."] } },
-  { x: -10.5, z: PLAZA.north + 26, facing: 2.4, size: 1, colour: [0.96, 0.6, 0.14], says: { lines: ["Did you hear? Someone flew a dragon through the arch!"] } },
+  {
+    x: -10.5,
+    z: PLAZA.north + 26,
+    facing: 2.4,
+    size: 1,
+    colour: [0.96, 0.6, 0.14],
+    says: {
+      lines: ["Did you hear? Someone flew a dragon through the arch!"],
+      dialog: {
+        purpose: "quest",
+        prompt: "Psst! Want to hear something amazing?",
+        choices: [
+          {
+            say: "Go on, tell me!",
+            answer: "Someone flew a dragon right through the arch! Bet you couldn't do that.",
+            choices: [
+              { say: "Watch me!", answer: "Ha! Take the dragon once you're up, then. Everyone will be watching!" },
+              { say: "Is that allowed?", answer: "Nobody said it wasn't! Just keep off the walls." },
+            ],
+          },
+          { say: "Have you flown through?", answer: "Me? I'm scared of heights. I just watch from down here." },
+        ],
+        goodbye: "Maybe later.",
+      },
+    },
+  },
   { x: -9.1, z: PLAZA.north + 27.4, facing: -0.8, size: 0.97, colour: [0.18, 0.66, 0.58], says: { lines: ["Through the arch? No way!"], after: 2.2 } },
   { x: 9.5, z: PLAZA.north + 14, facing: 2.9, size: 0.64, colour: [0.4, 0.62, 0.95], says: { lines: ["Race you to the top!"] } },
-  { x: -PLAZA.halfWidth + 1.6, z: PLAZA.north + 17, facing: Math.PI / 2, size: 1, colour: [0.98, 0.66, 0.25], says: { lines: ["You can see the whole forest from here."] } },
-  { x: 24, z: PLAZA.north + 9, facing: 1.1, size: 1.01, colour: [0.56, 0.74, 0.3], says: { lines: ["Psst. You can jump onto the lanterns."] } },
+  {
+    x: -PLAZA.halfWidth + 1.6,
+    z: PLAZA.north + 17,
+    facing: Math.PI / 2,
+    size: 1,
+    colour: [0.98, 0.66, 0.25],
+    says: {
+      lines: ["You can see the whole forest from here."],
+      dialog: {
+        prompt: "Those stone pillars go on for miles. Aren't they something?",
+        choices: askAny([
+          { say: "What are they made of?", answer: "Sandstone. Ice, roots and streams wore it away into towers, bit by bit." },
+          { say: "They look like a film!", answer: "In 2010 one was even renamed Avatar Hallelujah Mountain, after the film." },
+          { say: "Can I fly between them?", answer: "That's what the plane is for! Just mind the treetops." },
+        ]),
+      },
+    },
+  },
+  {
+    x: 24,
+    z: PLAZA.north + 9,
+    facing: 1.1,
+    size: 1.01,
+    colour: [0.56, 0.74, 0.3],
+    says: {
+      lines: ["Psst. You can jump onto the lanterns."],
+      dialog: {
+        prompt: "Want a tip from someone who's been here all day?",
+        choices: askAny([
+          { say: "Where can I jump?", answer: "Onto the lanterns, the tables, even people's heads! Run first and you go further." },
+          { say: "Can I dance?", answer: "Type /e dance in the chat, or try the Emotes button. People near you join in!" },
+          { say: "Where's the best view?", answer: "At the top, through the arch. The sun sets right in the middle of it." },
+        ]),
+        goodbye: "Thanks for the tips!",
+      },
+    },
+  },
   // At the stone table in the left pavilion.
-  { x: PAVILIONS[0].x - 1.0, z: PAVILIONS[0].z + 0.25, facing: -Math.PI / 2, size: 0.98, colour: [0.3, 0.7, 0.75], says: { lines: ["Lovely spot for a cup of tea."] } },
+  {
+    x: PAVILIONS[0].x - 1.0,
+    z: PAVILIONS[0].z + 0.25,
+    facing: -Math.PI / 2,
+    size: 0.98,
+    colour: [0.3, 0.7, 0.75],
+    says: {
+      lines: ["Lovely spot for a cup of tea."],
+      dialog: {
+        prompt: "Care to sit a while? This is the best spot for tea.",
+        choices: askAny([
+          { say: "Why is it called Heaven's Gate?", answer: "Tianmen means Heaven's Gate. Look at the arch up there: a door in the sky!" },
+          { say: "How did the arch get there?", answer: "The old books say a cliff fell away in 263 AD and left the hole. Quite a day, that!" },
+          { say: "How did you get up here?", answer: "By cable car from the town. Over seven kilometres of it!" },
+        ]),
+        goodbye: "Enjoy your tea!",
+      },
+    },
+  },
   // On the stairs: one on the way up, two resting on the landing, one coming down, who reminds a walker without a ticket.
   { x: 2.3, z: onStep(1, 17), facing: 0.1, size: 1, colour: [0.62, 0.36, 0.22], says: { lines: ["Phew, so many steps!"] } },
   { x: -2.9, z: LANDING_Z + 0.3, facing: 2.7, size: 1.02, colour: [0.24, 0.6, 0.4], says: { lines: ["Just catching my breath."] } },
@@ -299,7 +401,21 @@ export const PEOPLE: readonly Person[] = [
     size: 1,
     colour: UNIFORM,
     // From as far as the plane's own reach, so they speak up as its prompt comes up.
-    says: { lines: ["Ticket, please! The booth is down on the plaza."], ticketLines: ["Welcome aboard!"], reach: 10 },
+    says: {
+      lines: ["Ticket, please! The booth is down on the plaza."],
+      ticketLines: ["Welcome aboard!"],
+      reach: 10,
+      dialog: {
+        name: "the attendant",
+        tone: "friendly",
+        prompt: "Welcome to Heaven's Gate! Flights leave right through the arch.",
+        choices: askAny([
+          { say: "How do I board?", answer: "Bring a ticket from the booth on the plaza, then step up to the plane." },
+          { say: "Has anyone flown through before?", answer: "Stunt pilots flew planes through here back in 1999. Now it's your turn!" },
+          { say: "Any tips for flying?", answer: "Aim for the middle of the arch. After that, the whole forest is yours!" },
+        ]),
+      },
+    },
   },
 ];
 

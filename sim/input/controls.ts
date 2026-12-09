@@ -33,7 +33,9 @@ import type { WalkInput } from "../walk/motion";
  * "emotes" is "." (Roblox's key for its emote wheel), or Y on a controller on foot.
  */
 export type ControlAction = "pause" | "reset" | "vehicle" | "tuning" | "use" | "freed" | "mute" | "emotes" | MenuAction;
-export type MenuAction = "menu-up" | "menu-down" | "menu-left" | "menu-right" | "menu-select" | "menu-back";
+export type MenuAction = MenuWay | "menu-select" | "menu-back";
+/** The way the D-pad or the left stick of a controller is pushed while a card or a menu is up. */
+type MenuWay = "menu-up" | "menu-down" | "menu-left" | "menu-right";
 
 export interface ControlOptions {
   /** Up on the keys pushes the nose down, as on a real stick. */
@@ -58,15 +60,21 @@ export interface LookInput {
 }
 
 /**
- * A menu over the walk that the held mouse and a controller point into while it is open (the emote wheel), instead
- * of turning the view and walking: the mouse moves a pointer by as much as it moves, the left stick points the way
- * it is pushed, and a click or A picks what is pointed at. Keys and fingers are left to the page.
+ * A menu over the walk that the held mouse and a controller point into while it is open (the emote wheel, the
+ * choices in a conversation), instead of turning the view and walking: the mouse moves a pointer by as much as it
+ * moves, the left stick points the way it is pushed or the D-pad and the stick step through it, and a click or A
+ * picks what is pointed at. Keys and fingers are left to the page.
  */
 export interface PointingMenu {
   /** The held mouse moved this many pixels: +x right, +y down. */
   nudge(dx: number, dy: number): void;
   /** The left stick of a controller, each way from -1 to 1 (+x right, +y down), once a frame while it is in use. */
   point(x: number, y: number): void;
+  /**
+   * For a menu stepped through rather than pointed into: the D-pad or the left stick was pushed this way, and again
+   * and again while it is held, as between the buttons of a card. Left out, they only point (`point`).
+   */
+  step?(way: "up" | "down" | "left" | "right"): void;
   /** A click of the held mouse, or A. */
   pick(): void;
   /** B, or Y again: close it. */
@@ -192,6 +200,8 @@ const MENU_STICK_BACK = 0.3;
 /** On a card, a way held on the D-pad or the stick moves again after this long (s), then this often. */
 const MENU_REPEAT_AFTER = 0.4;
 const MENU_REPEAT_EVERY = 0.12;
+/** Which way each of the D-pad's and the stick's pushes steps a menu over the walk (PointingMenu.step). */
+const STEPS = { "menu-up": "up", "menu-down": "down", "menu-left": "left", "menu-right": "right" } as const satisfies Record<MenuWay, string>;
 
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 
@@ -303,8 +313,10 @@ export class Controls {
   /** Which buttons were down at the last reading, to tell a press from a hold. */
   private padDown: boolean[] = [];
   /** On a card: the way the D-pad or the left stick is held, and the time until it moves again (s). */
-  private menuWay: MenuAction | null = null;
+  private menuWay: MenuWay | null = null;
   private menuRepeat = 0;
+  /** A menu has just been opened (`setMenu`): the way the D-pad or the stick is held already does not step it. */
+  private menuFresh = false;
   /** The controller was the last thing used, rather than the keys, the mouse or a finger. */
   private padUsed = false;
   /** A menu the held mouse and the controller point into, while one is open (`setMenu`). */
@@ -351,6 +363,7 @@ export class Controls {
       this.padY = 0;
       this.padJump = false;
       this.padJumpSpent = true;
+      this.menuFresh = true;
     }
   }
 
@@ -811,8 +824,9 @@ export class Controls {
     if (overPanel(event)) return;
     if (event.pointerType === "touch") {
       if (this.onFoot) {
-        // The first finger on the lower left is the stick; any other looks around, and two of those pinch.
-        if (this.touchId === null && this.inStickZone(event)) {
+        // The first finger on the lower left is the stick; any other looks around, and two of those pinch. While a
+        // menu is open there is no stick (Roblox hides it under the choices of a conversation).
+        if (this.touchId === null && this.menu === null && this.inStickZone(event)) {
           this.touchId = event.pointerId;
           const at = this.locate(event);
           this.originX = at.x;
@@ -984,23 +998,32 @@ export class Controls {
     if (used) this.usePad(true);
 
     if (pressed(PAD.start)) this.onAction("pause");
-    if (this.active) {
-      this.menuWay = null;
-    } else {
-      // A card is up: the D-pad or the left stick moves between its buttons, again and again while held, A presses
-      // the one picked (held on once the walk is under way, it is no jump) and B closes the pause menu.
-      const way = this.menuWayHeld(down, leftX, leftY);
-      if (way !== this.menuWay) {
-        this.menuWay = way;
-        this.menuRepeat = MENU_REPEAT_AFTER;
-        if (way !== null) this.onAction(way);
-      } else if (way !== null) {
-        this.menuRepeat -= seconds;
-        if (this.menuRepeat <= 0) {
-          this.menuRepeat += MENU_REPEAT_EVERY;
-          this.onAction(way);
-        }
+    // The way the D-pad or the left stick is pushed, again and again while held: between the buttons of a card that is
+    // up, and through a menu over the walk that is stepped through (PointingMenu.step).
+    const stepping = !this.active || (this.onFoot && this.menu?.step !== undefined);
+    const way = stepping ? this.menuWayHeld(down, leftX, leftY) : null;
+    let stepped: MenuWay | null = null;
+    if (this.menuFresh && this.active) {
+      // Held already as the menu opened, as when walking with the stick: it steps once let go and pushed again.
+      this.menuWay = way;
+      this.menuFresh = false;
+    } else if (way !== this.menuWay) {
+      this.menuWay = way;
+      this.menuRepeat = MENU_REPEAT_AFTER;
+      stepped = way;
+    } else if (way !== null) {
+      this.menuRepeat -= seconds;
+      if (this.menuRepeat <= 0) {
+        this.menuRepeat += MENU_REPEAT_EVERY;
+        stepped = way;
       }
+    }
+    if (this.active) {
+      if (stepped !== null && this.onFoot) this.menu?.step?.(STEPS[stepped]);
+    } else {
+      // A card is up: the D-pad or the left stick moves between its buttons, A presses the one picked (held on once
+      // the walk is under way, it is no jump) and B closes the pause menu.
+      if (stepped !== null) this.onAction(stepped);
       if (pressed(PAD.a)) {
         this.padJumpSpent = true;
         this.onAction("menu-select");
@@ -1031,7 +1054,7 @@ export class Controls {
    * MENU_STICK and goes on pointing until it comes back under MENU_STICK_BACK, so a stick held near the line does
    * not flicker.
    */
-  private menuWayHeld(down: readonly boolean[], x: number, y: number): MenuAction | null {
+  private menuWayHeld(down: readonly boolean[], x: number, y: number): MenuWay | null {
     if (down[PAD.up]) return "menu-up";
     if (down[PAD.down]) return "menu-down";
     if (down[PAD.left]) return "menu-left";

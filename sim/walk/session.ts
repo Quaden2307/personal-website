@@ -25,15 +25,21 @@ import { createFloorPreview, type FloorPreview } from "./floor-preview";
 import { createWalkState, HEAD_MIDDLE, placeWalker, STUD, stepWalk, WALK, walkingGround, within, wrapHeading, type WalkInput, type WalkState } from "./motion";
 import { emoteCommand, type Emote } from "./emotes";
 import { bubbleLook, Voices, WALKER } from "./voices";
+import { Talk, type TalkView } from "./talk";
 import { Walker, type WalkerPose } from "./walker";
 
 /** On foot; boarding, while the view fades out; in the air. */
 export type WalkStage = "walking" | "boarding" | "flying";
 
-/** What the walker can do where they stand: take a ticket, board, or be told they need a ticket to board. */
-export type WalkPrompt = "ticket" | "board" | "needTicket";
+/** What the walker can do where they stand: take a ticket, board, talk to someone near, or be told they need a ticket to board. */
+export type WalkPrompt = "ticket" | "board" | "talk" | "needTicket";
 
-export type WalkEvent = "ticket" | "boarding" | "boarded" | "restart";
+/**
+ * What happens on the walk that the page tells of. Besides the ticket, boarding and starting again: someone was
+ * clicked on to talk to from too far away, and a conversation ended because the walker walked away or did not reply
+ * (sim/walk/talk.ts), each of which Roblox says in a note.
+ */
+export type WalkEvent = "ticket" | "boarding" | "boarded" | "restart" | "tooFarToTalk" | "walkedAway" | "noReply";
 
 export interface WalkListener {
   onEvent?(event: WalkEvent): void;
@@ -47,6 +53,10 @@ export interface WalkReadout {
   ticket: boolean;
   /** 0 to 1: how far the view should be faded out, around boarding and starting again. */
   fade: number;
+  /** With the prompt to talk: what it calls whom it would talk to ("the ticket seller"), or null for just "Talk". */
+  with: string | null;
+  /** Goes up whenever a conversation starts, moves on or ends: the page then asks for it again (WalkSession.talkView). */
+  talkTurn: number;
 }
 
 /**
@@ -68,6 +78,25 @@ export interface BubbleView {
   stack: number;
   minimized: boolean;
   away: number;
+}
+
+/**
+ * The bubble over someone the walker can talk to, as the page should draw it this frame (WalkSession.showBubbles),
+ * as Roblox's NPC Dialog shows one: where the point its tail touches is on the screen (x and y from -1 to 1 across
+ * and up the view), how many of those units up the view a metre there is (`unit`: it is as big as something its size
+ * would be there), how much of it shows (0 to 1), what it shows and in what colour, how far from the camera it is (m),
+ * and whether E would talk to them. The speaker's bubbles go above it.
+ */
+export interface MarkView {
+  voice: number;
+  x: number;
+  y: number;
+  unit: number;
+  shown: number;
+  purpose: "help" | "quest" | "shop";
+  tone: "neutral" | "friendly" | "enemy";
+  away: number;
+  nearest: boolean;
 }
 
 /**
@@ -114,9 +143,15 @@ export interface WalkDebugHandle {
   showFloor(on: boolean): void;
   /**
    * The walk as the world lays it out (where it starts, the ticket, the plane, the takeoff, and the landmark or
-   * null), with the walker's own measures (WALK): what a script needs to find its own way to the plane.
+   * null), with the walker's own measures (WALK): what a script needs to find its own way to the plane. And the
+   * people about it with something to say: where each one's head is, their first line, whether they can be talked
+   * to (WalkVoice.dialog) and what the prompt to talk to them calls them.
    */
-  route(): Pick<WalkToPlane, "start" | "ticket" | "plane" | "takeoff"> & { landmark: Vec3Tuple | null; walker: typeof WALK };
+  route(): Pick<WalkToPlane, "start" | "ticket" | "plane" | "takeoff"> & {
+    landmark: Vec3Tuple | null;
+    walker: typeof WALK;
+    people: { head: Vec3Tuple; line: string | null; talks: boolean; name: string | null }[];
+  };
   /** The floor's height at (x, z), or null where the walker may not stand (WalkToPlane.floor). */
   floorAt(x: number, z: number): number | null;
   /** The height of the top of what stands on the floor at (x, z), if a jump can land on it, or null (WalkToPlane.top). */
@@ -125,6 +160,12 @@ export interface WalkDebugHandle {
   said(): { voice: number; text: string; age: number }[];
   /** What sending `text` in the chat does (WalkSession.say). */
   say(text: string): ChatResult;
+  /** The conversation going on, as the page shows it (WalkSession.talkView), or null. */
+  talk(): TalkView | null;
+  /** What a click on the bubble over voice `voice` does (WalkSession.talkTo). */
+  talkTo(voice: number): boolean;
+  /** Picks choice `n` of a conversation, or the goodbye with `n` one past the last (WalkSession.pick). */
+  pick(n: number): boolean;
 }
 
 /** Boarding: the view fades out, stays out while the walker goes and the flight begins, and fades in again (s). */
@@ -156,6 +197,8 @@ const STEP_EASE = 0.05;
  * (MaxDistance, 100 studs); they fade over the last BUBBLE_FADE rather than vanish.
  */
 const BUBBLE_ABOVE = 0.25;
+/** The point of the tail of the bubble over someone the walker can talk to is this far over their head (m). */
+const MARK_ABOVE = 0.2;
 const BUBBLE_NEAREST = 0.6;
 const BUBBLE_MINIMIZE = 40 * STUD;
 const BUBBLE_FAR = 100 * STUD;
@@ -203,8 +246,12 @@ export class WalkSession implements Pilot {
   private floorPreview: FloorPreview | null = null;
   /** What the people about the walk say (WalkToPlane.voices), and what the walker says in the chat. */
   private readonly voices: Voices;
+  /** Conversations with those of them who have a dialog (sim/walk/talk.ts). */
+  private readonly talk: Talk;
+  /** Where the walker's head is, as the conversations measure from it. */
+  private readonly head: [number, number, number] = [0, 0, 0];
   /** The page's drawing of the bubbles, how many it was last given, and a point to work with. */
-  private bubbleViewer: ((bubbles: readonly BubbleView[]) => void) | null = null;
+  private bubbleViewer: ((bubbles: readonly BubbleView[], marks: readonly MarkView[]) => void) | null = null;
   private bubblesPassed = 0;
   /** Per bubble drawn: whether it is drawn as "...", and how old it was when it last changed between that and its words (-1 if never). */
   private bubbleFar = new Map<number, { minimized: boolean; at: number }>();
@@ -228,6 +275,7 @@ export class WalkSession implements Pilot {
     this.ground = walkingGround(route);
     this.walker = new Walker(sim.scene, world.collision, world.bounds.ceiling + 100);
     this.voices = new Voices(route.voices ?? []);
+    this.talk = new Talk(this.voices, route.voices ?? []);
     this.camera = new WalkCamera(sim.camera, world.collision, route, HEAD_MIDDLE);
     flight.park(route.plane);
     this.camera.avoid(flight.parkedPlane);
@@ -274,10 +322,40 @@ export class WalkSession implements Pilot {
   }
 
   /**
-   * Has the page draw the bubbles over people's heads: `viewer` is told where they are on the screen each frame
-   * the view is drawn while there are any, and once more with none when the last goes. Null stops it.
+   * Starts a conversation with voice `voice` (sim/walk/talk.ts), as a click on the bubble over their head does in
+   * Roblox. From too far away the page is told so instead ("tooFarToTalk"). Only on foot; true if it started.
    */
-  showBubbles(viewer: ((bubbles: readonly BubbleView[]) => void) | null): void {
+  talkTo(voice: number): boolean {
+    if (this.stage !== "walking") return false;
+    const started = this.talk.start(voice, this.headNow());
+    if (started === "far") this.listener.onEvent?.("tooFarToTalk");
+    if (started !== "started") return false;
+    this.passBubbles();
+    this.sim.requestFrame();
+    return true;
+  }
+
+  /** The walker picks choice `n` of those offered in a conversation, or the goodbye after them with `n` one past the last. True if it was picked. */
+  pick(n: number): boolean {
+    if (this.stage !== "walking") return false;
+    const s = this.state;
+    if (!this.talk.pick(n, [s.x, s.y + WALK.height, s.z])) return false;
+    this.passBubbles();
+    this.sim.requestFrame();
+    return true;
+  }
+
+  /** The conversation going on, as the page shows it: with whom, and the walker's choices while they may pick. Null with none. */
+  talkView(): TalkView | null {
+    return this.talk.view();
+  }
+
+  /**
+   * Has the page draw the bubbles over people's heads, and over those the walker can talk to the bubble that says
+   * so: `viewer` is told where they are on the screen each frame the view is drawn while there are any, and once
+   * more with none when the last goes. Null stops it.
+   */
+  showBubbles(viewer: ((bubbles: readonly BubbleView[], marks: readonly MarkView[]) => void) | null): void {
     this.bubbleViewer = viewer;
     this.bubblesPassed = -1;
     this.passBubbles();
@@ -361,8 +439,12 @@ export class WalkSession implements Pilot {
     this.stepQuiet = Math.max(0, this.stepQuiet - frameSeconds);
     this.flight.sound.setScene(this.walkingSound);
 
-    // Whoever the walker comes near says something.
-    if (this.stage === "walking") this.voices.update(s.x, s.z, this.ticket, frameSeconds);
+    // Whoever the walker comes near says something, and a conversation moves on.
+    if (this.stage === "walking") {
+      this.voices.update(s.x, s.z, this.ticket, frameSeconds);
+      const ended = this.talk.update(this.headNow(), frameSeconds);
+      if (ended === "walkedAway" || ended === "noReply") this.listener.onEvent?.(ended);
+    }
     this.passBubbles();
   }
 
@@ -393,7 +475,7 @@ export class WalkSession implements Pilot {
     return [
       `on foot at ${s.x.toFixed(1)}, ${s.y.toFixed(1)}, ${s.z.toFixed(1)}   heading ${Math.round((((-s.heading * DEG) % 360) + 360) % 360)}°   ${s.speed.toFixed(1)} m/s${s.grounded ? "" : "   in the air"}`,
       `view ${camera.firstPerson ? "through their eyes" : `${camera.arm.toFixed(1)} m back`}   tilted ${Math.round(camera.tiltDown * DEG)}° down   ${this.flight.controls.mouseCaptured ? "mouse held" : "mouse free"}`,
-      `${this.stage}   ticket ${this.ticket ? "yes" : "no"}   ${this.prompt() ?? "nothing to do here"}`,
+      `${this.stage}   ticket ${this.ticket ? "yes" : "no"}   ${this.prompt() ?? "nothing to do here"}${this.talk.with === null ? "" : `   talking with voice ${this.talk.with}`}`,
     ];
   }
 
@@ -419,14 +501,20 @@ export class WalkSession implements Pilot {
     out.prompt = this.prompt();
     out.ticket = this.ticket;
     out.fade = this.fade();
+    const near = out.prompt === "talk" ? this.talk.nearest(this.headNow()) : null;
+    out.with = near === null ? null : this.talk.name(near);
+    out.talkTurn = this.talk.turn;
     return out;
   }
 
-  /** What E, Enter or a tap on the prompt does: takes the ticket at the booth, boards at the plane. */
+  /** What E, Enter or a tap on the prompt does: takes the ticket at the booth, boards at the plane, talks to whoever is near. */
   use(): void {
     if (this.stage !== "walking") return;
     const prompt = this.prompt();
-    if (prompt === "ticket") {
+    if (prompt === "talk") {
+      const voice = this.talk.nearest(this.headNow());
+      if (voice !== null) this.talkTo(voice);
+    } else if (prompt === "ticket") {
       this.ticket = true;
       this.walker.hop();
       this.flight.sound.play("chime");
@@ -440,6 +528,7 @@ export class WalkSession implements Pilot {
       this.walker.emote(null);
       this.flight.sound.play("rush");
       // Talk stops as the walker boards.
+      this.talk.stop();
       this.voices.hush();
       this.passBubbles();
       // From here the walker is not theirs to walk, and the mouse is given back for the flight.
@@ -455,6 +544,7 @@ export class WalkSession implements Pilot {
     placeWalker(this.state, this.route.start.position, this.route.start.heading);
     this.camera.reset(this.state, this.state.heading);
     this.voices.reset();
+    this.talk.reset();
     this.stage = "walking";
     this.ticket = false;
     this.boarding = null;
@@ -502,13 +592,24 @@ export class WalkSession implements Pilot {
     return Math.min(1, Math.max(0, (this.state.speed - WALK.walk) / (WALK.run - WALK.walk)));
   }
 
-  /** What the walker can do where they stand. */
+  /** What the walker can do where they stand: the ticket and boarding come before talking, and talking before being told they need a ticket. */
   private prompt(): WalkPrompt | null {
     if (this.stage !== "walking") return null;
     const { ticket, plane } = this.route;
     if (!this.ticket && within(this.state, ticket.position, ticket.reach)) return "ticket";
-    if (within(this.state, plane.position, plane.reach)) return this.ticket ? "board" : "needTicket";
-    return null;
+    const atPlane = within(this.state, plane.position, plane.reach);
+    if (atPlane && this.ticket) return "board";
+    if (this.talk.nearest(this.headNow()) !== null) return "talk";
+    return atPlane ? "needTicket" : null;
+  }
+
+  /** Where the walker's head is now, as the conversations measure from it (not kept: the next call moves it). */
+  private headNow(): readonly [number, number, number] {
+    const s = this.state;
+    this.head[0] = s.x;
+    this.head[1] = s.y + WALK.height;
+    this.head[2] = s.z;
+    return this.head;
   }
 
   private fade(): number {
@@ -536,6 +637,7 @@ export class WalkSession implements Pilot {
    * at once.
    */
   private takeOff(run: boolean): void {
+    this.talk.stop();
     this.walker.visible = false;
     this.stage = "flying";
     this.flight.controls.setOnFoot(false);
@@ -547,12 +649,14 @@ export class WalkSession implements Pilot {
 
   /**
    * Tells the page where the bubbles over people's heads are on the screen, from the camera as it is about to be
-   * drawn, so that they keep to the heads as the view turns. Once the last has gone, it is told so once.
+   * drawn, so that they keep to the heads as the view turns, and where the bubbles over those the walker can talk
+   * to are. Once the last of them has gone, it is told so once.
    */
   private passBubbles(): void {
     const viewer = this.bubbleViewer;
     if (!viewer) return;
     const views: BubbleView[] = [];
+    const marks: MarkView[] = [];
     if (this.stage === "walking") {
       const camera = this.sim.camera;
       camera.updateMatrixWorld();
@@ -586,10 +690,34 @@ export class WalkSession implements Pilot {
         views.push({ id: bubble.id, voice: bubble.voice, text: bubble.text, x: at.x, y: at.y, shown: look.shown * fade, size, stack, minimized, away });
       }
       this.bubbleFar = far;
+      // Over whoever the walker can talk to, a bubble that says so, as far off as a bubble is drawn.
+      const people = this.route.voices ?? [];
+      const nearest = this.talk.nearest(this.headNow());
+      for (let i = 0; i < people.length; i++) {
+        if (!this.talk.marked(i)) continue;
+        const head = people[i].head;
+        const at = this.bubbleAt.set(head[0], head[1] + MARK_ABOVE, head[2]).applyMatrix4(camera.matrixWorldInverse);
+        const depth = -at.z;
+        const away = at.length();
+        if (depth < BUBBLE_NEAREST || away >= BUBBLE_FAR) continue;
+        at.applyMatrix4(camera.projectionMatrix);
+        const dialog = people[i].dialog!;
+        marks.push({
+          voice: i,
+          x: at.x,
+          y: at.y,
+          unit: camera.projectionMatrix.elements[5] / depth,
+          shown: Math.min(1, (BUBBLE_FAR - away) / BUBBLE_FADE),
+          purpose: dialog.purpose ?? "help",
+          tone: dialog.tone ?? "neutral",
+          away,
+          nearest: i === nearest,
+        });
+      }
     }
-    if (views.length === 0 && this.bubblesPassed === 0) return;
-    this.bubblesPassed = views.length;
-    viewer(views);
+    if (views.length === 0 && marks.length === 0 && this.bubblesPassed === 0) return;
+    this.bubblesPassed = views.length + marks.length;
+    viewer(views, marks);
   }
 
   /** Puts the walker and the camera where the walk now says they are and has the view drawn again. */
@@ -655,6 +783,7 @@ export class WalkSession implements Pilot {
           firstPerson: this.camera.firstPerson,
           mouseHeld: this.flight.controls.mouseCaptured,
           emote: this.walker.emoteNow,
+          talkingWith: this.talk.with,
         };
       },
       setInput: (input) => this.flight.controls.setScriptedWalk(input),
@@ -698,13 +827,17 @@ export class WalkSession implements Pilot {
         this.sim.requestFrame();
       },
       route: () => {
-        const { start, ticket, plane, takeoff, landmark } = this.route;
-        return { start, ticket, plane, takeoff, landmark: landmark ?? null, walker: WALK };
+        const { start, ticket, plane, takeoff, landmark, voices } = this.route;
+        const people = (voices ?? []).map((voice) => ({ head: voice.head, line: voice.lines[0] ?? null, talks: voice.dialog !== undefined, name: voice.dialog?.name ?? null }));
+        return { start, ticket, plane, takeoff, landmark: landmark ?? null, walker: WALK, people };
       },
       floorAt: (x, z) => this.route.floor(x, z),
       topAt: (x, z) => this.route.top?.(x, z) ?? null,
       said: () => this.voices.bubbles.map(({ voice, text, age }) => ({ voice, text, age })),
       say: (text) => this.say(text),
+      talk: () => this.talk.view(),
+      talkTo: (voice) => this.talkTo(voice),
+      pick: (n) => this.pick(n),
     };
   }
 }
