@@ -7,6 +7,7 @@ import { vehicles } from "@/sim/flight/profile";
 import type { FlightOptions, FlightReadout, FlightSession } from "@/sim/flight/session";
 import { LOOK_SPEEDS, type ControlOptions, type Controls, type MenuAction } from "@/sim/input/controls";
 import type { BubbleView, WalkPrompt, WalkReadout, WalkSession, WalkStage } from "@/sim/walk/session";
+import { CHAT_LONGEST } from "@/sim/walk/voices";
 import TuningPanel from "./TuningPanel";
 import styles from "./FlightHud.module.css";
 
@@ -21,6 +22,8 @@ const HINT_TIME = 12000;
 const VEHICLE_NAME_TIME = 1600;
 /** The gap between one speaker's stacked bubbles (CSS pixels; Roblox's BubblesSpacing). */
 const BUBBLE_GAP = 6;
+/** The browser gives the mouse back on the Esc that closes the chat: within this long of that (ms), it is that same press, not a pause. */
+const CHAT_ESCAPE = 600;
 
 function Key({ children }: { children: string }) {
   return <kbd className={styles.key}>{children}</kbd>;
@@ -206,6 +209,10 @@ function WalkControlsList({ paused = false }: { paused?: boolean }) {
         <dd>
           <Key>E</Key> or a click, at the ticket booth and at the plane
         </dd>
+        <dt>Chat</dt>
+        <dd>
+          <Key>/</Key>, type, then <Key>Enter</Key>. People near you may answer a hello.
+        </dd>
         <dt>Also</dt>
         <dd>
           <Key>Esc</Key> pause, <Key>R</Key> back to the start
@@ -222,6 +229,8 @@ function WalkControlsList({ paused = false }: { paused?: boolean }) {
         <dd>The button at the bottom right.</dd>
         <dt>Use</dt>
         <dd>Tap the button that appears at the ticket booth and at the plane.</dd>
+        <dt>Chat</dt>
+        <dd>Chat, at the top of the screen. People near you may answer a hello.</dd>
         {!paused && (
           <>
             <dt>Also</dt>
@@ -366,8 +375,13 @@ export default function FlightHud({
   const [mouseWanted, setMouseWanted] = useState(false);
   // Played with a game controller: the cards, hints and prompt name its buttons instead of keys.
   const [usingPad, setUsingPad] = useState(() => flight.controls.usingPad);
+  // Typing in the chat on foot, as in Roblox: "/" or the Chat button opens the bar, Enter sends, Esc closes it.
+  const [chatting, setChatting] = useState(false);
   const phaseRef = useRef<Phase>("start");
   const stageRef = useRef<WalkStage>(stage);
+  const chattingRef = useRef(false);
+  const chatClosedAt = useRef(-Infinity);
+  const chatRef = useRef<HTMLInputElement>(null);
 
   const flashRef = useRef<HTMLDivElement>(null);
   const bubblesRef = useRef<HTMLDivElement>(null);
@@ -397,6 +411,34 @@ export default function FlightHud({
     [sim, flight],
   );
 
+  /** Opens the chat bar and puts the keys on it: the walker stops where they are while their player types. */
+  const openChat = useCallback(() => {
+    const input = chatRef.current;
+    if (!input || !walk || chattingRef.current || phaseRef.current !== "running" || stageRef.current !== "walking") return;
+    input.value = "";
+    flight.controls.releaseAll();
+    chattingRef.current = true;
+    setChatting(true);
+    // At once, within the key press or tap that asked for it, so that a phone brings up its keyboard.
+    input.focus();
+  }, [flight, walk]);
+
+  /** Closes the chat bar, saying what was typed if `send`. `escaped`: closed by Esc, which may also have taken the mouse back. */
+  const closeChat = useCallback(
+    (send: boolean, escaped = false) => {
+      if (!chattingRef.current) return;
+      chattingRef.current = false;
+      if (escaped) chatClosedAt.current = performance.now();
+      setChatting(false);
+      const input = chatRef.current;
+      if (!input) return;
+      if (send) walk?.say(input.value);
+      input.value = "";
+      input.blur();
+    },
+    [walk],
+  );
+
   const change = useCallback(
     (next: Partial<ControlOptions>) => {
       flight.setOptions(next);
@@ -423,8 +465,10 @@ export default function FlightHud({
           const card = openCard();
           if (card) moveOnCard(card, action as MenuAction);
         } else if (action === "freed") {
-          // Esc, or leaving the window, took the mouse back from looking around: that pauses the walk.
-          if (phaseRef.current === "running") go("paused");
+          // Esc, or leaving the window, took the mouse back from looking around: that pauses the walk, unless the
+          // Esc was closing the chat.
+          if (chattingRef.current || performance.now() - chatClosedAt.current < CHAT_ESCAPE) closeChat(false);
+          else if (phaseRef.current === "running") go("paused");
         } else if (action === "use") {
           if (phaseRef.current === "running") walk?.use();
         } else if (action === "reset") {
@@ -447,7 +491,7 @@ export default function FlightHud({
       },
     });
     return () => flight.listen({});
-  }, [flight, walk, go]);
+  }, [flight, walk, go, closeChat]);
 
   useEffect(() => {
     flight.controls.listenDevice(setUsingPad);
@@ -536,7 +580,8 @@ export default function FlightHud({
     resized.observe(box);
     const draw = (bubbles: readonly BubbleView[]) => {
       // First what each bubble says, then how tall each is, then where it goes: a speaker's newest bubble at the
-      // point over their head and each older one BUBBLE_GAP above the one after it, as Roblox stacks them.
+      // point over their head and each older one BUBBLE_GAP above the one after it, as Roblox stacks them, and the
+      // nearer speakers' over the further ones'.
       const now = new Map<number, HTMLDivElement>();
       for (const bubble of bubbles) {
         let element = shown.get(bubble.id);
@@ -572,6 +617,8 @@ export default function FlightHud({
         const y = ((1 - bubble.y) / 2) * height - below;
         element.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -100%) scale(${bubble.size.toFixed(3)})`;
         element.style.opacity = bubble.shown.toFixed(3);
+        // Nearer bubbles over further ones, by the centimetre.
+        element.style.zIndex = String(Math.max(0, Math.round(10000 - bubble.away * 100)));
       }
     };
     walk.showBubbles(draw);
@@ -581,6 +628,26 @@ export default function FlightHud({
       for (const element of shown.values()) element.remove();
     };
   }, [walk]);
+
+  // "/" opens the chat on foot, as in Roblox; pausing, boarding or starting again closes it unsent.
+  useEffect(() => {
+    if (!walk) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+      const target = event.target;
+      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || (target instanceof HTMLElement && target.isContentEditable)) return;
+      if (phaseRef.current !== "running" || stageRef.current !== "walking") return;
+      // Not typed into the bar it opens.
+      event.preventDefault();
+      openChat();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [walk, openChat]);
+
+  useEffect(() => {
+    if (phase !== "running" || stage !== "walking") closeChat(false);
+  }, [phase, stage, closeChat]);
 
   // Speed, height, the fades, the walk's prompt, the pointer and a finger's stick, once per frame and only when they change.
   useEffect(() => {
@@ -689,7 +756,7 @@ export default function FlightHud({
   const releaseFocus = (event: ReactPointerEvent) => {
     if (event.pointerType === "touch") return;
     const active = document.activeElement;
-    if (active instanceof HTMLElement && active !== document.body && !(active instanceof HTMLTextAreaElement)) {
+    if (active instanceof HTMLElement && active !== document.body && !(active instanceof HTMLTextAreaElement) && !active.closest("[data-sim-chat]")) {
       active.blur();
     }
   };
@@ -740,11 +807,57 @@ export default function FlightHud({
         </p>
       )}
 
+      {phase !== "start" && stage === "walking" && (
+        <form
+          className={styles.chat}
+          data-open={chatting ? "" : undefined}
+          data-sim-ui
+          data-sim-chat
+          onSubmit={(event) => {
+            event.preventDefault();
+            closeChat(true);
+          }}
+        >
+          <input
+            ref={chatRef}
+            className={styles.chatInput}
+            type="text"
+            maxLength={CHAT_LONGEST}
+            placeholder="Say something, then press Enter"
+            aria-label="Chat"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
+            enterKeyHint="send"
+            tabIndex={chatting ? 0 : -1}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              event.preventDefault();
+              closeChat(false, true);
+            }}
+            onBlur={() => closeChat(false)}
+          />
+        </form>
+      )}
+
       {phase !== "start" && (
         <div className={styles.corner} data-sim-ui>
           {flying && (
             <button type="button" className={styles.small} aria-pressed={tuningOpen} onClick={() => setTuningOpen((open) => !open)}>
               Tuning
+            </button>
+          )}
+          {stage === "walking" && (
+            <button
+              type="button"
+              className={styles.small}
+              aria-pressed={chatting}
+              data-sim-chat-button
+              // The bar keeps the keys while the button is pressed, so that pressing it again closes the bar.
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => (chattingRef.current ? closeChat(false) : openChat())}
+            >
+              Chat
             </button>
           )}
           <button type="button" className={styles.small} onClick={() => go(phase === "running" ? "paused" : "running")}>
@@ -876,6 +989,9 @@ export default function FlightHud({
           </span>
           <span className={styles.pointerOnly}>
             <Key>Shift</Key> run
+          </span>
+          <span className={styles.pointerOnly}>
+            <Key>/</Key> chat
           </span>
           <span className={styles.pointerOnly}>
             <Key>Esc</Key> pause

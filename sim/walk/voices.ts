@@ -6,6 +6,9 @@
  * waits for one of them to finish. Taking the ticket has whoever is near and has a ticket line say it at once,
  * as the ticket seller wishes the walker a good flight.
  *
+ * The walker can chat too, as in Roblox (`chat`): what they type goes up in a bubble over their own head, and a
+ * greeting, thanks or a goodbye is answered by whoever is near.
+ *
  * Bubbles keep Roblox's bubble chat's rules (BubbleChatConfiguration's defaults): each stays up 15 s, and a
  * speaker's newer bubble comes in under their older ones, three at most, the oldest going. Where the page draws
  * them, and how they shrink to "..." far from the camera, is the walk session's part (sim/walk/session.ts).
@@ -29,12 +32,31 @@ const BUBBLE_OUT = 0.5;
 export const MOST_TALKING = 2;
 /** The most bubbles one speaker has up at once (Roblox's MaxBubbles), stacked newest at the bottom. */
 export const MOST_EACH = 3;
+/** The walker's own place among the speakers (Bubble.voice): what they type goes up in a bubble over their head. */
+export const WALKER = -1;
+/** The longest message the walker may send, in characters, as in Roblox's chat. */
+export const CHAT_LONGEST = 200;
+/** How long after the walker says something someone near answers (s), and the second to answer a greeting after them. */
+export const ANSWER_AFTER = 0.9;
+const SECOND_ANSWER = 0.8;
+/** How near someone must be to answer the walker (m), or nearer than their own reach if that is longer. */
+export const ANSWER_REACH = 6;
+
+/**
+ * What the walker may say that the people near them answer, and what they answer: a greeting (which the nearest
+ * two answer), thanks and a goodbye (the nearest). Two who answer the same message answer differently.
+ */
+const ANSWERS: readonly { heard: RegExp; answers: readonly string[]; most: number }[] = [
+  { heard: /\b(hi+|hello+|hey+|hiya|howdy|yo|sup|greetings|hallo|hola|bonjour|ni ?hao)\b|你好/i, answers: ["Hi!", "Hello!", "Hey there!", "Oh, hello!", "Hi there!"], most: 2 },
+  { heard: /\b(thanks|thank you|thx|ty|tysm|cheers)\b|谢谢/i, answers: ["You're welcome!", "No problem!", "Any time!"], most: 1 },
+  { heard: /\b(bye+|goodbye|cya|see ya|see you|farewell)\b|再见/i, answers: ["Bye!", "See you!", "Have a good flight!"], most: 1 },
+];
 
 /** A bubble that is up: who says it, what, where, and how long it has been up. */
 export interface Bubble {
   /** A number new for every bubble, so the page can tell a new bubble from one it already shows. */
   id: number;
-  /** Who says it: their place in the world's list of voices. */
+  /** Who says it: their place in the world's list of voices, or WALKER. */
   voice: number;
   text: string;
   /** The top of the speaker's head (world space). */
@@ -67,8 +89,11 @@ export class Voices {
   private readonly voices: readonly WalkVoice[];
   private readonly hearers: Hearer[];
   private readonly up: Bubble[] = [];
+  /** Answers to the walker on their way: who, what, and in how many seconds. */
+  private readonly answering: { voice: number; text: string; wait: number }[] = [];
   private time = 0;
   private made = 0;
+  private answered = 0;
 
   constructor(voices: readonly WalkVoice[]) {
     this.voices = voices;
@@ -90,6 +115,16 @@ export class Voices {
     for (let i = this.up.length - 1; i >= 0; i--) {
       this.up[i].age += dt;
       if (this.up[i].age >= BUBBLE_TIME) this.up.splice(i, 1);
+    }
+    for (let i = 0; i < this.answering.length; ) {
+      const answer = this.answering[i];
+      answer.wait -= dt;
+      if (answer.wait > 0) {
+        i++;
+        continue;
+      }
+      this.answering.splice(i, 1);
+      this.bubble(answer.voice, answer.text, this.voices[answer.voice].head);
     }
     for (let i = 0; i < this.voices.length; i++) {
       const voice = this.voices[i];
@@ -124,15 +159,45 @@ export class Voices {
     }
   }
 
+  /**
+   * The walker, with their head at (x, y, z), says `text`: it goes up in a bubble over their head (Bubble.voice is
+   * WALKER, and `head` where it was said: the page keeps it over the walker as they move), cut to CHAT_LONGEST
+   * characters. A greeting, thanks or a goodbye is answered a moment later by the nearest within reach. Returns what
+   * was said, or null for nothing but spaces.
+   */
+  chat(text: string, x: number, y: number, z: number): string | null {
+    const said = text.replace(/\s+/g, " ").trim().slice(0, CHAT_LONGEST);
+    if (said.length === 0) return null;
+    this.bubble(WALKER, said, [x, y, z]);
+    const kind = ANSWERS.find((answer) => answer.heard.test(said));
+    if (!kind) return said;
+    const near: { voice: number; off: number }[] = [];
+    for (let i = 0; i < this.voices.length; i++) {
+      const voice = this.voices[i];
+      const off = Math.hypot(x - voice.head[0], z - voice.head[2]);
+      if (off < Math.max(ANSWER_REACH, voice.reach ?? VOICE_REACH) && !this.answering.some((answer) => answer.voice === i)) near.push({ voice: i, off });
+    }
+    near.sort((a, b) => a.off - b.off);
+    if (near.length === 0) return said;
+    // Answers in turn through the list, from a place that moves on with each message and differs with who is nearest.
+    const from = near[0].voice + this.answered++;
+    near.slice(0, kind.most).forEach(({ voice }, nth) => {
+      this.answering.push({ voice, text: kind.answers[(from + nth) % kind.answers.length], wait: ANSWER_AFTER + nth * SECOND_ANSWER });
+    });
+    return said;
+  }
+
   /** Takes every bubble down, as when the walker boards. Who has spoken stays quiet for their while. */
   hush(): void {
     this.up.length = 0;
+    this.answering.length = 0;
     for (const hearer of this.hearers) hearer.wait = null;
   }
 
   /** As at the start of a visit: no bubbles, and everyone may speak to the walker again, from their first line. */
   reset(): void {
     this.up.length = 0;
+    this.answering.length = 0;
     for (const hearer of this.hearers) {
       hearer.near = false;
       hearer.wait = null;
@@ -142,7 +207,7 @@ export class Voices {
     }
   }
 
-  /** Voice `i` says their next line, under any bubbles of theirs still up; with MOST_EACH up already, their oldest goes. */
+  /** Voice `i` says their next line. */
   private say(i: number, ticket: boolean): void {
     const voice = this.voices[i];
     const hearer = this.hearers[i];
@@ -152,7 +217,12 @@ export class Voices {
     const lines = fromTicket ? voice.ticketLines! : voice.lines;
     if (lines.length === 0) return;
     const text = fromTicket ? lines[hearer.ticketLine++ % lines.length] : lines[hearer.line++ % lines.length];
-    if (this.up.filter((bubble) => bubble.voice === i).length >= MOST_EACH) this.up.splice(this.up.findIndex((bubble) => bubble.voice === i), 1);
-    this.up.push({ id: ++this.made, voice: i, text, head: voice.head, age: 0 });
+    this.bubble(i, text, voice.head);
+  }
+
+  /** Puts up a bubble for `voice` (or WALKER) under any of theirs still up; with MOST_EACH up already, their oldest goes. */
+  private bubble(voice: number, text: string, head: Vec3Tuple): void {
+    if (this.up.filter((bubble) => bubble.voice === voice).length >= MOST_EACH) this.up.splice(this.up.findIndex((bubble) => bubble.voice === voice), 1);
+    this.up.push({ id: ++this.made, voice, text, head, age: 0 });
   }
 }

@@ -34,7 +34,7 @@ const { createRng } = await load("sim/core/rng.ts");
 const { planTakeoff, takeoffAt, emptyMoment } = await load("sim/flight/takeoff.ts");
 const { createWalkState, placeWalker, stepWalk, walkingGround, within, WALK, HEAD_MIDDLE } = await load("sim/walk/motion.ts");
 const { WalkCamera, NEAR } = await load("sim/walk/camera.ts");
-const { Voices, VOICE_REACH, VOICE_LEAVE, VOICE_QUIET, BUBBLE_TIME, MOST_TALKING, MOST_EACH } = await load("sim/walk/voices.ts");
+const { Voices, VOICE_REACH, VOICE_LEAVE, VOICE_QUIET, BUBBLE_TIME, MOST_TALKING, MOST_EACH, WALKER, CHAT_LONGEST, ANSWER_AFTER, ANSWER_REACH } = await load("sim/walk/voices.ts");
 const gate = await load("sim/worlds/zhangjiajie/gate.ts");
 const { createWalk } = gate;
 
@@ -1855,6 +1855,67 @@ check("The people at Zhangjiajie's gate speak as Roblox's characters chat: once 
   expect(climbing >= 3, `on the way up to the plane only ${climbing} people spoke`);
   expect(most <= MOST_TALKING, `${most} people near the walker were talking at once`);
   return `the rules hold; ${gateVoices.length} people have something to say, from ${fmt(lowest, 2)} to ${fmt(highest, 2)} m above the floor; walking the visit: ${lines.map((line) => `"${line.text}"`).join(", ")}`;
+});
+
+check("The walker chats as in Roblox: what they type goes up over their head, and the people near answer a hello, thanks or a goodbye", () => {
+  const voices = new Voices([
+    { head: [0, 1.25, 0], lines: ["near"], reach: 3 },
+    { head: [2, 1.25, 0], lines: ["beside"] },
+    { head: [4.5, 1.25, 0], lines: ["further"] },
+    { head: [40, 1.25, 0], lines: ["far"] },
+  ]);
+  const theirs = (voice) => voices.bubbles.filter((bubble) => bubble.voice === voice).map((bubble) => bubble.text).join(", ");
+  const wait = (seconds, x = -3, z = 0) => {
+    for (let i = 0; i < Math.round(seconds / FRAME); i++) voices.update(x, z, false, FRAME);
+  };
+  // Standing 3 m from the nearest, where only someone with a reach of 3 m or more would have spoken unasked.
+  wait(1);
+  voices.hush();
+  expect(voices.chat("   ", -3, 1.25, 0) === null && voices.bubbles.length === 0, "spaces alone were said");
+  const said = voices.chat("  well   then  ", -3, 1.25, 0);
+  expect(said === "well then" && theirs(WALKER) === "well then", `typing "  well   then  " put up "${theirs(WALKER)}"`);
+  wait(ANSWER_AFTER + 2);
+  expect(voices.bubbles.every((bubble) => bubble.voice === WALKER), `"well then" was answered: ${voices.bubbles.map((bubble) => bubble.text).join(", ")}`);
+  // A greeting: the nearest answers a moment later, the next nearest after them, and nobody further off.
+  voices.chat("Hi everyone!", -3, 1.25, 0);
+  wait(ANSWER_AFTER - 0.2);
+  expect(theirs(0) === "", `the nearest answered "${theirs(0)}" before they could have heard`);
+  wait(0.3);
+  const first = theirs(0);
+  expect(first !== "" && theirs(1) === "", `${ANSWER_AFTER} s after "Hi everyone!" the nearest said "${first}" and the next "${theirs(1)}"`);
+  wait(1);
+  expect(theirs(1) !== "" && theirs(2) === "" && theirs(3) === "", `after a greeting the next nearest said "${theirs(1)}", the third "${theirs(2)}" and someone 43 m off "${theirs(3)}"`);
+  expect(first !== theirs(1), `the two who answered both said "${first}"`);
+  // Thanks and a goodbye: only the nearest answers.
+  voices.hush();
+  voices.chat("thank you so much", -3, 1.25, 0);
+  wait(ANSWER_AFTER + 2);
+  expect(theirs(0) !== "" && theirs(1) === "", `"thank you so much" was answered by "${theirs(0)}" and "${theirs(1)}"`);
+  voices.hush();
+  voices.chat("ok bye", -3, 1.25, 0);
+  wait(ANSWER_AFTER + 2);
+  expect(theirs(0) !== "" && theirs(1) === "", `"ok bye" was answered by "${theirs(0)}" and "${theirs(1)}"`);
+  // Words inside other words are not greetings; out of reach, nobody answers; nor once the walker has boarded.
+  const answers = () => voices.bubbles.filter((bubble) => bubble.voice !== WALKER).map((bubble) => bubble.text).join(", ");
+  voices.hush();
+  voices.chat("this is high up", -3, 1.25, 0);
+  wait(ANSWER_AFTER + 2);
+  expect(answers() === "", `"this is high up" was answered "${answers()}"`);
+  voices.chat("hello?", 20, 1.25, 20);
+  wait(ANSWER_AFTER + 2, 20, 20);
+  expect(answers() === "", `a hello ${fmt(Math.hypot(20 - 4.5, 20), 0)} m from anyone was answered "${answers()}"`);
+  voices.chat("hello", -3, 1.25, 0);
+  voices.hush();
+  wait(ANSWER_AFTER + 2);
+  expect(voices.bubbles.length === 0, `a hello just before boarding brought up "${voices.bubbles.map((bubble) => bubble.text).join(", ")}"`);
+  // Long messages are cut to Roblox's length, and the walker has three bubbles up at most.
+  const long = voices.chat("a".repeat(CHAT_LONGEST + 50), -3, 1.25, 0);
+  expect(long.length === CHAT_LONGEST, `a message of ${CHAT_LONGEST + 50} characters went up with ${long.length}`);
+  for (const text of ["one", "two", "three"]) voices.chat(text, -3, 1.25, 0);
+  expect(theirs(WALKER) === "one, two, three", `after four messages the walker had "${theirs(WALKER).slice(0, 40)}" up`);
+  wait(BUBBLE_TIME);
+  expect(theirs(WALKER) === "", `after ${BUBBLE_TIME} s the walker's bubbles were still up`);
+  return `"well then" went unanswered; "Hi everyone!" was answered "${first}", then by the next nearest; thanks and a goodbye by the nearest alone; nobody beyond ${ANSWER_REACH} m or their reach answers`;
 });
 
 check("The same keys give exactly the same walk", () => {
