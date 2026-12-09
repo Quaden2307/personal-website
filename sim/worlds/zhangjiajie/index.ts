@@ -243,7 +243,7 @@ const createWorld: WorldFactory = () => {
 
       // What is built at the gate, on the mountain and the slope baked with the pillars: the plaza, the
       // stairs, the paved floor through the arch, the ticket booth and the people.
-      gate = createGateScene({ castShadow: shadowSize > 0, toLight: lightVector, sun, ambient, sky });
+      gate = createGateScene({ castShadow: shadowSize > 0, toLight: lightVector, sun, ambient, sky, near: camera.near });
       scene.add(gate.group);
 
       // Sprays of leaves on the crowns around the viewpoint: the ground there, and the

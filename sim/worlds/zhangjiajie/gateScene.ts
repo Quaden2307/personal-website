@@ -24,8 +24,9 @@ import { createFigureMaterial, createPavingMaterial, createRoofMaterial, createS
  * tall, so each has a sheet on the ground at their feet that darkens it in the shapes a cone and a
  * ball cast. The lantern posts and the pavilions' columns are too fine for the sun's shadows as well:
  * theirs are worked out where the masonry is built and drawn on the paving the same way. Whoever the
- * camera comes within about three metres of shrinks away to nothing, shadow and all, because the
- * camera's near plane would otherwise cut them open; they grow back as it moves on.
+ * camera's near plane would cut open shrinks away to nothing, shadow and all, and grows back as it
+ * moves on: from about three metres off in the air, and only from inside them on foot, when the camera
+ * draws from a hand's breadth off and the walker can come right up to them.
  */
 
 /** The people's heads: a few pale tones, in sRGB as written. (Deeper ones turn orange in the evening sun.) */
@@ -43,16 +44,32 @@ const CONTACT = 0.42;
 /** Past this distance from the gate the people are too small to see and are not drawn, metres. */
 const PEOPLE_SEEN = 700;
 /**
- * The camera draws nothing nearer than a couple of metres, so someone it passes that close to would show cut
- * open. They shrink away to nothing instead as it comes from the first of these distances to the second, metres.
+ * The camera draws nothing nearer than its near plane, so someone it passes closer to than that would show cut
+ * open. They shrink away to nothing instead. The plane's corners are the farthest of it from the camera: someone
+ * is all there while their middle is farther off than the first of these times that distance, and gone at the
+ * second. The plane is a couple of metres off in the air (3.1 and 2.3 m in a window twice as wide as tall) and
+ * a hand's breadth off on foot (sim/walk/camera.ts), when the walker can come right up to someone and see
+ * them whole.
  */
-const DUCK_FROM = 3.1;
-const DUCK_TO = 2.3;
+const DUCK_FROM = 1.03;
+const DUCK_TO = 0.77;
+/**
+ * However near the camera draws, nobody is drawn round a camera that is inside them: all there while their middle
+ * is farther off than the first of these times their size, gone at the second. Looking through the walker's own
+ * eyes the camera never comes this near: the walker keeps 0.7 m off the middle of anyone their own size.
+ */
+const INSIDE_FROM = 0.62;
+const INSIDE_TO = 0.4;
 /** Someone turns to look when the middle of the camera's view passes this near them, metres; the staff from farther off. */
 const NOTICE = 8;
 const STAFF_NOTICE = 14;
-/** How far the walker or the vehicle is in front of the camera, roughly, metres. */
+/** How far the vehicle is in front of the camera that follows it, roughly, metres. */
 const VIEW_AHEAD = 5.5;
+/** What the simulator names the walker's figure in the scene (sim/walk/walker.ts). */
+const WALKER = "walker";
+/** In the air, someone the middle of the view rests on, within the first of these of them (metres), looks back at the camera; from the second off, at what it follows. */
+const MEETS_EYES = 0.6;
+const LOOKS_PAST = 1.6;
 /** The most a head turns from the way its body faces (radians), and how much of that turn the body follows. */
 const MOST_TURN = 1.35;
 const BODY_FOLLOWS = 0.35;
@@ -67,6 +84,8 @@ export interface GateSceneOptions {
   ambient: THREE.HemisphereLight;
   /** The sky, which the paving and the roof tiles mirror. */
   sky: Sky;
+  /** The camera's near plane as the world sets it, metres: what it is in the air. On foot the walk's camera draws from far nearer. */
+  near: number;
 }
 
 export interface GateScene {
@@ -75,7 +94,7 @@ export interface GateScene {
   /** Once the world's collisions are known: leaves the people's cast shadows out where the scenery already shades them. */
   shade(collision: CollisionField, ceiling: number): void;
   /** Once a frame: the people shift and look about. `time` is the sim's clock, seconds. */
-  update(time: number, camera: THREE.Camera): void;
+  update(time: number, camera: THREE.PerspectiveCamera): void;
   dispose(): void;
 }
 
@@ -156,12 +175,12 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   const bodyGeometry = new THREE.ConeGeometry(FIGURE.bodyRadius, FIGURE.bodyHeight, 40, 1).translate(0, FIGURE.bodyHeight / 2, 0);
   const bodyMaterial = createFigureMaterial(0.72);
   const bodies = new THREE.InstancedMesh(bodyGeometry, bodyMaterial, count);
-  // A little coarser than the walker's own head and eyes (sim/walk/figure.ts): nobody here is seen from
-  // nearer than about three metres (see DUCK_FROM), where the difference is under half a pixel.
-  const headGeometry = new THREE.SphereGeometry(FIGURE.headRadius, 32, 20);
+  // As round as the walker's own head and eyes (sim/walk/figure.ts): through the walker's eyes they are seen from
+  // under a metre, where coarser ones show their corners.
+  const headGeometry = new THREE.SphereGeometry(FIGURE.headRadius, 40, 28);
   const headMaterial = createFigureMaterial(0.6);
   const heads = new THREE.InstancedMesh(headGeometry, headMaterial, count);
-  const eyeGeometry = new THREE.SphereGeometry(FIGURE.eyeRadius, 12, 8);
+  const eyeGeometry = new THREE.SphereGeometry(FIGURE.eyeRadius, 16, 12);
   const eyeMaterial = new THREE.MeshBasicNodeMaterial({ color: EYES });
   const eyes = new THREE.InstancedMesh(eyeGeometry, eyeMaterial, count * 2);
   PEOPLE.forEach((person, i) => {
@@ -231,6 +250,9 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   // How each one's head is turned from the way they face just now, and the clock at the last frame.
   const turned = new Float32Array(count);
   let lastTime: number | null = null;
+  // The walker's figure, looked for in the scene now and then until it is found (see update).
+  let walker: THREE.Object3D | null = null;
+  let frames = 0;
   const matrix = new THREE.Matrix4();
   const position = new THREE.Vector3();
   const quaternion = new THREE.Quaternion();
@@ -245,7 +267,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   const headOffset = new THREE.Vector3();
   const toward = new THREE.Vector3(0, 0, 1);
 
-  function update(time: number, camera: THREE.Camera): void {
+  function update(time: number, camera: THREE.PerspectiveCamera): void {
     const [cameraX, cameraZ] = toLocal(camera.position.x, camera.position.z);
     const cameraY = camera.position.y;
     people.visible = Math.hypot(cameraX, cameraZ - 60) < PEOPLE_SEEN;
@@ -254,10 +276,20 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     const dt = lastTime === null ? 0 : clamp(time - lastTime, 0, 0.1);
     const settle = lastTime === null ? 1 : 1 - Math.exp(-dt / 0.22);
     lastTime = time;
-    // What the camera is looking at, roughly: the walker, or the vehicle. In the gate's frame.
+    // How far from the camera the corners of its near plane are: nothing nearer than that is sure to be drawn whole.
+    const slope = Math.tan((camera.getEffectiveFOV() * Math.PI) / 360);
+    const cut = camera.near * Math.sqrt(1 + slope * slope * (1 + camera.aspect * camera.aspect));
+    // Who the people look at, in the gate's frame. In the air, the vehicle: some way in front of the camera. On
+    // foot, the walker, wherever the camera stands; or the camera itself while the walker is not drawn, as when it
+    // looks through the walker's eyes. The near plane tells the air from the ground: on foot the walk's camera
+    // draws from a hand's breadth off (sim/walk/camera.ts).
+    const onFoot = camera.near < options.near / 2;
+    if (onFoot && (!walker || !walker.parent) && frames++ % 30 === 0) walker = group.parent?.getObjectByName(WALKER) ?? null;
+    const visitor = onFoot && walker?.parent && walker.visible ? walker.position : null;
+    const ahead = onFoot ? 0 : VIEW_AHEAD;
     camera.getWorldDirection(forward);
-    const [lookX, lookZ] = toLocal(camera.position.x + forward.x * VIEW_AHEAD, camera.position.z + forward.z * VIEW_AHEAD);
-    const lookY = camera.position.y + forward.y * VIEW_AHEAD;
+    const [lookX, lookZ] = visitor ? toLocal(visitor.x, visitor.z) : toLocal(camera.position.x + forward.x * ahead, camera.position.z + forward.z * ahead);
+    const lookY = visitor ? visitor.y + FIGURE.headHeight : camera.position.y + forward.y * ahead;
 
     for (let i = 0; i < count; i++) {
       const person = PEOPLE[i];
@@ -267,9 +299,12 @@ export function createGateScene(options: GateSceneOptions): GateScene {
       const idle = 0.5 * Math.sin(time * 0.45 + phase * 2.3) + 0.18 * Math.sin(time * 1.3 + phase);
       const dx = lookX - person.x;
       const dz = lookZ - person.z;
+      const off = Math.hypot(dx, dz);
       const range = i === 0 || i === count - 1 ? STAFF_NOTICE : NOTICE;
-      const noticed = (1 - smooth(range * 0.55, range, Math.hypot(dx, dz))) * (1 - smooth(4, 9, Math.abs(lookY - feet[i] - 1)));
-      const toLook = clamp(wrap(Math.atan2(-dx, -dz) - person.facing), -MOST_TURN, MOST_TURN);
+      const noticed = (1 - smooth(range * 0.55, range, off)) * (1 - smooth(4, 9, Math.abs(lookY - feet[i] - 1)));
+      // In the air, someone the middle of the view rests on has nothing beside them to turn to: they look back at the camera.
+      const back = onFoot ? 0 : 1 - smooth(MEETS_EYES, LOOKS_PAST, off);
+      const toLook = clamp(wrap(Math.atan2(-(dx + (cameraX - lookX) * back), -(dz + (cameraZ - lookZ) * back)) - person.facing), -MOST_TURN, MOST_TURN);
       turned[i] += (idle + (toLook - idle) * noticed - turned[i]) * settle;
 
       // Breathing: a little taller and thinner, then shorter and wider. Swaying. The small ones bounce on their toes.
@@ -280,7 +315,11 @@ export function createGateScene(options: GateSceneOptions): GateScene {
       const sway = 0.035 * Math.sin(time * 0.9 + phase * 1.3);
       const y = feet[i] + hop;
       // Out of the camera's way: down to nothing where it would cut them open.
-      const there = smooth(DUCK_TO, DUCK_FROM, Math.hypot(person.x - cameraX, feet[i] + 0.6 * person.size - cameraY, person.z - cameraZ));
+      const there = smooth(
+        Math.max(cut * DUCK_TO, person.size * INSIDE_TO),
+        Math.max(cut * DUCK_FROM, person.size * INSIDE_FROM),
+        Math.hypot(person.x - cameraX, feet[i] + 0.6 * person.size - cameraY, person.z - cameraZ),
+      );
       if (present.getX(i) !== there) {
         present.setX(i, there);
         ducked = true;

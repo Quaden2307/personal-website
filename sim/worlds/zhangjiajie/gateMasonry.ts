@@ -1,18 +1,31 @@
 import * as THREE from "three/webgpu";
 import {
   BOOTH,
+  BOOTH_HEIGHT,
+  BOOTH_ROOF,
+  EAVE_BOARD,
   FLIGHT_RISE,
   FLIGHT_RUN,
   FLOOR,
   LANTERNS,
   LANTERN_HALF,
+  PAPER_LANTERN,
+  PAPER_LANTERNS,
   PAVILIONS,
   PAVILION_BASE,
+  PAVILION_FRAME,
+  PAVILION_HEIGHT,
+  PAVILION_ROOFS,
   PLAZA,
   ROCK_UNDER,
+  ROOF_CURL,
+  ROOF_DEPTH,
   STAIRS,
   TABLE_RADIUS,
+  roofHeight,
+  roofSweep,
   standingAt,
+  type Roof,
 } from "./gate";
 
 /**
@@ -65,6 +78,8 @@ const WOOD: Colour = [0.1, 0.055, 0.032];
 const GOLD: Colour = [0.65, 0.4, 0.08];
 const TEAL: Colour = [0.03, 0.2, 0.22];
 const PAPER_GLOW: Colour = [1.0, 0.62, 0.28];
+const TICKET: Colour = [0.72, 0.66, 0.52];
+const TICKET_PINK: Colour = [0.78, 0.42, 0.4];
 const LANTERN_RED: Colour = [1.0, 0.13, 0.05];
 
 /** How rough each timber surface is. */
@@ -162,18 +177,20 @@ export class Builder {
 
   /**
    * A box. `skin` finishes its four sides; `top` and `bottom` say whether it has those faces (a top by default,
-   * no bottom); `indoors` names the sides that face a room the sun does not reach ("-x", "+x", "-z", "+z").
+   * no bottom); `indoors` names the faces that look into a room the sun does not reach ("-x", "+x", "-z", "+z",
+   * and "+y" and "-y" for the top and the bottom).
    */
   box(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, tone: Colour, options: { skin?: Skin; top?: boolean; bottom?: boolean; capTone?: Colour; indoors?: string } = {}): void {
     const { skin } = options;
     const lit = (side: string) => (options.indoors?.includes(side) ? 0 : 1);
+    const all = (side: string): [number, number, number, number] => [lit(side), lit(side), lit(side), lit(side)];
     this.wall(x1, z0, x0, z0, y0, y1, y0, y1, tone, skin, lit("-z")); // toward -z
     this.wall(x0, z1, x1, z1, y0, y1, y0, y1, tone, skin, lit("+z")); // toward +z
     this.wall(x1, z1, x1, z0, y0, y1, y0, y1, tone, skin, lit("+x")); // toward +x
     this.wall(x0, z0, x0, z1, y0, y1, y0, y1, tone, skin, lit("-x")); // toward -x
     const cap = options.capTone ?? tone;
-    if (options.top !== false) this.quad([x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0], cap);
-    if (options.bottom) this.quad([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], cap);
+    if (options.top !== false) this.quad([x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0], cap, undefined, all("+y"));
+    if (options.bottom) this.quad([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], cap, undefined, all("-y"));
   }
 
   /**
@@ -652,19 +669,15 @@ function buildFloor(parts: GateParts): void {
 }
 
 /**
- * A tiled roof with a sweeping slope and upturned corners over a rectangle about (cx, cz): its eaves
- * `halfX` and `halfZ` out and at height `eave`, its ridge `rise` higher, its corners lifted by `lift`.
- * Square, it comes to a point; longer one way, it has a ridge along that way. Each of its four slopes
- * is a patch of its own, so that the rows of tiles run straight down it. Returns the height of its top.
+ * A tiled roof with a sweeping slope and upturned corners (see Roof in gate.ts, which also says how high
+ * it is over any point, for the headroom under it). Each of its four slopes is a patch of its own, so
+ * that the rows of tiles run straight down it. Returns the height of its top.
  */
-function roof(parts: GateParts, cx: number, cz: number, eave: number, halfX: number, halfZ: number, rise: number, lift: number): number {
+function roof(parts: GateParts, shape: Roof): number {
+  const { x: cx, z: cz, eave, halfX, halfZ, rise, lift } = shape;
   const ridgeHalf = Math.abs(halfX - halfZ);
   const alongZ = halfZ > halfX;
   const slopeLength = Math.hypot(Math.min(halfX, halfZ), rise);
-  /** The corners curl up over about this many metres of eave. */
-  const CURL = 1.1;
-  /** The underside lies this far below the tiles. */
-  const DEPTH = 0.13;
   const corners: (readonly [number, number])[] = [
     [-halfX, -halfZ],
     [halfX, -halfZ],
@@ -672,8 +685,6 @@ function roof(parts: GateParts, cx: number, cz: number, eave: number, halfX: num
     [-halfX, halfZ],
   ];
   const ridgeEnd = ([x, z]: readonly [number, number]): readonly [number, number] => (alongZ ? [0, Math.sign(z) * ridgeHalf] : [Math.sign(x) * ridgeHalf, 0]);
-  // Gentle at the eaves, steeper toward the ridge.
-  const sweep = (t: number) => 0.3 * t + 0.7 * t * t;
 
   for (let k = 0; k < 4; k++) {
     const a = corners[k];
@@ -686,8 +697,8 @@ function roof(parts: GateParts, cx: number, cz: number, eave: number, halfX: num
     const point = (s: number, t: number, drop = 0): Point => {
       const x = lerp(lerp(a[0], b[0], s), lerp(ra[0], rb[0], s), t);
       const z = lerp(lerp(a[1], b[1], s), lerp(ra[1], rb[1], s), t);
-      const curl = lift * (Math.exp((-s * length) / CURL) + Math.exp((-(1 - s) * length) / CURL)) * (1 - t) ** 2;
-      return [cx + x, eave + rise * sweep(t) + curl - drop, cz + z];
+      const curl = lift * (Math.exp((-s * length) / ROOF_CURL) + Math.exp((-(1 - s) * length) / ROOF_CURL)) * (1 - t) ** 2;
+      return [cx + x, eave + rise * roofSweep(t) + curl - drop, cz + z];
     };
     const facing = (s: number, t: number): Point => {
       const e = 2e-3;
@@ -723,7 +734,7 @@ function roof(parts: GateParts, cx: number, cz: number, eave: number, halfX: num
       columns,
       rows,
       (i, j) => {
-        const { s, t, p, along, down } = place(i, j, DEPTH);
+        const { s, t, p, along, down } = place(i, j, ROOF_DEPTH);
         const n = facing(s, t);
         return { p, n: [-n[0], -n[1], -n[2]], finish: [TIMBER.rafters, along, down, ROUGH.wood] };
       },
@@ -732,7 +743,7 @@ function roof(parts: GateParts, cx: number, cz: number, eave: number, halfX: num
     for (let i = 0; i < columns; i++) {
       const p = point(i / columns, 0);
       const q = point((i + 1) / columns, 0);
-      parts.timber.quad([q[0], q[1] - DEPTH - 0.03, q[2]], [p[0], p[1] - DEPTH - 0.03, p[2]], [p[0], p[1] + 0.02, p[2]], [q[0], q[1] + 0.02, q[2]], LACQUER_DARK, plainTimber(ROUGH.boards));
+      parts.timber.quad([q[0], q[1] - ROOF_DEPTH - EAVE_BOARD, q[2]], [p[0], p[1] - ROOF_DEPTH - EAVE_BOARD, p[2]], [p[0], p[1] + 0.02, p[2]], [q[0], q[1] + 0.02, q[2]], LACQUER_DARK, plainTimber(ROUGH.boards));
     }
     // The ridge down the corner between this slope and the last, ending in a horn that sweeps up past the eave to a point.
     const hip: Point[] = [];
@@ -813,19 +824,33 @@ function paperLantern(timber: Builder, x: number, y: number, z: number): void {
   timber.box(x - 0.02, foot - 0.25, z - 0.02, x + 0.02, foot - 0.03, z + 0.02, LACQUER, { top: false, bottom: true });
 }
 
-/** The ticket booth: a small house of red timber and plaster under a tiled roof, with a window and a counter toward the way up, and a lantern either side of it. */
+/** Every face of a box that stands in a room the sun does not reach (see Builder.box). */
+const INDOORS = "-x+x-z+z+y-y";
+
+/**
+ * The ticket booth: a small house of red timber and plaster under a tiled roof, with a window and a counter
+ * toward the way up, and a lantern either side of it. Through the window: the room, with a boarded ceiling on
+ * two joists, the inside of the door, shelves of boxes along the back wall and a lantern hung over the seller.
+ */
 function buildBooth(parts: GateParts): void {
   const { x, z, halfWidth: hw, halfDepth: hd } = BOOTH;
   const ground = PLAZA.y;
   const floor = ground + 0.25;
-  const top = ground + 2.95;
+  const top = ground + BOOTH_HEIGHT;
   const wall = 0.16;
   const { timber, walls } = parts;
   // A stone base, and a timber floor on it.
   walls.box(x - hw - 0.3, ground, z - hd - 0.3, x + hw + 0.3, floor, z + hd + 0.3, GRANITE_PALE);
   // The room is in the shade of its roof and walls: the sun's own shadows are far too coarse to draw the patch of
   // light the window lets in, so what faces the room takes none.
-  timber.quad([x - hw, floor + 0.02, z - hd], [x - hw, floor + 0.02, z + hd], [x + hw, floor + 0.02, z + hd], [x + hw, floor + 0.02, z - hd], WOOD, plainTimber(ROUGH.wood), [0, 0, 0, 0]);
+  const dark: [number, number, number, number] = [0, 0, 0, 0];
+  const planks = (a: number, b: number, c: number, d: number, rough: number): [Finish, Finish, Finish, Finish] => [
+    [TIMBER.boards, a, 0, rough],
+    [TIMBER.boards, b, 0, rough],
+    [TIMBER.boards, c, 0, rough],
+    [TIMBER.boards, d, 0, rough],
+  ];
+  timber.quad([x - hw, floor + 0.02, z - hd], [x - hw, floor + 0.02, z + hd], [x + hw, floor + 0.02, z + hd], [x + hw, floor + 0.02, z - hd], WOOD, planks(-hd, hd, hd, -hd, ROUGH.wood), dark);
 
   // Walls: red boards to the height of the counter, plaster above. The wall toward the way up has the window.
   const sill = floor + 0.62;
@@ -847,11 +872,35 @@ function buildBooth(parts: GateParts): void {
   timber.box(x - hw, sill, z - hd, x - hw + wall, head, w0, PLASTER, { skin: plaster, top: false, indoors: "+x" });
   timber.box(x - hw, sill, w1, x - hw + wall, head, z + hd, PLASTER, { skin: plaster, top: false, indoors: "+x" });
   timber.box(x - hw, head, z - hd, x - hw + wall, top, z + hd, PLASTER, { skin: plaster, top: false, bottom: true, indoors: "+x" });
-  // The counter, its edge toward the walker, and the window's frame.
-  timber.box(x - hw - 0.4, sill - 0.06, w0 - 0.14, x - hw + 0.34, sill + 0.02, w1 + 0.14, WOOD, { bottom: true });
-  timber.box(x - hw - 0.05, sill + 0.02, w0 - 0.09, x - hw + wall + 0.02, head + 0.09, w0, LACQUER, { bottom: true });
-  timber.box(x - hw - 0.05, sill + 0.02, w1, x - hw + wall + 0.02, head + 0.09, w1 + 0.09, LACQUER, { bottom: true });
-  timber.box(x - hw - 0.05, head, w0, x - hw + wall + 0.02, head + 0.09, w1, LACQUER, { bottom: true });
+  // The counter, its edge toward the walker: planks along it, a pile of tickets by the seller and a bell to ring.
+  const counter = sill + 0.02;
+  const c0 = x - hw - 0.4;
+  const c1 = x - hw + 0.34;
+  timber.box(c0, sill - 0.06, w0 - 0.14, c1, counter, w1 + 0.14, WOOD, { top: false, bottom: true });
+  timber.quad([c0, counter, w0 - 0.14], [c0, counter, w1 + 0.14], [c1, counter, w1 + 0.14], [c1, counter, w0 - 0.14], WOOD, planks(c0, c0, c1, c1, ROUGH.wood));
+  timber.box(x - hw + 0.08, counter, z - 0.78, x - hw + 0.26, counter + 0.035, z - 0.67, TICKET);
+  timber.box(x - hw + 0.09, counter, z - 0.63, x - hw + 0.27, counter + 0.02, z - 0.52, TICKET_PINK);
+  timber.lathe(
+    x - hw - 0.2,
+    counter,
+    z + 0.72,
+    [
+      [0.055, 0],
+      [0.052, 0.018],
+      [0.036, 0.04],
+      [0.012, 0.05],
+      [0.014, 0.062],
+      [0, 0.066],
+    ],
+    14,
+    GOLD,
+    () => plainTimber(ROUGH.gold),
+  );
+  // The window's frame. It stands a hair into the opening, so that no face of it lies in a face of the wall's.
+  const proud = 0.006;
+  timber.box(x - hw - 0.05, counter, w0 - 0.09, x - hw + wall + 0.02, head + 0.09, w0 + proud, LACQUER, { bottom: true });
+  timber.box(x - hw - 0.05, counter, w1 - proud, x - hw + wall + 0.02, head + 0.09, w1 + 0.09, LACQUER, { bottom: true });
+  timber.box(x - hw - 0.05, head - proud, w0 + proud, x - hw + wall + 0.02, head + 0.09, w1 - proud, LACQUER, { bottom: true });
 
   // A window of paper behind a wooden lattice in each end wall, lit from inside, and a door of dark boards at the back.
   const lattice = (u: number, v: number): Finish => [TIMBER.lattice, u, v, ROUGH.paper];
@@ -869,22 +918,56 @@ function buildBooth(parts: GateParts): void {
     timber.box(x0 - 0.07, y1, f0, x1 + 0.07, y1 + 0.07, f1, LACQUER, { bottom: true });
     timber.box(x0 - 0.07, y0, f0, x0, y1, f1, LACQUER, { top: false });
     timber.box(x1, y0, f0, x1 + 0.07, y1, f1, LACQUER, { top: false });
+    // The same window from inside the room.
+    const inside = z + side * (hd - wall - 0.012);
+    const within: [Point, Point, Point, Point] = side > 0 ? [[x1, y0, inside], [x0, y0, inside], [x0, y1, inside], [x1, y1, inside]] : [[x0, y0, inside], [x1, y0, inside], [x1, y1, inside], [x0, y1, inside]];
+    timber.quad(...within, PLASTER, [lattice(0, 0), lattice(1.6, 0), lattice(1.6, 0.85), lattice(0, 0.85)], dark);
   }
   const door = timberSkin(TIMBER.boards, ROUGH.boards, floor);
   timber.box(x + hw, floor, z - 0.5, x + hw + 0.03, floor + 1.7, z + 0.5, LACQUER_DARK, { skin: door });
   timber.box(x + hw, floor + 1.7, z - 0.58, x + hw + 0.05, floor + 1.78, z + 0.58, LACQUER, { bottom: true });
   for (const side of [-1, 1]) timber.box(x + hw, floor, z + side * 0.54 - 0.04, x + hw + 0.05, floor + 1.7, z + side * 0.54 + 0.04, LACQUER, { top: false });
+  // The door from inside, in its frame.
+  const back = x + hw - wall;
+  timber.box(back - 0.03, floor, z - 0.5, back, floor + 1.7, z + 0.5, LACQUER_DARK, { skin: door, indoors: INDOORS });
+  timber.box(back - 0.05, floor + 1.7, z - 0.58, back, floor + 1.78, z + 0.58, LACQUER, { bottom: true, indoors: INDOORS });
+  for (const side of [-1, 1]) timber.box(back - 0.05, floor, z + side * 0.54 - 0.04, back, floor + 1.7, z + side * 0.54 + 0.04, LACQUER, { top: false, indoors: INDOORS });
+  // Shelves along the back wall either side of the door, with boxes of tickets and ledgers on them.
+  const goods: Colour[] = [TEAL, PLASTER, LACQUER, GOLD, [0.06, 0.1, 0.3], TICKET, LACQUER_DARK, [0.1, 0.24, 0.1]];
+  let nth = 0;
+  for (const side of [-1, 1]) {
+    const s0 = z + side * 0.85;
+    const s1 = z + side * (hd - wall - 0.12);
+    for (const height of [0.72, 1.2, 1.68]) {
+      const shelf = floor + height;
+      timber.box(back - 0.26, shelf - 0.03, Math.min(s0, s1), back, shelf, Math.max(s0, s1), WOOD, { bottom: true, indoors: INDOORS });
+      // Along the shelf: boxes of several sizes, one after another with a gap here and there.
+      let at = Math.min(s0, s1) + 0.06;
+      while (at < Math.max(s0, s1) - 0.3) {
+        const long = 0.14 + 0.11 * ((nth * 0.618) % 1);
+        const tall = 0.12 + 0.2 * ((nth * 0.382 + 0.3) % 1);
+        const deep = 0.14 + 0.07 * ((nth * 0.755) % 1);
+        if (nth % 5 !== 3) timber.box(back - 0.03 - deep, shelf, at, back - 0.03, shelf + tall, at + long, goods[(nth * 3) % goods.length], { indoors: INDOORS });
+        at += long + 0.025 + (nth % 4 === 1 ? 0.12 : 0);
+        nth++;
+      }
+    }
+  }
 
   // Posts at the corners, and round the top a painted beam with a plain one under it.
   for (const cx of [-1, 1]) for (const cz of [-1, 1]) column(timber, x + cx * (hw - 0.04), z + cz * (hd - 0.04), floor, top, 0.14, LACQUER);
   const band = timberSkin(TIMBER.painted, ROUGH.boards, top - 0.28);
   timber.box(x - hw - 0.09, top - 0.28, z - hd - 0.09, x + hw + 0.09, top + 0.02, z + hd + 0.09, TEAL, { skin: band, bottom: true });
   timber.box(x - hw - 0.06, top - 0.4, z - hd - 0.06, x + hw + 0.06, top - 0.28, z + hd + 0.06, LACQUER, { top: false, bottom: true });
+  // The room's ceiling, of boards, on two joists that cross it from the window's wall to the back.
+  const ceiling = top - 0.41;
+  timber.quad([x - hw + wall, ceiling, z - hd + wall], [x + hw - wall, ceiling, z - hd + wall], [x + hw - wall, ceiling, z + hd - wall], [x - hw + wall, ceiling, z + hd - wall], WOOD, planks(-hd, -hd, hd, hd, ROUGH.wood), dark);
+  for (const side of [-1, 1]) timber.box(x - hw + wall, ceiling - 0.14, z + side * 1.2 - 0.06, x + hw - wall, ceiling, z + side * 1.2 + 0.06, LACQUER_DARK, { top: false, bottom: true, indoors: INDOORS });
 
-  const eave = top - 0.04;
-  roof(parts, x, z, eave, hw + 1.05, hd + 1.05, 1.5, 0.45);
-  // A lantern under the eave either side of the window.
-  for (const side of [-1, 1]) paperLantern(timber, x - hw - 0.72, eave - 0.1, z + side * 2.25);
+  roof(parts, BOOTH_ROOF);
+  // A lantern under the eave either side of the window, and one in the room, over the seller.
+  for (const lantern of PAPER_LANTERNS) paperLantern(timber, lantern.x, BOOTH_ROOF.eave - PAPER_LANTERN.hang, lantern.z);
+  paperLantern(timber, x + 0.5, ceiling, z);
 }
 
 /** A stone table like a drum, in the middle of a pavilion. */
@@ -910,19 +993,19 @@ function table(walls: Builder, x: number, y: number, z: number): void {
 }
 
 /** An open pavilion: four red columns on a stone base under a tiled roof that comes to a gilded point, with a stone table in the middle. */
-function buildPavilion(parts: GateParts, shadows: ShadowBuilder, light: GateLight, x: number, z: number, half: number): void {
+function buildPavilion(parts: GateParts, shadows: ShadowBuilder, light: GateLight, x: number, z: number, half: number, shape: Roof): void {
   const { timber, walls } = parts;
   const ground = PLAZA.y;
   const base = ground + PAVILION_BASE.height;
-  const top = base + 2.45;
+  const top = base + PAVILION_HEIGHT;
   const reach = half + PAVILION_BASE.margin;
   walls.box(x - reach, ground, z - reach, x + reach, base, z + reach, GRANITE_PALE, { skin: coursed });
-  const at = half - 0.25;
+  const at = half - PAVILION_FRAME.inset;
   // The roof's shadow on the base: the square of its eaves, moved away from the light by their height.
   const level = Math.hypot(light.x, light.z);
   const along = level / light.y;
-  const eaves = half + 1.0;
-  const eaveHeight = top - 0.04 - base;
+  const eaves = shape.halfX;
+  const eaveHeight = shape.eave - base;
   const shadeX = x - (light.x / level) * along * eaveHeight;
   const shadeZ = z - (light.z / level) * along * eaveHeight;
   const roofed = (px: number, pz: number) => Math.abs(px - shadeX) < eaves && Math.abs(pz - shadeZ) < eaves;
@@ -959,17 +1042,48 @@ function buildPavilion(parts: GateParts, shadows: ShadowBuilder, light: GateLigh
       }
     }
   }
-  const beam = at + 0.19;
+  const beam = at + PAVILION_FRAME.half;
+  const inner = at - PAVILION_FRAME.half;
+  const under = top - PAVILION_FRAME.depth;
   const band = timberSkin(TIMBER.painted, ROUGH.boards, top - 0.28);
-  // A ring of beams between the columns' heads: painted outside, plain red inside and under.
+  // A ring of beams between the columns' heads: painted outside over a plain red one set in a little, and plain
+  // red underneath. Inside it the roof is open to its rafters.
   timber.box(x - beam, top - 0.28, z - beam, x + beam, top + 0.02, z + beam, TEAL, { skin: band, top: false });
-  const inner = at - 0.19;
-  timber.wall(x - inner, z - inner, x + inner, z - inner, top - 0.4, top, top - 0.4, top, LACQUER);
-  timber.wall(x + inner, z + inner, x - inner, z + inner, top - 0.4, top, top - 0.4, top, LACQUER);
-  timber.wall(x + inner, z - inner, x + inner, z + inner, top - 0.4, top, top - 0.4, top, LACQUER);
-  timber.wall(x - inner, z + inner, x - inner, z - inner, top - 0.4, top, top - 0.4, top, LACQUER);
-  timber.box(x - beam + 0.03, top - 0.4, z - beam + 0.03, x + beam - 0.03, top - 0.28, z + beam - 0.03, LACQUER, { top: false, bottom: true });
-  const apex = roof(parts, x, z, top - 0.04, half + 1.0, half + 1.0, 1.7, 0.5);
+  const set = beam - 0.03;
+  timber.box(x - set, under, z - set, x + set, top - 0.28, z + set, LACQUER, { top: false });
+  for (const side of [-1, 1]) {
+    const z0 = Math.min(side * inner, side * set);
+    const z1 = Math.max(side * inner, side * set);
+    timber.quad([x - set, under, z + z0], [x + set, under, z + z0], [x + set, under, z + z1], [x - set, under, z + z1], LACQUER);
+    timber.quad([x + z0, under, z - inner], [x + z1, under, z - inner], [x + z1, under, z + inner], [x + z0, under, z + inner], LACQUER);
+  }
+  // The ring's inner faces: plain red to the columns' heads, then a painted band like the one outside, then dark
+  // timber up to the rafters, which rise toward the corners.
+  const inside = timberSkin(TIMBER.painted, ROUGH.boards, top - 0.02);
+  const rafters = (px: number, pz: number) => (roofHeight(shape, px, pz) ?? shape.eave) - ROOF_DEPTH + 0.02;
+  const corners: [number, number][] = [
+    [-inner, -inner],
+    [inner, -inner],
+    [inner, inner],
+    [-inner, inner],
+  ];
+  const LENGTHS = 8;
+  for (let k = 0; k < 4; k++) {
+    const [ax, az] = corners[k];
+    const [bx, bz] = corners[(k + 1) % 4];
+    for (let i = 0; i < LENGTHS; i++) {
+      const px = x + lerp(ax, bx, i / LENGTHS);
+      const pz = z + lerp(az, bz, i / LENGTHS);
+      const qx = x + lerp(ax, bx, (i + 1) / LENGTHS);
+      const qz = z + lerp(az, bz, (i + 1) / LENGTHS);
+      const along = ((2 * inner) / LENGTHS) * i;
+      const lengthways: Skin = (a, y, t) => inside(along + a, y, t);
+      timber.wall(px, pz, qx, qz, under, top - 0.02, under, top - 0.02, LACQUER);
+      timber.wall(px, pz, qx, qz, top - 0.02, top + 0.28, top - 0.02, top + 0.28, TEAL, lengthways);
+      timber.wall(px, pz, qx, qz, top + 0.28, rafters(px, pz), top + 0.28, rafters(qx, qz), LACQUER_DARK);
+    }
+  }
+  const apex = roof(parts, shape);
   // The finial: gilded, a neck and two balls, the upper one drawn to a point.
   timber.lathe(
     x,
@@ -1053,7 +1167,7 @@ export function buildGate(light: GateLight): Record<keyof GateParts, THREE.Buffe
   buildFloor(parts);
   buildBooth(parts);
   const shadows = new ShadowBuilder();
-  for (const pavilion of PAVILIONS) buildPavilion(parts, shadows, light, pavilion.x, pavilion.z, pavilion.half);
+  PAVILIONS.forEach((pavilion, i) => buildPavilion(parts, shadows, light, pavilion.x, pavilion.z, pavilion.half, PAVILION_ROOFS[i]));
   for (const lantern of LANTERNS) buildLantern(parts, shadows, light, lantern.x, lantern.z);
   const triangles = Object.values(parts).reduce((sum, part) => sum + part.triangles, 0);
   return {

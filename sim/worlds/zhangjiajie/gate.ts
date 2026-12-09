@@ -1,4 +1,4 @@
-import type { WalkToPlane } from "../../core/types";
+import type { SolidBox, WalkToPlane } from "../../core/types";
 
 /**
  * The gate where the visit starts: Heaven's Gate, a great arch through a mountain of rock on the
@@ -107,6 +107,57 @@ export const PAVILION_BASE = { height: 0.3, margin: 0.3 } as const;
 
 /** Radius of the round stone table in the middle of each pavilion, metres. */
 export const TABLE_RADIUS = 0.55;
+
+/** How high the booth's walls stand above the plaza, and a pavilion's columns above its base, metres. */
+export const BOOTH_HEIGHT = 2.95;
+export const PAVILION_HEIGHT = 2.45;
+/**
+ * A pavilion's columns stand `inset` in from its edge, and a ring of beams joins their heads: `half` wide either
+ * side of the line between two columns, its underside `depth` below the columns' tops, metres.
+ */
+export const PAVILION_FRAME = { inset: 0.25, half: 0.19, depth: 0.4 } as const;
+
+/**
+ * A tiled roof over a rectangle about (x, z) in the gate's frame: its eaves `halfX` and `halfZ` out and at
+ * height `eave` (world metres), its ridge `rise` higher, its corners curled up by `lift`. Square, it comes to a
+ * point; longer one way, it has a ridge along that way.
+ */
+export interface Roof {
+  x: number;
+  z: number;
+  halfX: number;
+  halfZ: number;
+  eave: number;
+  rise: number;
+  lift: number;
+}
+
+/** How a roof's slope climbs from its eave (0) to its ridge (1), as a share of its rise: gentle at the eaves, steeper toward the ridge. */
+export const roofSweep = (t: number): number => 0.3 * t + 0.7 * t * t;
+/** A roof's corners curl up over about this many metres of eave. */
+export const ROOF_CURL = 1.1;
+/** A roof's underside, where its rafters show, lies this far below its tiles, and the board along its eaves hangs this much lower still, metres. */
+export const ROOF_DEPTH = 0.13;
+export const EAVE_BOARD = 0.03;
+
+/** The booth's roof, its eaves a metre out past the walls, and each pavilion's. */
+export const BOOTH_ROOF: Roof = { x: BOOTH.x, z: BOOTH.z, halfX: BOOTH.halfWidth + 1.05, halfZ: BOOTH.halfDepth + 1.05, eave: PLAZA.y + BOOTH_HEIGHT - 0.04, rise: 1.5, lift: 0.45 };
+export const PAVILION_ROOFS: readonly Roof[] = PAVILIONS.map((p) => ({
+  x: p.x,
+  z: p.z,
+  halfX: p.half + 1.0,
+  halfZ: p.half + 1.0,
+  eave: PLAZA.y + PAVILION_BASE.height + PAVILION_HEIGHT - 0.04,
+  rise: 1.7,
+  lift: 0.5,
+}));
+
+/**
+ * A red paper lantern hangs under the booth's eave either side of its window: where, in the gate's frame. Each
+ * hangs from `hang` below the eave; its body is `radius` wide, and its lower cap is `drop` below where it hangs.
+ */
+export const PAPER_LANTERNS: readonly { x: number; z: number }[] = [-1, 1].map((side) => ({ x: BOOTH.x - BOOTH.halfWidth - 0.72, z: BOOTH.z + side * 2.25 }));
+export const PAPER_LANTERN = { hang: 0.1, drop: 0.65, radius: 0.175 } as const;
 
 /**
  * Stone lanterns, each on a post about as tall as a person: pairs along the way across the plaza to the
@@ -232,6 +283,53 @@ function plazaHeight(x: number, z: number): number {
   return PLAZA.y + (PAVILIONS.some((p) => Math.abs(x - p.x) <= reach(p) && Math.abs(z - p.z) <= reach(p)) ? PAVILION_BASE.height : 0);
 }
 
+/** Height of a roof's tiles over (x, z) in the gate's frame, or null beyond its eaves. */
+export function roofHeight(roof: Roof, x: number, z: number): number | null {
+  const inX = roof.halfX - Math.abs(x - roof.x);
+  const inZ = roof.halfZ - Math.abs(z - roof.z);
+  if (inX < 0 || inZ < 0) return null;
+  // Each of the four slopes climbs from its own eave, and they meet along the lines from the corners: the point
+  // is on the slope whose eave is nearest, `t` of the way up it and `s` of the way along it at that height.
+  const least = Math.min(roof.halfX, roof.halfZ);
+  const t = Math.min(inX, inZ) / least;
+  const alongX = inZ < inX;
+  const eave = 2 * (alongX ? roof.halfX : roof.halfZ);
+  const width = eave - 2 * t * least;
+  const s = width > 1e-6 ? ((alongX ? x - roof.x : z - roof.z) + width / 2) / width : 0.5;
+  const curl = roof.lift * (Math.exp((-s * eave) / ROOF_CURL) + Math.exp((-(1 - s) * eave) / ROOF_CURL)) * (1 - t) ** 2;
+  return roof.eave + roof.rise * roofSweep(t) + curl;
+}
+
+/** Height of the lowest of a roof over (x, z) in the gate's frame, its rafters or the board along its eaves, or null beyond its eaves. */
+function roofUnderside(roof: Roof, x: number, z: number): number | null {
+  const tiles = roofHeight(roof, x, z);
+  if (tiles === null) return null;
+  const fromEave = Math.min(roof.halfX - Math.abs(x - roof.x), roof.halfZ - Math.abs(z - roof.z));
+  return tiles - ROOF_DEPTH - (fromEave < 0.03 ? EAVE_BOARD : 0);
+}
+
+/**
+ * The clear height over the plaza or a pavilion's base at (x, z) in the gate's frame, where something built hangs
+ * over it: the booth's eaves and the paper lanterns under them, a pavilion's eaves, its beams and the rafters
+ * inside them. Null under the open sky (see WalkToPlane.headroom). The arch is far too high to count.
+ */
+export function headroomAt(x: number, z: number): number | null {
+  let lowest = Infinity;
+  const under = (height: number | null) => {
+    if (height !== null && height < lowest) lowest = height;
+  };
+  under(roofUnderside(BOOTH_ROOF, x, z));
+  for (const lantern of PAPER_LANTERNS) {
+    if (Math.hypot(x - lantern.x, z - lantern.z) < PAPER_LANTERN.radius) under(BOOTH_ROOF.eave - PAPER_LANTERN.hang - PAPER_LANTERN.drop);
+  }
+  PAVILIONS.forEach((p, i) => {
+    under(roofUnderside(PAVILION_ROOFS[i], x, z));
+    const off = Math.max(Math.abs(x - p.x), Math.abs(z - p.z)) - (p.half - PAVILION_FRAME.inset);
+    if (Math.abs(off) <= PAVILION_FRAME.half) under(PLAZA.y + PAVILION_BASE.height + PAVILION_HEIGHT - PAVILION_FRAME.depth);
+  });
+  return lowest === Infinity ? null : lowest - plazaHeight(x, z);
+}
+
 /** Height of what a person stands on at (x, z) in the gate's frame: the plaza, a pavilion's base, a step, the floor. */
 export function standingAt(x: number, z: number): number {
   return z >= PLAZA.north ? plazaHeight(x, z) : z <= FLOOR.south ? FLOOR.y : treadAt(z);
@@ -283,6 +381,33 @@ function worldPoint(x: number, y: number, z: number): [number, number, number] {
   return [wx, y, wz];
 }
 
+/** A box given in the gate's frame, x and z across and along it and y the world's height, as the walk's camera wants it (see SolidBox). */
+function solid(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): SolidBox {
+  // A SolidBox's own frame is turned and moved as the gate's is: one whose origin is the gate's holds the gate's own numbers.
+  return { x: CENTRE[0], y: 0, z: CENTRE[1], heading: HEADING, min: [x0, y0, z0], max: [x1, y1, z1] };
+}
+
+/** How many boxes stand for a roof, stacked and stepping in toward its ridge. */
+const ROOF_TIERS = 3;
+
+/**
+ * A roof as boxes for the walk's camera: tiers stepping in from the eaves to the ridge, each from the rafters at
+ * its outer edge up to the tiles at its inner one. One box over the eaves would shut the camera out of the open
+ * air above them, which is where it looks down from when the walker stands beside the building.
+ */
+function roofSolids(roof: Roof): SolidBox[] {
+  const least = Math.min(roof.halfX, roof.halfZ);
+  return Array.from({ length: ROOF_TIERS }, (_, k) => {
+    const inner = (k + 1) / ROOF_TIERS;
+    const halfX = roof.halfX - (k / ROOF_TIERS) * least;
+    const halfZ = roof.halfZ - (k / ROOF_TIERS) * least;
+    const foot = roof.eave + roof.rise * roofSweep(k / ROOF_TIERS) - ROOF_DEPTH - (k === 0 ? EAVE_BOARD : 0);
+    // The ridge and its horns stand a little above the top of the tiles.
+    const top = roof.eave + roof.rise * roofSweep(inner) + (inner === 1 ? 0.5 : 0);
+    return solid(roof.x - halfX, foot, roof.z - halfZ, roof.x + halfX, top, roof.z + halfZ);
+  });
+}
+
 /** The walk from the plaza to the plane (see WalkToPlane). */
 export function createWalk(): WalkToPlane {
   return {
@@ -296,6 +421,17 @@ export function createWalk(): WalkToPlane {
     takeoff: { position: worldPoint(0, FLOOR.y + TAKEOFF.height, TAKEOFF.z), heading: HEADING, speed: 45 },
     // High in the opening, so that from the plaza the camera turns up as far as it will and the arch's crown is in the view.
     landmark: worldPoint(0, FLOOR.y + LANDMARK_HEIGHT, 0),
+    // The booth's walls and its roof, and the pavilions' roofs: what the view could be shut inside, or see through.
+    // Columns, stone lanterns and balustrades are too slight to matter, and the mountain is in the collision field.
+    solids: [
+      solid(BOOTH.x - BOOTH.halfWidth, PLAZA.y, BOOTH.z - BOOTH.halfDepth, BOOTH.x + BOOTH.halfWidth, PLAZA.y + BOOTH_HEIGHT, BOOTH.z + BOOTH.halfDepth),
+      ...roofSolids(BOOTH_ROOF),
+      ...PAVILION_ROOFS.flatMap(roofSolids),
+    ],
+    headroom(x, z) {
+      const [lx, lz] = toLocal(x, z);
+      return headroomAt(lx, lz);
+    },
   };
 }
 

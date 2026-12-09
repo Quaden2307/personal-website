@@ -61,7 +61,9 @@ export function createGateGlow(sunDirection: THREE.Node<"vec3">, camera: THREE.C
   off.name = "gate glow (off)";
   const offer: StudyVariants = { part: "gate glow", ways: [{ name: "off", label: "left out" }], get: (name) => (name === "off" ? off : undefined) };
   on.userData.studyVariants = offer;
+  // One triangle with no area: a mesh needs corners to be drawn at all, should anything ever show this one.
   const nothing = new THREE.BufferGeometry();
+  nothing.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(9), 3));
   const study = new THREE.Mesh(nothing, on);
   study.name = "gate-glow";
   study.visible = false;
