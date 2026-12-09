@@ -65,14 +65,14 @@ function behindThePlane(walk: WalkToPlane): WalkerView | null {
   return { x: standX, y: walk.floor(standX, standZ) ?? y, z: standZ, heading };
 }
 
-/** The view the walk's camera gives of a walker standing still at `walker`. */
-function viewOf(name: string, walker: WalkerView, walk: WalkToPlane, field: CollisionField | undefined): StudyView {
+/** The view the walk's camera gives of a walker standing still at `walker`, with a near plane `near` metres out. */
+function viewOf(name: string, walker: WalkerView, walk: WalkToPlane, field: CollisionField | undefined, near: number): StudyView {
   return {
     name,
     pose(aspect) {
       // A camera of its own, so that working out the view moves nothing that is drawn. A new walk camera goes
       // straight to where it would come to rest.
-      const camera = new THREE.PerspectiveCamera(50, aspect, 1, 100);
+      const camera = new THREE.PerspectiveCamera(50, aspect, near, near + 100);
       new WalkCamera(camera, field, walk.floor, walk.landmark).update(walker, STRAIGHT, 0);
       const toward = camera.getWorldDirection(new THREE.Vector3());
       const { x, y, z } = camera.position;
@@ -81,11 +81,15 @@ function viewOf(name: string, walker: WalkerView, walk: WalkToPlane, field: Coll
   };
 }
 
-/** The views on foot the frame study measures on this walk. `field` is the world's rock, which the walk's camera keeps out of. */
-export function standingViews(walk: WalkToPlane, field: CollisionField | undefined): StudyView[] {
+/**
+ * The views on foot the frame study measures on this walk. `field` is the world's rock, which the walk's camera
+ * keeps out of, and `near` the near plane of the camera the world is drawn with (m), which decides how high the
+ * walk's camera stands over floor close to it.
+ */
+export function standingViews(walk: WalkToPlane, field: CollisionField | undefined, near: number): StudyView[] {
   const [x, y, z] = walk.start.position;
-  const views = [viewOf("walk-start", { x, y, z, heading: walk.start.heading }, walk, field)];
+  const views = [viewOf("walk-start", { x, y, z, heading: walk.start.heading }, walk, field, near)];
   const gate = behindThePlane(walk);
-  if (gate) views.push(viewOf("walk-gate", gate, walk, field));
+  if (gate) views.push(viewOf("walk-gate", gate, walk, field, near));
   return views;
 }

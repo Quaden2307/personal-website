@@ -26,7 +26,7 @@ export async function startSim(host: HTMLElement, callbacks: SimCallbacks = {}):
   const params = readParams(window.location.search, process.env.NODE_ENV === "development");
   const sim = await Sim.create(host, params, callbacks);
   // Where the visit starts on foot, the frame study also times what a visitor standing on the walk sees.
-  if (params.perfStudy && sim.world.walk) sim.offerStudyViews(standingViews(sim.world.walk, sim.world.collision));
+  if (params.perfStudy && sim.world.walk) sim.offerStudyViews(standingViews(sim.world.walk, sim.world.collision, sim.camera.near));
   let flight: FlightSession | null = null;
   let walk: WalkSession | null = null;
   if (params.flight && params.bookmark === null) {

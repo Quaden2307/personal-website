@@ -21,6 +21,14 @@
  * its camera's near plane (2 m in Zhangjiajie), so the camera never comes
  * closer to the walker than that; whatever of the plane is then still
  * between the two is nearer than the near plane, and so is not drawn.
+ *
+ * The floor is not drawn nearer than the near plane either, and a strip of
+ * whatever lies under it would show along the bottom of the view wherever
+ * the view reached floor that near: looking back down the stairs, where the
+ * camera stands low over the steps behind the walker, and in a tall window
+ * such as a phone held upright, which sees far down. So the camera stands as
+ * much higher as it takes for the bottom of the view to clear the floor that
+ * far out, and a tall window's view is no taller than TALLEST_VIEW.
  */
 import type * as THREE from "three/webgpu";
 import type { CollisionField, Vec3Tuple, WalkToPlane } from "../core/types";
@@ -65,8 +73,9 @@ const LOWEST = (3 * Math.PI) / 180;
 const TILT_UP = 1.7;
 /** Vertical field of view (degrees). */
 const FOV = 52;
-/** Windows narrower than this still see this much from side to side (radians). */
+/** Windows narrower than this still see this much from side to side (radians), as far as a view no taller than TALLEST_VIEW (degrees) allows. */
 const MIN_HORIZONTAL_VIEW = (64 * Math.PI) / 180;
+const TALLEST_VIEW = 82;
 /** How late the camera swings behind the walker after a turn (s). */
 const YAW_LAG = 0.32;
 /** How far ahead the floor is read to tip the view up or down stairs (m), how much of that slope it follows, and how quickly (s). */
@@ -105,6 +114,17 @@ const VISTA_WIDER = 4;
 const VISTA_TIME = 0.9;
 /** Never nearer the pivot than this (m): the near plane would cut the walker. */
 const NEAREST = 2.7;
+/**
+ * Keeping the floor at the bottom of the view from being cut by the near plane: the bottom edge of the view must
+ * stay above the floor out to this far beyond the near plane (m), by this much (m). It is looked at every
+ * FLOOR_STEP metres of depth, at the middle of the bottom edge and at its two corners. The camera rises by what
+ * that takes, RISE_MOST at most (m), at once, and comes down again over RISE_TIME seconds.
+ */
+const NEAR_MARGIN = 0.15;
+const OVER_FLOOR = 0.05;
+const FLOOR_STEP = 0.25;
+const RISE_MOST = 2.5;
+const RISE_TIME = 0.4;
 
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 
@@ -182,6 +202,8 @@ export class WalkCamera {
   /** How far the camera has stood back for a tall landmark, 0 to 1, eased; and how far it should (set by tipToward). */
   private vista = 0;
   private vistaWanted = 0;
+  /** How much higher the camera stands so that the near plane does not cut the floor at the bottom of the view (m), eased on the way down. */
+  private rise = 0;
 
   constructor(
     private readonly camera: THREE.PerspectiveCamera,
@@ -259,12 +281,20 @@ export class WalkCamera {
     const under = this.floor(x, z);
     if (under !== null) y = Math.max(y, under + ABOVE_FLOOR);
 
+    const raise = Math.tan(tilt) * (distance + AHEAD);
+    const aimX = pivotX - Math.sin(yaw) * AHEAD;
+    const aimY = pivotY + AIM_ABOVE_HEAD + this.lift + raise;
+    const aimZ = pivotZ - Math.cos(yaw) * AHEAD;
+    const fov = this.fieldOfView(this.vista);
+    // Higher where the bottom of the view would otherwise reach floor too near to be drawn: up at once, since a
+    // strip of what lies under the floor would show meanwhile, and down again slowly.
+    const rise = this.riseOverFloor(x, y, z, aimX, aimY, aimZ, fov);
+    this.rise = settling || rise > this.rise ? rise : this.rise + (rise - this.rise) * toward(RISE_TIME);
+    y += this.rise;
+
     camera.position.set(x, y, z);
     camera.up.set(0, 1, 0);
-    const raise = Math.tan(tilt) * (distance + AHEAD);
-    camera.lookAt(pivotX - Math.sin(yaw) * AHEAD, pivotY + AIM_ABOVE_HEAD + this.lift + raise, pivotZ - Math.cos(yaw) * AHEAD);
-
-    const fov = this.fieldOfView(this.vista);
+    camera.lookAt(aimX, aimY, aimZ);
     if (Math.abs(fov - camera.fov) > 0.01) {
       camera.fov = fov;
       camera.updateProjectionMatrix();
@@ -278,11 +308,58 @@ export class WalkCamera {
 
   /**
    * The view from top to bottom (degrees) with the camera stood back by `vista`, 0 to 1. A tall, narrow window
-   * gets a wider view, so the sides stay in sight.
+   * gets a taller view, so the sides stay in sight, up to TALLEST_VIEW: taller than that, the bottom of the view
+   * would look almost straight down at the floor under the camera.
    */
   private fieldOfView(vista: number): number {
     const narrow = (2 * Math.atan(Math.tan(MIN_HORIZONTAL_VIEW / 2) / Math.max(this.camera.aspect, 0.01)) * 180) / Math.PI;
-    return clamp(Math.max(FOV + VISTA_WIDER * vista, narrow), 20, 100);
+    return clamp(Math.max(FOV + VISTA_WIDER * vista, narrow), 20, TALLEST_VIEW);
+  }
+
+  /**
+   * How much higher than (x, y, z) the camera must stand (m), looking at (aimX, aimY, aimZ) with a view `fov`
+   * degrees tall, for the bottom edge of its view to stay above the floor until it is far enough out to be drawn:
+   * a little beyond the near plane. Only the floor the walker can stand on is looked at.
+   */
+  private riseOverFloor(x: number, y: number, z: number, aimX: number, aimY: number, aimZ: number, fov: number): number {
+    const camera = this.camera;
+    const clear = camera.near + NEAR_MARGIN;
+    const tanUp = Math.tan((fov * Math.PI) / 360);
+    const tanAcross = tanUp * camera.aspect;
+    let rise = 0;
+    // Standing higher, the camera looks down more steeply at the same point, which brings the bottom of the view
+    // nearer again by a little: a few rounds settle it.
+    for (let round = 0; round < 3 && rise < RISE_MOST; round++) {
+      // The view's own axes from where the camera would stand: forward, to the right (level) and up.
+      let forwardX = aimX - x;
+      let forwardY = aimY - (y + rise);
+      let forwardZ = aimZ - z;
+      const length = Math.hypot(forwardX, forwardY, forwardZ);
+      const level = Math.hypot(forwardX, forwardZ) / length;
+      if (level < 1e-4) break;
+      forwardX /= length;
+      forwardY /= length;
+      forwardZ /= length;
+      const rightX = -forwardZ / level;
+      const rightZ = forwardX / level;
+      const upX = (-forwardX * forwardY) / level;
+      const upZ = (-forwardZ * forwardY) / level;
+      let more = 0;
+      for (let side = -1; side <= 1; side++) {
+        // Along the bottom edge of the view, at its left corner, its middle and its right corner, by depth into the view.
+        const alongX = forwardX - upX * tanUp + rightX * tanAcross * side;
+        const alongY = forwardY - level * tanUp;
+        const alongZ = forwardZ - upZ * tanUp + rightZ * tanAcross * side;
+        for (let depth = FLOOR_STEP; depth < clear + FLOOR_STEP; depth += FLOOR_STEP) {
+          const far = Math.min(depth, clear);
+          const floor = this.floor(x + alongX * far, z + alongZ * far);
+          if (floor !== null) more = Math.max(more, floor + OVER_FLOOR - (y + rise + alongY * far));
+        }
+      }
+      if (more <= 0) break;
+      rise += more;
+    }
+    return Math.min(rise, RISE_MOST);
   }
 
   /**
