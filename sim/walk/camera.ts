@@ -29,6 +29,18 @@
  * such as a phone held upright, which sees far down. So the camera stands as
  * much higher as it takes for the bottom of the view to clear the floor that
  * far out, and a tall window's view is no taller than TALLEST_VIEW.
+ *
+ * The camera is not always over floor the walker could stand on: following
+ * the walker past someone carries it over where they stand, and swinging
+ * round the walker can carry it out over a balustrade and back. If it only
+ * minded the floor where there is floor to stand on, its height and its
+ * distance would jump at every such edge. So where there is none it takes
+ * the floor to go on from its nearest edges: across a gap, such as a person,
+ * at the height between the two sides, and past its last edge falling gently
+ * away (floorNear). And on stairs it does not swing out past the walls at
+ * all: it comes in closer and stays over the steps, since coming back in
+ * over a wall it would find the steps above the walker suddenly close under
+ * it (HIGH_NONE).
  */
 import type * as THREE from "three/webgpu";
 import type { CollisionField, Vec3Tuple, WalkToPlane } from "../core/types";
@@ -118,13 +130,39 @@ const NEAREST = 2.7;
  * Keeping the floor at the bottom of the view from being cut by the near plane: the bottom edge of the view must
  * stay above the floor out to this far beyond the near plane (m), by this much (m). It is looked at every
  * FLOOR_STEP metres of depth, at the middle of the bottom edge and at its two corners. The camera rises by what
- * that takes, RISE_MOST at most (m), at once, and comes down again over RISE_TIME seconds.
+ * that takes, RISE_MOST at most (m), and comes down again over RISE_TIME seconds, as it does from standing
+ * higher to be above the floor under it. It rises as fast as it needs to, up to RISE_SPEED metres a second:
+ * walking, that is always fast enough, and when the view swings round on stairs it turns what would be a jump
+ * into a quick climb.
  */
 const NEAR_MARGIN = 0.15;
 const OVER_FLOOR = 0.05;
 const FLOOR_STEP = 0.25;
 const RISE_MOST = 2.5;
 const RISE_TIME = 0.4;
+const RISE_SPEED = 12;
+/**
+ * Off the floor the walker can stand on, the floor's edge is looked for every FIND_STEP metres toward the walker,
+ * and for FIND_BEYOND metres the other way: far enough to find the far side of a person or a lantern, not of a
+ * balustrade with open ground behind it. Past its last edge the floor is taken to fall away by FALL_AWAY metres
+ * for each metre out.
+ */
+const FIND_STEP = 0.3;
+const FIND_BEYOND = 1.5;
+const FALL_AWAY = 0.5;
+/**
+ * On level ground the camera may stand out past the floor's last edge, over a balustrade. On stairs it may not:
+ * swinging round the walker it would come back in over the wall from below the steps, with the steps above the
+ * walker suddenly close under it. So the floor round the walker is looked at, every AROUND_TURN of a turn at each
+ * of AROUND_RADII metres, and the higher it stands above the walker's feet anywhere there, the less far past the
+ * edge the camera may go: all the way where it is no more than HIGH_NONE metres higher, not at all from HIGH_FULL.
+ */
+const AROUND_TURN = Math.PI / 6;
+const AROUND_RADII = [2.5, 5, 7.5];
+const HIGH_NONE = 0.4;
+const HIGH_FULL = 1;
+/** How quickly the camera comes in to stay over the floor (s): slower than for rock, since an edge is nothing it would look through. */
+const EDGE_TIME = 0.15;
 
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 
@@ -202,8 +240,19 @@ export class WalkCamera {
   /** How far the camera has stood back for a tall landmark, 0 to 1, eased; and how far it should (set by tipToward). */
   private vista = 0;
   private vistaWanted = 0;
-  /** How much higher the camera stands so that the near plane does not cut the floor at the bottom of the view (m), eased on the way down. */
+  /**
+   * How much higher the camera stands than its place behind the walker (m), to be above the floor under it and so
+   * that the near plane does not cut the floor at the bottom of the view; eased on the way down.
+   */
   private rise = 0;
+  /** How far past the floor's last edge the camera may stand, 0 (not at all) to 1 (as far as it likes): see HIGH_NONE. */
+  private past = 1;
+  /** Share of the full distance the camera may sit at for the floor's edge, eased; and what roomBehind last found it to be. */
+  private edge = 1;
+  private edgeFound = 1;
+  /** What findFloor found: how far along its line the floor begins (m), and the floor's height there. */
+  private foundAt = 0;
+  private foundHeight = 0;
 
   constructor(
     private readonly camera: THREE.PerspectiveCamera,
@@ -235,6 +284,7 @@ export class WalkCamera {
       this.yaw = walker.heading;
       this.lift = liftNow;
       this.room = 1;
+      this.edge = 1;
       this.vista = 0;
       this.settled = true;
     } else {
@@ -246,6 +296,7 @@ export class WalkCamera {
     const pivotX = walker.x;
     const pivotY = walker.y + PIVOT_HEIGHT;
     const pivotZ = walker.z;
+    this.past = 1 - smoothstep(HIGH_NONE, HIGH_FULL, this.highestAround(walker.x, walker.y, walker.z));
     // How far the view is turned upward: by itself toward the landmark, and from there by the mouse.
     if (settling) {
       // Nothing to ease from. How far the view tips up depends on how far back the camera stands and on the room
@@ -254,6 +305,7 @@ export class WalkCamera {
         this.tip = this.tipToward(pivotX, pivotY, pivotZ, yaw);
         this.vista = this.vistaWanted;
         this.room = this.roomBehind(pivotX, pivotY, pivotZ, yaw, elevationFor(this.tip - turn.pitch));
+        this.edge = this.edgeFound;
       }
     } else {
       this.tip += (this.tipToward(pivotX, pivotY, pivotZ, yaw) - this.tip) * toward(TIP_TIME);
@@ -271,26 +323,32 @@ export class WalkCamera {
     const room = this.roomBehind(pivotX, pivotY, pivotZ, yaw, elevation);
     // In quickly, out slowly, so the view does not pump.
     this.room += (room - this.room) * (room < this.room ? toward(0.05) : toward(0.5));
-    const distance = Math.max(NEAREST, this.reach() * Math.min(this.room, room + 0.2));
+    // And in for the floor's edge, where it may not stand out past it: a little less quickly.
+    const edge = this.edgeFound;
+    this.edge += (edge - this.edge) * (edge < this.edge ? toward(EDGE_TIME) : toward(0.5));
+    const distance = Math.max(NEAREST, this.reach() * Math.min(this.room, room + 0.2, this.edge));
 
     const x = pivotX + outX * distance;
     const z = pivotZ + outZ * distance;
-    let y = pivotY + outY * distance;
-    // Looking back down stairs the floor rises behind the walker: stay above it. Off the floor, keeping clear of
-    // rock is enough; the ground's own height would lift the camera over every tree beside the plaza.
-    const under = this.floor(x, z);
-    if (under !== null) y = Math.max(y, under + ABOVE_FLOOR);
+    const behind = pivotY + outY * distance;
+    // Looking back down stairs the floor rises behind the walker: stay above it, and near its edge above where
+    // it would be if it went on. Further out, keeping clear of rock is enough; the ground's own height would
+    // lift the camera over every tree beside the plaza.
+    const under = this.floorNear(x, z, pivotX, pivotZ);
+    const above = under === null ? behind : Math.max(behind, under + ABOVE_FLOOR);
 
     const raise = Math.tan(tilt) * (distance + AHEAD);
     const aimX = pivotX - Math.sin(yaw) * AHEAD;
     const aimY = pivotY + AIM_ABOVE_HEAD + this.lift + raise;
     const aimZ = pivotZ - Math.cos(yaw) * AHEAD;
     const fov = this.fieldOfView(this.vista);
-    // Higher where the bottom of the view would otherwise reach floor too near to be drawn: up at once, since a
-    // strip of what lies under the floor would show meanwhile, and down again slowly.
-    const rise = this.riseOverFloor(x, y, z, aimX, aimY, aimZ, fov);
-    this.rise = settling || rise > this.rise ? rise : this.rise + (rise - this.rise) * toward(RISE_TIME);
-    y += this.rise;
+    // Higher still where the bottom of the view would otherwise reach floor too near to be drawn. Up without
+    // easing, since a strip of what lies under the floor would show meanwhile, and down again slowly.
+    const rise = above - behind + this.riseOverFloor(x, above, z, aimX, aimY, aimZ, fov, pivotX, pivotZ);
+    if (settling) this.rise = rise;
+    else if (rise > this.rise) this.rise = Math.min(rise, this.rise + RISE_SPEED * dt);
+    else this.rise += (rise - this.rise) * toward(RISE_TIME);
+    const y = behind + this.rise;
 
     camera.position.set(x, y, z);
     camera.up.set(0, 1, 0);
@@ -319,9 +377,20 @@ export class WalkCamera {
   /**
    * How much higher than (x, y, z) the camera must stand (m), looking at (aimX, aimY, aimZ) with a view `fov`
    * degrees tall, for the bottom edge of its view to stay above the floor until it is far enough out to be drawn:
-   * a little beyond the near plane. Only the floor the walker can stand on is looked at.
+   * a little beyond the near plane. The floor is the one the walker at (walkerX, walkerZ) stands on, taken to go
+   * on past its edges (floorNear).
    */
-  private riseOverFloor(x: number, y: number, z: number, aimX: number, aimY: number, aimZ: number, fov: number): number {
+  private riseOverFloor(
+    x: number,
+    y: number,
+    z: number,
+    aimX: number,
+    aimY: number,
+    aimZ: number,
+    fov: number,
+    walkerX: number,
+    walkerZ: number,
+  ): number {
     const camera = this.camera;
     const clear = camera.near + NEAR_MARGIN;
     const tanUp = Math.tan((fov * Math.PI) / 360);
@@ -352,7 +421,7 @@ export class WalkCamera {
         const alongZ = forwardZ - upZ * tanUp + rightZ * tanAcross * side;
         for (let depth = FLOOR_STEP; depth < clear + FLOOR_STEP; depth += FLOOR_STEP) {
           const far = Math.min(depth, clear);
-          const floor = this.floor(x + alongX * far, z + alongZ * far);
+          const floor = this.floorNear(x + alongX * far, z + alongZ * far, walkerX, walkerZ);
           if (floor !== null) more = Math.max(more, floor + OVER_FLOOR - (y + rise + alongY * far));
         }
       }
@@ -362,34 +431,145 @@ export class WalkCamera {
     return Math.min(rise, RISE_MOST);
   }
 
+  /** How much higher than the walker's feet at (x, y, z) the floor stands at its highest within the camera's reach of them (m): nothing on level ground, metres on stairs. */
+  private highestAround(x: number, y: number, z: number): number {
+    let highest = 0;
+    for (let angle = 0; angle < Math.PI * 2 - 1e-6; angle += AROUND_TURN) {
+      const acrossX = Math.sin(angle);
+      const acrossZ = Math.cos(angle);
+      for (const radius of AROUND_RADII) {
+        const floor = this.floor(x + acrossX * radius, z + acrossZ * radius);
+        if (floor !== null) highest = Math.max(highest, floor - y);
+      }
+    }
+    return highest;
+  }
+
+  /**
+   * The floor's height at (x, z) as the camera takes it. Where the walker could stand, it is the floor's own.
+   * Where they could not (past a wall or a railing, or where a person, a lantern or the plane stands) the floor
+   * is taken to go on from where the line toward the walker at (walkerX, walkerZ) comes onto it, falling away by
+   * FALL_AWAY for each metre from there: the further out, the less it matters what the floor does. If there is
+   * floor within FIND_BEYOND metres the other way as well, as there is either side of a person, it is the height
+   * between the two instead. Either way the height meets the floor's own at the floor's edge, so the camera does
+   * not jump as it crosses one. Null only if no floor is found, which a walker standing on the floor rules out.
+   */
+  private floorNear(x: number, z: number, walkerX: number, walkerZ: number): number | null {
+    const here = this.floor(x, z);
+    if (here !== null) return here;
+    let towardX = walkerX - x;
+    let towardZ = walkerZ - z;
+    const length = Math.hypot(towardX, towardZ);
+    if (length < 1e-6) return null;
+    towardX /= length;
+    towardZ /= length;
+    if (!this.findFloor(x, z, towardX, towardZ, length)) return null;
+    const near = this.foundAt;
+    const height = this.foundHeight;
+    const fallen = height - FALL_AWAY * near;
+    if (!this.findFloor(x, z, -towardX, -towardZ, FIND_BEYOND)) return fallen;
+    // Floor both ways: a gap in the floor, bridged from side to side. The far side counts for less as it nears
+    // the end of the search, so that it comes and goes smoothly.
+    const far = this.foundAt;
+    const bridged = (height * far + this.foundHeight * near) / (near + far);
+    return fallen + (bridged - fallen) * (1 - smoothstep(FIND_BEYOND * 0.6, FIND_BEYOND, far));
+  }
+
+  /**
+   * Looks from (x, z), which is off the floor, along the direction (alongX, alongZ) for where the floor begins,
+   * as far as `reach` metres. True if it does: `foundAt` is then how far that is and `foundHeight` the floor's
+   * height there.
+   */
+  private findFloor(x: number, z: number, alongX: number, alongZ: number, reach: number): boolean {
+    // The farthest place known to be off the floor, and the place being tried.
+    let off = 0;
+    let on = Math.min(FIND_STEP, reach);
+    for (;;) {
+      let height = this.floor(x + alongX * on, z + alongZ * on);
+      if (height !== null) {
+        // The edge lies between the two: halve the stretch a few times to come close to it.
+        for (let i = 0; i < 3; i++) {
+          const middle = (off + on) / 2;
+          const there = this.floor(x + alongX * middle, z + alongZ * middle);
+          if (there === null) off = middle;
+          else {
+            on = middle;
+            height = there;
+          }
+        }
+        this.foundAt = on;
+        this.foundHeight = height;
+        return true;
+      }
+      if (on >= reach) return false;
+      off = on;
+      on = Math.min(on + FIND_STEP, reach);
+    }
+  }
+
   /**
    * How much of the camera's full distance is free behind the walker's head at (x, y, z), 0 to 1, with the camera
    * looking along `yaw` from `elevation` radians above the head: up to the first rock, tree or box to keep out of.
+   * It also sets `edgeFound`: how much of that distance the camera may sit at for the floor's last edge that way,
+   * which it may pass only as far as `past` allows.
    */
   private roomBehind(x: number, y: number, z: number, yaw: number, elevation: number): number {
-    const outX = Math.sin(yaw) * Math.cos(elevation);
+    const level = Math.cos(elevation);
+    const acrossX = Math.sin(yaw);
+    const acrossZ = Math.cos(yaw);
+    const outX = acrossX * level;
     const outY = Math.sin(elevation);
-    const outZ = Math.cos(yaw) * Math.cos(elevation);
+    const outZ = acrossZ * level;
     const reach = this.reach();
-    let free = reach;
     const field = this.field;
-    if (field) {
-      let travelled = 0;
-      for (let i = 0; i < 40 && travelled < reach; i++) {
-        const px = x + outX * travelled;
-        const pz = z + outZ * travelled;
-        // Over the floor the walker may stand on, the way is open: the world keeps it so. Its distance field is
-        // not asked there, since a baked field is too coarse to tell a stairway cut into rock from the rock.
-        if (this.floor(px, pz) !== null) {
-          travelled = Math.min(reach, travelled + OPEN_STEP);
+    // How far the camera may go at the most: all the way, or less where it may not pass the floor's last edge (below).
+    let limit = reach;
+    let travelled = 0;
+    // The last place along the line found to be over the floor, and whether the place before this one was over it.
+    let over = 0;
+    let wasOver = false;
+    for (let i = 0; i < 48 && travelled < limit; i++) {
+      const px = x + outX * travelled;
+      const pz = z + outZ * travelled;
+      // Over the floor the walker may stand on, the way is open: the world keeps it so. Its distance field is
+      // not asked there, since a baked field is too coarse to tell a stairway cut into rock from the rock.
+      if (this.floor(px, pz) !== null) {
+        over = travelled;
+        wasOver = true;
+        travelled = Math.min(limit, travelled + OPEN_STEP);
+        continue;
+      }
+      if (wasOver) {
+        wasOver = false;
+        // Just off the floor. If it goes on a little further out, this is something standing on it, a person or
+        // a lantern, and the way over that is open too.
+        if (this.findFloor(px, pz, acrossX, acrossZ, FIND_BEYOND)) {
+          travelled = Math.min(limit, travelled + this.foundAt / level);
           continue;
         }
-        const clear = field.distance(px, y + outY * travelled, pz) - CLEARANCE;
-        if (clear <= 0.02) break;
-        travelled = Math.min(reach, travelled + clear);
+        // The floor ends between the last place over it and this one: halve the stretch to come close to its edge.
+        let off = travelled;
+        for (let halving = 0; halving < 4; halving++) {
+          const middle = (over + off) / 2;
+          if (this.floor(x + outX * middle, z + outZ * middle) === null) off = middle;
+          else over = middle;
+        }
+        // Past it the camera may go only as far as the floor round the walker allows: on stairs, not at all.
+        limit = Math.min(limit, over + (reach - over) * this.past);
+        if (travelled >= limit) break;
       }
-      free = travelled;
+      // Off the floor: clear of rock and trees.
+      if (!field) {
+        travelled = Math.min(limit, travelled + OPEN_STEP);
+        continue;
+      }
+      const clear = field.distance(px, y + outY * travelled, pz) - CLEARANCE;
+      if (clear <= 0.02) break;
+      travelled = Math.min(limit, travelled + clear);
     }
+    this.edgeFound = limit / reach;
+    // Stopped short of where it may go, there is rock or a tree in the way; else none as far as it may go.
+    let free = travelled < limit ? travelled : reach;
     if (this.keepOut) free = Math.min(free, distanceToBox(this.keepOut, BOX_CLEARANCE, x, y, z, outX, outY, outZ));
     return free / reach;
   }
@@ -416,7 +596,7 @@ export class WalkCamera {
     // and from where it stands now.
     const usual = (this.fieldOfView(0) * Math.PI) / 360 - feetBelow(DISTANCE) - FEET_MARGIN;
     this.vistaWanted = share * smoothstep(0, VISTA_OVER, aim - usual);
-    const distance = Math.max(NEAREST, this.reach() * this.room);
+    const distance = Math.max(NEAREST, this.reach() * Math.min(this.room, this.edge));
     const highest = (this.fieldOfView(this.vista) * Math.PI) / 360 - feetBelow(distance) - FEET_MARGIN;
     const lift = this.lift;
     const axis = axisFor(0, distance, lift);
