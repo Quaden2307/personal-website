@@ -163,8 +163,31 @@ export async function buildSolid(pillar, spec, seed, options) {
     orientOutward(canopyFull.positions, canopyFull.indices, canopyNormals);
     lap("canopyMesh");
     const canopyBlank = new Uint8Array((canopyFull.positions.length / 3) * 4).fill(255);
+    // The crowns are whole solids, and those on a wall are half buried in it. A shape that asks for it
+    // (the gate, whose triangles are all needed where a walker sees its plants from close by) leaves out
+    // the triangles buried deeper than `buriedPlants` metres in the rock, which nobody sees, so that the
+    // budget below goes to the plants' outer skin.
+    let canopyIndices = canopyFull.indices;
+    if (spec.buriedPlants) {
+      const cp = canopyFull.positions;
+      const deep = -spec.buriedPlants;
+      // How far each corner stands out of the rock, metres (less than 0 inside it).
+      const out = new Float32Array(cp.length / 3);
+      for (let i = 0; i < out.length; i++) out[i] = pillar.sdf(cp[i * 3], cp[i * 3 + 1], cp[i * 3 + 2]);
+      const kept = [];
+      for (let t = 0; t < canopyIndices.length; t += 3) {
+        const [a, b, c] = [canopyIndices[t], canopyIndices[t + 1], canopyIndices[t + 2]];
+        if (!(out[a] < deep && out[b] < deep && out[c] < deep)) kept.push(a, b, c);
+      }
+      canopyIndices = new Uint32Array(kept);
+      // The line where a plant comes out of the rock is its outline on a wall, and drawn with a few long
+      // triangles it is a few straight cuts with sharp corners: the simplifier keeps it better when it weighs
+      // how far each corner stands out. That goes in the first baked mask, which simplifyMesh weighs and the
+      // ambient occlusion below then overwrites.
+      for (let i = 0; i < out.length; i++) canopyBlank[i * 4] = Math.round(clamp(0.5 + out[i] / 2, 0, 1) * 255);
+    }
     let mesh = await simplifyMesh(
-      { positions: canopyFull.positions, normals: canopyNormals, colors: canopyBlank, indices: canopyFull.indices },
+      { positions: canopyFull.positions, normals: canopyNormals, colors: canopyBlank, indices: canopyIndices },
       { error: options.canopyLods[0].error, maxTriangles: options.canopyLods[0].maxTriangles * budgetScale },
     );
     const ao = sdfOcclusion(combined, mesh.positions, mesh.normals, [0.7, 1.5, 3.2, 7]);
