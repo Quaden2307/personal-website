@@ -1,13 +1,14 @@
 import * as THREE from "three/webgpu";
-import { Fn, attribute, cameraViewMatrix, cos, cross, dFdx, dFdy, diffuseColor, dot, max, mix, normalize, positionLocal, positionView, sin, smoothstep, step, uniform, vec2, vec3 } from "three/tsl";
+import { Fn, attribute, cameraViewMatrix, cos, cross, dFdx, dFdy, diffuseColor, dot, float, length, max, mix, normalize, positionLocal, positionView, sin, smoothstep, step, uniform, uv, vec2, vec3 } from "three/tsl";
 import type { CollisionField } from "../../core/types";
 import { sunlightAt } from "../../flight/lighting";
-import { FLOOR, PLAZA, stairHeight, toWorld } from "./gate";
+import { BOOTH_ROOF, FLOOR, PAVILION_ROOFS, PLAZA, floorAt, stairHeight, toWorld } from "./gate";
 import type { RailPost } from "./gateMasonry";
 import { lightPassage, offerStudy } from "./gateMaterials";
 
 /**
- * What moves at the gate besides its people: the wish ribbons on the balustrades, and the birds.
+ * What moves at the gate besides its people: the wish ribbons on the balustrades, the birds in the air,
+ * and the pigeons on the plaza.
  *
  * The ribbons are strips of red and gold cloth knotted round the necks of the balustrades' posts, as
  * visitors leave them on the railings of such stairways: thick along the stairs, thinner round the plaza
@@ -22,6 +23,11 @@ import { lightPassage, offerStudy } from "./gateMaterials";
  * the plaza. Each follows a closed path of its own, rolls into its turns as a bird must to make them,
  * and beats its wings in bursts between glides. They are a few triangles each, all in one mesh whose
  * corners are worked out again every frame.
+ *
+ * The pigeons walk about the plaza in two small flocks, bobbing their heads, pecking at the paving and
+ * looking about. When the walker comes near, the nearest take off, those beside them follow, and they
+ * fly a round or two over the plaza together before gliding down, wings raised, somewhere farther from
+ * the walker. The faster the walker comes at them, the sooner they go.
  *
  * Everything is laid out in the gate's own frame (see gate.ts), with heights in world metres.
  */
@@ -654,6 +660,623 @@ function createBirds(random: () => number) {
   };
 }
 
+// --- Pigeons ---------------------------------------------------------------------------------------
+
+/** The two flocks the pigeons start in: the middle of each, how far about it they stand, and how many. On the way from the start to the booth, and from the booth to the stairs. */
+const FLOCKS: readonly { x: number; z: number; spread: number; count: number }[] = [
+  { x: 7.5, z: 125, spread: 2.6, count: 10 },
+  { x: 3.5, z: 99.5, spread: 2.2, count: 8 },
+];
+/** The pigeons are drawn this much smaller than life, as the people are smaller than life. */
+const PIGEON_SCALE = 0.8;
+/** Past this distance from the gate the pigeons are too small to see: they are not drawn, and wait where they are. */
+const PIGEONS_SEEN = 320;
+/**
+ * How near the walker may come before a pigeon takes off, metres: this near while the walker stands still,
+ * this much farther for every metre a second they move, and this much farther while they jump.
+ */
+const FEAR = { still: 1.8, perSpeed: 0.55, jumping: 1.2 } as const;
+/** A pigeon this near one that takes off follows it up, a moment after, metres. */
+const FOLLOW = 3.2;
+/** In the air: speed (m/s); how high over the plaza they fly round (m), from the first to the second; how long they stay up (s). */
+const FLIGHT = { speed: 7.5, low: 6.5, high: 9, shortest: 6, longest: 11 } as const;
+/** On the ground: walking speed (m/s), and how far from one another they keep (m). */
+const GROUND = { walk: 0.38, apart: 0.3 } as const;
+/** Where a pigeon's wings join its body, in its own frame (x across, y up, z forward; metres at full size). */
+const SHOULDER = [0.05, 0.135, 0.025] as const;
+/** Where its head sits on its neck: standing, and stretched forward in flight. */
+const HEAD_AT = [0, 0.2, 0.085] as const;
+const HEAD_FLYING = [0, 0.168, 0.112] as const;
+/** The pigeons' colours, in sRGB as written: blue-grey with dark bars, the most of them; darker, paler, white, red-brown and near black. */
+const PIGEON_TONES = [0x8f96a6, 0x8f96a6, 0x8f96a6, 0x7c8392, 0xa9afba, 0xe9e7e2, 0x8c6c5c, 0x4b4e58] as const;
+
+/** What the booth and the pavilions are to a pigeon in the air: their roofs' outlines with room to spare, and how high to stay over them (world metres). */
+const OBSTACLES = [BOOTH_ROOF, ...PAVILION_ROOFS].map((roof) => ({ x: roof.x, z: roof.z, halfX: roof.halfX + 0.6, halfZ: roof.halfZ + 0.6, top: roof.eave + roof.rise + 0.9 }));
+const inObstacle = (x: number, y: number, z: number) => OBSTACLES.some((o) => Math.abs(x - o.x) < o.halfX && Math.abs(z - o.z) < o.halfZ && y < o.top);
+const nearObstacle = (x: number, z: number, margin: number) => OBSTACLES.some((o) => Math.abs(x - o.x) < o.halfX + margin && Math.abs(z - o.z) < o.halfZ + margin);
+/** Whether a pigeon may stand at (x, z): on the plaza's own level, where nothing and nobody stands. */
+const onPlaza = (x: number, z: number) => {
+  const floor = floorAt(x, z);
+  return floor !== null && Math.abs(floor - PLAZA.y) < 1e-6;
+};
+
+/** A geometry with every corner coloured by `paint`, from where the corner is. */
+function painted(geometry: THREE.BufferGeometry, paint: (x: number, y: number, z: number) => readonly [number, number, number]): THREE.BufferGeometry {
+  const position = geometry.getAttribute("position");
+  const colours = new Float32Array(position.count * 3);
+  for (let i = 0; i < position.count; i++) colours.set(paint(position.getX(i), position.getY(i), position.getZ(i)), i * 3);
+  geometry.setAttribute("color", new THREE.BufferAttribute(colours, 3));
+  return geometry;
+}
+
+/** Geometries joined into one: each must have an index, positions, normals and colours. The parts are freed. */
+function joined(parts: readonly THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const colours: number[] = [];
+  const index: number[] = [];
+  for (const part of parts) {
+    const offset = positions.length / 3;
+    positions.push(...(part.getAttribute("position").array as Float32Array));
+    normals.push(...(part.getAttribute("normal").array as Float32Array));
+    colours.push(...(part.getAttribute("color").array as Float32Array));
+    for (const i of part.getIndex()!.array) index.push(i + offset);
+    part.dispose();
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+  geometry.setAttribute("color", new THREE.Float32BufferAttribute(colours, 3));
+  geometry.setIndex(index);
+  return geometry;
+}
+
+/**
+ * A pigeon's body in its own frame, feet at the origin, metres at full size: a plump egg leaning back, its
+ * breast and neck rising to where the head sits, and a fan of a tail. Its colours multiply each pigeon's own:
+ * two dark bars across the folded wings, which are part of it (the wings drawn apart from it are only seen
+ * while they open), a green and purple sheen on the neck, and a dark end to the tail.
+ */
+function pigeonBody(): THREE.BufferGeometry {
+  const body = painted(new THREE.SphereGeometry(1, 18, 12).scale(0.06, 0.058, 0.115).rotateX(-0.28).translate(0, 0.098, -0.01), (x, y, z) => {
+    const side = Math.abs(x) > 0.022 && y > 0.1;
+    if (side && ((z > -0.058 && z < -0.042) || (z > -0.09 && z < -0.074))) return [0.3, 0.3, 0.32];
+    if (z < -0.105 && y > 0.085) return [0.62, 0.62, 0.66];
+    return y < 0.06 ? [1.05, 1.05, 1.05] : [1, 1, 1];
+  });
+  const neck = painted(new THREE.SphereGeometry(1, 14, 10).scale(0.043, 0.062, 0.05).translate(0, 0.152, 0.058), (x, y, z) => {
+    // The sheen is on the sides of the neck: green below, purple above.
+    if (Math.abs(x) > 0.016 && y > 0.135 && y < 0.2 && z > 0.03) return y > 0.172 ? [0.97, 0.9, 1.04] : [0.88, 1.04, 0.94];
+    return [0.94, 0.95, 0.98];
+  });
+  // The tail, a little down from level and darker toward its end, both faces.
+  const tail = new THREE.BufferGeometry();
+  tail.setAttribute("position", new THREE.Float32BufferAttribute([-0.022, 0.092, -0.095, 0.022, 0.092, -0.095, 0.04, 0.074, -0.19, -0.04, 0.074, -0.19], 3));
+  tail.setAttribute("normal", new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0], 3));
+  tail.setAttribute("color", new THREE.Float32BufferAttribute([0.85, 0.85, 0.88, 0.85, 0.85, 0.88, 0.3, 0.3, 0.33, 0.3, 0.3, 0.33], 3));
+  tail.setIndex([0, 2, 1, 0, 3, 2]);
+  return joined([body, neck, tail]);
+}
+
+/** A pigeon's head about its own middle, looking along +z: a ball a little darker than its body, two black eyes, and a dark beak. */
+function pigeonHead(): THREE.BufferGeometry {
+  const head = painted(new THREE.SphereGeometry(0.032, 16, 12), () => [0.88, 0.9, 0.95]);
+  const eyes = [-1, 1].map((side) => painted(new THREE.SphereGeometry(0.0062, 8, 6).translate(side * 0.0206, 0.0074, 0.0183), () => [0.02, 0.02, 0.02]));
+  const beak = painted(new THREE.ConeGeometry(0.0075, 0.026, 8).rotateX(Math.PI / 2).translate(0, -0.003, 0.041), () => [0.5, 0.42, 0.42]);
+  return joined([head, ...eyes, beak]);
+}
+
+/** A pigeon's right wing, flat, from where it joins the body (the origin) out along +x, its leading edge toward +z: pale, with dark flight feathers at its tip. */
+function pigeonWing(): THREE.BufferGeometry {
+  const corners: readonly (readonly [number, number, number])[] = [
+    [0, 0.035, 1],
+    [0, -0.075, 1],
+    [0.14, 0.03, 1],
+    [0.13, -0.09, 0.92],
+    [0.27, -0.025, 0.55],
+    [0.31, -0.1, 0.42],
+    [0.22, -0.13, 0.5],
+  ];
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(corners.flatMap(([x, z]) => [x, 0, z]), 3));
+  // Never read for the light (see faceNormal), but three.js draws a mesh without normals another way.
+  geometry.setAttribute("normal", new THREE.Float32BufferAttribute(corners.flatMap(() => [0, 1, 0]), 3));
+  geometry.setAttribute("color", new THREE.Float32BufferAttribute(corners.flatMap(([, , shade]) => [shade, shade, shade]), 3));
+  geometry.setIndex([0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 6, 4, 4, 6, 5]);
+  return geometry;
+}
+
+/**
+ * The soft dark patch under a pigeon, darker the nearer the pigeon is to the ground: the sun's shadows are far too
+ * coarse for a bird (as for the people, see gateScene.ts). The ground under it is multiplied by its colour.
+ */
+function createPatchMaterial(shadeTint: THREE.Node<"color">): THREE.MeshBasicNodeMaterial {
+  const material = new THREE.MeshBasicNodeMaterial({ depthWrite: false, transparent: true });
+  material.blending = THREE.CustomBlending;
+  material.blendSrc = THREE.ZeroFactor;
+  material.blendDst = THREE.SrcColorFactor;
+  material.blendSrcAlpha = THREE.ZeroFactor;
+  material.blendDstAlpha = THREE.OneFactor;
+  material.polygonOffset = true;
+  material.polygonOffsetFactor = -2;
+  material.polygonOffsetUnits = -2;
+  material.opacityNode = float(1);
+  // 0 at the patch's middle to 1 at its edge.
+  const out = length(uv().sub(0.5)).mul(2);
+  const dark = attribute<"float">("dark", "float").mul(float(1).sub(smoothstep(0.3, 1, out)));
+  material.colorNode = mix(vec3(1, 1, 1), shadeTint, dark);
+  return material;
+}
+
+type PigeonPhase = "ground" | "takeoff" | "flight" | "landing";
+type GroundAct = "walk" | "peck" | "look";
+
+/** A round some pigeons fly together over the plaza: its middle, radius, height (world metres) and way round, when they go down, and where they land. */
+interface FlightRound {
+  cx: number;
+  cz: number;
+  radius: number;
+  height: number;
+  turn: number;
+  formed: number;
+  down: number;
+  landing: { x: number; z: number } | null;
+}
+
+interface Pigeon {
+  phase: PigeonPhase;
+  act: GroundAct;
+  /** When the present act ends, or the takeoff becomes flight (the sim's clock). */
+  until: number;
+  /** When it takes off, once something has startled it, and from where it was startled. */
+  startled: number | null;
+  from: [number, number];
+  /** Its feet, in the gate's frame, its velocity, and which way it faces (radians: 0 along +z). */
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  heading: number;
+  /** Which way it leaves when it takes off (a unit vector along x and z). */
+  away: [number, number];
+  /** The way its back faces in the air, which turns more slowly than its path bends. */
+  back: THREE.Vector3;
+  round: FlightRound | null;
+  /** Its place in the round: how far ahead or behind the others (radians), and how much higher or lower (metres). */
+  slot: number;
+  rise: number;
+  spot: { x: number; z: number } | null;
+  /** How far its wings are folded (0 spread, 1 folded), how far it leans forward to peck, and how far its head is turned (radians). */
+  fold: number;
+  pitch: number;
+  look: number;
+  /** A number of its own, 0 to 2π, so that no two move alike. */
+  own: number;
+}
+
+/** The pigeons: their meshes, and what moves them. */
+function createPigeons(random: () => number, shadeTint: THREE.Node<"color">) {
+  // Decisions made while the page runs take their own random numbers, so that they cannot change what is made from `random` after them.
+  let seed = Math.floor(random() * 2 ** 31) || 1;
+  const chance = () => {
+    seed = (seed * 48271) % 2147483647;
+    return seed / 2147483647;
+  };
+
+  const pigeons: Pigeon[] = [];
+  for (const flock of FLOCKS) {
+    for (let k = 0, tries = 0; k < flock.count && tries < 400; tries++) {
+      const angle = random() * Math.PI * 2;
+      const off = flock.spread * Math.sqrt(random());
+      const x = flock.x + off * Math.cos(angle);
+      const z = flock.z + off * Math.sin(angle);
+      if (!onPlaza(x, z) || pigeons.some((p) => Math.hypot(p.x - x, p.z - z) < GROUND.apart * 1.5)) continue;
+      pigeons.push({
+        phase: "ground",
+        act: "look",
+        until: random() * 2,
+        startled: null,
+        from: [x, z],
+        x,
+        y: PLAZA.y,
+        z,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        heading: random() * Math.PI * 2,
+        away: [0, 1],
+        back: new THREE.Vector3(0, 1, 0),
+        round: null,
+        slot: 0,
+        rise: 0,
+        spot: null,
+        fold: 1,
+        pitch: 0,
+        look: 0,
+        own: random() * Math.PI * 2,
+      });
+      k++;
+    }
+  }
+  const count = pigeons.length;
+
+  const bodyGeometry = pigeonBody();
+  const headGeometry = pigeonHead();
+  const wingGeometry = pigeonWing();
+  const patchGeometry = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+  const dark = new THREE.InstancedBufferAttribute(new Float32Array(count), 1);
+  dark.setUsage(THREE.DynamicDrawUsage);
+  patchGeometry.setAttribute("dark", dark);
+  const featherMaterial = new THREE.MeshStandardNodeMaterial({ color: 0xffffff, roughness: 0.78, metalness: 0, vertexColors: true });
+  const wingMaterial = new THREE.MeshStandardNodeMaterial({ color: 0xffffff, roughness: 0.85, metalness: 0, vertexColors: true, side: THREE.DoubleSide });
+  // A wing turns every way as it beats and folds: its light comes from the face it shows (see faceNormal).
+  wingMaterial.normalNode = faceNormal();
+  const patchMaterial = createPatchMaterial(shadeTint);
+  const bodies = new THREE.InstancedMesh(bodyGeometry, featherMaterial, count);
+  const heads = new THREE.InstancedMesh(headGeometry, featherMaterial, count);
+  const wings = new THREE.InstancedMesh(wingGeometry, wingMaterial, count * 2);
+  const patches = new THREE.InstancedMesh(patchGeometry, patchMaterial, count);
+  bodies.name = "gate-pigeons";
+  heads.name = "gate-pigeon-heads";
+  wings.name = "gate-pigeon-wings";
+  patches.name = "gate-pigeon-shadows";
+  patches.renderOrder = 1;
+  const colour = new THREE.Color();
+  pigeons.forEach((pigeon, i) => {
+    colour.setHex(PIGEON_TONES[Math.floor(random() * PIGEON_TONES.length)]);
+    bodies.setColorAt(i, colour);
+    heads.setColorAt(i, colour);
+    wings.setColorAt(i * 2, colour);
+    wings.setColorAt(i * 2 + 1, colour);
+    pigeon.until = random() * 2;
+  });
+  const meshes = [bodies, heads, wings, patches];
+  for (const mesh of meshes) {
+    // They move every frame and fly well away from where they start: all are drawn, or none (see update).
+    mesh.frustumCulled = false;
+    mesh.castShadow = false;
+    mesh.receiveShadow = mesh !== patches;
+  }
+
+  // The way a wing folds, as a turn from how it is spread: its span toward the tail, its leading edge up along the back. It
+  // shrinks into the body as it folds, whose shape and colours show the folded wings.
+  const folded = new THREE.Quaternion();
+  {
+    const span = new THREE.Vector3(0.12, 0.1, -0.99).normalize();
+    const lead = new THREE.Vector3(-0.38, 0.92, 0);
+    lead.addScaledVector(span, -lead.dot(span)).normalize();
+    const flat = new THREE.Vector3().crossVectors(lead, span);
+    folded.setFromRotationMatrix(new THREE.Matrix4().makeBasis(span, flat, lead));
+  }
+
+  const rounds: FlightRound[] = [];
+  /** A round for a pigeon that has just taken off: the one its fellows took up a moment ago, or a new one. */
+  const roundFor = (pigeon: Pigeon, now: number): FlightRound => {
+    const recent = rounds.find((round) => now - round.formed < 2 && round.landing === null);
+    if (recent) return recent;
+    const radius = 7 + chance() * 4;
+    // Over the plaza, clear of the trees past its balustrade.
+    const reachX = PLAZA.halfWidth - 7 - radius;
+    const round: FlightRound = {
+      cx: clamp(pigeon.x + (chance() * 2 - 1) * 6, -reachX, reachX),
+      cz: clamp(pigeon.z + (chance() * 2 - 1) * 6, PLAZA.north + 6 + radius, PLAZA.south - 6 - radius),
+      radius,
+      height: PLAZA.y + FLIGHT.low + chance() * (FLIGHT.high - FLIGHT.low),
+      turn: chance() < 0.5 ? -1 : 1,
+      formed: now,
+      down: now + FLIGHT.shortest + chance() * (FLIGHT.longest - FLIGHT.shortest),
+      landing: null,
+    };
+    rounds.push(round);
+    return round;
+  };
+
+  /** Somewhere for a round's pigeons to come down: open plaza, well clear of the booth, the pavilions and the walker. */
+  const landingFor = (round: FlightRound, walker: { x: number; z: number } | null): { x: number; z: number } => {
+    let best = { x: round.cx, z: round.cz };
+    let bestScore = -Infinity;
+    for (let k = 0; k < 40; k++) {
+      const x = (chance() * 2 - 1) * (PLAZA.halfWidth - 4);
+      const z = PLAZA.north + 4 + chance() * (PLAZA.south - PLAZA.north - 8);
+      if (!onPlaza(x, z) || nearObstacle(x, z, 6)) continue;
+      const fromWalker = walker ? Math.hypot(x - walker.x, z - walker.z) : 20;
+      // As far from the walker as can be, up to a point, and not too far from where they fly round.
+      const score = Math.min(fromWalker, 14) - 0.15 * Math.hypot(x - round.cx, z - round.cz);
+      if (score > bestScore) {
+        bestScore = score;
+        best = { x, z };
+      }
+    }
+    return best;
+  };
+
+  /** Where one pigeon comes down near its round's landing place: open plaza, and not where another means to. */
+  const spotFor = (pigeon: Pigeon, centre: { x: number; z: number }): { x: number; z: number } => {
+    for (let k = 0; k < 30; k++) {
+      const angle = chance() * Math.PI * 2;
+      const off = 2.4 * Math.sqrt(chance());
+      const x = centre.x + off * Math.cos(angle);
+      const z = centre.z + off * Math.sin(angle);
+      if (onPlaza(x, z) && !pigeons.some((other) => other !== pigeon && other.spot && Math.hypot(other.spot.x - x, other.spot.z - z) < GROUND.apart * 1.5)) return { x, z };
+    }
+    return centre;
+  };
+
+  /** Into the air: away from what startled it, clear of the booth and the pavilions; and the pigeons beside it follow. */
+  const takeOff = (pigeon: Pigeon, now: number) => {
+    let awayX = pigeon.x - pigeon.from[0];
+    let awayZ = pigeon.z - pigeon.from[1];
+    if (Math.hypot(awayX, awayZ) < 1e-3) [awayX, awayZ] = [Math.sin(pigeon.heading), Math.cos(pigeon.heading)];
+    const base = Math.atan2(awayX, awayZ) + (chance() * 2 - 1) * 0.5;
+    let angle = base;
+    for (const turn of [0, 0.6, -0.6, 1.2, -1.2, 1.8, -1.8, 2.5, -2.5, Math.PI]) {
+      const a = base + turn;
+      let clear = true;
+      for (let t = 0.2; t <= 1.6 && clear; t += 0.2) {
+        const x = pigeon.x + Math.sin(a) * 4.2 * t;
+        const z = pigeon.z + Math.cos(a) * 4.2 * t;
+        clear = !inObstacle(x, PLAZA.y + 0.1 + 2.6 * t, z) && Math.abs(x) < PLAZA.halfWidth + 4 && z > PLAZA.north - 4 && z < PLAZA.south + 4;
+      }
+      if (clear) {
+        angle = a;
+        break;
+      }
+    }
+    pigeon.phase = "takeoff";
+    pigeon.until = now + 0.75;
+    pigeon.startled = null;
+    pigeon.away = [Math.sin(angle), Math.cos(angle)];
+    pigeon.heading = angle;
+    pigeon.back.set(0, 1, 0);
+    pigeon.round = roundFor(pigeon, now);
+    pigeon.slot = (chance() * 2 - 1) * 0.45;
+    pigeon.rise = (chance() * 2 - 1) * 0.9;
+    for (const other of pigeons) {
+      if (other.phase === "ground" && other.startled === null && Math.hypot(other.x - pigeon.x, other.z - pigeon.z) < FOLLOW) {
+        other.startled = now + 0.1 + chance() * 0.35;
+        other.from = [pigeon.x, pigeon.z];
+      }
+    }
+  };
+
+  /** A step on the ground: walking about, pecking, looking round. */
+  const onGround = (pigeon: Pigeon, now: number, dt: number) => {
+    if (now >= pigeon.until) {
+      const pick = chance();
+      pigeon.act = pick < 0.45 ? "walk" : pick < 0.8 ? "peck" : "look";
+      pigeon.until = now + (pigeon.act === "walk" ? 0.6 + chance() * 2.2 : pigeon.act === "peck" ? 0.8 + chance() * 2 : 0.6 + chance() * 1.6);
+      if (pigeon.act === "walk") pigeon.heading += (chance() * 2 - 1) * 1.2;
+    }
+    if (pigeon.act === "walk") {
+      // A step at a time, as a pigeon walks: quick, then a moment's pause.
+      const stride = 0.55 + 0.45 * Math.sin((now * 2.6 + pigeon.own) * Math.PI * 2);
+      const x = pigeon.x + Math.sin(pigeon.heading) * GROUND.walk * stride * dt;
+      const z = pigeon.z + Math.cos(pigeon.heading) * GROUND.walk * stride * dt;
+      const crowded = pigeons.some((other) => other !== pigeon && other.phase === "ground" && Math.hypot(other.x - x, other.z - z) < GROUND.apart && Math.hypot(other.x - pigeon.x, other.z - pigeon.z) >= Math.hypot(other.x - x, other.z - z));
+      if (!onPlaza(x, z) || crowded) {
+        pigeon.heading += (chance() < 0.5 ? -1 : 1) * (0.8 + chance());
+        pigeon.act = "look";
+        pigeon.until = now + 0.4 + chance() * 0.8;
+      } else {
+        pigeon.x = x;
+        pigeon.z = z;
+        pigeon.heading += Math.sin(now * 0.7 + pigeon.own * 3) * 0.6 * dt;
+      }
+    }
+  };
+
+  /** A step in the air: taking off, flying round with the others, or coming down. */
+  const inAir = (pigeon: Pigeon, now: number, dt: number, walker: { x: number; z: number } | null, fear: number) => {
+    let wantX = 0;
+    let wantY = 0;
+    let wantZ = 0;
+    let most = 10;
+    if (pigeon.phase === "takeoff") {
+      wantX = pigeon.away[0] * 4.5;
+      wantZ = pigeon.away[1] * 4.5;
+      wantY = 3;
+      most = 16;
+      if (now >= pigeon.until) pigeon.phase = "flight";
+    } else if (pigeon.phase === "flight") {
+      const round = pigeon.round!;
+      if (now >= round.down) {
+        round.landing ??= landingFor(round, walker);
+        pigeon.spot = spotFor(pigeon, round.landing);
+        pigeon.phase = "landing";
+      }
+      const angle = Math.atan2(pigeon.z - round.cz, pigeon.x - round.cx) + round.turn * 0.55 + pigeon.slot;
+      const dx = round.cx + round.radius * Math.cos(angle) - pigeon.x;
+      const dz = round.cz + round.radius * Math.sin(angle) - pigeon.z;
+      const d = Math.hypot(dx, dz) || 1;
+      wantX = (dx / d) * FLIGHT.speed;
+      wantZ = (dz / d) * FLIGHT.speed;
+      wantY = clamp((round.height + pigeon.rise - pigeon.y) * 1.2, -2, 2.5);
+    }
+    if (pigeon.phase === "landing") {
+      const spot = pigeon.spot!;
+      const dx = spot.x - pigeon.x;
+      const dz = spot.z - pigeon.z;
+      const d = Math.hypot(dx, dz);
+      // Slower the nearer it comes, down a slope of about one in two, to stop on its spot.
+      const speed = clamp(d * 0.9, 0.4, FLIGHT.speed);
+      const glide = PLAZA.y + Math.min(FLIGHT.high, d * 0.55);
+      wantX = d > 1e-3 ? (dx / d) * speed : 0;
+      wantZ = d > 1e-3 ? (dz / d) * speed : 0;
+      wantY = clamp((glide - pigeon.y) * 2.2, -3, 1.5);
+      most = 9;
+      if (walker && Math.hypot(walker.x - spot.x, walker.z - spot.z) < fear + 1.5) {
+        // The walker has come to where it meant to land: round again.
+        pigeon.phase = "flight";
+        pigeon.spot = null;
+        pigeon.round = roundFor(pigeon, now);
+      } else if (d < 0.2 && pigeon.y - PLAZA.y < 0.1) {
+        pigeon.phase = "ground";
+        pigeon.act = "look";
+        pigeon.until = now + 0.8 + chance() * 0.8;
+        pigeon.y = PLAZA.y;
+        pigeon.vx = pigeon.vy = pigeon.vz = 0;
+        pigeon.round = null;
+        pigeon.spot = null;
+        return;
+      }
+    }
+    // Toward the velocity it wants, as quickly as its wings allow.
+    let ax = (wantX - pigeon.vx) * 3;
+    let ay = (wantY - pigeon.vy) * 3;
+    let az = (wantZ - pigeon.vz) * 3;
+    const pull = Math.hypot(ax, ay, az);
+    if (pull > most) {
+      ax *= most / pull;
+      ay *= most / pull;
+      az *= most / pull;
+    }
+    pigeon.vx += ax * dt;
+    pigeon.vy += ay * dt;
+    pigeon.vz += az * dt;
+    pigeon.x += pigeon.vx * dt;
+    pigeon.y = Math.max(PLAZA.y, pigeon.y + pigeon.vy * dt);
+    pigeon.z += pigeon.vz * dt;
+    if (Math.hypot(pigeon.vx, pigeon.vz) > 0.3) pigeon.heading = Math.atan2(pigeon.vx, pigeon.vz);
+    // Its back faces away from the pull its wings give (against gravity and into its turn), across the way it flies.
+    forward.set(pigeon.vx, pigeon.vy, pigeon.vz);
+    if (forward.lengthSq() < 0.25) forward.set(Math.sin(pigeon.heading), 0, Math.cos(pigeon.heading));
+    forward.normalize();
+    lift.set(ax, ay + 9.8, az);
+    lift.addScaledVector(forward, -lift.dot(forward)).normalize();
+    pigeon.back.lerp(lift, 1 - Math.exp(-dt / 0.15));
+    pigeon.back.addScaledVector(forward, -pigeon.back.dot(forward)).normalize();
+  };
+
+  const forward = new THREE.Vector3();
+  const lift = new THREE.Vector3();
+  const right = new THREE.Vector3();
+  const base = new THREE.Matrix4();
+  const part = new THREE.Matrix4();
+  const matrix = new THREE.Matrix4();
+  const position = new THREE.Vector3();
+  const turn = new THREE.Quaternion();
+  const spread = new THREE.Quaternion();
+  const scale = new THREE.Vector3();
+  const euler = new THREE.Euler(0, 0, 0, "YXZ");
+  const mirror = new THREE.Matrix4().makeScale(-1, 1, 1);
+  const zAxis = new THREE.Vector3(0, 0, 1);
+  let last: number | null = null;
+  let walkerLast: { x: number; y: number; z: number; time: number } | null = null;
+  let walkerSpeed = 0;
+  let walkerRising = 0;
+
+  return {
+    meshes,
+    materials: [featherMaterial, wingMaterial, patchMaterial],
+    /** Moves every pigeon on, and draws them where they are. `walker` is the walker's feet in the gate's frame, or null. */
+    update(time: number, walker: { x: number; y: number; z: number } | null): void {
+      const dt = last === null ? 0 : clamp(time - last, 0, 0.1);
+      last = time;
+      // How fast the walker moves along the ground and up, smoothed over a few frames.
+      if (walker && walkerLast && time > walkerLast.time) {
+        const step = time - walkerLast.time;
+        const settle = 1 - Math.exp(-step / 0.15);
+        walkerSpeed += (Math.hypot(walker.x - walkerLast.x, walker.z - walkerLast.z) / step - walkerSpeed) * settle;
+        walkerRising += (Math.abs(walker.y - walkerLast.y) / step - walkerRising) * settle;
+      }
+      walkerLast = walker ? { ...walker, time } : null;
+      const fear = FEAR.still + FEAR.perSpeed * Math.min(walkerSpeed, 12) + (walkerRising > 0.8 ? FEAR.jumping : 0);
+      for (let i = rounds.length - 1; i >= 0; i--) if (!pigeons.some((p) => p.round === rounds[i])) rounds.splice(i, 1);
+
+      pigeons.forEach((pigeon, i) => {
+        if (pigeon.phase === "ground") {
+          if (pigeon.startled === null && walker && Math.abs(walker.y - pigeon.y) < 3 && Math.hypot(walker.x - pigeon.x, walker.z - pigeon.z) < fear) {
+            pigeon.startled = time + chance() * 0.12;
+            pigeon.from = [walker.x, walker.z];
+          }
+          if (pigeon.startled !== null && time >= pigeon.startled) takeOff(pigeon, time);
+          else onGround(pigeon, time, dt);
+        }
+        if (pigeon.phase !== "ground") inAir(pigeon, time, dt, walker, fear);
+
+        const grounded = pigeon.phase === "ground";
+        const settle = 1 - Math.exp(-dt / 0.12);
+        pigeon.fold += ((grounded ? 1 : 0) - pigeon.fold) * (1 - Math.exp(-dt / (grounded ? 0.18 : 0.06)));
+        pigeon.pitch += ((grounded && pigeon.act === "peck" ? 0.42 : 0) - pigeon.pitch) * settle;
+        const glance = pigeon.act === "look" ? 0.75 * Math.sin(time * 1.9 + pigeon.own) : 0.2 * Math.sin(time * 0.8 + pigeon.own);
+        pigeon.look += ((grounded ? glance : 0) - pigeon.look) * settle;
+
+        // The body: standing, leaning to peck and rocking from foot to foot as it walks; or flying, rolled into its turns.
+        if (grounded) {
+          const rock = pigeon.act === "walk" ? 0.07 * Math.sin((time * 2.6 + pigeon.own) * Math.PI * 2) : 0;
+          euler.set(pigeon.pitch, pigeon.heading, rock);
+          turn.setFromEuler(euler);
+          base.compose(position.set(pigeon.x, pigeon.y, pigeon.z), turn, scale.setScalar(PIGEON_SCALE));
+        } else {
+          forward.set(pigeon.vx, pigeon.vy, pigeon.vz);
+          if (forward.lengthSq() < 0.25) forward.set(Math.sin(pigeon.heading), 0, Math.cos(pigeon.heading));
+          forward.normalize();
+          right.crossVectors(pigeon.back, forward).normalize();
+          base.makeBasis(right.multiplyScalar(PIGEON_SCALE), lift.crossVectors(forward, right).normalize().multiplyScalar(PIGEON_SCALE), forward.multiplyScalar(PIGEON_SCALE));
+          base.setPosition(pigeon.x, pigeon.y, pigeon.z);
+        }
+        bodies.setMatrixAt(i, base);
+
+        // The head: bobbing forward with each step, down to the paving to peck, turned to look about; stretched forward in flight.
+        const bob = pigeon.act === "walk" && grounded ? (((time * 2.6 + pigeon.own) % 1) < 0.3 ? ((time * 2.6 + pigeon.own) % 1) / 0.3 : 1 - (((time * 2.6 + pigeon.own) % 1) - 0.3) / 0.7) * 0.026 - 0.013 : 0;
+        const peck = grounded && pigeon.act === "peck" ? Math.max(0, Math.sin(time * 15 + pigeon.own)) ** 2 : 0;
+        const air = 1 - pigeon.fold;
+        euler.set(0.5 * peck, pigeon.look, 0);
+        turn.setFromEuler(euler);
+        position.set(
+          0,
+          HEAD_AT[1] + (HEAD_FLYING[1] - HEAD_AT[1]) * air - 0.085 * peck,
+          HEAD_AT[2] + (HEAD_FLYING[2] - HEAD_AT[2]) * air + bob + 0.03 * peck,
+        );
+        part.compose(position, turn, scale.setScalar(1));
+        heads.setMatrixAt(i, matrix.multiplyMatrices(base, part));
+
+        // The wings: beating hard to take off, in bursts between glides in flight, held up in a V to land; folded on the back on the ground.
+        let raised = 0;
+        const beat = time * Math.PI * 2;
+        if (pigeon.phase === "takeoff") raised = 0.25 + 1.15 * Math.sin(beat * 8.5 + pigeon.own);
+        else if (pigeon.phase === "flight") {
+          const flapping = Math.max(smooth(-0.2, 0.4, Math.sin(time * 0.9 + pigeon.own)), pigeon.vy > 0.6 ? 1 : 0);
+          raised = 0.18 + flapping * 0.85 * Math.sin(beat * 6 + pigeon.own);
+        } else if (pigeon.phase === "landing") {
+          const near = pigeon.spot ? 1 - smooth(1.5, 4, Math.hypot(pigeon.spot.x - pigeon.x, pigeon.spot.z - pigeon.z)) : 0;
+          raised = 0.15 + near * (0.5 + 0.35 * Math.sin(beat * 9 + pigeon.own)) + (1 - near) * 0.5 * Math.sin(beat * 5 + pigeon.own) * smooth(-0.3, 0.3, Math.sin(time * 1.3 + pigeon.own));
+        }
+        spread.setFromAxisAngle(zAxis, raised);
+        turn.slerpQuaternions(spread, folded, pigeon.fold);
+        const open = Math.max(1e-3, Math.min(1, (1 - pigeon.fold) * 1.6));
+        scale.set(open, 1, open);
+        part.compose(position.set(SHOULDER[0], SHOULDER[1], SHOULDER[2]), turn, scale);
+        wings.setMatrixAt(i * 2, matrix.multiplyMatrices(base, part));
+        // The left wing is the right one seen in a mirror across the body's middle (hence faceNormal and both sides drawn).
+        part.premultiply(mirror);
+        wings.setMatrixAt(i * 2 + 1, matrix.multiplyMatrices(base, part));
+
+        // The patch under it, fainter and wider the higher it flies.
+        const height = pigeon.y - PLAZA.y;
+        dark.setX(i, 0.5 * (1 - smooth(0.2, 5.5, height)));
+        const size = (0.3 + Math.min(height, 6) * 0.05) * PIGEON_SCALE;
+        matrix.makeScale(size, 1, size).setPosition(pigeon.x, PLAZA.y + 0.012, pigeon.z);
+        patches.setMatrixAt(i, matrix);
+      });
+      for (const mesh of meshes) mesh.instanceMatrix.needsUpdate = true;
+      dark.needsUpdate = true;
+    },
+    dispose(): void {
+      for (const mesh of meshes) mesh.dispose();
+      bodyGeometry.dispose();
+      headGeometry.dispose();
+      wingGeometry.dispose();
+      patchGeometry.dispose();
+      featherMaterial.dispose();
+      wingMaterial.dispose();
+      patchMaterial.dispose();
+    },
+  };
+}
+
 export interface GateLifeOptions {
   /** The balustrades' posts, for the ribbons (see buildGate in gateMasonry.ts). */
   posts: readonly RailPost[];
@@ -663,19 +1286,24 @@ export interface GateLifeOptions {
   sun: THREE.DirectionalLight;
   /** Random numbers from 0 up to 1, the same every time for the same seed. */
   random: () => number;
+  /** The colour of shade on the ground, against sunlight (see gateScene.ts), for the patches under the pigeons. */
+  shadeTint: THREE.Node<"color">;
 }
 
 export interface GateLife {
-  /** The ribbons and the birds, in the gate's frame. */
+  /** The ribbons, the birds and the pigeons, in the gate's frame. */
   readonly group: THREE.Group;
   /** Once the world's collisions are known: which ribbons stand in the mountain's shade, and which birds' paths are clear of the rock. */
   shade(collision: CollisionField, ceiling: number): void;
-  /** Once a frame. `time` is the sim's clock, seconds; the camera's place is in the gate's frame. */
-  update(time: number, cameraX: number, cameraZ: number): void;
+  /**
+   * Once a frame. `time` is the sim's clock, seconds; the camera's place is in the gate's frame, and so is
+   * `walker`, the walker's feet, or null while nobody walks.
+   */
+  update(time: number, cameraX: number, cameraZ: number, walker: { x: number; y: number; z: number } | null): void;
   dispose(): void;
 }
 
-/** Makes the ribbons and the birds. */
+/** Makes the ribbons, the birds and the pigeons. */
 export function createGateLife(options: GateLifeOptions): GateLife {
   const group = new THREE.Group();
   group.name = "gate-life";
@@ -687,9 +1315,10 @@ export function createGateLife(options: GateLifeOptions): GateLife {
 
   const ribbons = createRibbons(options.posts, options.random, clock, toLight, sunShine);
   const birds = createBirds(options.random);
-  group.add(ribbons.mesh, birds.mesh);
+  const pigeons = createPigeons(options.random, options.shadeTint);
+  group.add(ribbons.mesh, birds.mesh, ...pigeons.meshes);
   // The frame study can leave them out, to time what drawing them costs.
-  offerStudy("gate life", "hidden", [ribbons.material, birds.material]);
+  offerStudy("gate life", "hidden", [ribbons.material, birds.material, ...pigeons.materials]);
 
   return {
     group,
@@ -698,16 +1327,20 @@ export function createGateLife(options: GateLifeOptions): GateLife {
       ribbons.shade(collision, ceiling, options.toLight);
       birds.shade(collision);
     },
-    update(time, cameraX, cameraZ) {
+    update(time, cameraX, cameraZ, walker) {
       const off = Math.hypot(cameraX, cameraZ - 60);
       ribbons.mesh.visible = off < RIBBONS_SEEN;
       birds.mesh.visible = off < BIRDS_SEEN;
+      const pigeonsSeen = Math.hypot(cameraX, cameraZ - (PLAZA.north + PLAZA.south) / 2) < PIGEONS_SEEN;
+      for (const mesh of pigeons.meshes) mesh.visible = pigeonsSeen;
       clock.value = time % CLOCK_WRAP;
       if (birds.mesh.visible) birds.update(time);
+      if (pigeonsSeen) pigeons.update(time, walker);
     },
     dispose() {
       ribbons.dispose();
       birds.dispose();
+      pigeons.dispose();
     },
   };
 }

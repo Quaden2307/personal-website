@@ -14,8 +14,8 @@ import { createFigureMaterial, createGrain, createPavingMaterial, createRoofMate
  * What is built at the gate, put in the world: the plaza, the stairway, the paved floor through the
  * arch, the ticket booth, the pavilions and the lanterns (their shapes are in gateMasonry.ts, what they
  * are drawn with in gateMaterials.ts), the sign over the booth's window, the people, and the ribbons on
- * the balustrades and the birds in the air (gateLife.ts). The mountain, its arch and the forested slope
- * are baked with the rest of the scenery (tools/worldgen/lib/gate.mjs).
+ * the balustrades, the birds in the air and the pigeons on the plaza (gateLife.ts). The mountain, its arch
+ * and the forested slope are baked with the rest of the scenery (tools/worldgen/lib/gate.mjs).
  *
  * Everything is laid out in the gate's own frame (see gate.ts) with heights in world metres, and the
  * group that holds it is turned and moved to where the gate stands.
@@ -182,8 +182,8 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     owned.push(sign);
   }
 
-  // --- The ribbons and the birds ---------------------------------------------------------------
-  const life = createGateLife({ posts: built.posts, toLight: options.toLight, sun: options.sun, random: options.random });
+  // --- The ribbons, the birds and the pigeons --------------------------------------------------
+  const life = createGateLife({ posts: built.posts, toLight: options.toLight, sun: options.sun, random: options.random, shadeTint });
   group.add(life.group);
   owned.push(life);
 
@@ -305,9 +305,11 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   function update(time: number, camera: THREE.PerspectiveCamera): void {
     const [cameraX, cameraZ] = toLocal(camera.position.x, camera.position.z);
     const cameraY = camera.position.y;
-    life.update(time, cameraX, cameraZ);
     people.visible = Math.hypot(cameraX, cameraZ - 60) < PEOPLE_SEEN;
-    if (!people.visible) return;
+    if (!people.visible) {
+      life.update(time, cameraX, cameraZ, null);
+      return;
+    }
     let ducked = false;
     const dt = lastTime === null ? 0 : clamp(time - lastTime, 0, 0.1);
     const settle = lastTime === null ? 1 : 1 - Math.exp(-dt / 0.22);
@@ -326,6 +328,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     // Where the walker's feet are in the gate's frame, drawn or not.
     const walkerFeet = onFoot && walker?.parent ? walker.getWorldPosition(feetWorld) : null;
     const feetAt = walkerFeet ? [...toLocal(walkerFeet.x, walkerFeet.z), walkerFeet.y] : null;
+    life.update(time, cameraX, cameraZ, feetAt ? { x: feetAt[0], y: feetAt[2], z: feetAt[1] } : null);
     // The walker's emotes, which people near them join in with where they are catching ones.
     const emotes = onFoot && walker?.parent ? (walker.userData.emotes as EmoteTrack | undefined) : undefined;
     const joinSettle = lastTime === null ? 1 : 1 - Math.exp(-dt / JOIN_TIME);
