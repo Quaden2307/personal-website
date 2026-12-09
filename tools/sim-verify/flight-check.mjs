@@ -1461,6 +1461,35 @@ check("The wheel zooms in Roblox's steps, the camera gets there on a spring with
   return `in from 12.5 studs: ${steps.join(", ")}, then the walker's eyes; out again by 1, 2.5, 4.75, 8.13; within 2 cm of each new distance in ${fmt(slowest, 2)} s at most; no further than ${fmt(furthest)} m; a wall brings it in at once`;
 });
 
+check("A controller's right stick pressed in steps the zoom as Roblox's does: from where the walk starts to the walker's eyes, then 20 studs, 10 and the eyes again", () => {
+  const walker = { x: 0, y: 0, z: 0 };
+  const { camera } = walkCamera({ floor: () => 0 }, undefined, 16 / 9);
+  camera.reset(walker, 0);
+  camera.update(walker, 0);
+  const studs = () => camera.wanted / STUD;
+  const presses = [];
+  for (let press = 0; press < 5; press++) {
+    camera.padZoom();
+    presses.push(studs());
+  }
+  const cycle = [0, 20, 10, 0, 20];
+  expect(
+    presses.every((at, i) => Math.abs(at - cycle[i]) < 1e-9),
+    `from 12.5 studs the presses went to ${presses.map((at) => fmt(at, 2)).join(", ")} studs, not ${cycle.join(", ")}`,
+  );
+  expect(camera.firstPerson === false, "after the fifth press the view is still through the walker's eyes");
+  // Each press goes to the furthest stop nearer than where the camera is by more than half the way to the next one
+  // out: halfway from 20 studs to the furthest (54) is 37, from 10 to 20 is 15, and from the eyes (half a stud) to
+  // 10 is 5.25. From nearer than that it goes back out to 20.
+  const from = [[54, 20], [38, 20], [36, 10], [16, 10], [14, 0], [6, 0], [5, 20], [0, 20]];
+  for (const [start, to] of from) {
+    camera.setDistance(start * STUD);
+    camera.padZoom();
+    expect(Math.abs(studs() - to) < 1e-9, `a press from ${start} studs went to ${fmt(studs(), 2)}, not ${to}`);
+  }
+  return `from 12.5 studs: ${presses.map((at) => (at === 0 ? "eyes" : fmt(at, 0))).join(", ")}; from 54, 38, 36, 16, 14, 6, 5 and the eyes: ${from.map(([, to]) => (to === 0 ? "eyes" : to)).join(", ")}`;
+});
+
 check("Played with a finger the camera follows the walker round, as Roblox's does on a touch screen: not until 2 s after it was last turned by hand, not for a walker going nearly straight on, and never through their eyes", () => {
   const walk = { floor: () => 0 };
   const speed = 16 * STUD;

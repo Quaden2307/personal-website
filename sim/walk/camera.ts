@@ -62,6 +62,8 @@ const FIRST_PERSON_BELOW = 1;
 const FIRST_PERSON = 0.5;
 /** The furthest the wheel takes the camera (studs): about 15 m, from where the walker is small on the plaza. */
 const FARTHEST = 54;
+/** The distances a controller's R3 moves the camera between (studs), as Roblox's does: through the walker's eyes, near and far. */
+const PAD_ZOOMS = [0, 10, 20];
 /** Each click of the wheel changes the distance by one stud and this share of the distance. */
 const ZOOM_CURVATURE = 0.5;
 /** The spring that carries the camera to a new distance: its frequency (Hz). It is critically damped, so it never overshoots. */
@@ -288,6 +290,30 @@ export class WalkCamera {
       next = (this.zoom + out) / (1 - out * ZOOM_CURVATURE);
     }
     this.setZoom(next);
+  }
+
+  /**
+   * A controller's right stick pressed in (R3), as Roblox has it: the camera goes to the furthest of PAD_ZOOMS that
+   * is nearer than where it is by more than half the way to the next one out (or to FARTHEST, beyond the last), and
+   * from the nearest back to the furthest. From where a walk starts that is through the walker's eyes, then 20
+   * studs, 10, and the eyes again.
+   */
+  padZoom(): void {
+    let beyond = FARTHEST;
+    for (let i = PAD_ZOOMS.length - 1; i >= 0; i--) {
+      let level = PAD_ZOOMS[i];
+      if (beyond < level) continue;
+      if (level < FIRST_PERSON) {
+        level = FIRST_PERSON;
+        if (beyond === level) break;
+      }
+      if (this.zoom > level + (beyond - level) / 2) {
+        this.setZoom(level);
+        return;
+      }
+      beyond = level;
+    }
+    this.setZoom(PAD_ZOOMS[PAD_ZOOMS.length - 1]);
   }
 
   /** Asks for the camera `metres` from the head: nearer than the nearest it stands off, through the walker's eyes. */

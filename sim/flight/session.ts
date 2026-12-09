@@ -174,6 +174,8 @@ const SHADOW_GONE = 6;
 const SHADOW_FADE = 7;
 /** How far ahead of the plane's origin its main wheels stand (m, along its own -Z): what it turns about as its nose comes up on the ground. */
 const MAIN_WHEELS_AHEAD = -Math.max(...PLANE_FOOTPRINT.wheels.map((wheel) => wheel.z));
+/** Sliding along rock shakes a controller at most this often (s): a graze can come in step after step. */
+const BUMP_EVERY = 0.2;
 
 /**
  * The box around a vehicle's solid parts in its own frame, standing level at its origin (m): +X to its right, +Y up,
@@ -283,6 +285,8 @@ export class FlightSession implements Pilot {
   private parkedTime = 0;
   /** The box around the plane's solid parts in its own frame, worked out once: its underside is where the wheels stand. */
   private planeBox: Box3 | null = null;
+  /** Seconds until rock may shake the controller again (BUMP_EVERY). */
+  private bumpWait = 0;
 
   constructor(sim: Sim, host: HTMLElement) {
     this.sim = sim;
@@ -353,8 +357,17 @@ export class FlightSession implements Pilot {
       this.previous.yaw = s.yaw;
       this.previous.pitch = s.pitch;
     }
-    if (events.crashed) this.listener.onEvent?.("crash");
-    if (events.grazed) this.listener.onEvent?.("graze");
+    // A controller being played with shakes: hard in a crash, a short buzz on a graze.
+    this.bumpWait = Math.max(0, this.bumpWait - dt);
+    if (events.crashed) {
+      this.controls.rumble(1, 0.7, 0.45);
+      this.listener.onEvent?.("crash");
+    }
+    if (events.grazed) {
+      if (this.bumpWait === 0) this.controls.rumble(0.3, 0.8, 0.15);
+      this.bumpWait = BUMP_EVERY;
+      this.listener.onEvent?.("graze");
+    }
   }
 
   frame(blend: number, frameSeconds: number): void {

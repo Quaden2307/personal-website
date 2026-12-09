@@ -10,7 +10,7 @@ The simulator behind `/fly`: a small plane, a magic carpet or a Chinese dragon f
 | `sim/core/` | Start-up, the renderer, the frame loop, URL options, debug hooks, and `types.ts`, the contract every other part is written against |
 | `sim/flight/` | The flight model (`model.ts`), the vehicles as sets of numbers (`profile.ts`), what they look like (`vehicle-mesh.ts`, the plane in `plane.ts`, the dragon in `dragon/`), how they are lit (`lighting.ts`), the path flown lately (`path.ts`), which the dragon's body follows, and `session.ts`, which ties one flight together |
 | `sim/walk/` | The walk to the plane: how the walker moves and what they may stand on (`motion.ts`), the little cone-and-ball people (`figure.ts`), the walker and their shadow (`walker.ts`), the camera that circles them (`camera.ts`), where a visitor stands still on the walk, as views for the frame study to time (`views.ts`), and `session.ts`, which runs the visit from the plaza until the plane has taken off and then hands the frame loop to the flight |
-| `sim/input/` | Keyboard, mouse, trackpad and touch |
+| `sim/input/` | Keyboard, mouse, trackpad, touch and game controllers |
 | `sim/camera/` | The chase camera, and looking around with the mouse (`look.ts`) |
 | `components/sim/` | The page around the canvas: loading, the start card, the walk's prompts and ticket, speed and height, the pause menu and the tuning panel |
 | `sim/worlds/<id>/` | One folder per world. `greybox` is a plain test valley; `zhangjiajie` is the real setting. Its gate, where the visit starts on foot, is laid out in `gate.ts` (the arch, the stairs, the plaza, the booth, the people and the floor the walker may stand on; it imports nothing, so the bake and the checks load it too), built and drawn by `gateMasonry.ts`, `gateMaterials.ts` and `gateScene.ts`, and lit by `gateGlow.ts`; the mountain the arch goes through is baked with the rest of the rock (`tools/worldgen/lib/gate.mjs`) |
@@ -74,6 +74,23 @@ The controls are Roblox's, and so are the numbers behind them at its scale of 28
 | `Esc` or `P` | Pause and the menu: back to the start, and how fast the mouse or a finger turns the view (`Look speed`, kept between visits; 1.0 is Roblox's own) |
 | `R` | Back to where the walk starts, without a ticket |
 
+A game controller plays the walk as it plays Roblox, with Roblox's own numbers (`pollPad` in `sim/input/controls.ts`). Buttons are named as on an Xbox controller; the browser reads every controller in its standard layout, where A is the bottom face button (Cross on a PlayStation one). A browser shows the page a controller only once one of its buttons has been pressed.
+
+| On a controller | What it does |
+| --- | --- |
+| The left stick | Move, as `W` `A` `S` `D` do, by as much as it is pushed once it is past a fifth of its travel |
+| The right stick | Turn the view: nothing within a tenth of the middle, then on Roblox's curve, (e^2x − 1) / (e^2 − 1) of the rest, up to 240 degrees a second across at full tilt and 0.77 of that up and down, times `Look speed` |
+| The right stick pressed in (R3) | Zoom in steps between first person, 10 studs and 20 studs, as Roblox does: in to the furthest of them that the camera is more than halfway past on the way out to the next, and from first person back out to 20. From where the walk starts that goes first person, 20, 10, first person |
+| `A` | Jump. On the start card and in the pause menu it presses the button picked there, which is the one that starts or resumes until another is picked |
+| `R2`, held | Run |
+| `X` | Use what is in reach (Roblox's button for a prompt) |
+| `Start` | Pause |
+| `Back` | Back to where the walk starts |
+| The D-pad, or the left stick, on a card | Pick a button, a slider or a box on the start card or the pause menu, as on a console: up and down to the row above or below, left and right along the row. Left and right move a slider. Held, it moves on again after 0.4 s and then every 0.12 s |
+| `B` | Close the pause menu |
+
+While a controller is what was last played with, the start card, the hints, the prompt and the pause menu name its buttons; a key, a click or a finger takes them back to keys and fingers.
+
 The walker keeps to the floor the world allows, with a little room all round, in the air as on the ground, and slides along its edges and walls. A step up to 45 cm high is walked up, and the walker and the view are drawn climbing it over a moment rather than jolting; anything higher is a wall unless a jump clears it; a drop is walked off and fallen down. What stands on the floor is solid only up to its top, as a part is in Roblox, where the world gives one (`WalkToPlane.top`): a jump carries the walker over a lantern or a child, or lands them on top of it, or on a table or someone's head, from where they walk off and drop. A jump may land them on something up to a step higher than their feet had got to, as a Roblox character's legs catch a ledge, and that is drawn as a climb too. Their shadow stays on the floor round what they stand on. The camera circles the walker's head and, with a mouse, never turns by itself (played by finger it follows the walker round, as Roblox's does on a touch screen): only the visit's first view is chosen for the visitor, behind the walker and tilted so that the world's landmark, where it names one, is in the picture above their head. In a window taller than it is wide the camera starts twice as far back. Whatever comes between the camera and the walker brings it in closer at once, and it eases out again when the way is clear; with the camera within 1.25 studs of their head the walker shows by half or less, fading on Roblox's own curve and at its pace, and in first person only their shadow is drawn. Once in the air, `R` starts the flight again from the gate's takeoff point, and the pause menu has "Walk from the plaza again".
 
 ## Flying
@@ -92,6 +109,18 @@ With `walk=0`, or in a world without a walk, the flight starts in the air at the
 | `R` | Back to the starting point |
 | `V` | Switch between the plane, the magic carpet and the dragon |
 | `T` | The tuning panel |
+
+| On a controller | What it does |
+| --- | --- |
+| The left stick | Steer, as `W` `A` `S` `D` do, past a little dead zone in the middle |
+| The right stick | Look around the vehicle, up to 150 degrees a second. Let go and the view swings back |
+| `R2`, `L2` | Faster, slower, by as far as they are pressed. `L2` brings the carpet and the dragon down to a hover |
+| `R1`, `L1` | Slide right, left (the carpet and the dragon, while hovering) |
+| `Y` | Switch vehicle |
+| `Start` | Pause. The pause menu is played as on foot: the D-pad picks, `A` presses, `B` closes it |
+| `Back` | Back to the starting point |
+
+A controller that can shake does, where the browser lets it: hard in a crash, a short buzz on a scrape.
 
 A phone has no keys. Where a finger is the only pointer, the start card, the hints at the bottom of the view and the pause menu say what a finger does and leave the keys out (`touchOnly` and `pointerOnly` in `components/sim/FlightHud.module.css`). By finger a finger steers and the Faster and Slower buttons change speed (Slower brings the carpet and the dragon down to a hover); the vehicle is changed from the pause menu, and there is no sliding sideways. In a short window, such as a phone held sideways, the cards are laid out tighter so that they fit without scrolling.
 

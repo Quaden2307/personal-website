@@ -382,15 +382,17 @@ export class WalkSession implements Pilot {
     const controls = this.flight.controls;
     const look = controls.takeLook(this.lookInput);
     const wheel = controls.takeZoom();
+    const presses = controls.takePadZoom();
     const keys = controls.viewKeys(this.viewKeys);
     // Nothing turns the view while the walker is on their way aboard.
     if (this.stage !== "walking") return false;
     const yaw = look.yaw + keys.turn * KEY_TURN * frameSeconds;
     const clicks = wheel + keys.zoom * KEY_ZOOM * frameSeconds;
-    if (yaw === 0 && look.pitch === 0 && look.fingerPitch === 0 && clicks === 0) return false;
+    if (yaw === 0 && look.pitch === 0 && look.fingerPitch === 0 && clicks === 0 && presses === 0) return false;
     this.camera.turn(yaw, look.pitch);
     this.camera.tiltByFinger(look.fingerPitch);
     this.camera.zoomBy(clicks);
+    for (let i = 0; i < presses; i++) this.camera.padZoom();
     return true;
   }
 

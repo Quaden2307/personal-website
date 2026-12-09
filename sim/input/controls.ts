@@ -28,8 +28,11 @@ import type { WalkInput } from "../walk/motion";
  * One-off commands, as opposed to held controls. "use" is E or Enter, or on foot a click while the page holds the
  * mouse: take the ticket, board the plane. "freed" is not a key of ours: the browser gave the mouse back while it
  * was looking around on foot (Esc does that, and so does leaving the window), which the page takes as a pause.
+ * The "menu-" ones come from a game controller while a card is up (the start card or the pause menu): move to the
+ * next button on the card, press the one picked (A), close the pause menu (B).
  */
-export type ControlAction = "pause" | "reset" | "vehicle" | "tuning" | "use" | "freed";
+export type ControlAction = "pause" | "reset" | "vehicle" | "tuning" | "use" | "freed" | MenuAction;
+export type MenuAction = "menu-up" | "menu-down" | "menu-left" | "menu-right" | "menu-select" | "menu-back";
 
 export interface ControlOptions {
   /** Up on the keys pushes the nose down, as on a real stick. */
@@ -140,12 +143,50 @@ const CURVE = 1.5;
 /** A finger's stick pushed further out than this share of its travel runs. */
 const RUN_FROM = 0.92;
 
+/**
+ * A game controller, read in the browser's standard layout: the number of each button. A is the bottom face button
+ * (Cross on a PlayStation controller), B the right, X the left and Y the top; L2 and R2 are the triggers, L3 and R3
+ * the sticks pressed in.
+ */
+const PAD = { a: 0, b: 1, x: 2, y: 3, l1: 4, r1: 5, l2: 6, r2: 7, back: 8, start: 9, l3: 10, r3: 11, up: 12, down: 13, left: 14, right: 15 } as const;
+/** On foot the left stick walks as Roblox's does: nothing until it is pushed a fifth of the way, then as far as it is pushed. */
+const PAD_WALK_DEAD = 0.2;
+/**
+ * On foot the right stick turns the view as Roblox's does: nothing within a tenth of the middle, and from there a
+ * curve, (e^(2x) - 1) / (e^2 - 1) of the rest, up to 240 degrees a second across at full tilt and 0.77 of that up
+ * and down.
+ */
+const PAD_LOOK_DEAD = 0.1;
+const PAD_LOOK_CURVE = 2;
+const PAD_TURN = (240 * Math.PI) / 180;
+const PAD_TILT = PAD_TURN * 0.77;
+/** In the air: inside this much of the middle a stick does nothing (a worn one rests a little off it), and the right stick turns the view round the vehicle this fast at full tilt (rad/s). */
+const PAD_AIR_DEAD = 0.15;
+const PAD_AIR_LOOK = (150 * Math.PI) / 180;
+/** A trigger pressed further than this counts as held. */
+const PAD_TRIGGER = 0.4;
+/** Polls further apart than this (s), as after the page was hidden, count as this long. */
+const PAD_LONGEST_POLL = 0.1;
+/** On a card, the left stick points a way once pushed this far, and goes back to the middle under this. */
+const MENU_STICK = 0.5;
+const MENU_STICK_BACK = 0.3;
+/** On a card, a way held on the D-pad or the stick moves again after this long (s), then this often. */
+const MENU_REPEAT_AFTER = 0.4;
+const MENU_REPEAT_EVERY = 0.12;
+
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 
-function shaped(value: number): number {
+function shaped(value: number, dead = DEAD_ZONE): number {
   const size = Math.abs(value);
-  if (size <= DEAD_ZONE) return 0;
-  return Math.sign(value) * Math.pow((size - DEAD_ZONE) / (1 - DEAD_ZONE), CURVE);
+  if (size <= dead) return 0;
+  return Math.sign(value) * Math.pow(Math.min(1, (size - dead) / (1 - dead)), CURVE);
+}
+
+/** Roblox's curve for a stick that turns the view (PAD_LOOK_DEAD, PAD_LOOK_CURVE): -1 to 1 in, -1 to 1 out. */
+function padLookCurve(value: number): number {
+  const past = (Math.abs(value) - PAD_LOOK_DEAD) / (1 - PAD_LOOK_DEAD);
+  const curved = (Math.exp(PAD_LOOK_CURVE * past) - 1) / (Math.exp(PAD_LOOK_CURVE) - 1);
+  return Math.sign(value) * clamp(curved, 0, 1);
 }
 
 /** True when the key means something to the page element that has the focus, so flying must leave it alone. */
@@ -222,6 +263,33 @@ export class Controls {
   /** On foot: the fingers that look around, each with where it was last (client pixels). Two of them pinch. */
   private readonly lookFingers = new Map<number, { x: number; y: number }>();
 
+  // A game controller, read once a frame while one is connected (`pollPad`).
+  private padFrame: number | null = null;
+  /** When it was last read (ms, the animation frame's clock), or null before the first reading. */
+  private padTime: number | null = null;
+  /** The left stick as it is to be used (on foot with Roblox's dead zone, in the air shaped as a finger's stick is), +y up. */
+  private padX = 0;
+  private padY = 0;
+  /** The triggers, 0 to 1, and the shoulder buttons as a slide: R1 right, L1 left. */
+  private padFaster = 0;
+  private padSlower = 0;
+  private padSlide = 0;
+  private padJump = false;
+  /** A held while a menu was closed with it: it jumps only once let go and pressed again. */
+  private padJumpSpent = false;
+  /** In the air, the right stick is off its middle: the view is held turned, as with the mouse button down. */
+  private padLooking = false;
+  /** Presses of R3 not yet taken (`takePadZoom`). */
+  private padZoomPresses = 0;
+  /** Which buttons were down at the last reading, to tell a press from a hold. */
+  private padDown: boolean[] = [];
+  /** On a card: the way the D-pad or the left stick is held, and the time until it moves again (s). */
+  private menuWay: MenuAction | null = null;
+  private menuRepeat = 0;
+  /** The controller was the last thing used, rather than the keys, the mouse or a finger. */
+  private padUsed = false;
+  private onDevice: ((pad: boolean) => void) | null = null;
+
   constructor(
     private readonly host: HTMLElement,
     options: ControlOptions,
@@ -240,6 +308,10 @@ export class Controls {
     host.addEventListener("lostpointercapture", this.onPointerUp);
     host.addEventListener("contextmenu", this.onContextMenu);
     host.addEventListener("wheel", this.onWheel, { passive: false });
+    // A browser shows the page a controller only once a button on it has been pressed: that is the connected event.
+    window.addEventListener("gamepadconnected", this.onPadConnected);
+    window.addEventListener("gamepaddisconnected", this.onPadConnected);
+    this.onPadConnected();
   }
 
   setOptions(options: ControlOptions): void {
@@ -268,11 +340,15 @@ export class Controls {
       turn = shaped(this.stickX);
       pitch = shaped(this.stickY);
     }
+    if (turn === 0 && pitch === 0) {
+      turn = this.padX;
+      pitch = this.padY;
+    }
     out.turn = turn;
     out.pitch = this.options.invertPitch ? -pitch : pitch;
-    const buttons = (this.fasterButton ? 1 : 0) - (this.slowerButton ? 1 : 0);
+    const buttons = (this.fasterButton ? 1 : 0) - (this.slowerButton ? 1 : 0) + this.padFaster - this.padSlower;
     out.throttle = Math.max(-1, Math.min(1, down("ShiftLeft", "ShiftRight") - down("Space") + buttons));
-    out.strafe = down("KeyE") - down("KeyQ");
+    out.strafe = Math.max(-1, Math.min(1, down("KeyE") - down("KeyQ") + this.padSlide));
     return out;
   }
 
@@ -318,6 +394,7 @@ export class Controls {
    * follows the walker, as Roblox's does on a touch screen.
    */
   get byFinger(): boolean {
+    if (this.padUsed) return false;
     if (this.lastPointer !== null) return this.lastPointer === "touch";
     return this.touchOnly?.matches ?? false;
   }
@@ -348,10 +425,15 @@ export class Controls {
       // A finger pushed all the way runs.
       run = Math.hypot(this.stickX, this.stickY) > RUN_FROM;
     }
+    if (right === 0 && forward === 0) {
+      right = this.padX;
+      forward = this.padY;
+    }
     out.right = right;
     out.forward = forward;
-    out.run = run;
-    out.jump = held.has("Space") || this.jumpButton;
+    // On a controller R2 runs: full tilt of the stick is Roblox's walk.
+    out.run = run || this.padFaster > PAD_TRIGGER;
+    out.jump = held.has("Space") || this.jumpButton || this.padJump;
     return out;
   }
 
@@ -372,6 +454,33 @@ export class Controls {
     const clicks = this.zoomClicks;
     this.zoomClicks = 0;
     return clicks;
+  }
+
+  /** Hands over how many times R3 on a controller has been pressed since the last call: each moves the zoom on, as in Roblox. */
+  takePadZoom(): number {
+    const presses = this.padZoomPresses;
+    this.padZoomPresses = 0;
+    return presses;
+  }
+
+  /** True while a controller was the last thing used to play, rather than the keys, the mouse or a finger. */
+  get usingPad(): boolean {
+    return this.padUsed;
+  }
+
+  /** Tells the page when play moves to a controller or away from it, so it can name the controller's buttons. */
+  listenDevice(listener: ((pad: boolean) => void) | null): void {
+    this.onDevice = listener;
+  }
+
+  /**
+   * Shakes the controller being played with, where the browser can: `strong` and `weak` 0 to 1 (its heavy and
+   * light motors), for `seconds`. Nothing while the keys, the mouse or a finger are being used instead.
+   */
+  rumble(strong: number, weak: number, seconds: number): void {
+    if (!this.padUsed) return;
+    const actuator = this.findPad()?.vibrationActuator;
+    actuator?.playEffect?.("dual-rumble", { startDelay: 0, duration: seconds * 1000, strongMagnitude: strong, weakMagnitude: weak }).catch(() => {});
   }
 
   /** The page's jump button, for a touch screen: held or let go. */
@@ -395,7 +504,7 @@ export class Controls {
 
   /** Hands over the turn the mouse or a finger has asked for since the last call, and whether a button is still held. */
   takeLook(out: LookInput): LookInput {
-    out.held = this.lookPointer !== null;
+    out.held = this.lookPointer !== null || this.padLooking;
     out.yaw = this.lookYaw;
     out.pitch = this.lookPitch;
     out.fingerPitch = this.fingerPitch;
@@ -439,6 +548,11 @@ export class Controls {
     this.host.removeEventListener("lostpointercapture", this.onPointerUp);
     this.host.removeEventListener("contextmenu", this.onContextMenu);
     this.host.removeEventListener("wheel", this.onWheel);
+    window.removeEventListener("gamepadconnected", this.onPadConnected);
+    window.removeEventListener("gamepaddisconnected", this.onPadConnected);
+    if (this.padFrame !== null) window.cancelAnimationFrame(this.padFrame);
+    this.padFrame = null;
+    this.onDevice = null;
     if (this.askLater !== null) window.clearTimeout(this.askLater);
     this.askLater = null;
     if (document.pointerLockElement === this.host) document.exitPointerLock();
@@ -449,6 +563,7 @@ export class Controls {
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (keyBelongsToPage(event)) return;
+    this.usePad(false);
     const action = ACTION_KEYS[event.code];
     if (action) {
       event.preventDefault();
@@ -652,6 +767,7 @@ export class Controls {
 
   private readonly onPointerDown = (event: PointerEvent): void => {
     this.lastPointer = event.pointerType;
+    this.usePad(false);
     if (overPanel(event)) return;
     if (event.pointerType === "touch") {
       if (this.onFoot) {
@@ -710,6 +826,156 @@ export class Controls {
     }
     if (event.pointerId === this.lookPointer && (event.type !== "pointerup" || event.button === 0 || event.button === 2)) this.endLook();
   };
+
+  // ----- A game controller -------------------------------------------------------------
+
+  private readonly onPadConnected = (): void => {
+    if (this.findPad()) this.schedulePad();
+    else this.clearPad();
+  };
+
+  /** The controller to read: the first connected one in the standard layout, else the first connected at all. */
+  private findPad(): Gamepad | null {
+    const pads = typeof navigator.getGamepads === "function" ? navigator.getGamepads() : [];
+    let any: Gamepad | null = null;
+    for (const pad of pads) {
+      if (!pad || !pad.connected) continue;
+      if (pad.mapping === "standard") return pad;
+      any ??= pad;
+    }
+    return any;
+  }
+
+  private schedulePad(): void {
+    if (this.padFrame === null) this.padFrame = window.requestAnimationFrame(this.pollPad);
+  }
+
+  /** Lets go of everything the controller was holding. */
+  private clearPad(): void {
+    this.padX = 0;
+    this.padY = 0;
+    this.padFaster = 0;
+    this.padSlower = 0;
+    this.padSlide = 0;
+    this.padJump = false;
+    this.padLooking = false;
+    this.padDown = [];
+    this.padTime = null;
+    this.menuWay = null;
+  }
+
+  private usePad(on: boolean): void {
+    if (this.padUsed === on) return;
+    this.padUsed = on;
+    this.onDevice?.(on);
+  }
+
+  /**
+   * Reads the controller once a frame for as long as one is connected: its sticks and triggers into what `read`,
+   * `readWalk` and `takeLook` hand over, and its presses as one-off actions. On foot as in Roblox: the left stick
+   * walks, the right stick turns the view, A jumps, X uses what is in reach (Roblox's button for a prompt), R3
+   * moves the zoom on; and R2 runs. In the air the left stick steers, the right stick looks round the vehicle, R2
+   * and L2 are faster and slower, and R1 and L1 slide. Start pauses; Y changes the vehicle and Back starts again.
+   * While a card is up (the start card or the pause menu) the D-pad and the left stick move between its buttons, A
+   * presses the one picked, and B closes the pause menu.
+   */
+  private readonly pollPad = (time: number): void => {
+    this.padFrame = null;
+    const pad = this.findPad();
+    if (!pad) {
+      this.clearPad();
+      return;
+    }
+    const seconds = this.padTime === null ? 0 : Math.min(PAD_LONGEST_POLL, (time - this.padTime) / 1000);
+    this.padTime = time;
+    const axis = (i: number) => pad.axes[i] ?? 0;
+    const button = (i: number) => pad.buttons[i]?.value ?? 0;
+    const down = pad.buttons.map((b) => b.pressed);
+    // A press is a button down now that was up at the last reading.
+    const before = this.padDown;
+    const pressed = (i: number) => (down[i] ?? false) && !(before[i] ?? false);
+    this.padDown = down;
+
+    // Sticks: +x right; the browser's +y is down, turned here to +y up for the left stick.
+    const leftX = axis(0);
+    const leftY = -axis(1);
+    const rightX = axis(2);
+    const rightY = axis(3);
+    if (this.onFoot) {
+      const tilt = Math.hypot(leftX, leftY);
+      this.padX = tilt > PAD_WALK_DEAD ? clamp(leftX, -1, 1) : 0;
+      this.padY = tilt > PAD_WALK_DEAD ? clamp(leftY, -1, 1) : 0;
+      // Pushing the right stick right turns the view right (a negative yaw), and pushing it down tilts it down.
+      const speed = this.options.lookSpeed;
+      this.lookYaw -= padLookCurve(rightX) * PAD_TURN * speed * seconds;
+      this.lookPitch += padLookCurve(rightY) * PAD_TILT * speed * seconds;
+      this.padLooking = false;
+    } else {
+      this.padX = shaped(leftX, PAD_AIR_DEAD);
+      this.padY = shaped(leftY, PAD_AIR_DEAD);
+      const lookX = shaped(rightX, PAD_AIR_DEAD);
+      const lookY = shaped(rightY, PAD_AIR_DEAD);
+      this.padLooking = lookX !== 0 || lookY !== 0;
+      this.lookYaw -= lookX * PAD_AIR_LOOK * seconds;
+      this.lookPitch += lookY * PAD_AIR_LOOK * seconds;
+    }
+    this.padFaster = button(PAD.r2);
+    this.padSlower = this.onFoot ? 0 : button(PAD.l2);
+    this.padSlide = this.onFoot ? 0 : (down[PAD.r1] ? 1 : 0) - (down[PAD.l1] ? 1 : 0);
+    if (!down[PAD.a]) this.padJumpSpent = false;
+    this.padJump = this.onFoot && this.active && (down[PAD.a] ?? false) && !this.padJumpSpent;
+
+    const used =
+      down.some((b) => b) || Math.hypot(leftX, leftY) > PAD_WALK_DEAD || Math.hypot(rightX, rightY) > PAD_AIR_DEAD || this.padFaster > 0.1 || button(PAD.l2) > 0.1;
+    if (used) this.usePad(true);
+
+    if (pressed(PAD.start)) this.onAction("pause");
+    if (this.active) {
+      this.menuWay = null;
+    } else {
+      // A card is up: the D-pad or the left stick moves between its buttons, again and again while held, A presses
+      // the one picked (held on once the walk is under way, it is no jump) and B closes the pause menu.
+      const way = this.menuWayHeld(down, leftX, leftY);
+      if (way !== this.menuWay) {
+        this.menuWay = way;
+        this.menuRepeat = MENU_REPEAT_AFTER;
+        if (way !== null) this.onAction(way);
+      } else if (way !== null) {
+        this.menuRepeat -= seconds;
+        if (this.menuRepeat <= 0) {
+          this.menuRepeat += MENU_REPEAT_EVERY;
+          this.onAction(way);
+        }
+      }
+      if (pressed(PAD.a)) {
+        this.padJumpSpent = true;
+        this.onAction("menu-select");
+      } else if (pressed(PAD.b)) {
+        this.onAction("menu-back");
+      }
+    }
+    if (pressed(PAD.x)) this.onAction("use");
+    if (pressed(PAD.y)) this.onAction("vehicle");
+    if (pressed(PAD.back)) this.onAction("reset");
+    if (pressed(PAD.r3) && this.onFoot) this.padZoomPresses++;
+    this.schedulePad();
+  };
+
+  /**
+   * The way the D-pad or the left stick points while a card is up, or null. The stick points once pushed past
+   * MENU_STICK and goes on pointing until it comes back under MENU_STICK_BACK, so a stick held near the line does
+   * not flicker.
+   */
+  private menuWayHeld(down: readonly boolean[], x: number, y: number): MenuAction | null {
+    if (down[PAD.up]) return "menu-up";
+    if (down[PAD.down]) return "menu-down";
+    if (down[PAD.left]) return "menu-left";
+    if (down[PAD.right]) return "menu-right";
+    if (Math.hypot(x, y) < (this.menuWay === null ? MENU_STICK : MENU_STICK_BACK)) return null;
+    // Here +y is up.
+    if (Math.abs(y) >= Math.abs(x)) return y > 0 ? "menu-up" : "menu-down";
+    return x > 0 ? "menu-right" : "menu-left";
+  }
 
   private readonly onContextMenu = (event: Event): void => {
     // A menu popping up over the view would only get in the way of flying.

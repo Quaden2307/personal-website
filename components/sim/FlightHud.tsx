@@ -5,7 +5,7 @@ import type { Sim } from "@/sim/core/sim";
 import type { WalkToPlane } from "@/sim/core/types";
 import { vehicles } from "@/sim/flight/profile";
 import type { FlightOptions, FlightReadout, FlightSession } from "@/sim/flight/session";
-import { LOOK_SPEEDS, type ControlOptions, type Controls } from "@/sim/input/controls";
+import { LOOK_SPEEDS, type ControlOptions, type Controls, type MenuAction } from "@/sim/input/controls";
 import type { WalkPrompt, WalkReadout, WalkSession, WalkStage } from "@/sim/walk/session";
 import TuningPanel from "./TuningPanel";
 import styles from "./FlightHud.module.css";
@@ -22,6 +22,80 @@ const VEHICLE_NAME_TIME = 1600;
 
 function Key({ children }: { children: string }) {
   return <kbd className={styles.key}>{children}</kbd>;
+}
+
+// ----- A card (the start card or the pause menu) played with a game controller ---------------------------------
+
+/** Things on a card whose tops (or bottoms) lie within this of each other are on the same row (CSS pixels). */
+const SAME_ROW = 8;
+
+/** The card that is up, or null. */
+function openCard(): HTMLElement | null {
+  return document.querySelector<HTMLElement>("[data-sim-start], [data-sim-pause]");
+}
+
+/** What a controller can pick on a card: its buttons, links and inputs that are shown. */
+function pickable(card: HTMLElement): HTMLElement[] {
+  return [...card.querySelectorAll<HTMLElement>("button, a[href], input")].filter(
+    (item) => !(item as HTMLButtonElement).disabled && item.getClientRects().length > 0,
+  );
+}
+
+/** What is picked on the card, if anything is. */
+function picked(card: HTMLElement): HTMLElement | null {
+  const focused = document.activeElement;
+  return focused instanceof HTMLElement && card.contains(focused) && pickable(card).includes(focused) ? focused : null;
+}
+
+/** Moves a slider by `steps` of its own steps, telling the page as a hand on it would. */
+function nudgeSlider(slider: HTMLInputElement, steps: number): void {
+  const step = Number(slider.step) || 1;
+  const value = Math.min(Number(slider.max), Math.max(Number(slider.min), Math.round(Number(slider.value) / step + steps) * step));
+  // React keeps its own note of an input's value: set it past React, as the browser would, and say so as a hand would.
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(slider, String(Number(value.toFixed(6))));
+  slider.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+/**
+ * The D-pad or the left stick on a card, as on a console: up and down go to the nearest thing on the row above or
+ * below, left and right to the next thing along the row, and left and right on a slider move the slider. With
+ * nothing picked, the first thing on the card is.
+ */
+function moveOnCard(card: HTMLElement, action: MenuAction): void {
+  const items = pickable(card);
+  const from = picked(card);
+  if (!from) {
+    items[0]?.focus();
+    return;
+  }
+  const sideways = action === "menu-left" || action === "menu-right";
+  if (sideways && from instanceof HTMLInputElement && from.type === "range") {
+    nudgeSlider(from, action === "menu-right" ? 1 : -1);
+    return;
+  }
+  const a = from.getBoundingClientRect();
+  const ways: { item: HTMLElement; ahead: number; aside: number }[] = [];
+  for (const item of items) {
+    if (item === from) continue;
+    const b = item.getBoundingClientRect();
+    // How far on it lies the way asked (the gap between the two), and how far off to the side.
+    let ahead: number;
+    let aside = 0;
+    if (sideways) {
+      ahead = action === "menu-right" ? b.left - a.right : a.left - b.right;
+      // Along a row only: the two must share some height.
+      if (b.bottom <= a.top || b.top >= a.bottom) continue;
+    } else {
+      ahead = action === "menu-down" ? b.top - a.bottom : a.top - b.bottom;
+      aside = Math.max(0, a.left - b.right, b.left - a.right) + Math.abs((a.left + a.right) / 2 - (b.left + b.right) / 2) * 0.01;
+    }
+    if (ahead >= -2) ways.push({ item, ahead, aside });
+  }
+  // The next row (or the next thing along the row) first, then whatever on it lies nearest across.
+  const next = Math.min(...ways.map((way) => way.ahead));
+  let best: (typeof ways)[number] | null = null;
+  for (const way of ways) if (way.ahead <= next + SAME_ROW && (best === null || way.aside < best.aside)) best = way;
+  best?.item.focus();
 }
 
 /** A button a finger holds in the air for faster or slower, as Shift and Space are held on a keyboard. */
@@ -158,6 +232,84 @@ function WalkControlsList({ paused = false }: { paused?: boolean }) {
 }
 
 /**
+ * The controls on a game controller, which replace the lists for keys and for a finger while one is being played
+ * with: on foot Roblox's, in the air ours. Buttons are named as on an Xbox controller, as Roblox names them.
+ */
+function PadControlsList({ walking, hovers }: { walking: boolean; hovers: boolean }) {
+  if (walking) {
+    return (
+      <dl className={styles.controls} data-sim-pad-controls>
+        <dt>Move</dt>
+        <dd>The left stick</dd>
+        <dt>Look around</dt>
+        <dd>The right stick</dd>
+        <dt>Zoom</dt>
+        <dd>
+          Press the right stick in: to first person, then far, then near
+        </dd>
+        <dt>Jump</dt>
+        <dd>
+          <Key>A</Key>
+        </dd>
+        <dt>Run</dt>
+        <dd>
+          Hold <Key>R2</Key>
+        </dd>
+        <dt>Use</dt>
+        <dd>
+          <Key>X</Key>, at the ticket booth and at the plane
+        </dd>
+        <dt>Also</dt>
+        <dd>
+          <Key>Start</Key> pause, <Key>Back</Key> back to the start
+        </dd>
+        <dt>Menus</dt>
+        <dd>
+          The D-pad picks, <Key>A</Key> presses, <Key>B</Key> goes back
+        </dd>
+      </dl>
+    );
+  }
+  return (
+    <dl className={styles.controls} data-sim-pad-controls>
+      <dt>Steer</dt>
+      <dd>The left stick</dd>
+      <dt>Look around</dt>
+      <dd>The right stick. Let go and the view swings back.</dd>
+      <dt>Faster</dt>
+      <dd>
+        <Key>R2</Key>
+      </dd>
+      <dt>Slower</dt>
+      <dd>
+        <Key>L2</Key>
+        {hovers && ", all the way down to a hover"}
+      </dd>
+      {hovers && (
+        <>
+          <dt>Slide</dt>
+          <dd>
+            <Key>L1</Key> <Key>R1</Key> while hovering
+          </dd>
+        </>
+      )}
+      <dt>Vehicle</dt>
+      <dd>
+        <Key>Y</Key> switches between the plane, the magic carpet and the dragon
+      </dd>
+      <dt>Also</dt>
+      <dd>
+        <Key>Start</Key> pause, <Key>Back</Key> start again
+      </dd>
+      <dt>Menus</dt>
+      <dd>
+        The D-pad picks, <Key>A</Key> presses, <Key>B</Key> goes back
+      </dd>
+    </dl>
+  );
+}
+
+/**
  * Where the ticket booth lies from where the walk starts, in words for the start card: on a narrow screen such as
  * a phone held upright the booth can be out of the first view, and a walker who misses it climbs to the plane for
  * nothing.
@@ -210,6 +362,8 @@ export default function FlightHud({
   const [vehicleShown, setVehicleShown] = useState(0);
   // On foot the mouse looks around once the page holds it. Until the browser lets it, a note says how to get there.
   const [mouseWanted, setMouseWanted] = useState(false);
+  // Played with a game controller: the cards, hints and prompt name its buttons instead of keys.
+  const [usingPad, setUsingPad] = useState(() => flight.controls.usingPad);
   const phaseRef = useRef<Phase>("start");
   const stageRef = useRef<WalkStage>(stage);
 
@@ -254,7 +408,18 @@ export default function FlightHud({
       onAction(action) {
         const aloft = stageRef.current === "flying";
         if (action === "pause") go(phaseRef.current === "running" ? "paused" : "running");
-        else if (action === "freed") {
+        else if (action === "menu-select") {
+          // A presses what is picked on the card. With nothing picked it starts or resumes, as the card's first button would.
+          const card = openCard();
+          const item = card && picked(card);
+          if (!item) go(phaseRef.current === "running" ? "paused" : "running");
+          else if (!(item instanceof HTMLInputElement && item.type === "range")) item.click();
+        } else if (action === "menu-back") {
+          if (phaseRef.current === "paused") go("running");
+        } else if (action.startsWith("menu-")) {
+          const card = openCard();
+          if (card) moveOnCard(card, action as MenuAction);
+        } else if (action === "freed") {
           // Esc, or leaving the window, took the mouse back from looking around: that pauses the walk.
           if (phaseRef.current === "running") go("paused");
         } else if (action === "use") {
@@ -280,6 +445,11 @@ export default function FlightHud({
     });
     return () => flight.listen({});
   }, [flight, walk, go]);
+
+  useEffect(() => {
+    flight.controls.listenDevice(setUsingPad);
+    return () => flight.controls.listenDevice(null);
+  }, [flight]);
 
   // News from the walk: the ticket taken, the plane boarded, the visit started again.
   useEffect(() => {
@@ -461,7 +631,7 @@ export default function FlightHud({
   const hovers = vehicles[options.vehicle]?.minSpeed === 0;
 
   return (
-    <div className={styles.hud} data-phase={phase} data-stage={stage} onPointerUp={releaseFocus}>
+    <div className={styles.hud} data-phase={phase} data-stage={stage} data-pad={usingPad ? "" : undefined} onPointerUp={releaseFocus}>
       <div ref={flashRef} className={styles.flash} aria-hidden="true" />
 
       <div ref={stickRef} className={styles.stick} data-state="off" data-sim-stick aria-hidden="true">
@@ -516,7 +686,7 @@ export default function FlightHud({
         </div>
       )}
 
-      {phase === "running" && stage === "walking" && mouseWanted && (
+      {phase === "running" && stage === "walking" && mouseWanted && !usingPad && (
         <p className={`${styles.clickToLook} ${styles.pointerOnly}`} data-sim-click-to-look aria-live="polite">
           Click to look around with the mouse
         </p>
@@ -562,7 +732,7 @@ export default function FlightHud({
             <button type="button" className={styles.promptButton} data-sim-ui onClick={() => walk?.use()}>
               {/* The key is no use where a finger is the pointer: there the button itself is tapped. */}
               <span className={styles.pointerOnly}>
-                <Key>E</Key>
+                <Key>{usingPad ? "X" : "E"}</Key>
               </span>
               {promptText[prompt]}
             </button>
@@ -570,7 +740,26 @@ export default function FlightHud({
         </div>
       )}
 
-      {phase === "running" && flying && (
+      {phase === "running" && flying && usingPad && (
+        <p className={styles.hints} data-on={hintsShown} data-above="readout" aria-hidden="true">
+          <span>Left stick steers</span>
+          <span>Right stick looks</span>
+          <span>
+            <Key>R2</Key> faster
+          </span>
+          <span>
+            <Key>L2</Key> slower
+          </span>
+          <span>
+            <Key>Y</Key> vehicle
+          </span>
+          <span>
+            <Key>Start</Key> pause
+          </span>
+        </p>
+      )}
+
+      {phase === "running" && flying && !usingPad && (
         <p className={styles.hints} data-on={hintsShown} data-above="readout" aria-hidden="true">
           <span className={styles.pointerOnly}>
             <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key> steer
@@ -592,7 +781,23 @@ export default function FlightHud({
         </p>
       )}
 
-      {phase === "running" && stage === "walking" && prompt === null && (
+      {phase === "running" && stage === "walking" && prompt === null && usingPad && (
+        <p className={styles.hints} data-on={hintsShown} aria-hidden="true">
+          <span>Left stick moves</span>
+          <span>Right stick looks</span>
+          <span>
+            <Key>A</Key> jump
+          </span>
+          <span>
+            <Key>R2</Key> run
+          </span>
+          <span>
+            <Key>Start</Key> pause
+          </span>
+        </p>
+      )}
+
+      {phase === "running" && stage === "walking" && prompt === null && !usingPad && (
         <p className={styles.hints} data-on={hintsShown} aria-hidden="true">
           <span className={styles.pointerOnly}>
             <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key> move
@@ -627,12 +832,12 @@ export default function FlightHud({
                   ? "This is a prototype for tuning how flying feels. The scenery is a plain test valley; the real one comes later."
                   : `This is a prototype of flying through ${sim.world.name}. The scenery and the flying are both still being worked on.`}
             </p>
-            {walk ? <WalkControlsList /> : <ControlsList hovers={hovers} />}
+            {usingPad ? <PadControlsList walking={walk !== null} hovers={hovers} /> : walk ? <WalkControlsList /> : <ControlsList hovers={hovers} />}
             <div className={styles.actions}>
               <button type="button" className={`${styles.button} ${styles.primary}`} autoFocus onClick={() => go("running")}>
                 {walk ? "Start walking" : "Start flying"}
               </button>
-              <span className={`${styles.aside} ${styles.pointerOnly}`}>or press any key</span>
+              <span className={`${styles.aside} ${usingPad ? "" : styles.pointerOnly}`}>{usingPad ? "or press A" : "or press any key"}</span>
             </div>
           </section>
         </div>
@@ -674,7 +879,7 @@ export default function FlightHud({
               <output htmlFor="fly-look-speed">{options.lookSpeed.toFixed(1)}×</output>
             </div>
 
-            <WalkControlsList paused />
+            {usingPad ? <PadControlsList walking hovers={false} /> : <WalkControlsList paused />}
 
             <div className={styles.links}>
               <a className={styles.link} href="/">
@@ -739,7 +944,7 @@ export default function FlightHud({
               Invert up and down
             </label>
 
-            <ControlsList hovers={hovers} paused />
+            {usingPad ? <PadControlsList walking={false} hovers={hovers} /> : <ControlsList hovers={hovers} paused />}
 
             <div className={styles.links}>
               <button type="button" className={styles.link} onClick={() => setTuningOpen((open) => !open)}>

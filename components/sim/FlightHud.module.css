@@ -473,6 +473,14 @@
   outline-offset: 2px;
 }
 
+/* Played with a game controller, what has the focus is what A presses, so it is always ringed. */
+.hud[data-pad] button:focus,
+.hud[data-pad] a:focus,
+.hud[data-pad] input:focus {
+  outline: 2px solid var(--cream);
+  outline-offset: 2px;
+}
+
 /* ----- The start card and the pause menu ---------------------------------------------- */
 
 /* The cards sit in the upper part of the window, so the vehicle stays in sight below them. */
