@@ -2,8 +2,9 @@
 //
 // The checks know nothing of how a world lays out its walk to the plane. They
 // read what the world tells the walk (where it starts, the floor, the ticket,
-// the plane), find their own way across the floor with this, and walk it with
-// the keys. flight-check.mjs does so with the walking arithmetic alone, and
+// the plane), find their own way across the floor with this, and walk it as
+// someone at the keys and the mouse would: looking where they mean to go and
+// holding W. flight-check.mjs does so with the walking arithmetic alone, and
 // walk-check.mjs in the page.
 //
 // Each function here uses nothing from outside itself, so that walk-check.mjs
@@ -139,12 +140,15 @@ export function wayFinder(floor, maxStep) {
 }
 
 /**
- * What someone at the keys would hold to get from (fromX, fromZ), facing `heading` (radians: 0 north, positive
- * left), to (x, z): turn to face it, then go forward. Positive `turn` turns right, as in WalkInput.
+ * What someone at the keys and the mouse would do to get from (fromX, fromZ) to (x, z) while the view looks along
+ * `view` (radians, as a heading: 0 north, positive left): turn the view to look at the place, no faster than a
+ * hand moves a mouse, and hold W once it is nearly ahead. Returns the keys, as WalkInput has them, and how far to
+ * turn the view over the next `seconds` (`turn`: radians, positive to the left).
  */
-export function keysToward(fromX, fromZ, heading, x, z) {
+export function keysToward(fromX, fromZ, view, x, z, seconds) {
   const round = Math.PI * 2;
-  let off = Math.atan2(-(x - fromX), -(z - fromZ)) - heading;
+  let off = Math.atan2(-(x - fromX), -(z - fromZ)) - view;
   off -= round * Math.floor((off + Math.PI) / round);
-  return { forward: Math.abs(off) < 0.5 ? 1 : 0, turn: Math.max(-1, Math.min(1, -off * 4)) };
+  const most = 4 * seconds;
+  return { forward: Math.abs(off) < 0.5 ? 1 : 0, right: 0, turn: Math.max(-most, Math.min(most, off * Math.min(1, seconds * 10))) };
 }

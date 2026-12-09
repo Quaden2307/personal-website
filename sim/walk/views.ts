@@ -12,15 +12,16 @@
  *   stands on, facing the way the plane faces. At Zhangjiajie's gate that is
  *   the top of the stairs, looking through the arch.
  *
- * Each is the view the walk's own camera gives there once it has come to
- * rest (sim/walk/camera.ts), in a window of the same shape. The walker and the
- * plane are not in it: the study draws the scenery alone, as it does from the
- * air.
+ * Each is the view the walk's own camera starts a visit with there
+ * (sim/walk/camera.ts), in a window of the same shape and drawn from as near
+ * as the walk draws. The walker and the plane are not in it: the study draws
+ * the scenery alone, as it does from the air.
  */
 import * as THREE from "three/webgpu";
 import type { StudyView } from "../core/perf-study";
 import type { CollisionField, WalkToPlane } from "../core/types";
-import { WalkCamera, type ViewTurn, type WalkerView } from "./camera";
+import { NEAR, WalkCamera, type WalkerView } from "./camera";
+import { HEAD_MIDDLE } from "./motion";
 
 /** Behind the plane the floor is looked at from this far (m): nearer, the floor leaves out the plane's own outline. */
 const BEHIND_PLANE = 7;
@@ -34,14 +35,14 @@ const STANDS = 4;
 /** The walker stands this far in from the floor's end (m). */
 const FROM_END = 2;
 
-/** The view as the walk begins it: straight behind the walker, the mouse untouched. */
-const STRAIGHT: ViewTurn = { yaw: 0, pitch: 0 };
+/** Where a walker stands and which way they face (radians, as a heading). */
+type Standing = WalkerView & { heading: number };
 
 /**
  * Where a walker stands at the far end of the level floor behind the plane, facing the way the plane faces. Null
  * if there is no level floor behind the plane to stand on.
  */
-function behindThePlane(walk: WalkToPlane): WalkerView | null {
+function behindThePlane(walk: WalkToPlane): Standing | null {
   const [x, y, z] = walk.plane.position;
   const heading = walk.plane.heading;
   // The plane faces (-sin, -cos) of its heading, so its tail points along (sin, cos).
@@ -65,31 +66,28 @@ function behindThePlane(walk: WalkToPlane): WalkerView | null {
   return { x: standX, y: walk.floor(standX, standZ) ?? y, z: standZ, heading };
 }
 
-/** The view the walk's camera gives of a walker standing still at `walker`, with a near plane `near` metres out. */
-function viewOf(name: string, walker: WalkerView, walk: WalkToPlane, field: CollisionField | undefined, near: number): StudyView {
+/** The view the walk's camera starts with for a walker standing at `walker`. */
+function viewOf(name: string, walker: Standing, walk: WalkToPlane, field: CollisionField | undefined): StudyView {
   return {
     name,
     pose(aspect) {
-      // A camera of its own, so that working out the view moves nothing that is drawn. A new walk camera goes
-      // straight to where it would come to rest.
-      const camera = new THREE.PerspectiveCamera(50, aspect, near, near + 100);
-      new WalkCamera(camera, field, walk.floor, walk.landmark).update(walker, STRAIGHT, 0);
+      // A camera of its own, so that working out the view moves nothing that is drawn.
+      const camera = new THREE.PerspectiveCamera(50, aspect, NEAR, NEAR + 100);
+      const view = new WalkCamera(camera, field, walk, HEAD_MIDDLE);
+      view.reset(walker, walker.heading);
+      view.update(walker, 0);
       const toward = camera.getWorldDirection(new THREE.Vector3());
       const { x, y, z } = camera.position;
-      return { position: [x, y, z], target: [x + toward.x * 100, y + toward.y * 100, z + toward.z * 100], fov: camera.fov };
+      return { position: [x, y, z], target: [x + toward.x * 100, y + toward.y * 100, z + toward.z * 100], fov: camera.fov, near: NEAR };
     },
   };
 }
 
-/**
- * The views on foot the frame study measures on this walk. `field` is the world's rock, which the walk's camera
- * keeps out of, and `near` the near plane of the camera the world is drawn with (m), which decides how high the
- * walk's camera stands over floor close to it.
- */
-export function standingViews(walk: WalkToPlane, field: CollisionField | undefined, near: number): StudyView[] {
+/** The views on foot the frame study measures on this walk. `field` is the world's rock, which the walk's camera keeps out of. */
+export function standingViews(walk: WalkToPlane, field: CollisionField | undefined): StudyView[] {
   const [x, y, z] = walk.start.position;
-  const views = [viewOf("walk-start", { x, y, z, heading: walk.start.heading }, walk, field, near)];
+  const views = [viewOf("walk-start", { x, y, z, heading: walk.start.heading }, walk, field)];
   const gate = behindThePlane(walk);
-  if (gate) views.push(viewOf("walk-gate", gate, walk, field, near));
+  if (gate) views.push(viewOf("walk-gate", gate, walk, field));
   return views;
 }

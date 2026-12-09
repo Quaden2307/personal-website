@@ -128,6 +128,54 @@
   transform: translate(-50%, 0);
 }
 
+/* On foot, until the page holds the mouse: how to have it look around. Under the top edge, clear of the ticket and the corner buttons. */
+.clickToLook {
+  position: absolute;
+  top: 3.4rem;
+  left: 50%;
+  margin: 0;
+  padding: 0.45rem 1.1rem;
+  border-radius: 999px;
+  background-color: var(--glass);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  font-size: 0.95rem;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+/*
+ * The jump button on a touch screen, at the bottom right where the right thumb rests, as in Roblox. It keeps a
+ * finger's press to itself: no scrolling, no zooming, no selecting its word.
+ */
+.jump {
+  position: absolute;
+  right: max(1.5rem, env(safe-area-inset-right));
+  bottom: max(1.4rem, env(safe-area-inset-bottom));
+  inline-size: 4.6rem;
+  block-size: 4.6rem;
+  padding: 0;
+  border: 1.5px solid rgba(255, 255, 255, 0.7);
+  border-radius: 50%;
+  background-color: rgba(13, 18, 23, 0.42);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  color: inherit;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.jump:active {
+  background-color: rgba(232, 238, 242, 0.3);
+}
+
 /* The ticket in the walker's hand, once they have it: a stub and a line, top left. */
 .ticket {
   position: absolute;
@@ -473,6 +521,10 @@
 
   .controls.touchOnly {
     display: grid;
+  }
+
+  .jump.touchOnly {
+    display: block;
   }
 
   .pointerOnly {

@@ -170,6 +170,8 @@ export class Sim {
   private idling = false;
   /** Views the frame study measures besides the world's bookmarks: where a visitor on foot stands (offerStudyViews). */
   private readonly studyViews: StudyView[] = [];
+  /** How near the camera draws from as the world set it up (m), to put back after a view that draws from nearer. */
+  private worldNear = 1;
 
   private constructor(parts: SimParts) {
     this.host = parts.host;
@@ -254,6 +256,7 @@ export class Sim {
       started.resize();
       ctx.reportProgress(0, "Loading the world");
       await world.init(ctx);
+      started.worldNear = camera.near;
       started.pipeline = world.createPipeline?.(ctx) ?? null;
       started.placeCameraAtStart();
       if (started.governor) {
@@ -325,7 +328,16 @@ export class Sim {
       throw new Error(`The world "${this.world.id}" has no bookmark called "${name}". Known bookmarks: ${known}.`);
     }
     this.paused = true;
+    this.setNear(this.worldNear);
     this.setCamera(bookmark.position, bookmark.target, bookmark.fov);
+  }
+
+  /** From how near the camera draws (m). */
+  private setNear(near: number): void {
+    if (this.camera.near === near) return;
+    this.camera.near = near;
+    this.camera.updateProjectionMatrix();
+    this.stale = true;
   }
 
   setCamera(position: Vec3Tuple, target: Vec3Tuple, fov?: number): void {
@@ -504,7 +516,8 @@ export class Sim {
       return;
     }
     this.paused = true;
-    const { position, target, fov } = view.pose(this.camera.aspect);
+    const { position, target, fov, near } = view.pose(this.camera.aspect);
+    this.setNear(near ?? this.worldNear);
     this.setCamera(position, target, fov);
   }
 
@@ -520,7 +533,10 @@ export class Sim {
       asked: () => this.params.studyViews,
       goto: (view) => this.gotoStudyView(view),
       spawn: () => this.world.spawn,
-      place: (position, target, fov) => this.setCamera(position, target, fov),
+      place: (position, target, fov) => {
+        this.setNear(this.worldNear);
+        this.setCamera(position, target, fov);
+      },
       run: (on) => (on ? this.resume() : this.pause()),
       hold: (on) => {
         this.holding = on;

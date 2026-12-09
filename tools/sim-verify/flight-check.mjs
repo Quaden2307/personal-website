@@ -6,11 +6,12 @@
 // with what the plan promises: level flight stays level, a held turn is steady,
 // nothing but the pilot steers, the world's edge holds the plane in without
 // turning it, a crash puts it back somewhere safe. The walk to the plane is
-// arithmetic too, so it is walked here as well: from the plaza to the ticket
-// booth, up the stairs and to the plane, and into everything in the way. So is
-// the plane's run from the gate into the air, which is followed step by step,
-// and the camera that follows the walker, which must neither jump nor show
-// what lies under the floor.
+// arithmetic too, so it is walked here as well: the keys against the view and
+// the jump, which are Roblox's, then from the plaza to the ticket booth, up the
+// stairs and to the plane, and into and under everything in the way. So is the
+// plane's run from the gate into the air, which is followed step by step, and
+// the camera that circles the walker, which must zoom as Roblox's does and
+// never go under the floor, into rock or behind a wall.
 //
 //   npm run sim:flight-check
 //
@@ -31,8 +32,8 @@ const { BodyLine, PATH_LENGTH, RINGS, BODY_START, BODY_END } = await load("sim/f
 const { buildLayout, createCollision, SPAWN } = await load("sim/worlds/greybox/layout.ts");
 const { createRng } = await load("sim/core/rng.ts");
 const { planTakeoff, takeoffAt, emptyMoment } = await load("sim/flight/takeoff.ts");
-const { createWalkState, placeWalker, stepWalk, within, WALK } = await load("sim/walk/motion.ts");
-const { WalkCamera } = await load("sim/walk/camera.ts");
+const { createWalkState, placeWalker, stepWalk, within, WALK, HEAD_MIDDLE } = await load("sim/walk/motion.ts");
+const { WalkCamera, NEAR } = await load("sim/walk/camera.ts");
 const gate = await load("sim/worlds/zhangjiajie/gate.ts");
 const { createWalk } = gate;
 
@@ -741,15 +742,23 @@ check("At Zhangjiajie's gate the plane's way out is clear: along the run where t
 // ----- The walk to the plane -------------------------------------------------
 //
 // These checks know nothing of how the gate is laid out. They read only what the world tells the walk (where it
-// starts, the floor, the ticket, the plane), find their own way across the floor (way.mjs), and then walk it with
-// the keys.
+// starts, the floor, the ticket, the plane), find their own way across the floor (way.mjs), and then walk it as
+// someone at the keys and the mouse would.
+
+/** What the keys ask of the walker, for stepWalk: nothing held, the view looking north, unless `input` says otherwise. */
+const walkInput = (input = {}) => ({ right: 0, forward: 0, view: 0, run: false, jump: false, faceView: false, ...input });
+
+/** The least and the most a walker's feet may be above the floor under them (m): on it, or as high as a running jump off the top of the stairs carries them over the steps below. */
+const HIGHEST_FEET = 3.6;
 
 /**
- * Walks to each point of `way` in turn the way someone at the keys would: turning to face it, then going forward.
- * Stops as soon as `arrived()` is true, checking every step that the walker is on the floor and was not thrown up
- * or down. Returns the seconds it took, or null if `seconds` passed first. `each(state)` is called after every step.
+ * Walks to each point of `way` in turn the way someone at the keys and the mouse would: turning the view to look
+ * at it, then holding W. `eyes.view` is the way the view looks (radians, as a heading), and is left as the walk
+ * leaves it. Stops as soon as `arrived()` is true, checking every step that the walker is on the floor and was not
+ * thrown up or down. Returns the seconds it took, or null if `seconds` passed first. `each(state)` is called after
+ * every step.
  */
-function walkAlong(state, route, way, arrived, { run = false, seconds = 120, each = () => {} } = {}) {
+function walkAlong(state, route, way, arrived, eyes, { run = false, seconds = 120, each = () => {} } = {}) {
   let time = 0;
   for (let index = 0; index < way.length; index++) {
     const [x, z] = way[index];
@@ -760,7 +769,9 @@ function walkAlong(state, route, way, arrived, { run = false, seconds = 120, eac
       const dz = z - state.z;
       if (!last && Math.hypot(dx, dz) < 0.8) break;
       const before = state.y;
-      stepWalk(state, { ...keysToward(state.x, state.z, state.heading, x, z), run }, route.floor, STEP);
+      const keys = keysToward(state.x, state.z, eyes.view, x, z, STEP);
+      eyes.view += keys.turn;
+      stepWalk(state, walkInput({ forward: keys.forward, right: keys.right, view: eyes.view, run }), route.floor, STEP, route.headroom);
       time += STEP;
       expect(Math.abs(state.y - before) <= WALK.maxStep, `the walker jumped ${fmt(state.y - before, 2)} m in one step at ${fmt(state.x)}, ${fmt(state.z)}`);
       expect(route.floor(state.x, state.z) === state.y, `the walker is off the floor at ${fmt(state.x)}, ${fmt(state.z)}`);
@@ -770,17 +781,26 @@ function walkAlong(state, route, way, arrived, { run = false, seconds = 120, eac
   return arrived() ? time : null;
 }
 
-/** Runs straight ahead on `heading` from (x, z) for `seconds`, checking every step that the walker is on the floor. Returns the state it ends in. */
-function walkInto(route, [x, z], heading, seconds = 6, run = true) {
+/**
+ * Goes straight ahead on `heading` from (x, z) for `seconds`, with W held and the view looking that way, and
+ * with Space held as well if `jump`. Checks every step that the walker is over the floor, on it or no higher
+ * than a jump carries them, and under whatever roof is over them. Returns the state it ends in.
+ */
+function walkInto(route, [x, z], heading, seconds = 6, { run = true, jump = false } = {}) {
   const y = route.floor(x, z);
   expect(y !== null, `there is no floor at ${fmt(x)}, ${fmt(z)} to start from`);
   const state = createWalkState({ position: [x, y, z], heading });
+  const input = walkInput({ forward: 1, view: heading, run, jump });
   const steps = Math.round(seconds / STEP);
   for (let i = 0; i < steps; i++) {
-    stepWalk(state, { forward: 1, turn: 0, run }, route.floor, STEP);
+    stepWalk(state, input, route.floor, STEP, route.headroom);
     const floor = route.floor(state.x, state.z);
     expect(floor !== null, `the walker left the floor at ${fmt(state.x)}, ${fmt(state.z)}`);
-    expect(Math.abs(floor - state.y) < 1e-6, `the walker is ${fmt(state.y - floor, 2)} m off the floor at ${fmt(state.x)}, ${fmt(state.z)}`);
+    const feet = state.y - floor;
+    if (jump) expect(feet > -1e-6 && feet < HIGHEST_FEET, `the walker's feet are ${fmt(feet, 2)} m above the floor at ${fmt(state.x)}, ${fmt(state.z)}`);
+    else expect(Math.abs(feet) < 1e-6, `the walker is ${fmt(feet, 2)} m off the floor at ${fmt(state.x)}, ${fmt(state.z)}`);
+    const roof = route.headroom?.(state.x, state.z) ?? null;
+    if (roof !== null) expect(state.y + WALK.height <= floor + roof + 0.03, `the walker's head is ${fmt(state.y + WALK.height - floor - roof, 2)} m up through the roof at ${fmt(state.x)}, ${fmt(state.z)}`);
   }
   return state;
 }
@@ -791,6 +811,7 @@ function walkInto(route, [x, z], heading, seconds = 6, run = true) {
  */
 function walkTheVisit(route, run, every = 4) {
   const state = createWalkState(route.start);
+  const eyes = { view: route.start.heading };
   const stops = [[state.x, state.z]];
   let sinceStop = 0;
   const each = () => {
@@ -813,13 +834,138 @@ function walkTheVisit(route, run, every = 4) {
     // A way to a spot comfortably within reach, then walked until the walk itself says it is in reach.
     const way = findWay(places, [state.x, state.z], (x, y, z) => Math.hypot(x - tx, z - tz) <= leg.at.reach - 0.6 && Math.abs(y - ty) < 3);
     expect(way !== null, `there is no way across the floor from ${fmt(state.x)}, ${fmt(state.z)} to within reach of ${leg.name}`);
-    const time = walkAlong(state, route, way, () => within(state, leg.at.position, leg.at.reach), { run, each });
+    const time = walkAlong(state, route, way, () => within(state, leg.at.position, leg.at.reach), eyes, { run, each });
     expect(time !== null, `${run ? "running" : "walking"}, the walker never got within reach of ${leg.name}: stopped at ${fmt(state.x)}, ${fmt(state.y)}, ${fmt(state.z)}`);
     times.push(time);
     reached.push([state.x, state.z]);
   }
   return { state, times, stops, reached };
 }
+
+check("On foot the keys move the walker against the view, as in Roblox: W into the picture, S out of it, A and D across it, and the walker turns to face the way they go", () => {
+  const floor = () => 0;
+  const half = Math.SQRT1_2;
+  let tried = 0;
+  for (const view of [0, 1, 2.5, -2]) {
+    // The view looks along (-sin, -cos) of its heading, and its right hand points along (cos, -sin).
+    const ahead = [-Math.sin(view), -Math.cos(view)];
+    const right = [Math.cos(view), -Math.sin(view)];
+    const ways = [
+      ["W", { forward: 1 }, ahead],
+      ["S", { forward: -1 }, [-ahead[0], -ahead[1]]],
+      ["D", { right: 1 }, right],
+      ["A", { right: -1 }, [-right[0], -right[1]]],
+      ["W and D", { forward: 1, right: 1 }, [(ahead[0] + right[0]) * half, (ahead[1] + right[1]) * half]],
+      ["S and A", { forward: -1, right: -1 }, [-(ahead[0] + right[0]) * half, -(ahead[1] + right[1]) * half]],
+    ];
+    for (const [keys, held, [wayX, wayZ]] of ways) {
+      // They start facing some other way, standing still.
+      const state = createWalkState({ position: [0, 0, 0], heading: view + 2 });
+      const input = walkInput({ ...held, view });
+      for (let i = 0; i < 1 / STEP; i++) stepWalk(state, input, floor, STEP);
+      const along = state.x * wayX + state.z * wayZ;
+      const across = state.x * wayZ - state.z * wayX;
+      expect(Math.abs(state.speed - WALK.walk) < 1e-6, `holding ${keys} the walker goes ${fmt(state.speed, 2)} m/s, not ${fmt(WALK.walk, 2)}`);
+      expect(along > WALK.walk * 0.9 && along <= WALK.walk + 1e-6, `holding ${keys} for a second with the view at ${fmt(view * DEG, 0)}° took the walker ${fmt(along, 2)} m the way the keys point`);
+      expect(Math.abs(across) < 1e-6, `holding ${keys} the walker drifted ${fmt(across, 3)} m to one side`);
+      const facing = Math.abs(wrapAngle(Math.atan2(-wayX, -wayZ) - state.heading));
+      expect(facing < 0.01, `after a second of ${keys} the walker faces ${fmt(facing * DEG)}° away from the way they are going`);
+      tried++;
+    }
+  }
+  // Up to speed and stopped again in about a tenth of a second, and turned to face the way within a third.
+  const state = createWalkState({ position: [0, 0, 0], heading: Math.PI });
+  let upToSpeed = null;
+  let faced = null;
+  for (let i = 0; i < 1 / STEP; i++) {
+    stepWalk(state, walkInput({ forward: 1 }), floor, STEP);
+    if (upToSpeed === null && state.speed >= WALK.walk - 1e-9) upToSpeed = (i + 1) * STEP;
+    if (faced === null && Math.abs(wrapAngle(state.heading)) < 0.05) faced = (i + 1) * STEP;
+  }
+  let stopped = null;
+  for (let i = 0; i < 1 / STEP && stopped === null; i++) {
+    stepWalk(state, walkInput(), floor, STEP);
+    if (state.speed === 0) stopped = (i + 1) * STEP;
+  }
+  expect(upToSpeed !== null && upToSpeed < 0.15, `the walker takes ${upToSpeed === null ? "over a second" : `${fmt(upToSpeed, 2)} s`} to reach a walk`);
+  expect(stopped !== null && stopped < 0.15, `the walker takes ${stopped === null ? "over a second" : `${fmt(stopped, 2)} s`} to stop`);
+  expect(faced !== null && faced < 0.35, `facing the other way, the walker takes ${faced === null ? "over a second" : `${fmt(faced, 2)} s`} to turn round`);
+  // Shift runs.
+  for (let i = 0; i < 1 / STEP; i++) stepWalk(state, walkInput({ forward: 1, run: true }), floor, STEP);
+  expect(Math.abs(state.speed - WALK.run) < 1e-6, `with Shift held the walker goes ${fmt(state.speed, 2)} m/s, not ${fmt(WALK.run, 2)}`);
+  // Through their own eyes they face the way the view looks, and step sideways and back without turning.
+  const eyes = createWalkState({ position: [0, 0, 0], heading: 2 });
+  for (const held of [{ right: 1 }, { forward: -1 }, { right: -1, forward: 1 }]) {
+    for (let i = 0; i < 0.5 / STEP; i++) {
+      stepWalk(eyes, walkInput({ ...held, view: 0.4, faceView: true }), floor, STEP);
+      expect(eyes.heading === 0.4, "seen through their own eyes, the walker does not face the way the view looks");
+    }
+  }
+  return `${tried} ways of holding the keys with the view looking four ways: ${fmt(WALK.walk, 2)} m/s the way the keys point every time, facing it; up to speed in ${fmt(upToSpeed, 2)} s, stopped in ${fmt(stopped, 2)} s, turned right round in ${fmt(faced, 2)} s; ${fmt(WALK.run)} m/s with Shift`;
+});
+
+check("A jump is Roblox's: 1.8 m up and half a second long, again on landing for as long as Space is held, and no higher than the roof overhead", () => {
+  const floor = () => 0;
+  // One press, standing still.
+  const state = createWalkState({ position: [0, 0, 0], heading: 0 });
+  let peak = 0;
+  let steps = 0;
+  stepWalk(state, walkInput({ jump: true }), floor, STEP);
+  for (steps = 1; !state.grounded && steps < 1000; steps++) {
+    peak = Math.max(peak, state.y);
+    stepWalk(state, walkInput(), floor, STEP);
+  }
+  const height = (WALK.jump * WALK.jump) / (2 * WALK.gravity);
+  const time = (2 * WALK.jump) / WALK.gravity;
+  expect(Math.abs(height - 1.784) < 0.01 && Math.abs(time - 0.51) < 0.005, `the walker's jump is set to ${fmt(height, 2)} m in ${fmt(time, 2)} s, not Roblox's 1.78 m in 0.51 s`);
+  expect(Math.abs(peak - height) < 0.01, `a jump carried the feet ${fmt(peak, 2)} m up, not ${fmt(height, 2)}`);
+  expect(Math.abs(steps * STEP - time) <= 2 * STEP, `a jump lasted ${fmt(steps * STEP, 2)} s, not ${fmt(time, 2)}`);
+  expect(state.y === 0 && state.vy === 0 && state.jumps === 1 && state.landings === 1, "after a jump the walker is not standing on the floor again");
+  // Held: up again the moment they land.
+  for (let i = 0; i < 2.2 / STEP; i++) stepWalk(state, walkInput({ jump: true }), floor, STEP);
+  expect(state.jumps === 6, `with Space held for 2.2 s the walker jumped ${state.jumps - 1} times, not 5`);
+  // A jump from a walk goes as far as the walk would have: the keys move the walker the same in the air.
+  const walking = createWalkState({ position: [0, 0, 0], heading: 0 });
+  for (let i = 0; i < 0.5 / STEP; i++) stepWalk(walking, walkInput({ forward: 1 }), floor, STEP);
+  const from = walking.z;
+  stepWalk(walking, walkInput({ forward: 1, jump: true }), floor, STEP);
+  let inAir = 1;
+  for (; !walking.grounded && inAir < 1000; inAir++) stepWalk(walking, walkInput({ forward: 1 }), floor, STEP);
+  const carried = from - walking.z;
+  expect(Math.abs(carried - WALK.walk * inAir * STEP) < 1e-6, `a jump from a walk carried the walker ${fmt(carried, 2)} m, not the ${fmt(WALK.walk * inAir * STEP, 2)} m a walk covers in that time`);
+  // Under a roof 2 m up, the head stops at it.
+  const under = createWalkState({ position: [0, 0, 0], heading: 0 });
+  let top = 0;
+  for (let i = 0; i < 1 / STEP; i++) {
+    stepWalk(under, walkInput({ jump: true }), floor, STEP, () => 2);
+    top = Math.max(top, under.y + WALK.height);
+  }
+  expect(top <= 2 + 1e-9 && top > 1.99, `under a roof 2 m up, the top of the walker's head reached ${fmt(top, 2)} m`);
+  // A ledge a metre high ahead: a wall to walk into, and something to jump onto. Heading 0 faces -Z.
+  const ledge = (x, z) => (z < -3 ? 1 : 0);
+  const atWall = createWalkState({ position: [0, 0, 0], heading: 0 });
+  for (let i = 0; i < 3 / STEP; i++) stepWalk(atWall, walkInput({ forward: 1 }), ledge, STEP);
+  expect(atWall.y === 0 && atWall.z > -3 && atWall.z < -3 + WALK.radius + 0.05, `walking at a ledge a metre high, the walker ended at z ${fmt(atWall.z, 2)}, ${fmt(atWall.y, 2)} m up`);
+  const onto = createWalkState({ position: [0, 0, 0], heading: 0 });
+  for (let i = 0; i < 3 / STEP; i++) stepWalk(onto, walkInput({ forward: 1, jump: true }), ledge, STEP);
+  for (let i = 0; i < 1 / STEP; i++) stepWalk(onto, walkInput(), ledge, STEP);
+  expect(onto.y === 1 && onto.z < -3 && onto.grounded, `jumping at a ledge a metre high, the walker ended at z ${fmt(onto.z, 2)}, ${fmt(onto.y, 2)} m up`);
+  // A step no higher than a stride is walked up, and a drop is walked off and fallen down.
+  const step = (x, z) => (z < -3 ? 0.3 : 0);
+  const up = createWalkState({ position: [0, 0, 0], heading: 0 });
+  for (let i = 0; i < 2 / STEP; i++) stepWalk(up, walkInput({ forward: 1 }), step, STEP);
+  expect(up.y === 0.3 && up.jumps === 0, `a step 0.3 m high stopped the walker at z ${fmt(up.z, 2)}`);
+  const drop = (x, z) => (z < -3 ? -2 : 0);
+  const off = createWalkState({ position: [0, 0, 0], heading: 0 });
+  let fell = 0;
+  for (let i = 0; i < 2 / STEP; i++) {
+    stepWalk(off, walkInput({ forward: 1 }), drop, STEP);
+    if (!off.grounded) fell++;
+  }
+  expect(off.y === -2 && off.grounded && off.landings === 1 && off.jumps === 0, `walking off a drop of 2 m, the walker ended ${fmt(off.y, 2)} m up`);
+  expect(Math.abs(fell * STEP - Math.sqrt(4 / WALK.gravity)) <= 2 * STEP, `the walker took ${fmt(fell * STEP, 2)} s to fall 2 m, not ${fmt(Math.sqrt(4 / WALK.gravity), 2)}`);
+  return `${fmt(peak, 2)} m up in ${fmt(steps * STEP, 2)} s; five jumps in 2.2 s with Space held; ${fmt(carried, 2)} m covered by a jump from a walk; stopped by a roof; onto a ledge a metre high that walking cannot climb; down a 2 m drop in ${fmt(fell * STEP, 2)} s`;
+});
 
 check("On foot at Zhangjiajie's gate, the walk from where it starts reaches the ticket booth, climbs to the gate and gets to the plane", () => {
   const route = createWalk();
@@ -843,19 +989,26 @@ check("On foot at Zhangjiajie's gate, the walk from where it starts reaches the 
   return `start to ticket to plane: ${notes.join(", ")}; the plane then leaves from ${takeoff.position.map((v) => fmt(v)).join(", ")} at ${takeoff.speed} m/s`;
 });
 
-check("On foot, the walker cannot leave the floor: running every way from all along the walk, at the booth and at the plane", () => {
+check("On foot, the walker cannot leave the floor: running and jumping every way from all along the walk, at the booth and at the plane", () => {
   const route = createWalk();
   const { stops, reached } = walkTheVisit(route, false);
   const tried = [];
-  // Eight ways from where the walker stood every few seconds of the walk: off edges, down the sides of stairs, into walls and people.
+  // Eight ways from where the walker stood every few seconds of the walk, on foot and jumping all the way: off
+  // edges, down the sides of stairs, into walls and people.
   for (const [x, z] of stops) {
-    for (let k = 0; k < 8; k++) tried.push(walkInto(route, [x, z], (k / 8) * Math.PI * 2, 8));
+    for (let k = 0; k < 8; k++) {
+      tried.push(walkInto(route, [x, z], (k / 8) * Math.PI * 2, 8));
+      tried.push(walkInto(route, [x, z], (k / 8) * Math.PI * 2, 8, { jump: true }));
+    }
   }
   // At the booth's window from where the ticket came within reach, straight and at a slant.
   const [bx, , bz] = route.ticket.position;
   const [atBoothX, atBoothZ] = reached[0];
   const toBooth = Math.atan2(-(bx - atBoothX), -(bz - atBoothZ));
-  for (const slant of [0, 0.6, -0.6]) tried.push(walkInto(route, [atBoothX, atBoothZ], toBooth + slant, 6));
+  for (const slant of [0, 0.6, -0.6]) {
+    tried.push(walkInto(route, [atBoothX, atBoothZ], toBooth + slant, 6));
+    tried.push(walkInto(route, [atBoothX, atBoothZ], toBooth + slant, 6, { jump: true }));
+  }
   // At the plane from every side there is floor on.
   const [px, , pz] = route.plane.position;
   let sides = 0;
@@ -864,22 +1017,55 @@ check("On foot, the walker cannot leave the floor: running every way from all al
     const x = px + Math.cos(angle) * 12;
     const z = pz + Math.sin(angle) * 12;
     if (route.floor(x, z) === null) continue;
-    const end = walkInto(route, [x, z], Math.atan2(-(px - x), -(pz - z)), 6);
-    expect(Math.hypot(end.x - px, end.z - pz) > 1, `the walker walked into the plane, to ${fmt(end.x)}, ${fmt(end.z)}`);
-    tried.push(end);
+    for (const jump of [false, true]) {
+      const end = walkInto(route, [x, z], Math.atan2(-(px - x), -(pz - z)), 6, { jump });
+      expect(Math.hypot(end.x - px, end.z - pz) > 1, `the walker ${jump ? "jumped" : "walked"} into the plane, to ${fmt(end.x)}, ${fmt(end.z)}`);
+      tried.push(end);
+    }
     sides++;
   }
   expect(sides >= 3, `there is floor on only ${sides} of eight sides of the plane, 12 m from it`);
-  // Wherever they ended up, they have room to stand and can still walk away.
+  // Wherever they ended up, they have floor under them and can still walk away.
   for (const end of tried) {
     const y = route.floor(end.x, end.z);
-    expect(y !== null && Math.abs(y - end.y) < 1e-6, `the walker ended off the floor at ${fmt(end.x)}, ${fmt(end.z)}`);
+    expect(y !== null && end.y >= y - 1e-6, `the walker ended off the floor at ${fmt(end.x)}, ${fmt(end.z)}`);
     const back = { ...end };
-    placeWalker(back, [end.x, end.y, end.z], end.heading + Math.PI);
-    for (let i = 0; i < 2 / STEP; i++) stepWalk(back, { forward: 1, turn: 0, run: false }, route.floor, STEP);
+    placeWalker(back, [end.x, y, end.z], end.heading + Math.PI);
+    for (let i = 0; i < 2 / STEP; i++) stepWalk(back, walkInput({ forward: 1, view: back.heading }), route.floor, STEP, route.headroom);
     expect(Math.hypot(back.x - end.x, back.z - end.z) > 2, `the walker is stuck at ${fmt(end.x)}, ${fmt(end.z)}: turned round, they got ${fmt(Math.hypot(back.x - end.x, back.z - end.z))} m in 2 s`);
   }
-  return `ran ${tried.length} ways from ${stops.length} places along the walk, at the booth and at ${sides} sides of the plane: held on the floor every time, and walked away again`;
+  return `went ${tried.length} ways, half of them jumping, from ${stops.length} places along the walk, at the booth and at ${sides} sides of the plane: held over the floor every time, and walked away again`;
+});
+
+check("At Zhangjiajie's gate a jump never takes the walker's head up through a roof: under the booth's eaves, its lanterns and the pavilions", () => {
+  const route = createWalk();
+  expect(typeof route.headroom === "function", "the gate does not say what hangs over its floor");
+  const { PLAZA } = gate;
+  // Everywhere on the plaza with a roof over it: a jump on the spot, and a run through it from four sides, jumping.
+  let places = 0;
+  let lowest = Infinity;
+  for (let gx = -PLAZA.halfWidth; gx <= PLAZA.halfWidth; gx += 0.5) {
+    for (let gz = PLAZA.north; gz <= PLAZA.south; gz += 0.5) {
+      const [x, z] = gate.toWorld(gx, gz);
+      const floor = route.floor(x, z);
+      const roof = route.headroom(x, z);
+      if (floor === null || roof === null) continue;
+      places++;
+      lowest = Math.min(lowest, roof);
+      walkInto(route, [x, z], 0, 0.6, { run: false, jump: true });
+      if (places % 7 !== 0) continue;
+      for (let k = 0; k < 4; k++) {
+        const heading = gate.HEADING + (k / 4) * Math.PI * 2;
+        // From 4 m short of it, toward it: a heading h faces (-sin h, -cos h).
+        const fromX = x + Math.sin(heading) * 4;
+        const fromZ = z + Math.cos(heading) * 4;
+        if (route.floor(fromX, fromZ) !== null) walkInto(route, [fromX, fromZ], heading, 2.5, { jump: true });
+      }
+    }
+  }
+  expect(places > 50, `only ${places} places on the plaza have a roof over them`);
+  expect(lowest < WALK.height + (WALK.jump * WALK.jump) / (2 * WALK.gravity), "no roof at the gate is low enough for a jump to reach");
+  return `${places} places under a roof, the lowest ${fmt(lowest, 2)} m over the floor: the head stayed under it in every jump, on the spot and running through`;
 });
 
 check("Walking at a slant into an edge, whichever way the edge lies, the walker slides along it", () => {
@@ -891,10 +1077,12 @@ check("Walking at a slant into an edge, whichever way the edge lies, the walker 
     const nz = Math.sin(lies / DEG);
     const floor = (x, z) => (x * nx + z * nz <= 0 ? 0 : null);
     const walkFrom = (wx, wz, seconds) => {
-      const state = createWalkState({ position: [-nx * 2, 0, -nz * 2], heading: Math.atan2(-wx, -wz) });
+      const heading = Math.atan2(-wx, -wz);
+      const state = createWalkState({ position: [-nx * 2, 0, -nz * 2], heading });
+      const input = walkInput({ forward: 1, view: heading });
       const places = [];
       for (let i = 0; i < seconds / STEP; i++) {
-        stepWalk(state, { forward: 1, turn: 0, run: false }, floor, STEP);
+        stepWalk(state, input, floor, STEP);
         expect(floor(state.x, state.z) !== null, `the walker left the floor over an edge lying at ${lies}°`);
         places.push([state.x, state.z]);
       }
@@ -927,16 +1115,20 @@ check("Walking at a slant into an edge, whichever way the edge lies, the walker 
   return `${tried} slants into edges lying 12 ways: along the edge within ${fmt(widest, 3)} m/s of a slide every time; straight at it the walker stops`;
 });
 
-// The camera on foot. A sixtieth of a second a frame, in a wide window and on a phone held upright.
+// ----- The camera on foot --------------------------------------------------------
+//
+// A sixtieth of a second a frame, in a wide window and on a phone held upright.
 const FRAME = 1 / 60;
 const WINDOWS = [
   ["a wide window", 1920 / 929],
   ["a phone held upright", 390 / 844],
 ];
+/** Metres to one of Roblox's studs, as the walk has it. */
+const STUD = 0.28;
 
 /**
  * A stand-in for the page's camera: the walk's camera only moves it, aims it and reads the shape of its view. It
- * draws nothing nearer than `near` metres, 2 as at Zhangjiajie's gate.
+ * comes drawing nothing nearer than `near` metres, 2 as Zhangjiajie sets it for flying.
  */
 function standInCamera(aspect, near = 2) {
   return {
@@ -962,20 +1154,28 @@ function standInCamera(aspect, near = 2) {
   };
 }
 
+/** The walk's camera on a stand-in for the page's, for a walk laid out as `route` in rock `field`. */
+function walkCamera(route, field, aspect) {
+  const eye = standInCamera(aspect);
+  return { eye, camera: new WalkCamera(eye, field, route, HEAD_MIDDLE) };
+}
+
+/** The way the stand-in camera looks, as a unit vector. */
+function lookingAlong(eye) {
+  const way = [eye.aim[0] - eye.position.x, eye.aim[1] - eye.position.y, eye.aim[2] - eye.position.z];
+  const length = Math.hypot(...way);
+  return way.map((v) => v / length);
+}
+
 /**
  * How far under the floor the bottom edge of the view dips before the near plane, metres: 0 if nowhere. Where it
  * does, the floor there is too near to be drawn and whatever lies under it shows along the bottom of the screen.
  */
 function floorCut(eye, floor) {
   const { x, y, z } = eye.position;
-  let fx = eye.aim[0] - x;
-  let fy = eye.aim[1] - y;
-  let fz = eye.aim[2] - z;
-  const length = Math.hypot(fx, fy, fz);
-  fx /= length;
-  fy /= length;
-  fz /= length;
+  const [fx, fy, fz] = lookingAlong(eye);
   const level = Math.hypot(fx, fz);
+  if (level < 1e-6) return 0;
   const tanUp = Math.tan((eye.fov * Math.PI) / 360);
   const tanAcross = tanUp * eye.aspect;
   let deepest = 0;
@@ -984,7 +1184,7 @@ function floorCut(eye, floor) {
     const ax = fx + ((fx * fy) / level) * tanUp - (fz / level) * tanAcross * side;
     const ay = fy - level * tanUp;
     const az = fz + ((fz * fy) / level) * tanUp + (fx / level) * tanAcross * side;
-    for (let depth = 0.1; depth <= eye.near + 1e-9; depth += 0.1) {
+    for (let depth = 0.02; depth <= eye.near + 1e-9; depth += 0.02) {
       const under = floor(x + ax * depth, z + az * depth);
       if (under !== null) deepest = Math.max(deepest, under - (y + ay * depth));
     }
@@ -992,89 +1192,315 @@ function floorCut(eye, floor) {
   return deepest;
 }
 
-/**
- * Follows a walker through `steps`, each a place in the gate's frame and a heading, a frame apart. Returns the
- * most the camera's height over the walker's feet and its distance from them changed in one frame, and the
- * deepest the bottom of its view cut the floor.
- */
-function followWalker(route, steps, aspect) {
-  const eye = standInCamera(aspect);
-  const camera = new WalkCamera(eye, zhangjiajie.collision, route.floor, route.landmark);
-  const most = { height: 0, distance: 0, cut: 0 };
-  let last = null;
-  steps.forEach(([gx, gz, heading], i) => {
-    const [x, z] = gate.toWorld(gx, gz);
-    const y = route.floor(x, z);
-    expect(y !== null, `the check's own path leaves the floor at ${fmt(gx)}, ${fmt(gz)} in the gate's frame`);
-    camera.update({ x, y, z, heading }, { yaw: 0, pitch: 0 }, i === 0 ? 0 : FRAME);
-    const now = { height: eye.position.y - y, distance: Math.hypot(eye.position.x - x, eye.position.z - z) };
-    if (last) {
-      most.height = Math.max(most.height, Math.abs(now.height - last.height));
-      most.distance = Math.max(most.distance, Math.abs(now.distance - last.distance));
+/** Whether (x, y, z) is inside `box` (a SolidBox), or within `margin` of it. */
+function insideBox(box, x, y, z, margin = 0) {
+  const cos = Math.cos(box.heading);
+  const sin = Math.sin(box.heading);
+  const px = x - box.x;
+  const pz = z - box.z;
+  const local = [px * cos - pz * sin, y - box.y, px * sin + pz * cos];
+  return local.every((v, axis) => v > box.min[axis] - margin && v < box.max[axis] + margin);
+}
+
+check("The visit opens with Roblox's view: from behind the walker, 12.5 studs back, with the gate's arch in the picture, and drawn from 10 cm", () => {
+  const route = createWalk();
+  const [x, y, z] = route.start.position;
+  const walker = { x, y, z };
+  const notes = [];
+  for (const [window, aspect] of WINDOWS) {
+    const { eye, camera } = walkCamera(route, zhangjiajie.collision, aspect);
+    camera.reset(walker, route.start.heading);
+    camera.update(walker, 0);
+    const studs = aspect < 1 ? 25 : 12.5;
+    expect(Math.abs(camera.arm - studs * STUD) < 1e-9, `in ${window} the camera starts ${fmt(camera.arm, 2)} m from the head, not ${studs} studs (${fmt(studs * STUD, 2)} m)`);
+    const head = [x, y + HEAD_MIDDLE, z];
+    const out = Math.hypot(eye.position.x - head[0], eye.position.y - head[1], eye.position.z - head[2]);
+    expect(Math.abs(out - camera.arm) < 1e-9, `in ${window} the camera is ${fmt(out, 2)} m from the head, and says ${fmt(camera.arm, 2)}`);
+    // Behind them: the walker faces (-sin, -cos) of their heading.
+    const behind = (eye.position.x - x) * Math.sin(route.start.heading) + (eye.position.z - z) * Math.cos(route.start.heading);
+    expect(behind > camera.arm * 0.9, `in ${window} the camera does not start behind the walker`);
+    expect(Math.abs(wrapAngle(camera.heading - route.start.heading)) < 1e-9, `in ${window} the view does not start looking the way the walker faces`);
+    expect(eye.near === NEAR && NEAR <= 0.1, `in ${window} the camera draws from ${eye.near} m, too far for a close view`);
+    // The landmark is in the picture: within the view's height above its middle, and near its middle from side to side.
+    const [fx, fy, fz] = lookingAlong(eye);
+    const [lx, ly, lz] = route.landmark;
+    const toward = [lx - eye.position.x, ly - eye.position.y, lz - eye.position.z];
+    const level = Math.hypot(toward[0], toward[2]);
+    const above = Math.atan2(toward[1], level) - Math.asin(fy);
+    const beside = Math.abs(wrapAngle(Math.atan2(-toward[0], -toward[2]) - Math.atan2(-fx, -fz)));
+    const halfView = eye.fov / 2 / DEG;
+    expect(above > 0 && above < halfView * 0.85, `in ${window} the gate's landmark is ${fmt(above * DEG)}° above the middle of a view that reaches ${fmt(halfView * DEG)}° up`);
+    expect(beside < 0.05, `in ${window} the gate's landmark is ${fmt(beside * DEG)}° to one side of the view's middle`);
+    camera.release();
+    expect(eye.near === 2, `in ${window} the camera did not go back to drawing from 2 m when the walk was over`);
+    notes.push(`${window}: ${fmt(camera.arm, 2)} m back, tilted ${fmt(-camera.tiltDown * DEG)}° up, the landmark ${fmt(above * DEG)}° above the middle of a ${fmt(eye.fov, 0)}° view`);
+  }
+  return notes.join("; ");
+});
+
+check("The wheel zooms in Roblox's steps, the camera gets there on a spring without overshooting, and wound right in the view is through the walker's eyes", () => {
+  const walk = { floor: () => 0 };
+  const walker = { x: 0, y: 0, z: 0 };
+  const { eye, camera } = walkCamera(walk, undefined, 16 / 9);
+  camera.reset(walker, 0);
+  camera.look(0, 0.5);
+  camera.update(walker, 0);
+  /** Lets the spring come to rest, and says how it got there. */
+  const settle = () => {
+    const from = camera.arm;
+    const goal = camera.wanted;
+    let last = from;
+    let time = 0;
+    let within2cm = null;
+    for (let i = 0; i < 2 / FRAME; i++) {
+      camera.update(walker, FRAME);
+      time += FRAME;
+      const now = camera.arm;
+      // Toward the goal all the way, and never past it.
+      expect((now - last) * (goal - from) >= -1e-9, `the camera's distance turned back on its way from ${fmt(from, 2)} to ${fmt(goal, 2)} m`);
+      expect((now - goal) * (from - goal) >= -1e-9, `the camera overshot ${fmt(goal, 2)} m, to ${fmt(now, 3)}`);
+      if (within2cm === null && Math.abs(now - goal) < 0.02) within2cm = time;
+      last = now;
     }
+    expect(Math.abs(camera.arm - goal) < 1e-3 && !camera.settling, `two seconds after a click the camera is ${fmt(camera.arm, 3)} m out, not ${fmt(goal, 3)}`);
+    return within2cm;
+  };
+  expect(Math.abs(camera.wanted - 12.5 * STUD) < 1e-9, `the camera starts ${fmt(camera.wanted / STUD, 2)} studs out, not 12.5`);
+  // In: each click takes a stud and a third of what is then left, and nearer than a stud is the walker's eyes.
+  const steps = [];
+  let slowest = 0;
+  let studs = 12.5;
+  for (let click = 1; click <= 3; click++) {
+    camera.zoomBy(1);
+    studs = (studs - 1) / 1.5;
+    expect(Math.abs(camera.wanted / STUD - studs) < 1e-9 && !camera.firstPerson, `click ${click} in asked for ${fmt(camera.wanted / STUD, 3)} studs, not ${fmt(studs, 3)}`);
+    slowest = Math.max(slowest, settle());
+    steps.push(fmt(studs, 2));
+  }
+  expect(camera.walkerShown === 1, `at ${fmt(studs, 2)} studs ${fmt(camera.walkerShown * 100, 0)}% of the walker shows`);
+  camera.zoomBy(1);
+  expect(camera.firstPerson && camera.wanted === 0, "a fourth click in did not put the view through the walker's eyes");
+  settle();
+  expect(camera.arm < 1e-3 && camera.walkerShown === 0, `through the walker's eyes the camera is ${fmt(camera.arm, 3)} m from their head and ${fmt(camera.walkerShown * 100, 0)}% of them shows`);
+  expect(Math.hypot(eye.position.x, eye.position.y - HEAD_MIDDLE, eye.position.z) < 1e-3, "through the walker's eyes the camera is not at their head");
+  camera.zoomBy(3);
+  expect(camera.firstPerson, "winding further in left the walker's eyes");
+  // Out: to a stud, then a stud and half as much again each click.
+  camera.zoomBy(-1);
+  expect(Math.abs(camera.wanted - STUD) < 1e-9, `the first click out of the walker's eyes asked for ${fmt(camera.wanted / STUD, 3)} studs, not 1`);
+  settle();
+  expect(camera.walkerShown > 0.3 && camera.walkerShown < 0.4, `a stud from the walker's head ${fmt(camera.walkerShown * 100, 0)}% of them shows, not a third`);
+  studs = 1;
+  for (let click = 1; click <= 3; click++) {
+    camera.zoomBy(-1);
+    studs = studs + 1 + studs * 0.5;
+    expect(Math.abs(camera.wanted / STUD - studs) < 1e-9, `click ${click} further out asked for ${fmt(camera.wanted / STUD, 3)} studs, not ${fmt(studs, 3)}`);
+  }
+  settle();
+  expect(camera.walkerShown === 1, "from 8 studs the walker is not drawn in full");
+  // The same clicks back undo a zoom, in halves and wholes.
+  const before = camera.wanted;
+  camera.zoomBy(0.5);
+  camera.zoomBy(1);
+  camera.zoomBy(-1);
+  camera.zoomBy(-0.5);
+  expect(Math.abs(camera.wanted - before) < 1e-9, `a click and a half in and out again left the camera at ${fmt(camera.wanted, 3)} m, not ${fmt(before, 3)}`);
+  // No further out than the furthest.
+  camera.zoomBy(-100);
+  const furthest = camera.wanted;
+  expect(furthest > 12 && furthest < 20, `wound all the way out the camera is ${fmt(furthest)} m away`);
+  // Tilted as far up as it goes from flat ground, it slides in along the floor rather than going under it.
+  camera.look(0, -1.5);
+  camera.arrive();
+  camera.update(walker, 0);
+  expect(Math.abs(camera.tiltDown * DEG + 80) < 1e-9, `the view tilts ${fmt(-camera.tiltDown * DEG)}° up at most, not 80`);
+  camera.look(0, -0.5);
+  camera.arrive();
+  camera.update(walker, 0);
+  expect(eye.position.y > 0.2 && camera.arm < furthest - 1, `looking up from ${fmt(furthest)} m out over flat ground, the camera is ${fmt(eye.position.y, 2)} m over the floor, ${fmt(camera.arm, 2)} m out`);
+  // Something in the way brings it in at once, and it eases out again when the way is clear.
+  const wall = { x: 0, y: 0, z: 2, heading: 0, min: [-5, 0, -0.1], max: [5, 10, 0.1] };
+  const blocked = walkCamera({ floor: () => 0, solids: [wall] }, undefined, 16 / 9);
+  blocked.camera.reset(walker, 0);
+  blocked.camera.look(0, 0.2);
+  blocked.camera.update(walker, 0);
+  const pulledIn = blocked.camera.arm;
+  expect(pulledIn < 2 && blocked.eye.position.z < 1.9 - 0.2, `with a wall 2 m behind the walker the camera is ${fmt(pulledIn, 2)} m out, at z ${fmt(blocked.eye.position.z, 2)}`);
+  blocked.camera.look(Math.PI, 0.2);
+  blocked.camera.update(walker, FRAME);
+  const firstFrame = blocked.camera.arm;
+  expect(firstFrame > pulledIn && firstFrame < 12.5 * STUD - 0.5, `turned away from the wall, the camera went from ${fmt(pulledIn, 2)} to ${fmt(firstFrame, 2)} m in one frame instead of easing out`);
+  for (let i = 0; i < 1.5 / FRAME; i++) blocked.camera.update(walker, FRAME);
+  expect(Math.abs(blocked.camera.arm - 12.5 * STUD) < 1e-3, `a second and a half after turning away from the wall the camera is ${fmt(blocked.camera.arm, 2)} m out`);
+  blocked.camera.look(0, 0.2);
+  blocked.camera.update(walker, FRAME);
+  expect(Math.abs(blocked.camera.arm - pulledIn) < 1e-9, `turned back to the wall, the camera took more than a frame to come in: it is ${fmt(blocked.camera.arm, 2)} m out`);
+  return `in from 12.5 studs: ${steps.join(", ")}, then the walker's eyes; out again by 1, 2.5, 4.75, 8.13; within 2 cm of each new distance in ${fmt(slowest, 2)} s at most; no further than ${fmt(furthest)} m; a wall brings it in at once`;
+});
+
+check("On foot at Zhangjiajie's gate the camera never goes under the floor, into rock, or into or behind the booth and the roofs, whichever way it is turned", () => {
+  const route = createWalk();
+  const { PLAZA, FLOOR, STAIRS, FLIGHT_RUN, BOOTH, PAVILIONS, PLANE, RAIL_INSET } = gate;
+  // Where the walker stands, in the gate's frame: in the open, hard by everything built, on the stairs, and at the plane.
+  const places = [
+    ["where the walk starts", gate.START.x, gate.START.z],
+    ["at the booth's window", BOOTH.x - BOOTH.halfWidth - 1.1, BOOTH.z],
+    ["behind the booth", BOOTH.x + BOOTH.halfWidth + 1.2, BOOTH.z + 1],
+    ["at the booth's corner", BOOTH.x - BOOTH.halfWidth - 0.8, BOOTH.z - BOOTH.halfDepth - 0.8],
+    ...PAVILIONS.map((p, i) => [`in pavilion ${i + 1}`, p.x + 1.1, p.z + 0.4]),
+    ["by the plaza's balustrade", PLAZA.halfWidth - RAIL_INSET - 0.4, PLAZA.north + 30],
+    ["at the foot of the stairs", 0, PLAZA.north + 1],
+    ["half way up the lower flight", 1.5, PLAZA.north - FLIGHT_RUN / 2],
+    ["beside the stairs' wall", STAIRS.halfWidth - 0.8, PLAZA.north - FLIGHT_RUN / 2],
+    ["on the landing", -1, PLAZA.north - FLIGHT_RUN - STAIRS.landing / 2],
+    ["near the top of the stairs", 0, FLOOR.south + 3],
+    ["at the top of the stairs", 0, FLOOR.south - 2],
+    ["behind the plane", 3, PLANE.z + 7],
+    ["beside the plane", 7.5, PLANE.z + 0.5],
+    ["by the passage's wall", FLOOR.halfWidth - RAIL_INSET - 0.4, 8],
+  ];
+  const distances = [12.5 * STUD, 15];
+  const tilts = [-80, -50, -25, -8, 0, 15, 35, 60, 80];
+  let views = 0;
+  let closest = Infinity;
+  let closestAt = "";
+  let deepest = 0;
+  for (const [aspectName, aspect] of WINDOWS) {
+    const { eye, camera } = walkCamera(route, zhangjiajie.collision, aspect);
+    for (const [name, gx, gz] of places) {
+      const [x, z] = gate.toWorld(gx, gz);
+      const y = route.floor(x, z);
+      expect(y !== null, `the check's own place ${name} is not on the floor`);
+      const walker = { x, y, z };
+      const head = [x, y + HEAD_MIDDLE, z];
+      camera.reset(walker, 0);
+      for (const asked of distances) {
+        for (let turn = 0; turn < 360; turn += 15) {
+          for (const tilt of tilts) {
+            camera.look(turn / DEG, tilt / DEG);
+            camera.setDistance(asked);
+            camera.arrive();
+            camera.update(walker, 0);
+            views++;
+            const where = `${name}, turned ${turn}°, tilted ${tilt}° down, asked ${fmt(asked)} m out, in ${aspectName}`;
+            const { x: ex, y: ey, z: ez } = eye.position;
+            expect([ex, ey, ez].every(Number.isFinite), `${where}: the camera is nowhere`);
+            const out = Math.hypot(ex - head[0], ey - head[1], ez - head[2]);
+            expect(out <= asked + 1e-6 && Math.abs(out - camera.arm) < 1e-6, `${where}: the camera is ${fmt(out, 2)} m from the head`);
+            if (out < closest) {
+              closest = out;
+              closestAt = where;
+            }
+            // Over the walker's floor it keeps above it.
+            const under = route.floor(ex, ez);
+            if (under !== null) expect(ey >= under + 0.2, `${where}: the camera is ${fmt(ey - under, 2)} m above the floor`);
+            // Off it, it keeps out of the rock, except close over the floor's edge, where the rock is not asked.
+            let nearFloor = under !== null;
+            for (let k = 0; k < 8 && !nearFloor; k++) {
+              for (let far = 0.5; far <= 2 && !nearFloor; far += 0.5) nearFloor = route.floor(ex + Math.cos((k * Math.PI) / 4) * far, ez + Math.sin((k * Math.PI) / 4) * far) !== null;
+            }
+            if (!nearFloor) {
+              const rock = zhangjiajie.collision.distance(ex, ey, ez);
+              expect(rock > 0.3, `${where}: the camera is ${fmt(rock, 2)} m from rock`);
+            }
+            // Not in or right against anything built, and nothing built between it and the head.
+            for (const box of route.solids) {
+              expect(!insideBox(box, ex, ey, ez, 0.2), `${where}: the camera is in or against something built`);
+              for (let along = 0; along < out; along += 0.1) {
+                const t = along / Math.max(out, 1e-9);
+                expect(!insideBox(box, head[0] + (ex - head[0]) * t, head[1] + (ey - head[1]) * t, head[2] + (ez - head[2]) * t), `${where}: something built stands between the camera and the walker's head`);
+              }
+            }
+            deepest = Math.max(deepest, floorCut(eye, route.floor));
+            expect(deepest < 0.01, `${where}: the bottom of the view dips ${fmt(deepest, 2)} m under the floor before the near plane: what lies under it would show`);
+          }
+        }
+      }
+    }
+  }
+  return `${views} views from ${places.length} places in two windows, turned every 15° and tilted from 80° up to 80° down, at 3.5 and 15 m: above the floor, out of the rock and of everything built every time; nearest the head ${fmt(closest, 2)} m (${closestAt.split(",")[0]})`;
+});
+
+/**
+ * Walks from (gx, gz) in the gate's frame with the keys held as `held` for `seconds`, the view looking along
+ * `view` (radians, as a heading) tilted `tilt` down, a frame at a time as the page does. Returns the most the
+ * camera's distance from the head and its height over the feet changed in one frame, and the nearest it came.
+ */
+function followOnStairs(route, aspect, [gx, gz], view, tilt, held, seconds) {
+  const [x, z] = gate.toWorld(gx, gz);
+  const y = route.floor(x, z);
+  expect(y !== null, `the check's own start at ${fmt(gx)}, ${fmt(gz)} in the gate's frame is not on the floor`);
+  const state = createWalkState({ position: [x, y, z], heading: view });
+  const { eye, camera } = walkCamera(route, zhangjiajie.collision, aspect);
+  camera.reset(state, view);
+  camera.look(view, tilt);
+  camera.update(state, 0);
+  const input = walkInput({ ...held, view });
+  const most = { arm: 0, height: 0, nearest: camera.arm, cut: 0 };
+  let last = { arm: camera.arm, height: eye.position.y - state.y };
+  for (let frame = 0; frame < seconds / FRAME; frame++) {
+    for (let i = 0; i < Math.round(FRAME / STEP); i++) stepWalk(state, input, route.floor, STEP, route.headroom);
+    camera.update(state, FRAME);
+    const now = { arm: camera.arm, height: eye.position.y - state.y };
+    expect(Number.isFinite(now.arm) && Number.isFinite(now.height), "the camera is nowhere");
+    most.arm = Math.max(most.arm, Math.abs(now.arm - last.arm));
+    most.height = Math.max(most.height, Math.abs(now.height - last.height));
+    most.nearest = Math.min(most.nearest, now.arm);
     most.cut = Math.max(most.cut, floorCut(eye, route.floor));
+    const under = route.floor(eye.position.x, eye.position.z);
+    if (under !== null) expect(eye.position.y >= under + 0.2, `the camera is ${fmt(eye.position.y - under, 2)} m above the steps`);
     last = now;
-  });
+  }
   return most;
 }
 
-/** Straight down the stairs at x in the gate's frame, from z to z, facing the way they go, at `speed` m/s; cut short where something stands in the way. */
-function walkDown(route, gx, from, to, speed) {
-  const steps = [];
-  for (let gz = from; gz <= to; gz += speed * FRAME) {
-    if (route.floor(...gate.toWorld(gx, gz)) === null) break;
-    steps.push([gx, gz, gate.HEADING + Math.PI]);
-  }
-  return steps;
-}
-
-/** Standing at (x, z) in the gate's frame facing the gate: turn round at the walk's own rate, wait, turn back and wait. */
-function turnRound(gx, gz) {
-  const steps = [];
-  const turning = Math.ceil(Math.PI / WALK.turn / FRAME);
-  const turn = (from, to) => {
-    for (let i = 0; i <= turning; i++) steps.push([gx, gz, gate.HEADING + from + ((to - from) * i) / turning]);
-    for (let i = 0; i < 1.5 / FRAME; i++) steps.push([gx, gz, gate.HEADING + to]);
-  };
-  turn(0, Math.PI);
-  turn(Math.PI, 0);
-  return steps;
-}
-
-check("On foot at Zhangjiajie's gate, the camera never jumps, and walking down the stairs the bottom of its view never cuts the floor", () => {
+check("Up and down the gate's stairs, walking, running and jumping, the camera never shows what is under the steps, and climbing with the view from above it holds its distance", () => {
   const route = createWalk();
-  const { PLAZA, FLOOR, STAIRS, FLIGHT_RUN, PEOPLE } = gate;
-  const onStairs = PEOPLE.filter((person) => person.z > FLOOR.south && person.z < PLAZA.north && Math.abs(person.x) < STAIRS.halfWidth);
-  expect(onStairs.length > 0, "nobody stands on the stairs for the camera to pass over");
-  const lowerFlight = PLAZA.north - FLIGHT_RUN / 2;
-  // Walking and running down: the whole way on the stairs' middle line, and from just below each person standing
-  // on them, which carries the camera over where they stand.
+  const { PLAZA, FLOOR, STAIRS } = gate;
+  const up = gate.HEADING;
+  const down = gate.HEADING + Math.PI;
+  const foot = [0, PLAZA.north + 4];
+  const top = [0, FLOOR.south - 4];
+  const side = STAIRS.halfWidth - 1;
+  // The view looking up the stairs or down them, level, tilted down from above and up from below; the keys taking
+  // the walker into the picture or out of it, so that every pairing of climbing and looking is tried.
   const walks = [];
-  for (const speed of [WALK.walk, WALK.run]) {
-    walks.push(walkDown(route, 0, FLOOR.south - 2, PLAZA.north + 12, speed));
-    for (const person of onStairs) walks.push(walkDown(route, person.x, person.z + 0.6, PLAZA.north + 12, speed));
+  for (const run of [false, true]) {
+    for (const jump of [false, true]) {
+      for (const tilt of [-0.35, 0, 0.26, 0.7]) {
+        walks.push(["up, looking up", foot, up, tilt, { forward: 1, run, jump }]);
+        walks.push(["down, looking down", top, down, tilt, { forward: 1, run, jump }]);
+        walks.push(["down, looking up", top, up, tilt, { forward: -1, run, jump }]);
+        walks.push(["up, looking down", foot, down, tilt, { forward: -1, run, jump }]);
+      }
+    }
   }
-  // Turning round: half way up the lower flight in its middle and beside its wall, on the landing, and at the
-  // foot of the stairs.
-  const turns = [turnRound(0, lowerFlight), turnRound(STAIRS.halfWidth - 0.8, lowerFlight), turnRound(1, PLAZA.north - FLIGHT_RUN - STAIRS.landing / 2), turnRound(0, PLAZA.north + 1.8)];
+  walks.push(["up along the wall, looking across", [side, PLAZA.north + 2], up + 0.5, 0.26, { forward: 1, run: false, jump: false }]);
+  walks.push(["down along the wall, looking across", [-side, FLOOR.south - 2], down + 0.5, 0.26, { forward: 1, run: false, jump: false }]);
   const notes = [];
   for (const [window, aspect] of WINDOWS) {
-    const most = { height: 0, distance: 0, cut: 0 };
-    for (const steps of walks) {
-      const found = followWalker(route, steps, aspect);
-      expect(found.cut < 0.01, `in ${window}, walking down the stairs, the bottom of the view dips ${fmt(found.cut, 2)} m under the steps before the near plane: what lies under them would show`);
-      for (const key of Object.keys(most)) most[key] = Math.max(most[key], found[key]);
+    // Climbing with the camera behind and above, the way the stairs are mostly climbed: the steps fall away
+    // under the camera, so nothing should ever bring it in. Any other way round, an edge of the stairs may come
+    // between the camera and the walker, and then it comes in at once, as Roblox's does.
+    const steady = { arm: 0, height: 0 };
+    const other = { arm: 0, nearest: Infinity };
+    for (const [name, from, view, tilt, held] of walks) {
+      const found = followOnStairs(route, aspect, from, view, tilt, held, held.run ? 8 : 14);
+      const how = `${held.run ? "running" : "walking"}${held.jump ? " and jumping" : ""} ${name}, the view tilted ${fmt(tilt * DEG, 0)}° down, in ${window}`;
+      expect(found.cut < 0.01, `${how}: the bottom of the view dips ${fmt(found.cut, 2)} m under the steps before the near plane`);
+      if (name === "up, looking up" && tilt >= 0) {
+        expect(found.arm < 0.01, `${how}: the camera's distance from the walker changes by ${fmt(found.arm, 2)} m in one frame`);
+        expect(found.height < 0.01, `${how}: the camera's height over the walker changes by ${fmt(found.height, 2)} m in one frame`);
+        steady.arm = Math.max(steady.arm, found.arm);
+        steady.height = Math.max(steady.height, found.height);
+      } else {
+        other.arm = Math.max(other.arm, found.arm);
+        other.nearest = Math.min(other.nearest, found.nearest);
+      }
     }
-    for (const steps of turns) {
-      const found = followWalker(route, steps, aspect);
-      most.height = Math.max(most.height, found.height);
-      most.distance = Math.max(most.distance, found.distance);
-    }
-    expect(most.height < 0.3, `in ${window} the camera's height changes by ${fmt(most.height, 2)} m in one frame`);
-    expect(most.distance < 0.5, `in ${window} the camera's distance from the walker changes by ${fmt(most.distance, 2)} m in one frame`);
-    notes.push(`${window}: height ${fmt(most.height * 100)} cm and distance ${fmt(most.distance * 100)} cm at most in a frame`);
+    notes.push(`${window}: climbing with the view from above the camera holds its place over the walker to ${fmt(Math.max(steady.arm, steady.height) * 1000, 0)} mm; other ways round it comes in by up to ${fmt(other.arm, 2)} m in a frame, to ${fmt(other.nearest, 2)} m at the nearest`);
   }
-  return `${walks.length} walks down the stairs (walking and running, from the top and from below each of the ${onStairs.length} people standing on them) and ${turns.length} turns round on and by them; ${notes.join("; ")}; the view's bottom edge stays over the steps`;
+  return `${walks.length} ways up and down; ${notes.join("; ")}; the view's bottom edge stays over the steps`;
 });
 
 check("The same keys give exactly the same walk", () => {
@@ -1083,14 +1509,23 @@ check("The same keys give exactly the same walk", () => {
     const state = createWalkState(route.start);
     for (let i = 0; i < 40 / STEP; i++) {
       const t = i * STEP;
-      stepWalk(state, { forward: Math.sin(t * 0.7) > -0.6 ? 1 : -1, turn: Math.sin(t * 1.3), run: Math.sin(t * 0.31) > 0 }, route.floor, STEP);
+      const input = walkInput({
+        forward: Math.sin(t * 0.7) > -0.6 ? 1 : -1,
+        right: Math.round(Math.sin(t * 1.9)),
+        view: route.start.heading + 2 * Math.sin(t * 0.23),
+        run: Math.sin(t * 0.31) > 0,
+        jump: Math.sin(t * 1.1) > 0.5,
+        faceView: Math.sin(t * 0.13) < -0.7,
+      });
+      stepWalk(state, input, route.floor, STEP, route.headroom);
     }
     return state;
   };
   const a = walk();
   const b = walk();
   for (const key of Object.keys(a)) expect(a[key] === b[key], `${key} differs between two identical walks: ${a[key]} and ${b[key]}`);
-  return `40 s of turning, backing up and running ended at ${fmt(a.x, 3)}, ${fmt(a.y, 3)}, ${fmt(a.z, 3)} both times`;
+  expect(a.jumps > 5, `only ${a.jumps} jumps in the walk`);
+  return `40 s of walking, turning the view, running and ${a.jumps} jumps ended at ${fmt(a.x, 3)}, ${fmt(a.y, 3)}, ${fmt(a.z, 3)} both times`;
 });
 
 // ---------------------------------------------------------------------------

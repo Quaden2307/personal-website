@@ -222,7 +222,7 @@ export class FlightSession implements Pilot {
   private readonly state: FlightState;
   private readonly chase: ChaseCamera;
   private readonly look = new LookAround();
-  private readonly lookInput: LookInput = { held: false, yaw: 0, pitch: 0 };
+  private readonly lookInput: LookInput = { held: false, yaw: 0, pitch: 0, fingerPitch: 0 };
   /** Where the vehicle has flown lately, which the dragon's body follows. Kept for every vehicle, so a switch to the dragon finds it ready. */
   private readonly path = new FlightPath(PATH_LENGTH);
   private readonly profiles: Record<string, VehicleProfile> = {};

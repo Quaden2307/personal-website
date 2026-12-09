@@ -78,24 +78,32 @@ function ControlsList({ hovers, paused = false }: { hovers: boolean; paused?: bo
   );
 }
 
-/** The controls on foot, for keys and for a finger as in ControlsList. */
+/** The controls on foot, which are Roblox's, for keys and for a finger as in ControlsList. */
 function WalkControlsList({ paused = false }: { paused?: boolean }) {
   return (
     <>
       <dl className={`${styles.controls} ${styles.pointerOnly}`}>
-        <dt>Walk</dt>
+        <dt>Move</dt>
         <dd>
-          <Key>W</Key> <Key>S</Key> forward and back, <Key>A</Key> <Key>D</Key> turn, or the arrow keys
+          <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key>, the way the view looks
         </dd>
         <dt>Look around</dt>
-        <dd>Hold the left mouse button and move the mouse. Let go and the view swings back.</dd>
+        <dd>
+          Move the mouse. <Key>Esc</Key> gives it back.
+        </dd>
+        <dt>Zoom</dt>
+        <dd>Scroll. All the way in is first person.</dd>
+        <dt>Jump</dt>
+        <dd>
+          <Key>Space</Key>
+        </dd>
         <dt>Run</dt>
         <dd>
           <Key>Shift</Key>
         </dd>
         <dt>Use</dt>
         <dd>
-          <Key>E</Key> at the ticket booth and at the plane
+          <Key>E</Key> or a click, at the ticket booth and at the plane
         </dd>
         <dt>Also</dt>
         <dd>
@@ -103,10 +111,14 @@ function WalkControlsList({ paused = false }: { paused?: boolean }) {
         </dd>
       </dl>
       <dl className={`${styles.controls} ${styles.touchOnly}`}>
-        <dt>Walk</dt>
-        <dd>Drag a finger anywhere on the screen: up to go forward, to the side to turn.</dd>
-        <dt>Run</dt>
-        <dd>Drag it all the way out.</dd>
+        <dt>Move</dt>
+        <dd>Drag a thumb on the lower left of the screen. All the way out runs.</dd>
+        <dt>Look around</dt>
+        <dd>Drag anywhere else.</dd>
+        <dt>Zoom</dt>
+        <dd>Pinch. All the way in is first person.</dd>
+        <dt>Jump</dt>
+        <dd>The button at the bottom right.</dd>
         <dt>Use</dt>
         <dd>Tap the button that appears at the ticket booth and at the plane.</dd>
         {!paused && (
@@ -171,6 +183,8 @@ export default function FlightHud({
   const [tuningOpen, setTuningOpen] = useState(false);
   const [hintsShown, setHintsShown] = useState(false);
   const [vehicleShown, setVehicleShown] = useState(0);
+  // On foot the mouse looks around once the page holds it. Until the browser lets it, a note says how to get there.
+  const [mouseWanted, setMouseWanted] = useState(false);
   const phaseRef = useRef<Phase>("start");
   const stageRef = useRef<WalkStage>(stage);
 
@@ -189,8 +203,11 @@ export default function FlightHud({
       phaseRef.current = next;
       if (next === "running") {
         sim.resume();
+        // On foot the page takes hold of the mouse here, which a browser only allows from a click or a key press.
+        flight.controls.setActive(true);
       } else {
         sim.pause();
+        flight.controls.setActive(false);
         flight.controls.releaseAll();
       }
       setPhase(next);
@@ -212,7 +229,10 @@ export default function FlightHud({
       onAction(action) {
         const aloft = stageRef.current === "flying";
         if (action === "pause") go(phaseRef.current === "running" ? "paused" : "running");
-        else if (action === "use") {
+        else if (action === "freed") {
+          // Esc, or leaving the window, took the mouse back from looking around: that pauses the walk.
+          if (phaseRef.current === "running") go("paused");
+        } else if (action === "use") {
           if (phaseRef.current === "running") walk?.use();
         } else if (action === "reset") {
           if (aloft) flight.reset();
@@ -316,6 +336,7 @@ export default function FlightHud({
       line: "",
       look: "",
       prompt: null as WalkPrompt | null,
+      mouseWanted: false,
     };
     let handle = 0;
     const tick = () => {
@@ -358,6 +379,11 @@ export default function FlightHud({
       if (look !== shown.look) {
         host.dataset.look = look;
         shown.look = look;
+      }
+      const wanted = flight.controls.mouseWanted;
+      if (wanted !== shown.mouseWanted) {
+        shown.mouseWanted = wanted;
+        setMouseWanted(wanted);
       }
 
       // A finger's stick: a ring where it rests, and a line to the finger.
@@ -465,6 +491,33 @@ export default function FlightHud({
         </div>
       )}
 
+      {phase === "running" && stage === "walking" && mouseWanted && (
+        <p className={`${styles.clickToLook} ${styles.pointerOnly}`} data-sim-click-to-look aria-live="polite">
+          Click to look around with the mouse
+        </p>
+      )}
+
+      {phase === "running" && stage === "walking" && (
+        <button
+          type="button"
+          className={`${styles.jump} ${styles.touchOnly}`}
+          data-sim-ui
+          data-sim-jump
+          aria-label="Jump"
+          onPointerDown={(event) => {
+            // The finger stays the button's wherever it slides to, so that letting go is always heard.
+            event.currentTarget.setPointerCapture(event.pointerId);
+            flight.controls.setJump(true);
+          }}
+          onPointerUp={() => flight.controls.setJump(false)}
+          onPointerCancel={() => flight.controls.setJump(false)}
+          onLostPointerCapture={() => flight.controls.setJump(false)}
+          onContextMenu={(event) => event.preventDefault()}
+        >
+          Jump
+        </button>
+      )}
+
       {phase === "running" && stage === "walking" && prompt !== null && (
         <div className={styles.prompt} data-sim-prompt={prompt} aria-live="polite">
           {prompt === "needTicket" ? (
@@ -506,19 +559,20 @@ export default function FlightHud({
       {phase === "running" && stage === "walking" && prompt === null && (
         <p className={styles.hints} data-on={hintsShown} aria-hidden="true">
           <span className={styles.pointerOnly}>
-            <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key> walk
+            <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key> move
           </span>
-          <span className={styles.pointerOnly}>Drag to look around</span>
+          <span className={styles.pointerOnly}>Mouse looks</span>
+          <span className={styles.pointerOnly}>Scroll zooms</span>
+          <span className={styles.pointerOnly}>
+            <Key>Space</Key> jump
+          </span>
           <span className={styles.pointerOnly}>
             <Key>Shift</Key> run
           </span>
           <span className={styles.pointerOnly}>
-            <Key>E</Key> use
-          </span>
-          <span className={styles.pointerOnly}>
             <Key>Esc</Key> pause
           </span>
-          <span className={styles.touchOnly}>Drag a finger to walk, all the way out to run</span>
+          <span className={styles.touchOnly}>Left thumb moves, drag elsewhere to look, pinch to zoom</span>
         </p>
       )}
 

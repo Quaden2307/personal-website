@@ -86,8 +86,11 @@ export interface StudySubject {
 export interface StudyView {
   /** Its name in the results and in the address (`views=`). */
   name: string;
-  /** Where the camera stands and looks, in a picture `aspect` times as wide as it is tall. */
-  pose(aspect: number): { position: Vec3Tuple; target: Vec3Tuple; fov: number };
+  /**
+   * Where the camera stands and looks, in a picture `aspect` times as wide as it is tall, and from how near it
+   * draws (m) if that is not the world's own setting: a view on foot draws from much nearer than one from the air.
+   */
+  pose(aspect: number): { position: Vec3Tuple; target: Vec3Tuple; fov: number; near?: number };
 }
 
 interface Part {

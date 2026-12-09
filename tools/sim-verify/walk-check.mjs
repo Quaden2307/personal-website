@@ -5,11 +5,14 @@
 // visit as a visitor would, with the clock stepped by hand so that it goes the
 // same way every time. It knows nothing of how the world lays the walk out: it
 // asks the page where the walk starts, for its floor, the ticket and the plane,
-// finds a way across the floor (way.mjs), and holds the keys that walk it. It
-// presses E for the ticket and Enter to board, watches the plane's run from the
-// gate where the gate has room for one, flies out hands off, and comes back to
-// walk again from the pause menu. A frame of the page is saved at each stop and
-// every few seconds of the walk.
+// finds a way across the floor (way.mjs), and walks it as someone at the keys
+// and the mouse would: turning the view to look where they mean to go and
+// holding W. On the way it jumps, winds the view in to the walker's own eyes and
+// out again, and looks that the view answers. It presses E for the ticket and
+// Enter to board, watches the plane's run from the gate where the gate has room
+// for one, flies out hands off, and comes back to walk again from the pause
+// menu. A frame of the page is saved at each stop and every few seconds of the
+// walk.
 //
 //   npm run build && npx next start               (in one terminal)
 //   node tools/sim-verify/walk-check.mjs --world zhangjiajie --quality low
@@ -147,7 +150,9 @@ try {
   await page.screenshot({ type: "png", timeout });
   if (!(await page.locator("[data-sim-start]").count())) problems.push("The visit did not open with its start card.");
   await frame("start-card", "the card the visit opens with");
-  await page.click("[data-sim-start] button", { timeout: 60000 });
+  // Starting the walk has the page take hold of the mouse, which a browser run by a script may take for a move to
+  // another page and wait on: the click is not waited on.
+  await page.click("[data-sim-start] button", { timeout: 60000, noWaitAfter: true });
   await page.evaluate(() => window.__sim.pause());
 
   // ----- The way ------------------------------------------------------------
@@ -193,11 +198,66 @@ try {
     if (refused.stage !== "walking" || refused.ticket) problems.push(`E at the plane without a ticket should do nothing, but the stage is "${refused.stage}" and the ticket is ${refused.ticket}.`);
     await page.evaluate(() => window.__sim.walk.restart());
 
-    // ----- The walk, by the keys --------------------------------------------
+    // ----- The view, the wheel and a jump ------------------------------------
+
+    {
+      const walk = (run) => page.evaluate(run);
+      const fresh = await walkState();
+      if (Math.abs(fresh.viewDistance - fresh.viewWanted) > 0.01 || fresh.viewWanted < 3 || fresh.firstPerson) {
+        problems.push(`The visit should open with the camera standing off behind the walker, but it is ${fmt(fresh.viewDistance, 2)} m from them (asked ${fmt(fresh.viewWanted, 2)}).`);
+      }
+      // Turning the view as the mouse would: 40° to the left and 20° further down.
+      await walk(() => {
+        const s = window.__sim.walk.state();
+        window.__sim.walk.setLook({ yaw: s.viewHeading - s.heading + 40, pitch: s.viewTilt + 20 });
+      });
+      await step(0.1);
+      const turned = await walkState();
+      const swung = ((turned.viewHeading - fresh.viewHeading + 540) % 360) - 180;
+      if (Math.abs(swung - 40) > 0.01 || Math.abs(turned.viewTilt - fresh.viewTilt - 20) > 0.01) {
+        problems.push(`Asked to turn 40° left and 20° down, the view turned ${fmt(swung)}° and tilted ${fmt(turned.viewTilt - fresh.viewTilt)}°.`);
+      }
+      // W goes into the picture, whichever way the walker was facing, and they turn to face that way.
+      await walk(() => window.__sim.walk.setInput({ forward: 1 }));
+      await step(1);
+      const went = await walkState();
+      const bearing = (Math.atan2(-(went.x - fresh.x), -(went.z - fresh.z)) * 180) / Math.PI;
+      const off = Math.abs(((bearing - turned.viewHeading + 540) % 360) - 180);
+      const faces = Math.abs(((went.heading - turned.viewHeading + 540) % 360) - 180);
+      if (Math.hypot(went.x - fresh.x, went.z - fresh.z) < 2 || off > 2 || faces > 2) {
+        problems.push(`With the view turned 40° left, a second of W took the walker ${fmt(Math.hypot(went.x - fresh.x, went.z - fresh.z))} m, ${fmt(off)}° off the way the view looks, facing ${fmt(faces)}° off it.`);
+      }
+      await frame("view-turned", `the view turned 40° left and 20° down, a second of W: at ${spot(went)}`);
+      // Space jumps.
+      await walk(() => window.__sim.walk.setInput({ jump: true }));
+      await step(0.2);
+      const up = await walkState();
+      if (up.grounded || up.y - up.ground < 1 || up.jumps !== fresh.jumps + 1) problems.push(`A fifth of a second into a jump the walker's feet are ${fmt(up.y - up.ground, 2)} m off the floor.`);
+      await frame("jump", `a fifth of a second into a jump: feet ${fmt(up.y - up.ground, 2)} m up`);
+      await walk(() => window.__sim.walk.setInput({}));
+      await step(0.6);
+      const down = await walkState();
+      if (!down.grounded || Math.abs(down.y - down.ground) > 1e-6) problems.push("Most of a second after a jump the walker is not back on the floor.");
+      // The wheel, all the way in: through the walker's own eyes, who then face the way the view looks.
+      await walk(() => window.__sim.walk.setZoom(0));
+      await step(0.3);
+      const eyes = await walkState();
+      if (!eyes.firstPerson || eyes.viewDistance > 0.01) problems.push(`Wound all the way in, the view should be through the walker's eyes, but the camera is ${fmt(eyes.viewDistance, 2)} m from their head.`);
+      if (Math.abs(((eyes.heading - eyes.viewHeading + 540) % 360) - 180) > 0.01) problems.push("Seen through their own eyes, the walker does not face the way the view looks.");
+      await frame("first-person", "the view wound all the way in: through the walker's eyes");
+      await walk(() => window.__sim.walk.setZoom(6));
+      await step(0.3);
+      const back = await walkState();
+      if (back.firstPerson || Math.abs(back.viewWanted - 6) > 0.01) problems.push(`Wound out to 6 m, the camera is asked to be ${fmt(back.viewWanted, 2)} m from the walker.`);
+      await frame("zoomed-out", `the view wound out to 6 m: the camera is ${fmt(back.viewDistance, 2)} m from the head`);
+      await page.evaluate(() => window.__sim.walk.restart());
+    }
+
+    // ----- The walk, by the keys and the mouse ---------------------------------
 
     /**
-     * Walks `way` holding the keys that head for each of its points in turn, until the page offers `prompt` or the
-     * leg's time is up, saving a frame every few seconds. Returns the seconds it took, or null.
+     * Walks `way`, turning the view toward each of its points in turn and holding W, until the page offers
+     * `prompt` or the leg's time is up, saving a frame every few seconds. Returns the seconds it took, or null.
      */
     const walk = async (way, prompt, name) => {
       let index = 0;
@@ -225,7 +285,10 @@ try {
                 index++;
                 continue;
               }
-              walk.setInput({ ...window.__walkCheck.keysToward(s.x, s.z, (s.heading * Math.PI) / 180, x, z), run });
+              const keys = window.__walkCheck.keysToward(s.x, s.z, (s.viewHeading * Math.PI) / 180, x, z, tick);
+              // The view is turned as the mouse would turn it: setLook counts from the way the walker faces.
+              if (keys.turn !== 0) walk.setLook({ yaw: s.viewHeading + (keys.turn * 180) / Math.PI - s.heading, pitch: s.viewTilt });
+              walk.setInput({ forward: keys.forward, right: keys.right, run });
               sim.step(tick);
               time += tick;
             }

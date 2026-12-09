@@ -6,20 +6,21 @@
  * (WalkToPlane in sim/core/types.ts); a world without it starts in the air.
  *
  * This is the simulator's pilot for the whole visit. While walking it steps
- * the walk and moves the camera itself, and has the flight draw the plane
+ * the walk and moves the camera itself, both the way Roblox does (motion.ts,
+ * camera.ts): the keys move the walker against the view, the mouse turns the
+ * view and the wheel zooms it. Meanwhile it has the flight draw the plane
  * waiting on its wheels. Boarding fades the view out, and by the time it
  * fades in again the flight has taken over and this only passes the frame
  * loop on to it. The page talks to this for the walk (prompts, the ticket,
  * starting again) and to the flight for everything about flying.
  */
-import { LookAround } from "../camera/look";
 import type { Pilot, Sim } from "../core/sim";
 import type { Vec3Tuple, WalkToPlane } from "../core/types";
 import type { FlightSession } from "../flight/session";
-import type { LookInput } from "../input/controls";
+import type { LookInput, WalkKeys } from "../input/controls";
 import { WalkCamera } from "./camera";
 import { createFloorPreview, type FloorPreview } from "./floor-preview";
-import { createWalkState, placeWalker, stepWalk, WALK, within, wrapHeading, type WalkInput, type WalkState } from "./motion";
+import { createWalkState, HEAD_MIDDLE, placeWalker, stepWalk, WALK, within, wrapHeading, type WalkInput, type WalkState } from "./motion";
 import { Walker, type WalkerPose } from "./walker";
 
 /** On foot; boarding, while the view fades out; in the air. */
@@ -46,11 +47,22 @@ export interface WalkReadout {
 
 /** Scripted walking, for checks and for the browser console: window.__sim.walk. */
 export interface WalkDebugHandle {
-  /** The stage, where the walker stands (heading in degrees), their speed, the ticket and what they can do here. */
+  /**
+   * The stage, where the walker stands (heading in degrees), their speed, the ticket and what they can do here,
+   * and the view: which way it looks (viewHeading, degrees as a heading), how far it is tilted down (viewTilt,
+   * degrees), how far from the head the camera is and is asked to be (metres), and whether it is through the
+   * walker's eyes.
+   */
   state(): Record<string, number | string | boolean | null>;
-  /** Walks with these controls instead of the keys and the finger. Null hands control back. */
-  setInput(input: Partial<WalkInput> | null): void;
-  /** Puts the walker on the floor at (x, z), facing `heading` (radians: 0 north, positive left). Throws where there is no floor. */
+  /**
+   * Walks with these controls instead of the keys and the finger: `forward` and `right` from -1 to 1, read
+   * against the way the view looks, `run` and `jump`. Null hands control back.
+   */
+  setInput(input: Partial<WalkKeys> | null): void;
+  /**
+   * Puts the walker on the floor at (x, z), facing `heading` (radians: 0 north, positive left), with the view
+   * behind them as a visit starts with it. Throws where there is no floor.
+   */
   place(x: number, z: number, heading: number): void;
   /** What E does: takes the ticket at the booth, boards at the plane. */
   use(): void;
@@ -60,8 +72,13 @@ export interface WalkDebugHandle {
   restart(): void;
   /** The walker's little jump for joy, as on taking the ticket. */
   hop(): void;
-  /** Holds the view turned this far around the walker (degrees), as the mouse would; null lets it swing back. */
+  /**
+   * Turns the view as the mouse would: to look `yaw` degrees to the left of the way the walker faces and `pitch`
+   * degrees downward. Null puts it back behind the walker as a visit starts with it.
+   */
   setLook(angles: { yaw: number; pitch: number } | null): void;
+  /** Puts the camera this many metres from the walker's head, as the wheel would; 0 is through their eyes. */
+  setZoom(metres: number): void;
   /** Draws the floor the walker may stand on as a chequered sheet and the landmark as a marker, to check them against the scenery (sim/walk/floor-preview.ts). */
   showFloor(on: boolean): void;
   /**
@@ -80,18 +97,22 @@ const FADE_IN = 0.7;
 
 const DEG = 180 / Math.PI;
 
+/** How fast the left and right arrows turn the view (rad/s), and I and O zoom it (clicks of the wheel a second): Roblox's. */
+const KEY_TURN = (120 * Math.PI) / 180;
+const KEY_ZOOM = 6;
+
 export class WalkSession implements Pilot {
   private readonly walker: Walker;
   private readonly camera: WalkCamera;
-  private readonly look = new LookAround();
-  private readonly lookInput: LookInput = { held: false, yaw: 0, pitch: 0 };
-  private readonly input: WalkInput = { forward: 0, turn: 0, run: false };
+  private readonly lookInput: LookInput = { held: false, yaw: 0, pitch: 0, fingerPitch: 0 };
+  private readonly viewKeys = { turn: 0, zoom: 0 };
+  private readonly input: WalkInput = { right: 0, forward: 0, view: 0, run: false, jump: false, faceView: false };
   /** What the walker is asked while boarding: nothing, so they come to a stop. */
-  private readonly still: WalkInput = { forward: 0, turn: 0, run: false };
+  private readonly still: WalkInput = { right: 0, forward: 0, view: 0, run: false, jump: false, faceView: false };
   private readonly state: WalkState;
   /** Where the walker was one step ago, and where they are drawn this frame. */
-  private readonly previous: WalkerPose = { x: 0, y: 0, z: 0, heading: 0, stride: 0 };
-  private readonly pose: WalkerPose = { x: 0, y: 0, z: 0, heading: 0, stride: 0 };
+  private readonly previous: WalkerPose = { x: 0, y: 0, z: 0, heading: 0, stride: 0, ground: 0, vy: 0, aloft: false };
+  private readonly pose: WalkerPose = { x: 0, y: 0, z: 0, heading: 0, stride: 0, ground: 0, vy: 0, aloft: false };
   private stage: WalkStage = "walking";
   private ticket = false;
   /** Seconds since boarding began, while the view fades out and in around it; null otherwise. */
@@ -112,9 +133,11 @@ export class WalkSession implements Pilot {
     const world = sim.world;
     this.state = createWalkState(route.start);
     this.walker = new Walker(sim.scene, world.collision, world.bounds.ceiling + 100);
-    this.camera = new WalkCamera(sim.camera, world.collision, route.floor, route.landmark);
+    this.camera = new WalkCamera(sim.camera, world.collision, route, HEAD_MIDDLE);
     flight.park(route.plane);
     this.camera.avoid(flight.parkedPlane);
+    this.camera.reset(this.state, this.state.heading);
+    flight.controls.setOnFoot(true);
     this.refresh();
     if (sim.ctx.debug && window.__sim) window.__sim.walk = this.debugHandle();
   }
@@ -132,8 +155,14 @@ export class WalkSession implements Pilot {
       return;
     }
     this.copyState(this.previous);
-    const input = this.stage === "walking" ? this.flight.controls.readWalk(this.input) : this.still;
-    stepWalk(this.state, input, this.route.floor, dt);
+    let input = this.still;
+    if (this.stage === "walking") {
+      // The keys are read against the way the view looks; through the walker's own eyes they face that way too.
+      input = this.flight.controls.readWalk(this.input);
+      input.view = this.camera.heading;
+      input.faceView = this.camera.firstPerson;
+    }
+    stepWalk(this.state, input, this.route.floor, dt, this.route.headroom);
   }
 
   frame(blend: number, frameSeconds: number): void {
@@ -145,8 +174,6 @@ export class WalkSession implements Pilot {
     this.flight.frameParked(frameSeconds);
     if (this.jumped) {
       this.copyState(this.previous);
-      this.camera.snap();
-      this.look.reset();
       this.walker.snap();
       this.jumped = false;
     }
@@ -159,11 +186,14 @@ export class WalkSession implements Pilot {
     pose.z = from.z + (s.z - from.z) * blend;
     pose.heading = from.heading + wrapHeading(s.heading - from.heading) * blend;
     pose.stride = from.stride + (s.stride - from.stride) * blend;
-    this.walker.update(pose, this.route.floor, frameSeconds);
+    pose.ground = from.ground + (s.ground - from.ground) * blend;
+    pose.vy = s.vy;
+    pose.aloft = !s.grounded;
 
-    this.look.apply(this.flight.controls.takeLook(this.lookInput));
-    this.look.update(frameSeconds);
-    this.camera.update(pose, this.look, frameSeconds);
+    this.turnView(frameSeconds);
+    this.camera.update(pose, frameSeconds);
+    this.walker.fade(this.camera.walkerShown, frameSeconds);
+    this.walker.update(pose, this.route.floor, frameSeconds);
   }
 
   /** While paused the walker stands still, but the view can still be looked around. */
@@ -178,20 +208,20 @@ export class WalkSession implements Pilot {
       this.walker.update(this.pose, this.route.floor, 0);
       changed = true;
     }
-    const input = this.flight.controls.takeLook(this.lookInput);
-    const moved = input.yaw !== 0 || input.pitch !== 0;
-    this.look.apply(input);
-    const swung = this.look.update(frameSeconds);
-    if (!moved && !swung) return changed;
-    this.camera.update(this.pose, this.look, frameSeconds);
+    const moved = this.turnView(frameSeconds);
+    if (!moved && !this.camera.settling && !this.walker.fading) return changed;
+    this.camera.update(this.pose, frameSeconds);
+    this.walker.fade(this.camera.walkerShown, frameSeconds);
     return true;
   }
 
   describe(): string[] {
     if (this.stage === "flying") return this.flight.describe();
     const s = this.state;
+    const camera = this.camera;
     return [
-      `on foot at ${s.x.toFixed(1)}, ${s.y.toFixed(1)}, ${s.z.toFixed(1)}   heading ${Math.round((((-s.heading * DEG) % 360) + 360) % 360)}°   ${s.speed.toFixed(1)} m/s`,
+      `on foot at ${s.x.toFixed(1)}, ${s.y.toFixed(1)}, ${s.z.toFixed(1)}   heading ${Math.round((((-s.heading * DEG) % 360) + 360) % 360)}°   ${s.speed.toFixed(1)} m/s${s.grounded ? "" : "   in the air"}`,
+      `view ${camera.firstPerson ? "through their eyes" : `${camera.arm.toFixed(1)} m back`}   tilted ${Math.round(camera.tiltDown * DEG)}° down   ${this.flight.controls.mouseCaptured ? "mouse held" : "mouse free"}`,
       `${this.stage}   ticket ${this.ticket ? "yes" : "no"}   ${this.prompt() ?? "nothing to do here"}`,
     ];
   }
@@ -206,6 +236,8 @@ export class WalkSession implements Pilot {
     this.floorPreview?.dispose();
     this.floorPreview = null;
     this.walker.dispose();
+    this.flight.controls.setOnFoot(false);
+    this.camera.release();
     this.flight.dispose();
   }
 
@@ -232,6 +264,8 @@ export class WalkSession implements Pilot {
       this.boarding = 0;
       this.arriving = 0;
       this.walker.hop();
+      // From here the walker is not theirs to walk, and the mouse is given back for the flight.
+      this.flight.controls.setOnFoot(false);
       this.listener.onEvent?.("boarding");
     }
   }
@@ -241,12 +275,14 @@ export class WalkSession implements Pilot {
     this.flight.park(this.route.plane);
     this.camera.avoid(this.flight.parkedPlane);
     placeWalker(this.state, this.route.start.position, this.route.start.heading);
+    this.camera.reset(this.state, this.state.heading);
     this.stage = "walking";
     this.ticket = false;
     this.boarding = null;
     this.arriving = FADE_IN;
     this.walker.visible = true;
     this.jumped = true;
+    this.flight.controls.setOnFoot(true);
     this.refresh();
     this.listener.onEvent?.("restart");
   }
@@ -289,6 +325,9 @@ export class WalkSession implements Pilot {
   private takeOff(run: boolean): void {
     this.walker.visible = false;
     this.stage = "flying";
+    this.flight.controls.setOnFoot(false);
+    // The flight draws from as near as the world set the camera up to.
+    this.camera.release();
     this.flight.depart(this.route.takeoff, run ? this.route.floor : undefined);
     this.listener.onEvent?.("boarded");
   }
@@ -299,6 +338,26 @@ export class WalkSession implements Pilot {
     this.sim.requestFrame();
   }
 
+  /**
+   * Turns and zooms the view by what the mouse, the fingers, the wheel and the keys have asked since the last
+   * frame. True if they asked for anything.
+   */
+  private turnView(frameSeconds: number): boolean {
+    const controls = this.flight.controls;
+    const look = controls.takeLook(this.lookInput);
+    const wheel = controls.takeZoom();
+    const keys = controls.viewKeys(this.viewKeys);
+    // Nothing turns the view while the walker is on their way aboard.
+    if (this.stage !== "walking") return false;
+    const yaw = look.yaw + keys.turn * KEY_TURN * frameSeconds;
+    const clicks = wheel + keys.zoom * KEY_ZOOM * frameSeconds;
+    if (yaw === 0 && look.pitch === 0 && look.fingerPitch === 0 && clicks === 0) return false;
+    this.camera.turn(yaw, look.pitch);
+    this.camera.tiltByFinger(look.fingerPitch);
+    this.camera.zoomBy(clicks);
+    return true;
+  }
+
   private copyState(to: WalkerPose): void {
     const s = this.state;
     to.x = s.x;
@@ -306,6 +365,7 @@ export class WalkSession implements Pilot {
     to.z = s.z;
     to.heading = s.heading;
     to.stride = s.stride;
+    to.ground = s.ground;
   }
 
   private debugHandle(): WalkDebugHandle {
@@ -320,11 +380,18 @@ export class WalkSession implements Pilot {
           heading: s.heading * DEG,
           speed: s.speed,
           stride: s.stride,
+          grounded: s.grounded,
+          ground: s.ground,
+          jumps: s.jumps,
           ticket: this.ticket,
           prompt: this.prompt(),
           fade: this.fade(),
-          lookYaw: this.look.yaw * DEG,
-          lookPitch: this.look.pitch * DEG,
+          viewHeading: this.camera.heading * DEG,
+          viewTilt: this.camera.tiltDown * DEG,
+          viewDistance: this.camera.arm,
+          viewWanted: this.camera.wanted,
+          firstPerson: this.camera.firstPerson,
+          mouseHeld: this.flight.controls.mouseCaptured,
         };
       },
       setInput: (input) => this.flight.controls.setScriptedWalk(input),
@@ -333,6 +400,7 @@ export class WalkSession implements Pilot {
         if (y === null) throw new Error(`There is no floor to stand on at ${x}, ${z}.`);
         if (this.stage !== "walking") this.restart();
         placeWalker(this.state, [x, y, z], heading);
+        this.camera.reset(this.state, this.state.heading);
         this.jumped = true;
         this.refresh();
       },
@@ -347,9 +415,15 @@ export class WalkSession implements Pilot {
       restart: () => this.restart(),
       hop: () => this.walker.hop(),
       setLook: (angles) => {
-        this.look.pin(angles === null ? null : { yaw: angles.yaw / DEG, pitch: angles.pitch / DEG });
-        if (this.stage !== "flying") this.camera.update(this.pose, this.look, 0);
-        this.sim.requestFrame();
+        if (angles === null) this.camera.reset(this.state, this.state.heading);
+        else this.camera.look(this.state.heading + angles.yaw / DEG, angles.pitch / DEG);
+        if (this.stage !== "flying") this.refresh();
+      },
+      setZoom: (metres) => {
+        this.camera.setDistance(metres);
+        // A script asks for where the camera ends up, not for the way there.
+        this.camera.arrive();
+        if (this.stage !== "flying") this.refresh();
       },
       showFloor: (on) => {
         if (on) {

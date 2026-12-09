@@ -1,8 +1,11 @@
 /**
  * The walker on screen: one of the little cone-and-ball people (figure.ts),
  * in a colour of their own, who bobs and waddles from foot to foot as they
- * walk, leans into a run, breathes while standing still, and gives a little
- * jump for joy when something good happens.
+ * walk, leans into a run, breathes while standing still, stretches going up
+ * in a jump and squashes as they land, and gives a little jump for joy when
+ * something good happens. With the camera very close they fade away, and
+ * seen through their own eyes they are not drawn at all; their shadow still
+ * is.
  *
  * Their shadow is drawn by hand on the ground under them. The scenery's sun
  * draws shadows far too coarsely for something a metre tall, so the walker's
@@ -34,6 +37,11 @@ export interface WalkerPose {
   heading: number;
   /** Metres walked so far, which the steps follow. */
   stride: number;
+  /** Height of the floor under them (m): below the feet in a jump. The shadow lies there. */
+  ground: number;
+  /** Their upward speed (m/s), and whether their feet are off the floor. */
+  vy: number;
+  aloft: boolean;
 }
 
 /** Metres from one footfall to the next: short steps at a stroll, longer ones the faster the walker goes. */
@@ -53,6 +61,10 @@ const FULL_SWING = 1.2;
 const HOP_HEIGHT = 0.3;
 const HOP_TIME = 0.42;
 const HOP_STRETCH = 0.1;
+/** A real jump: how much taller the body stretches leaving the ground, how much it squashes on landing, and how quickly that squash springs back (s). */
+const JUMP_STRETCH = 0.1;
+const LAND_SQUASH = 0.2;
+const LAND_TIME = 0.09;
 
 /** The shadow sheet: how far it sits above the ground (m), and its size across and behind the feet. */
 const SHADOW_LIFT = 0.02;
@@ -64,6 +76,19 @@ const LOWEST_SUN = 0.12;
 const CONTACT = 0.42;
 /** How quickly the cast shadow fades in and out of the scenery's shade (s). */
 const SHADE_TIME = 0.15;
+/**
+ * The shadow is drawn no further than the floor goes on, so that at the edge of a terrace none of it hangs in the
+ * air beyond. The floor is looked at every SHADOW_STEP metres away from the feet; a stretch without floor no
+ * longer than SHADOW_GAP is something standing on it; and the shadow may lie SHADOW_PAST beyond the last floor
+ * the walker could stand on, where the paving usually goes on a little to a wall or a balustrade.
+ */
+const SHADOW_STEP = 0.4;
+const SHADOW_GAP = 1.5;
+const SHADOW_PAST = 0.8;
+/** With the camera nearer than this the walker is not drawn at all (their opacity, 0 to 1). */
+const UNSEEN = 0.04;
+/** The fastest the walker fades in or out as the camera comes and goes: this share of the whole a second. Roblox's. */
+const FADE_RATE = 2.8;
 
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 
@@ -91,6 +116,8 @@ export class Walker {
   private readonly headHeight = uniform(FIGURE.headHeight);
   /** How high the feet are off the ground this frame (m), in a jump: the shadow moves away from them and the dark under them goes. */
   private readonly lifted = uniform(0);
+  /** How far from the feet, away from the sun, the ground to lay the shadow on goes (m). */
+  private readonly floorEnd = uniform(1000);
   /** The colour shade takes on under the sky, relative to ground in full sun. */
   private readonly shadeTint = uniform(new THREE.Color(0.42, 0.46, 0.56));
 
@@ -118,6 +145,13 @@ export class Walker {
   private shadeKnown = false;
   /** Seconds into a jump for joy, or null on the ground. */
   private hopping: number | null = null;
+  /** The feet were off the floor last frame, and how much of the squash of landing is left, 1 to 0. */
+  private wasAloft = false;
+  private landing = 0;
+  /** The figure's materials, to fade it with, how much of it shows now, 0 to 1, and how much it is asked to. */
+  private readonly materials: THREE.Material[] = [];
+  private shown = 1;
+  private wanted = 1;
 
   constructor(
     scene: THREE.Scene,
@@ -125,9 +159,20 @@ export class Walker {
     /** Nothing in the world stands higher than this (m): the search for shade stops above it. */
     private readonly ceiling: number,
   ) {
-    this.object.name = "walker";
+    this.object.name = "walker and shadow";
+    // A world finds the walker by this name to have its people look at them: the figure itself, which stands
+    // where the walker stands and is hidden (`visible`) while the view is through their eyes.
+    this.figure.object.name = "walker";
     this.figure.object.rotation.order = "YXZ";
     this.object.add(this.figure.object);
+    // The figure can fade (see `fade`). Its materials are see-through kinds from the start, at full strength,
+    // so that the first fade does not have the renderer build new shaders for them in the middle of a zoom.
+    this.figure.object.traverse((part) => {
+      const material = (part as THREE.Mesh).material as THREE.Material | undefined;
+      if (!material || this.materials.includes(material)) return;
+      material.transparent = true;
+      this.materials.push(material);
+    });
 
     scene.traverse((object) => {
       // The world's sun is on the default layer. A vehicle's own sun, on a layer of its own (sim/flight/lighting.ts), is not it.
@@ -154,6 +199,29 @@ export class Walker {
     this.object.visible = visible;
   }
 
+  /**
+   * Says how much of the walker should show, 1 (all of them) to 0 (nothing, though their shadow stays): they fade
+   * as the camera comes right up to them and are gone when it looks through their own eyes. The change is eased
+   * over `dt` seconds at FADE_RATE, as in Roblox, so that a camera pushed in close by a wall does not make them
+   * blink. Going out of sight altogether and coming back from it are not eased: the view through their eyes
+   * must never have their own head in it.
+   */
+  fade(shown: number, dt: number): void {
+    const wanted = clamp(shown, 0, 1);
+    this.wanted = wanted;
+    let next = wanted;
+    if (dt > 0 && wanted > 0 && this.shown > UNSEEN) next = this.shown + clamp(wanted - this.shown, -FADE_RATE * dt, FADE_RATE * dt);
+    if (next === this.shown) return;
+    this.shown = next;
+    this.figure.object.visible = next > UNSEEN;
+    for (const material of this.materials) material.opacity = next;
+  }
+
+  /** True while the walker is still fading toward what `fade` last asked for: a paused view should go on being drawn. */
+  get fading(): boolean {
+    return this.shown !== this.wanted;
+  }
+
   /** Forget how the walker was moving, after they have been put somewhere rather than walked there. */
   snap(): void {
     this.lastStride = null;
@@ -161,6 +229,8 @@ export class Walker {
     this.swing = 0;
     this.shadeKnown = false;
     this.hopping = null;
+    this.wasAloft = false;
+    this.landing = 0;
   }
 
   /** A little jump for joy, wherever the walker is and whatever they are doing. */
@@ -221,7 +291,13 @@ export class Walker {
         stretch = HOP_STRETCH * Math.sin(through * Math.PI * 2);
       }
     }
-    this.lifted.value = hop;
+    // A real jump: taller and thinner while rising, and a squash as the feet meet the floor again, which springs back.
+    if (this.wasAloft && !pose.aloft) this.landing = 1;
+    this.wasAloft = pose.aloft;
+    if (dt > 0) this.landing *= Math.exp(-dt / LAND_TIME);
+    if (pose.aloft) stretch += JUMP_STRETCH * clamp(pose.vy / WALK.jump, -0.5, 1);
+    stretch -= LAND_SQUASH * this.landing;
+    this.lifted.value = hop + Math.max(0, pose.y - pose.ground);
     const body = this.figure.object;
     body.position.set(pose.x, pose.y + BOB * lift * swing + hop, pose.z);
     body.rotation.set(-LEAN * clamp(this.pace / WALK.run, 0, 1) * swing, pose.heading, WADDLE * Math.sin(phase) * swing);
@@ -258,7 +334,8 @@ export class Walker {
     this.along.value = along;
     // Far enough to hold the head's shadow at the top of a jump: its middle falls `along` metres away for each metre
     // of the head's height, and it is stretched away from the sun by one over the sine of the sun's height.
-    const reach = (FIGURE.headHeight * (1 + HOP_STRETCH) + BOB + HOP_HEIGHT) * along + FIGURE.headRadius / high + 0.15;
+    const air = Math.max(HOP_HEIGHT, pose.y - pose.ground + (this.hopping === null ? 0 : HOP_HEIGHT));
+    const reach = (FIGURE.headHeight * (1 + HOP_STRETCH) + BOB + air) * along + FIGURE.headRadius / high + 0.15;
     this.reach.value = reach;
 
     // In the scenery's shade the sun casts nothing, so the walker's own cast shadow goes too.
@@ -273,7 +350,7 @@ export class Walker {
     this.sunlit.value = this.shade;
 
     // The slope of the ground under the feet, from the walkable floor around them.
-    const here = pose.y;
+    const here = pose.ground;
     const probe = 0.3;
     const height = (x: number, z: number) => floor(x, z) ?? here;
     const slopeX = (height(pose.x + probe, pose.z) - height(pose.x - probe, pose.z)) / (2 * probe);
@@ -293,7 +370,13 @@ export class Walker {
     const away = this.away.set(awayX, slopeX * awayX + slopeZ * awayZ, awayZ).normalize();
     const across = this.across.crossVectors(away, normal).normalize();
     const length = reach + SHADOW_BEHIND;
-    const origin = this.origin.set(pose.x, pose.y, pose.z).addScaledVector(normal, SHADOW_LIFT).addScaledVector(away, -SHADOW_BEHIND);
+    const origin = this.origin.set(pose.x, here, pose.z).addScaledVector(normal, SHADOW_LIFT).addScaledVector(away, -SHADOW_BEHIND);
+    // How far that way the floor goes on, for the shadow to lie on.
+    let end = 0;
+    for (let far = SHADOW_STEP; far - end <= SHADOW_GAP && far <= reach; far += SHADOW_STEP) {
+      if (floor(pose.x + awayX * far, pose.z + awayZ * far) !== null) end = far;
+    }
+    this.floorEnd.value = end + SHADOW_STEP > reach ? 1000 : end + SHADOW_PAST;
     this.shadow.matrix.makeBasis(across.multiplyScalar(SHADOW_WIDTH), away.multiplyScalar(length), normal);
     this.shadow.matrix.setPosition(origin);
     this.shadow.matrixWorldNeedsUpdate = true;
@@ -363,7 +446,9 @@ export class Walker {
     // The edge is softer the higher the part that casts it: sharp at the feet, softest at the top of the head.
     const height = point.y.div(along.max(0.05)).add(lifted);
     const edge = mix(float(0.025), float(0.09), height.div(FIGURE.headHeight + FIGURE.headRadius).clamp(0, 1));
-    const cast = float(1).sub(smoothstep(edge.negate(), edge, cone.min(head))).mul(this.sunlit);
+    // Nothing is cast past where the ground to lay it on ends.
+    const onGround = float(1).sub(smoothstep(this.floorEnd.sub(0.3), this.floorEnd, away));
+    const cast = float(1).sub(smoothstep(edge.negate(), edge, cone.min(head))).mul(this.sunlit).mul(onGround);
     // Where little light gets in, right under the walker while they stand on the ground.
     const grounded = float(1).sub(smoothstep(0.0, 0.25, lifted));
     const contact = float(1).sub(smoothstep(0.0, 0.48, length(ground))).pow(1.6).mul(CONTACT).mul(grounded);
