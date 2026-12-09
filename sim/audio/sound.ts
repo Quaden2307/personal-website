@@ -1,0 +1,672 @@
+/**
+ * The simulator's sounds, made in the browser with the Web Audio API from
+ * noise and plain waves: nothing is loaded, and none of it is Roblox's own.
+ *
+ * On foot the walker's sounds follow Roblox's own rules for its characters
+ * (its RbxCharacterSounds script): steps while they walk on the ground, a
+ * sound as they leave the ground in a jump, and a thud on landing only from a
+ * fall fast enough to hurt, faster than 75 studs a second. A plain jump comes
+ * down with its steps, not a thud. Here the steps fall as the drawn feet do,
+ * where Roblox loops a recording of footsteps. Beyond Roblox's: a chime as
+ * the ticket is taken, a rush of air as the view fades for boarding, a
+ * breeze under everything, and the plane waiting at the gate idling, louder
+ * the nearer the camera comes, which runs up to full power on its run from
+ * the gate. In the air the plane's engine follows the throttle and the
+ * speed, every vehicle has the wind, rising with the airspeed, and rock
+ * scrapes or crashes.
+ *
+ * A browser lets a page make sound only once the visitor has clicked, tapped
+ * or pressed a key on it, so nothing is made until `unlock()` is called from
+ * inside such an event (starting the visit does it). Muted, nothing is made
+ * at all; paused, the steady sounds fade out; with the page hidden the sound
+ * stops until it is shown again.
+ *
+ * Each sound is built by a function that only needs somewhere to play
+ * (`Voice`), so a script can also play one into an OfflineAudioContext and
+ * look at what it makes (`renderSound`, behind `__sim.sound`).
+ */
+
+/** Where a sound is played: a context, the node it goes into, when it starts (s, on the context's clock), and some white noise to draw on. */
+interface Voice {
+  context: BaseAudioContext;
+  out: AudioNode;
+  at: number;
+  noise: AudioBuffer;
+}
+
+/**
+ * The one-off sounds, by name, and what the number played with each means: for "step" how fast the walker goes,
+ * 0 at a walk to 1 at a run; for "land" the speed they come down at (m/s); for "scrape" and "crash" the vehicle's
+ * speed (m/s). The others take none.
+ */
+export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash";
+
+/** The one-off sounds, for a script to go through. */
+export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash"];
+
+/** What the steady sounds should be doing, as the walk and the flight say each frame. */
+export interface SoundScene {
+  /** How much of the plane's engine reaches the camera, 0 to 1: by how far it is from it. */
+  engine: number;
+  /** How hard the engine is running, 0 (idling) to 1 (full power): its pitch and its brightness. */
+  power: number;
+  /** The speed of the air past the camera's vehicle (m/s): the wind. */
+  airspeed: number;
+  /** How much of the breeze to hear, 0 to 1: all of it on foot, none in the air. */
+  breeze: number;
+}
+
+/** How loud everything is together, 0 to 1. Each sound's own level is set against this. */
+const MASTER = 0.8;
+/** How quickly the master volume fades in and out (s, a time constant). */
+const MASTER_EASE = 0.08;
+/** How quickly the steady sounds follow what they are asked (s, time constants): their levels, and the engine's speed, which a heavy propeller only changes over a moment. */
+const STEADY_EASE = 0.12;
+const POWER_EASE = 0.5;
+/** Steady sounds fade out over this long once paused (s, a time constant). */
+const PAUSE_EASE = 0.25;
+/** The steady sounds' controls are only changed when what is asked moves by more than this share, or this long has passed (s). */
+const CHANGE_LEAST = 0.01;
+const CHANGE_EVERY = 0.1;
+/** Seconds of white noise to draw on: long enough that the steady sounds made by looping it never sound like a loop. */
+const NOISE_SECONDS = 3;
+
+/**
+ * Landing, as Roblox has it, in m/s (a stud is 0.28 m): no sound for a landing slower than `heard` (75 studs a
+ * second, a fall of about 4 m), and from there as loud as a share of the way from `quiet` (50) to `loud` (100).
+ * A plain jump comes down at 50.
+ */
+export const LANDING = { heard: 21, quiet: 14, loud: 28 } as const;
+
+/**
+ * The engine, a small plane's four cylinders, heard from outside: its firing rate (Hz) idling (800 turns a minute)
+ * and at full power (2,650), the ring of its cowling (Hz), and how bright it is (the cut-off of its low-pass
+ * filter, Hz) at each.
+ */
+const FIRING_IDLE = 27;
+const FIRING_FULL = 88;
+const BODY_IDLE = 320;
+const BODY_FULL = 520;
+const BRIGHT_IDLE = 700;
+const BRIGHT_FULL = 2600;
+/**
+ * The wind: the airspeed (m/s) at which it is at full strength, how loud that is, and how fast it grows with the
+ * airspeed below that (its power): gently enough that the carpet's and the dragon's slower flights, which have no
+ * engine, are not near silence.
+ */
+const WIND_FULL = 70;
+const WIND_LEVEL = 0.3;
+const WIND_GROWTH = 1.4;
+/** The breeze on foot: how loud it is. */
+const BREEZE_LEVEL = 0.045;
+
+const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
+
+/** A few seconds of white noise, the same every time (a fixed seed), so that sounds made from it do not vary between visits. */
+function makeNoise(context: BaseAudioContext): AudioBuffer {
+  const buffer = context.createBuffer(1, Math.round(context.sampleRate * NOISE_SECONDS), context.sampleRate);
+  const data = buffer.getChannelData(0);
+  let seed = 0x2f6b3a91;
+  for (let i = 0; i < data.length; i++) {
+    // xorshift32
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    data[i] = ((seed >>> 0) / 0xffffffff) * 2 - 1;
+  }
+  return buffer;
+}
+
+/** A burst of the noise from a random place in it, `seconds` long, going into `to`. */
+function noiseBurst(voice: Voice, to: AudioNode, seconds: number): AudioBufferSourceNode {
+  const source = voice.context.createBufferSource();
+  source.buffer = voice.noise;
+  source.connect(to);
+  source.start(voice.at, Math.random() * Math.max(0, voice.noise.duration - seconds - 0.01), seconds + 0.01);
+  return source;
+}
+
+/** A gain that rises to `peak` over `attack` seconds from `at` and dies away by 60 dB over `decay` seconds, going into `to`. */
+function envelope(voice: Voice, to: AudioNode, peak: number, attack: number, decay: number): GainNode {
+  const gain = voice.context.createGain();
+  const { at } = voice;
+  gain.gain.setValueAtTime(0, at);
+  gain.gain.linearRampToValueAtTime(peak, at + attack);
+  gain.gain.setTargetAtTime(0, at + attack, decay / 6.9);
+  gain.connect(to);
+  return gain;
+}
+
+/** A filter of the given kind, going into `to`. */
+function filter(voice: Voice, to: AudioNode, type: BiquadFilterType, frequency: number, q: number): BiquadFilterNode {
+  const node = voice.context.createBiquadFilter();
+  node.type = type;
+  node.frequency.setValueAtTime(frequency, voice.at);
+  node.Q.setValueAtTime(q, voice.at);
+  node.connect(to);
+  return node;
+}
+
+/** A plain wave from `at` for `seconds`, its pitch going from `from` to `to` (Hz) over `glide` seconds, into `out`. */
+function tone(voice: Voice, out: AudioNode, type: OscillatorType, from: number, to: number, glide: number, seconds: number): OscillatorNode {
+  const oscillator = voice.context.createOscillator();
+  oscillator.type = type;
+  oscillator.frequency.setValueAtTime(from, voice.at);
+  if (to !== from) oscillator.frequency.exponentialRampToValueAtTime(to, voice.at + glide);
+  oscillator.connect(out);
+  oscillator.start(voice.at);
+  oscillator.stop(voice.at + seconds);
+  return oscillator;
+}
+
+/**
+ * A band of the noise round `frequency` (Hz), `seconds` long, rising to `peak` over `attack` seconds and dying away
+ * by 60 dB over `decay` seconds, into `to`. Returns its filter, for a sweep.
+ */
+function noiseBand(voice: Voice, to: AudioNode, frequency: number, q: number, peak: number, attack: number, decay: number, seconds: number): BiquadFilterNode {
+  const band = filter(voice, envelope(voice, to, peak, attack, decay), "bandpass", frequency, q);
+  noiseBurst(voice, band, seconds);
+  return band;
+}
+
+/**
+ * A step on stone in soft shoes: the heel's dull knock (a band of noise round 250 Hz), the sole's tap on the stone
+ * (round 1-1.8 kHz) and a crisp tick of grit under it, all gone in a tenth of a second. Nothing much lower than the
+ * knock, which a phone's or a laptop's speaker could not play. `pace` 0 to 1: a stroll's steps are softer and
+ * duller than a run's. Each is a little different.
+ */
+function playStep(voice: Voice, pace: number): void {
+  const strength = 0.6 + 0.4 * clamp(pace, 0, 1);
+  noiseBand(voice, voice.out, 230 + Math.random() * 60, 0.9, 1.9 * strength, 0.002, 0.07, 0.1);
+  noiseBand(voice, voice.out, 1000 + 500 * strength + Math.random() * 300, 0.8, 0.9 * strength, 0.002, 0.08, 0.12);
+  noiseBand(voice, voice.out, 4200, 0.8, 0.2 * strength, 0.001, 0.025, 0.04);
+}
+
+/** Leaving the ground in a jump: a quick puff of air rising in pitch, and under it a small rising note. */
+function playJump(voice: Voice): void {
+  const sweep = noiseBand(voice, voice.out, 450, 1.2, 0.75, 0.02, 0.16, 0.2);
+  sweep.frequency.exponentialRampToValueAtTime(1800, voice.at + 0.12);
+  const lift = envelope(voice, voice.out, 0.14, 0.01, 0.12);
+  tone(voice, lift, "triangle", 280, 560, 0.11, 0.16);
+}
+
+/**
+ * Coming down at `speed` m/s: nothing below LANDING.heard, as in Roblox; above it a thud, louder the harder the
+ * landing: a low note falling away under a knock and a scuff that small speakers can play. Returns whether it made
+ * a sound.
+ */
+function playLand(voice: Voice, speed: number): boolean {
+  if (speed <= LANDING.heard) return false;
+  const hard = clamp((speed - LANDING.quiet) / (LANDING.loud - LANDING.quiet), 0, 1);
+  const thud = envelope(voice, voice.out, 0.5 * hard, 0.004, 0.18);
+  tone(voice, thud, "sine", 92, 44, 0.09, 0.22);
+  noiseBand(voice, voice.out, 160, 1, 1.4 * hard, 0.003, 0.15, 0.2);
+  const scuff = envelope(voice, voice.out, 0.3 * hard, 0.003, 0.09);
+  noiseBurst(voice, filter(voice, scuff, "lowpass", 1200, 0.7), 0.14);
+  return true;
+}
+
+/** Taking the ticket: two notes like a small bell, a fifth apart, the second a moment after the first. */
+function playChime(voice: Voice): void {
+  const notes = [1046.5, 1568];
+  notes.forEach((pitch, i) => {
+    const note: Voice = { ...voice, at: voice.at + i * 0.11 };
+    tone(note, envelope(note, voice.out, 0.13, 0.004, 0.9), "sine", pitch, pitch, 0, 1);
+    // A bell's first overtone, which dies sooner.
+    tone(note, envelope(note, voice.out, 0.035, 0.002, 0.25), "sine", pitch * 2.76, pitch * 2.76, 0, 0.4);
+  });
+}
+
+/** The view fading out for boarding: air rushing past, rising and falling away. */
+function playRush(voice: Voice): void {
+  const gain = voice.context.createGain();
+  const { at } = voice;
+  gain.gain.setValueAtTime(0, at);
+  gain.gain.linearRampToValueAtTime(0.26, at + 0.35);
+  gain.gain.setTargetAtTime(0, at + 0.45, 0.2);
+  gain.connect(voice.out);
+  const sweep = filter(voice, gain, "bandpass", 300, 0.9);
+  sweep.frequency.exponentialRampToValueAtTime(1800, at + 0.4);
+  sweep.frequency.exponentialRampToValueAtTime(600, at + 1.2);
+  noiseBurst(voice, sweep, 1.8);
+}
+
+/** A vehicle glancing off rock at `speed` m/s: a rough, gritty scrape, louder and brighter the faster. */
+function playScrape(voice: Voice, speed: number): void {
+  const fast = clamp(speed / 60, 0.2, 1);
+  // Grit: the noise through a band that jitters, as it would dragged over uneven stone.
+  const band = noiseBand(voice, voice.out, 1400 + 1200 * fast, 1.2, 0.55 * fast, 0.01, 0.3, 0.35);
+  for (let i = 1; i <= 4; i++) band.frequency.setValueAtTime((1100 + 1600 * fast) * (0.75 + 0.5 * Math.random()), voice.at + i * 0.04);
+  noiseBand(voice, voice.out, 180, 1, 0.9 * fast, 0.003, 0.12, 0.15);
+}
+
+/** A vehicle flying into rock: a heavy thump under a crunch that breaks up and dies away, as the view fades. */
+function playCrash(voice: Voice, speed: number): void {
+  const fast = clamp(speed / 60, 0.4, 1);
+  const thump = envelope(voice, voice.out, 0.6 * fast, 0.004, 0.5);
+  tone(voice, thump, "sine", 75, 30, 0.3, 0.6);
+  noiseBand(voice, voice.out, 130, 0.8, 1.6 * fast, 0.003, 0.45, 0.5);
+  const crunch = envelope(voice, voice.out, 0.35 * fast, 0.002, 0.9);
+  const body = filter(voice, crunch, "lowpass", 2600, 0.6);
+  body.frequency.exponentialRampToValueAtTime(400, voice.at + 0.8);
+  noiseBurst(voice, body, 1);
+}
+
+/** Plays a one-off sound. Returns whether it made one: a soft landing makes none. */
+function play(name: SoundName, voice: Voice, value: number): boolean {
+  if (name === "land") return playLand(voice, value);
+  if (name === "step") playStep(voice, value);
+  else if (name === "jump") playJump(voice);
+  else if (name === "chime") playChime(voice);
+  else if (name === "rush") playRush(voice);
+  else if (name === "scrape") playScrape(voice, value);
+  else playCrash(voice, value);
+  return true;
+}
+
+/**
+ * The steady sounds, built once and left running, silent until asked for: the plane's engine, the wind and the
+ * breeze. Only their volumes, pitches and filters change.
+ */
+class Steady {
+  readonly engineGain: GainNode;
+  /** What turns with the engine, with how many times its firing rate each goes at. */
+  private readonly firing: [OscillatorNode, number][] = [];
+  private readonly engineBody: BiquadFilterNode;
+  private readonly engineTone: BiquadFilterNode;
+  readonly windGain: GainNode;
+  private readonly windBand: BiquadFilterNode;
+  readonly breezeGain: GainNode;
+  private readonly sources: AudioScheduledSourceNode[] = [];
+
+  constructor(context: BaseAudioContext, out: AudioNode, noise: AudioBuffer) {
+    const now = context.currentTime;
+    // The engine, heard from outside: a train of exhaust pulses at the firing rate (a wave with many harmonics, so
+    // that a small speaker, which plays nothing as low as the firing itself, still plays its beat), every other
+    // pulse a little stronger for the uneven lope of a piston engine, through the ring of the cowling and a low-pass
+    // filter that opens as the engine works harder; and a crackle of exhaust noise that comes and goes with each
+    // firing, which the filter lets through as the engine works harder.
+    this.engineGain = context.createGain();
+    this.engineGain.gain.setValueAtTime(0, now);
+    const shaper = context.createWaveShaper();
+    shaper.curve = softClip();
+    shaper.connect(this.engineGain);
+    this.engineGain.connect(out);
+    this.engineTone = context.createBiquadFilter();
+    this.engineTone.type = "lowpass";
+    this.engineTone.frequency.setValueAtTime(BRIGHT_IDLE, now);
+    this.engineTone.Q.setValueAtTime(0.7, now);
+    this.engineTone.connect(shaper);
+    this.engineBody = context.createBiquadFilter();
+    this.engineBody.type = "peaking";
+    this.engineBody.frequency.setValueAtTime(BODY_IDLE, now);
+    this.engineBody.Q.setValueAtTime(1.1, now);
+    this.engineBody.gain.setValueAtTime(9, now);
+    this.engineBody.connect(this.engineTone);
+    const harmonics = 48;
+    const real = new Float32Array(harmonics + 1);
+    const imag = new Float32Array(harmonics + 1);
+    for (let n = 1; n <= harmonics; n++) imag[n] = n ** -0.35;
+    const pulses = context.createOscillator();
+    pulses.setPeriodicWave(context.createPeriodicWave(real, imag));
+    pulses.frequency.setValueAtTime(FIRING_IDLE, now);
+    const loping = context.createGain();
+    loping.gain.setValueAtTime(0.8, now);
+    pulses.connect(loping).connect(this.engineBody);
+    const lope = context.createOscillator();
+    lope.type = "square";
+    lope.frequency.setValueAtTime(FIRING_IDLE / 2, now);
+    const lopeDepth = context.createGain();
+    lopeDepth.gain.setValueAtTime(0.2, now);
+    lope.connect(lopeDepth).connect(loping.gain);
+    const crackle = context.createBufferSource();
+    crackle.buffer = noise;
+    crackle.loop = true;
+    const crackleBand = context.createBiquadFilter();
+    crackleBand.type = "bandpass";
+    crackleBand.frequency.setValueAtTime(1400, now);
+    crackleBand.Q.setValueAtTime(0.7, now);
+    const crackleGain = context.createGain();
+    crackleGain.gain.setValueAtTime(0.08, now);
+    // The crackle's level swings with each firing: a sine at the firing rate added to its gain.
+    const pulse = context.createOscillator();
+    pulse.type = "sine";
+    pulse.frequency.setValueAtTime(FIRING_IDLE, now);
+    const swing = context.createGain();
+    swing.gain.setValueAtTime(0.08, now);
+    pulse.connect(swing).connect(crackleGain.gain);
+    crackle.connect(crackleBand).connect(crackleGain).connect(this.engineTone);
+    for (const source of [pulses, lope, crackle, pulse]) {
+      source.start(now);
+      this.sources.push(source);
+    }
+    this.firing.push([pulses, 1], [lope, 0.5], [pulse, 1]);
+
+    // The wind: noise through a band that rises with the airspeed, over a low rumble.
+    this.windGain = context.createGain();
+    this.windGain.gain.setValueAtTime(0, now);
+    this.windGain.connect(out);
+    const wind = context.createBufferSource();
+    wind.buffer = noise;
+    wind.loop = true;
+    wind.playbackRate.setValueAtTime(0.93, now);
+    this.windBand = context.createBiquadFilter();
+    this.windBand.type = "bandpass";
+    this.windBand.frequency.setValueAtTime(300, now);
+    this.windBand.Q.setValueAtTime(0.6, now);
+    wind.connect(this.windBand).connect(this.windGain);
+    const rumble = context.createBiquadFilter();
+    rumble.type = "lowpass";
+    rumble.frequency.setValueAtTime(160, now);
+    const rumbleGain = context.createGain();
+    rumbleGain.gain.setValueAtTime(1.4, now);
+    wind.connect(rumble).connect(rumbleGain).connect(this.windGain);
+    wind.start(now);
+    this.sources.push(wind);
+
+    // The breeze on foot: soft, low noise that swells and fades every few seconds.
+    this.breezeGain = context.createGain();
+    this.breezeGain.gain.setValueAtTime(0, now);
+    this.breezeGain.connect(out);
+    const breeze = context.createBufferSource();
+    breeze.buffer = noise;
+    breeze.loop = true;
+    breeze.playbackRate.setValueAtTime(0.71, now);
+    const breezeTone = context.createBiquadFilter();
+    breezeTone.type = "lowpass";
+    breezeTone.frequency.setValueAtTime(520, now);
+    const swell = context.createGain();
+    swell.gain.setValueAtTime(0.7, now);
+    const gust = context.createOscillator();
+    gust.type = "sine";
+    gust.frequency.setValueAtTime(0.13, now);
+    const gustDepth = context.createGain();
+    gustDepth.gain.setValueAtTime(0.3, now);
+    gust.connect(gustDepth).connect(swell.gain);
+    breeze.connect(breezeTone).connect(swell).connect(this.breezeGain);
+    breeze.start(now);
+    gust.start(now);
+    this.sources.push(breeze, gust);
+  }
+
+  /** Sets the engine's pitch and brightness for `power` (0 idling, 1 full), easing there from `at` over `ease` seconds (a time constant). */
+  setPower(power: number, at: number, ease: number): void {
+    const firing = FIRING_IDLE + (FIRING_FULL - FIRING_IDLE) * power;
+    for (const [oscillator, ratio] of this.firing) oscillator.frequency.setTargetAtTime(firing * ratio, at, ease);
+    this.engineBody.frequency.setTargetAtTime(BODY_IDLE + (BODY_FULL - BODY_IDLE) * power, at, ease);
+    this.engineTone.frequency.setTargetAtTime(BRIGHT_IDLE + (BRIGHT_FULL - BRIGHT_IDLE) * power, at, ease);
+  }
+
+  /** Sets the wind's band for `airspeed` m/s, easing there from `at`. */
+  setAirspeed(airspeed: number, at: number, ease: number): void {
+    this.windBand.frequency.setTargetAtTime(220 + 14 * clamp(airspeed, 0, 90), at, ease);
+  }
+
+  stop(): void {
+    for (const source of this.sources) {
+      try {
+        source.stop();
+      } catch {
+        // Already stopped.
+      }
+    }
+  }
+}
+
+/** A gentle curve that rounds off the engine's peaks, as a speaker pushed a little would. */
+function softClip(): Float32Array<ArrayBuffer> {
+  const curve = new Float32Array(1024);
+  for (let i = 0; i < curve.length; i++) {
+    const x = (i / (curve.length - 1)) * 2 - 1;
+    curve[i] = Math.tanh(1.6 * x) / Math.tanh(1.6);
+  }
+  return curve;
+}
+
+/** The steady sounds' levels for a scene, before the master volume. */
+function levels(scene: Readonly<SoundScene>): { engine: number; wind: number; breeze: number } {
+  const wind = clamp(scene.airspeed / WIND_FULL, 0, 1.3);
+  return {
+    engine: clamp(scene.engine, 0, 1) * (0.16 + 0.1 * clamp(scene.power, 0, 1)),
+    wind: WIND_LEVEL * wind ** WIND_GROWTH,
+    breeze: BREEZE_LEVEL * clamp(scene.breeze, 0, 1),
+  };
+}
+
+/** Events in which a browser lets a page start its sound (a press, a tap, a click), which unlocking listens for in case its own call came too early. */
+const GESTURES = ["pointerup", "touchend", "click", "keydown"] as const;
+
+export class Sound {
+  private context: AudioContext | null = null;
+  private master: GainNode | null = null;
+  private output: AudioNode | null = null;
+  private noise: AudioBuffer | null = null;
+  private steady: Steady | null = null;
+  private analyser: AnalyserNode | null = null;
+  private samples: Float32Array<ArrayBuffer> | null = null;
+  private muted: boolean;
+  private paused = true;
+  private hidden = false;
+  private listening = false;
+  /** What the steady sounds were last set to, and when (s, on the context's clock). */
+  private readonly last: SoundScene = { engine: 0, power: 0, airspeed: 0, breeze: 0 };
+  private lastAt = -Infinity;
+  private readonly asked: SoundScene = { engine: 0, power: 0, airspeed: 0, breeze: 0 };
+  /** How many times each one-off sound has been heard, for checks. */
+  private readonly played: Partial<Record<SoundName, number>> = {};
+  private readonly onVisibility = () => {
+    this.hidden = document.visibilityState === "hidden";
+    this.applyRunning();
+  };
+  /**
+   * A press, a tap or a click: if the sound should be playing but the browser has held it back (the call to unlock
+   * came in an event it does not count, such as a finger touching down rather than lifting), it starts it now.
+   */
+  private readonly onGesture = () => {
+    if (this.context?.state === "suspended" && !this.muted && !this.hidden) this.context.resume().catch(() => {});
+  };
+
+  constructor(muted: boolean) {
+    this.muted = muted;
+    this.hidden = document.visibilityState === "hidden";
+    document.addEventListener("visibilitychange", this.onVisibility);
+  }
+
+  /**
+   * Makes sound possible from now on. Call it from inside a click or a key press: a browser lets a page start its
+   * sound only then. Muted, it waits for the next such call after unmuting.
+   */
+  unlock(): void {
+    if (this.muted) return;
+    if (!this.context) {
+      const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!Context) return;
+      let context: AudioContext;
+      try {
+        context = new Context({ latencyHint: "interactive" });
+      } catch {
+        return;
+      }
+      this.context = context;
+      // A compressor holds the loudest moments together, so that a landing over the engine never clips.
+      const compressor = context.createDynamicsCompressor();
+      compressor.threshold.setValueAtTime(-16, 0);
+      compressor.knee.setValueAtTime(8, 0);
+      compressor.ratio.setValueAtTime(3, 0);
+      compressor.attack.setValueAtTime(0.002, 0);
+      compressor.release.setValueAtTime(0.2, 0);
+      compressor.connect(context.destination);
+      this.output = compressor;
+      this.master = context.createGain();
+      this.master.gain.setValueAtTime(0, 0);
+      this.master.connect(compressor);
+      this.noise = makeNoise(context);
+      this.steady = new Steady(context, this.master, this.noise);
+      this.lastAt = -Infinity;
+    }
+    if (!this.listening) {
+      for (const name of GESTURES) window.addEventListener(name, this.onGesture, { capture: true, passive: true });
+      this.listening = true;
+    }
+    this.applyRunning();
+  }
+
+  get isMuted(): boolean {
+    return this.muted;
+  }
+
+  /**
+   * True while sound is on but the browser has not yet let it start: it waits for a click, a tap or a key press.
+   * A game controller's buttons do not count, so a visit started with one is silent until then.
+   */
+  get locked(): boolean {
+    return this.context !== null && this.context.state !== "running" && !this.muted && !this.hidden;
+  }
+
+  /** Turns all sound off or on. Turning it on from a click or a key press also unlocks it. */
+  setMuted(muted: boolean): void {
+    if (muted === this.muted) return;
+    this.muted = muted;
+    if (!muted) this.unlock();
+    this.applyRunning();
+  }
+
+  /** While paused the steady sounds fade out; the one-off sounds already playing finish. */
+  setPaused(paused: boolean): void {
+    if (paused === this.paused) return;
+    this.paused = paused;
+    this.lastAt = -Infinity;
+    this.applyScene();
+  }
+
+  /** One of the one-off sounds, now: see SoundName for what `value` means for each. */
+  play(name: SoundName, value = 0): void {
+    const voice = this.voice();
+    if (voice && play(name, voice, value)) this.played[name] = (this.played[name] ?? 0) + 1;
+  }
+
+  /** What the steady sounds should be doing now, in part or in whole. Cheap to call every frame: the sound is only changed when this does. */
+  setScene(scene: Readonly<Partial<SoundScene>>): void {
+    Object.assign(this.asked, scene);
+    this.applyScene();
+  }
+
+  /** For checks: what the sound is doing, what the steady sounds are asked, and how many times each one-off sound has been heard. */
+  state(): { context: string; time: number; muted: boolean; paused: boolean; hidden: boolean; scene: SoundScene; played: Partial<Record<SoundName, number>> } {
+    return {
+      context: this.context?.state ?? "none",
+      time: this.context?.currentTime ?? 0,
+      muted: this.muted,
+      paused: this.paused,
+      hidden: this.hidden,
+      scene: { ...this.asked },
+      played: { ...this.played },
+    };
+  }
+
+  /** For checks: how loud what is coming out is, over the last 43 ms (2,048 samples at 48 kHz), as its root mean square and its peak. */
+  meter(): { rms: number; peak: number } | null {
+    const { context, output } = this;
+    if (!context || !output) return null;
+    if (!this.analyser || !this.samples) {
+      this.analyser = context.createAnalyser();
+      this.analyser.fftSize = 2048;
+      output.connect(this.analyser);
+      this.samples = new Float32Array(this.analyser.fftSize);
+    }
+    this.analyser.getFloatTimeDomainData(this.samples);
+    let sum = 0;
+    let peak = 0;
+    for (const sample of this.samples) {
+      sum += sample * sample;
+      peak = Math.max(peak, Math.abs(sample));
+    }
+    return { rms: Math.sqrt(sum / this.samples.length), peak };
+  }
+
+  dispose(): void {
+    document.removeEventListener("visibilitychange", this.onVisibility);
+    if (this.listening) for (const name of GESTURES) window.removeEventListener(name, this.onGesture, { capture: true });
+    this.listening = false;
+    this.steady?.stop();
+    this.steady = null;
+    const context = this.context;
+    this.context = null;
+    this.master = null;
+    this.output = null;
+    this.analyser = null;
+    context?.close().catch(() => {});
+  }
+
+  /** Somewhere to play a one-off sound now, if sound can be heard. */
+  private voice(): Voice | null {
+    const { context, master, noise } = this;
+    if (!context || !master || !noise || this.muted || this.hidden || context.state !== "running") return null;
+    return { context, out: master, at: context.currentTime + 0.005, noise };
+  }
+
+  /** Starts or stops the context and brings the master volume to where it belongs. */
+  private applyRunning(): void {
+    const { context, master } = this;
+    if (!context || !master) return;
+    const audible = !this.muted && !this.hidden;
+    if (audible && context.state === "suspended") context.resume().catch(() => {});
+    master.gain.setTargetAtTime(audible ? MASTER : 0, context.currentTime, MASTER_EASE);
+    // Once faded, a silent context is suspended, so it costs nothing.
+    if (!audible) {
+      window.setTimeout(() => {
+        if ((this.muted || this.hidden) && this.context?.state === "running") this.context.suspend().catch(() => {});
+      }, MASTER_EASE * 8000);
+    }
+    this.lastAt = -Infinity;
+    this.applyScene();
+  }
+
+  private applyScene(): void {
+    const { context, steady } = this;
+    if (!context || !steady) return;
+    const now = context.currentTime;
+    const asked = this.asked;
+    const last = this.last;
+    const moved = (a: number, b: number, size: number) => Math.abs(a - b) > CHANGE_LEAST * size;
+    const changed =
+      moved(asked.engine, last.engine, 1) || moved(asked.power, last.power, 1) || moved(asked.airspeed, last.airspeed, WIND_FULL) || moved(asked.breeze, last.breeze, 1);
+    if (!changed && now - this.lastAt < CHANGE_EVERY) return;
+    Object.assign(last, asked);
+    this.lastAt = now;
+    const level = levels(asked);
+    const ease = this.paused ? PAUSE_EASE : STEADY_EASE;
+    const on = this.paused ? 0 : 1;
+    steady.engineGain.gain.setTargetAtTime(level.engine * on, now, ease);
+    steady.windGain.gain.setTargetAtTime(level.wind * on, now, ease);
+    steady.breezeGain.gain.setTargetAtTime(level.breeze * on, now, ease);
+    steady.setPower(clamp(asked.power, 0, 1), now, POWER_EASE);
+    steady.setAirspeed(asked.airspeed, now, STEADY_EASE);
+  }
+}
+
+/**
+ * Plays one sound with `value` (see SoundName), or `seconds` of the steady ones in `scene`, into an
+ * OfflineAudioContext at the master volume and hands back the samples, for a script to look at what a sound is
+ * like (its loudness, its pitch) without hearing it.
+ */
+export async function renderSound(what: SoundName | SoundScene, seconds: number, value = 0, sampleRate = 48000): Promise<Float32Array> {
+  const context = new OfflineAudioContext(1, Math.ceil(seconds * sampleRate), sampleRate);
+  const noise = makeNoise(context);
+  const out = context.createGain();
+  out.gain.setValueAtTime(MASTER, 0);
+  out.connect(context.destination);
+  if (typeof what === "string") {
+    play(what, { context, out, at: 0.01, noise }, value);
+  } else {
+    const steady = new Steady(context, out, noise);
+    const level = levels(what);
+    steady.engineGain.gain.setValueAtTime(level.engine, 0);
+    steady.windGain.gain.setValueAtTime(level.wind, 0);
+    steady.breezeGain.gain.setValueAtTime(level.breeze, 0);
+    steady.setPower(clamp(what.power, 0, 1), 0, 0.001);
+    steady.setAirspeed(what.airspeed, 0, 0.001);
+  }
+  const rendered = await context.startRendering();
+  return rendered.getChannelData(0);
+}

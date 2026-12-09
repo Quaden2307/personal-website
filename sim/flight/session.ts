@@ -32,11 +32,17 @@ import { Settle } from "./settle";
 import { emptyMoment, planTakeoff, takeoffAt, type TakeoffRun } from "./takeoff";
 import { createContactShadow } from "./contact";
 import { PLANE_FOOTPRINT } from "./plane";
+import { renderSound, Sound, SOUND_NAMES, type SoundName, type SoundScene } from "../audio/sound";
 
 export interface FlightOptions extends ControlOptions {
   /** Which vehicle is flown: a key of `vehicles`. */
   vehicle: string;
+  /** Whether there is sound (sim/audio/sound.ts). */
+  sound: boolean;
 }
+
+/** What the page's menus can change: everything in FlightOptions but the vehicle, which `setVehicle` changes. */
+export type FlightSettings = Omit<FlightOptions, "vehicle">;
 
 export type FlightEvent = "graze" | "crash" | "respawn" | "reset" | "vehicle";
 
@@ -81,6 +87,21 @@ export interface FlightDebugHandle {
   setLook(angles: { yaw: number; pitch: number } | null): void;
 }
 
+/** The sound, for checks and for the browser console: window.__sim.sound. */
+export interface SoundDebugHandle {
+  /** Whether it is unlocked and running, muted or paused, what the steady sounds are asked to do, and how many times each one-off sound has been heard. */
+  state(): ReturnType<Sound["state"]>;
+  /** How loud what is coming out is over the last 43 ms, or null before it is unlocked. */
+  meter(): { rms: number; peak: number } | null;
+  /** The one-off sounds' names. */
+  names(): readonly SoundName[];
+  /**
+   * One sound with `value` (see SoundName), or `seconds` of the steady sounds in a scene, made away from the
+   * speakers: the samples at 48 kHz as little-endian 32-bit floats, in base64, for a script to look at.
+   */
+  render(what: SoundName | SoundScene, seconds: number, value?: number): Promise<string>;
+}
+
 const OPTIONS_KEY = "fly:options";
 const tuningKey = (vehicle: string) => `fly:tuning:${vehicle}`;
 const DEG = 180 / Math.PI;
@@ -111,12 +132,13 @@ function save(key: string, value: unknown): void {
 }
 
 function loadOptions(): FlightOptions {
-  const options: FlightOptions = { vehicle: "plane", invertPitch: false, lookSpeed: 1 };
+  const options: FlightOptions = { vehicle: "plane", invertPitch: false, lookSpeed: 1, sound: true };
   const saved = load(OPTIONS_KEY);
   if (saved !== null && typeof saved === "object") {
     const record = saved as Record<string, unknown>;
     if (typeof record.vehicle === "string" && record.vehicle in vehicles) options.vehicle = record.vehicle;
     if (typeof record.invertPitch === "boolean") options.invertPitch = record.invertPitch;
+    if (typeof record.sound === "boolean") options.sound = record.sound;
     if (typeof record.lookSpeed === "number" && Number.isFinite(record.lookSpeed)) {
       options.lookSpeed = clamp(record.lookSpeed, LOOK_SPEEDS.least, LOOK_SPEEDS.most);
     }
@@ -174,8 +196,18 @@ const SHADOW_GONE = 6;
 const SHADOW_FADE = 7;
 /** How far ahead of the plane's origin its main wheels stand (m, along its own -Z): what it turns about as its nose comes up on the ground. */
 const MAIN_WHEELS_AHEAD = -Math.max(...PLANE_FOOTPRINT.wheels.map((wheel) => wheel.z));
-/** Sliding along rock shakes a controller at most this often (s): a graze can come in step after step. */
+/** Sliding along rock scrapes, and shakes a controller, at most this often (s): a graze can come in step after step. */
 const BUMP_EVERY = 0.2;
+
+/**
+ * How much of the waiting plane's engine reaches the camera (SoundScene.engine): all of it within ENGINE_NEAR metres
+ * of the plane, and beyond that less and less: half at twice that, a tenth at ten times. Once it leaves the gate the
+ * camera follows it, and all of it is heard.
+ */
+const ENGINE_NEAR = 8;
+/** How hard the plane's engine works in the air (SoundScene.power): cruising, and how far the throttle moves that either way. */
+const POWER_CRUISE = 0.6;
+const POWER_THROTTLE = 0.35;
 
 /**
  * The box around a vehicle's solid parts in its own frame, standing level at its origin (m): +X to its right, +Y up,
@@ -222,6 +254,8 @@ export interface ParkedPlane {
 
 export class FlightSession implements Pilot {
   readonly controls: Controls;
+  /** The visit's sounds, the walk's included (sim/audio/sound.ts). Silent until the page unlocks it from a click or a key press. */
+  readonly sound: Sound;
 
   private readonly sim: Sim;
   private readonly start: FlightStart;
@@ -285,8 +319,11 @@ export class FlightSession implements Pilot {
   private parkedTime = 0;
   /** The box around the plane's solid parts in its own frame, worked out once: its underside is where the wheels stand. */
   private planeBox: Box3 | null = null;
-  /** Seconds until rock may shake the controller again (BUMP_EVERY). */
+  /** Seconds until rock may scrape and shake the controller again (BUMP_EVERY). */
   private bumpWait = 0;
+  /** What the engine and the wind should sound like this frame, in the air and while the plane waits. */
+  private readonly flyingSound: SoundScene = { engine: 0, power: 0, airspeed: 0, breeze: 0 };
+  private readonly waitingSound: Pick<SoundScene, "engine" | "power"> = { engine: 0, power: 0 };
 
   constructor(sim: Sim, host: HTMLElement) {
     this.sim = sim;
@@ -306,6 +343,7 @@ export class FlightSession implements Pilot {
     }
 
     this.currentOptions = loadOptions();
+    this.sound = new Sound(!this.currentOptions.sound);
     for (const [id, defaults] of Object.entries(vehicles)) this.profiles[id] = loadProfile(defaults);
     this.currentProfile = this.profiles[this.currentOptions.vehicle];
 
@@ -320,7 +358,10 @@ export class FlightSession implements Pilot {
     this.chase = new ChaseCamera(sim.camera, world.collision, this.calm);
     this.refresh();
 
-    if (sim.ctx.debug && window.__sim) window.__sim.flight = this.debugHandle();
+    if (sim.ctx.debug && window.__sim) {
+      window.__sim.flight = this.debugHandle();
+      window.__sim.sound = this.soundHandle();
+    }
   }
 
   /** Tells the page about one-off keys and about what happens to the flight. */
@@ -357,14 +398,18 @@ export class FlightSession implements Pilot {
       this.previous.yaw = s.yaw;
       this.previous.pitch = s.pitch;
     }
-    // A controller being played with shakes: hard in a crash, a short buzz on a graze.
+    // Rock is heard, and a controller being played with shakes: hard in a crash, a short buzz on a graze.
     this.bumpWait = Math.max(0, this.bumpWait - dt);
     if (events.crashed) {
+      this.sound.play("crash", s.speed);
       this.controls.rumble(1, 0.7, 0.45);
       this.listener.onEvent?.("crash");
     }
     if (events.grazed) {
-      if (this.bumpWait === 0) this.controls.rumble(0.3, 0.8, 0.15);
+      if (this.bumpWait === 0) {
+        this.sound.play("scrape", s.speed);
+        this.controls.rumble(0.3, 0.8, 0.15);
+      }
       this.bumpWait = BUMP_EVERY;
       this.listener.onEvent?.("graze");
     }
@@ -448,6 +493,16 @@ export class FlightSession implements Pilot {
       this.tip.set(points[i][0], points[i][1], points[i][2]).applyMatrix4(object.matrixWorld);
       this.trails[i].update(this.tip, strength, s.time, this.sim.camera.position);
     }
+
+    // The engine runs up while the plane stands at the start of its run, and in the air works with the throttle. A
+    // crash stops it and the wind until the vehicle is put back.
+    const heard = this.flyingSound;
+    const crashed = s.crash > 0;
+    heard.engine = p.id === "plane" && !crashed ? 1 : 0;
+    heard.power = run ? smooth(-RUN_WAIT, 0, run.time) : clamp(POWER_CRUISE + POWER_THROTTLE * this.input.throttle, 0, 1);
+    heard.airspeed = crashed ? 0 : run ? this.runMoment.speed : s.speed;
+    heard.breeze = 0;
+    this.sound.setScene(heard);
   }
 
   /** While paused the vehicle hangs still, but the view can still be looked around. */
@@ -491,6 +546,8 @@ export class FlightSession implements Pilot {
 
   dispose(): void {
     if (window.__sim?.flight) delete window.__sim.flight;
+    if (window.__sim?.sound) delete window.__sim.sound;
+    this.sound.dispose();
     this.liftShadows();
     this.parkedShadow = null;
     if (this.parkedContact) {
@@ -522,9 +579,10 @@ export class FlightSession implements Pilot {
     return this.currentProfile;
   }
 
-  setOptions(change: Partial<ControlOptions>): void {
+  setOptions(change: Partial<FlightSettings>): void {
     this.currentOptions = { ...this.currentOptions, ...change };
     this.controls.setOptions(this.currentOptions);
+    this.sound.setMuted(!this.currentOptions.sound);
     save(OPTIONS_KEY, this.currentOptions);
   }
 
@@ -635,6 +693,10 @@ export class FlightSession implements Pilot {
     this.reach.center.set(at.x, at.y - 0.7, at.z);
     this.reach.radius = PARKED_REACH;
     this.lighting?.update(this.reach, frameSeconds);
+    // Its engine idles, heard from wherever the camera is: faintly from the plaza, filling the gate near it.
+    this.waitingSound.engine = this.engineHeard(at.x, at.y, at.z);
+    this.waitingSound.power = 0;
+    this.sound.setScene(this.waitingSound);
   }
 
   /**
@@ -943,6 +1005,28 @@ export class FlightSession implements Pilot {
     s.speed = clamp(speed, this.currentProfile.minSpeed, this.currentProfile.maxSpeed);
     s.vx = -Math.sin(s.yaw) * s.speed;
     s.vz = -Math.cos(s.yaw) * s.speed;
+  }
+
+  /** How much of the plane's engine reaches the camera from (x, y, z): see ENGINE_NEAR. */
+  private engineHeard(x: number, y: number, z: number): number {
+    const camera = this.sim.camera.position;
+    const beyond = Math.max(0, Math.hypot(camera.x - x, camera.y - y, camera.z - z) - ENGINE_NEAR);
+    return 1 / (1 + beyond / ENGINE_NEAR);
+  }
+
+  private soundHandle(): SoundDebugHandle {
+    return {
+      state: () => this.sound.state(),
+      meter: () => this.sound.meter(),
+      names: () => SOUND_NAMES,
+      render: async (what, seconds, value = 0) => {
+        const samples = await renderSound(what, seconds, value);
+        const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
+        let text = "";
+        for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        return btoa(text);
+      },
+    };
   }
 
   private copyState(to: VehiclePose): void {

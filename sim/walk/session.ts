@@ -14,6 +14,7 @@
  * loop on to it. The page talks to this for the walk (prompts, the ticket,
  * starting again) and to the flight for everything about flying.
  */
+import type { SoundScene } from "../audio/sound";
 import type { Pilot, Sim } from "../core/sim";
 import type { Vec3Tuple, WalkLight, WalkToPlane } from "../core/types";
 import type { FlightSession } from "../flight/session";
@@ -162,6 +163,15 @@ const BUBBLE_FADE = 2;
 /** A bubble turns to "..." this much beyond BUBBLE_MINIMIZE and back to its words this much within it (m), so it does not flicker between them as the camera sways. */
 const BUBBLE_SWAP = 0.4;
 
+/**
+ * Steps are heard, as Roblox has it, while the walker goes faster than half a stud a second on the ground with the
+ * stick or the keys pushed more than half way: not while they slow to a stop after letting go.
+ */
+const STEPS_FASTER = 0.5 * STUD;
+const STEPS_PUSHED = 0.5;
+/** Landing on their feet while walking makes a step at once; a drawn footfall within this long after it makes none (s). */
+const STEP_QUIET = 0.15;
+
 export class WalkSession implements Pilot {
   private readonly walker: Walker;
   private readonly camera: WalkCamera;
@@ -199,6 +209,14 @@ export class WalkSession implements Pilot {
   /** Per bubble drawn: whether it is drawn as "...", and how old it was when it last changed between that and its words (-1 if never). */
   private bubbleFar = new Map<number, { minimized: boolean; at: number }>();
   private readonly bubbleAt = new Vector3();
+  /** The jumps, landings and drawn footfalls already heard, so that each makes its sound once. */
+  private readonly heard = { jumps: 0, landings: 0, footfalls: 0 };
+  /** The walker is being walked, by the keys or the stick pushed far enough for their steps to be heard. */
+  private pushing = false;
+  /** Seconds left in which a drawn footfall makes no sound (STEP_QUIET). */
+  private stepQuiet = 0;
+  /** On foot there is the breeze, and no wind. */
+  private readonly walkingSound: Pick<SoundScene, "breeze" | "airspeed"> = { breeze: 1, airspeed: 0 };
 
   constructor(
     private readonly sim: Sim,
@@ -284,6 +302,8 @@ export class WalkSession implements Pilot {
     }
     const s = this.state;
     const from = s.y;
+    const rising = s.vy;
+    this.pushing = Math.hypot(input.right, input.forward) > STEPS_PUSHED;
     stepWalk(s, input, this.ground, dt, this.route.headroom);
     const rise = s.y - from;
     if (s.grounded && rise > STEP_NOTICED) {
@@ -291,6 +311,7 @@ export class WalkSession implements Pilot {
       this.previous.y += rise;
       this.climbing -= rise;
     }
+    this.hearJumps(rising, dt);
   }
 
   frame(blend: number, frameSeconds: number): void {
@@ -330,6 +351,16 @@ export class WalkSession implements Pilot {
     this.walker.fade(this.camera.walkerShown, frameSeconds);
     if (this.route.light) this.walker.light(this.route.light(pose.x, pose.y + HEAD_MIDDLE / 2, pose.z, this.lightHere));
     this.walker.update(pose, this.route.floor, frameSeconds);
+
+    // A step heard as each drawn foot comes down, unless it came down with a landing just now, which was heard.
+    const footfalls = this.walker.footfalls;
+    if (footfalls !== this.heard.footfalls) {
+      this.heard.footfalls = footfalls;
+      if (this.stepQuiet === 0 && this.stepsHeard()) this.flight.sound.play("step", this.pace());
+    }
+    this.stepQuiet = Math.max(0, this.stepQuiet - frameSeconds);
+    this.flight.sound.setScene(this.walkingSound);
+
     // Whoever the walker comes near says something.
     if (this.stage === "walking") this.voices.update(s.x, s.z, this.ticket, frameSeconds);
     this.passBubbles();
@@ -398,6 +429,7 @@ export class WalkSession implements Pilot {
     if (prompt === "ticket") {
       this.ticket = true;
       this.walker.hop();
+      this.flight.sound.play("chime");
       this.voices.ticketTaken(this.state.x, this.state.z);
       this.listener.onEvent?.("ticket");
     } else if (prompt === "board") {
@@ -406,6 +438,7 @@ export class WalkSession implements Pilot {
       this.arriving = 0;
       this.walker.hop();
       this.walker.emote(null);
+      this.flight.sound.play("rush");
       // Talk stops as the walker boards.
       this.voices.hush();
       this.passBubbles();
@@ -434,6 +467,40 @@ export class WalkSession implements Pilot {
   }
 
   // ----- Inside -----------------------------------------------------------------
+
+  /**
+   * The sounds of the walker leaving the ground in a jump and coming down again, as Roblox's: a jump's sound each
+   * time; on landing, a thud only from a long fall (sim/audio/sound.ts, LANDING), and a step if they come down
+   * walking. `rising` is their upward speed before this step of `dt` seconds.
+   */
+  private hearJumps(rising: number, dt: number): void {
+    const s = this.state;
+    const sound = this.flight.sound;
+    if (s.jumps !== this.heard.jumps) {
+      this.heard.jumps = s.jumps;
+      sound.play("jump");
+    }
+    if (s.landings !== this.heard.landings) {
+      this.heard.landings = s.landings;
+      // As fast as they were coming down when the feet met the ground: gravity's pull over this step added in.
+      sound.play("land", WALK.gravity * dt - rising);
+      if (this.stepsHeard()) {
+        sound.play("step", this.pace());
+        this.stepQuiet = STEP_QUIET;
+      }
+    }
+  }
+
+  /** Whether the walker's steps are heard now (STEPS_FASTER, STEPS_PUSHED). */
+  private stepsHeard(): boolean {
+    const s = this.state;
+    return this.stage === "walking" && s.grounded && s.speed > STEPS_FASTER && this.pushing;
+  }
+
+  /** How fast the walker goes, 0 at a walk to 1 at a run, for how their steps sound. */
+  private pace(): number {
+    return Math.min(1, Math.max(0, (this.state.speed - WALK.walk) / (WALK.run - WALK.walk)));
+  }
 
   /** What the walker can do where they stand. */
   private prompt(): WalkPrompt | null {

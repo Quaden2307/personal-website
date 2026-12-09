@@ -583,6 +583,24 @@
   pointer-events: none;
 }
 
+/* Under the Mute button: sound is on, but the browser waits for a click or a key press before it lets the page play any. */
+.soundLocked {
+  position: absolute;
+  top: 3.2rem;
+  right: 0.8rem;
+  margin: 0;
+  padding: 0.4rem 0.9rem;
+  border-radius: 999px;
+  background-color: var(--glass);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  font-size: 0.9rem;
+  white-space: nowrap;
+  pointer-events: none;
+  /* A click or key that starts the visit unlocks sound a moment later: the note waits, so it shows only where it is needed. */
+  animation: clickToLookIn 250ms ease-out 1200ms both;
+}
+
 .hints {
   position: absolute;
   left: 50%;

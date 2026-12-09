@@ -26,13 +26,13 @@ import type { WalkInput } from "../walk/motion";
 
 /**
  * One-off commands, as opposed to held controls. "use" is E or Enter, or on foot a click while the page holds the
- * mouse: take the ticket, board the plane. "freed" is not a key of ours: the browser gave the mouse back while it
- * was looking around on foot (Esc does that, and so does leaving the window), which the page takes as a pause.
- * The "menu-" ones come from a game controller while a card is up (the start card or the pause menu): move to the
- * next button on the card, press the one picked (A), close the pause menu (B). "emotes" is "." (Roblox's key for
- * its emote wheel), or Y on a controller on foot.
+ * mouse: take the ticket, board the plane. "mute" is M: sound off or on. "freed" is not a key of ours: the browser
+ * gave the mouse back while it was looking around on foot (Esc does that, and so does leaving the window), which
+ * the page takes as a pause. The "menu-" ones come from a game controller while a card is up (the start card or
+ * the pause menu): move to the next button on the card, press the one picked (A), close the pause menu (B).
+ * "emotes" is "." (Roblox's key for its emote wheel), or Y on a controller on foot.
  */
-export type ControlAction = "pause" | "reset" | "vehicle" | "tuning" | "use" | "freed" | "emotes" | MenuAction;
+export type ControlAction = "pause" | "reset" | "vehicle" | "tuning" | "use" | "freed" | "mute" | "emotes" | MenuAction;
 export type MenuAction = "menu-up" | "menu-down" | "menu-left" | "menu-right" | "menu-select" | "menu-back";
 
 export interface ControlOptions {
@@ -107,6 +107,7 @@ const ACTION_KEYS: Readonly<Record<string, ControlAction>> = {
   KeyR: "reset",
   KeyV: "vehicle",
   KeyT: "tuning",
+  KeyM: "mute",
   Enter: "use",
   NumpadEnter: "use",
   Period: "emotes",

@@ -4,8 +4,8 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPoi
 import type { Sim } from "@/sim/core/sim";
 import type { WalkToPlane } from "@/sim/core/types";
 import { vehicles } from "@/sim/flight/profile";
-import type { FlightOptions, FlightReadout, FlightSession } from "@/sim/flight/session";
-import { LOOK_SPEEDS, type ControlOptions, type Controls, type MenuAction, type PointingMenu } from "@/sim/input/controls";
+import type { FlightOptions, FlightReadout, FlightSession, FlightSettings } from "@/sim/flight/session";
+import { LOOK_SPEEDS, type Controls, type MenuAction, type PointingMenu } from "@/sim/input/controls";
 import type { BubbleView, WalkPrompt, WalkReadout, WalkSession, WalkStage } from "@/sim/walk/session";
 import { EMOTE_NAMES, EMOTES, WHEEL, wheelSlot as slotPointedAt } from "@/sim/walk/emotes";
 import { CHAT_LONGEST } from "@/sim/walk/voices";
@@ -278,7 +278,7 @@ function ControlsList({ hovers, paused = false }: { hovers: boolean; paused?: bo
         </dd>
         <dt>Also</dt>
         <dd>
-          <Key>Esc</Key> pause, <Key>R</Key> start again, <Key>T</Key> tuning
+          <Key>Esc</Key> pause, <Key>R</Key> start again, <Key>T</Key> tuning, <Key>M</Key> mute
         </dd>
       </dl>
       <dl className={`${styles.controls} ${styles.touchOnly}`}>
@@ -334,7 +334,7 @@ function WalkControlsList({ paused = false }: { paused?: boolean }) {
         </dd>
         <dt>Also</dt>
         <dd>
-          <Key>Esc</Key> pause, <Key>R</Key> back to the start
+          <Key>Esc</Key> pause, <Key>R</Key> back to the start, <Key>M</Key> mute
         </dd>
       </dl>
       <dl className={`${styles.controls} ${styles.touchOnly}`}>
@@ -513,6 +513,8 @@ export default function FlightHud({
   const wheelClosedAt = useRef(-Infinity);
   const wheelRef = useRef<SVGSVGElement>(null);
   const wheelDotRef = useRef<SVGCircleElement>(null);
+  // Sound is on but waits for a click or a key press, as after starting with a controller, whose buttons do not count.
+  const [soundLocked, setSoundLocked] = useState(false);
   const phaseRef = useRef<Phase>("start");
   const stageRef = useRef<WalkStage>(stage);
   const chattingRef = useRef(false);
@@ -535,12 +537,16 @@ export default function FlightHud({
       phaseRef.current = next;
       if (next === "running") {
         sim.resume();
-        // On foot the page takes hold of the mouse here, which a browser only allows from a click or a key press.
+        // On foot the page takes hold of the mouse here, and the sound starts, which a browser only allows from a
+        // click or a key press.
         flight.controls.setActive(true);
+        flight.sound.unlock();
+        flight.sound.setPaused(false);
       } else {
         sim.pause();
         flight.controls.setActive(false);
         flight.controls.releaseAll();
+        flight.sound.setPaused(true);
       }
       setPhase(next);
     },
@@ -677,7 +683,7 @@ export default function FlightHud({
   }, [walk, flight, closeChat, closeWheel, pickWheel, pointWheel]);
 
   const change = useCallback(
-    (next: Partial<ControlOptions>) => {
+    (next: Partial<FlightSettings>) => {
       flight.setOptions(next);
       setOptions({ ...flight.options });
     },
@@ -715,6 +721,9 @@ export default function FlightHud({
         } else if (action === "reset") {
           if (aloft) flight.reset();
           else walk?.restart();
+        } else if (action === "mute") {
+          // On the start card any key starts the visit, M too, and that is all it does there.
+          if (phaseRef.current !== "start") change({ sound: !flight.options.sound });
         }
         // The tuning panel and the other vehicles are for the air.
         if (!aloft) return;
@@ -732,7 +741,7 @@ export default function FlightHud({
       },
     });
     return () => flight.listen({});
-  }, [flight, walk, go, closeChat, openWheel, closeWheel]);
+  }, [flight, walk, go, change, closeChat, openWheel, closeWheel]);
 
   useEffect(() => {
     flight.controls.listenDevice(setUsingPad);
@@ -939,6 +948,7 @@ export default function FlightHud({
       look: "",
       prompt: null as WalkPrompt | null,
       mouseWanted: false,
+      soundLocked: false,
     };
     let handle = 0;
     const tick = () => {
@@ -986,6 +996,11 @@ export default function FlightHud({
       if (wanted !== shown.mouseWanted) {
         shown.mouseWanted = wanted;
         setMouseWanted(wanted);
+      }
+      const locked = flight.sound.locked;
+      if (locked !== shown.soundLocked) {
+        shown.soundLocked = locked;
+        setSoundLocked(locked);
       }
 
       // A finger's stick: a ring where it rests, and a line to the finger.
@@ -1170,10 +1185,19 @@ export default function FlightHud({
               Emotes
             </button>
           )}
+          <button type="button" className={styles.small} data-sim-mute onClick={() => change({ sound: !options.sound })}>
+            {options.sound ? "Mute" : "Unmute"}
+          </button>
           <button type="button" className={styles.small} onClick={() => go(phase === "running" ? "paused" : "running")}>
             {phase === "running" ? "Pause" : "Resume"}
           </button>
         </div>
+      )}
+
+      {phase === "running" && soundLocked && (
+        <p className={styles.soundLocked} data-sim-sound-locked aria-live="polite">
+          Press a key or click for sound
+        </p>
       )}
 
       {phase === "running" && stage === "walking" && mouseWanted && !usingPad && (
@@ -1377,6 +1401,10 @@ export default function FlightHud({
               />
               <output htmlFor="fly-look-speed">{options.lookSpeed.toFixed(1)}×</output>
             </div>
+            <label className={styles.check}>
+              <input type="checkbox" checked={options.sound} onChange={(event) => change({ sound: event.target.checked })} />
+              Sound
+            </label>
 
             {usingPad ? <PadControlsList walking hovers={false} /> : <WalkControlsList paused />}
 
@@ -1441,6 +1469,10 @@ export default function FlightHud({
                 onChange={(event) => change({ invertPitch: event.target.checked })}
               />
               Invert up and down
+            </label>
+            <label className={styles.check}>
+              <input type="checkbox" checked={options.sound} onChange={(event) => change({ sound: event.target.checked })} />
+              Sound
             </label>
 
             {usingPad ? <PadControlsList walking={false} hovers={hovers} /> : <ControlsList hovers={hovers} paused />}

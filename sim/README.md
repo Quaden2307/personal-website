@@ -11,6 +11,7 @@ The simulator behind `/fly`: a small plane, a magic carpet or a Chinese dragon f
 | `sim/flight/` | The flight model (`model.ts`), the vehicles as sets of numbers (`profile.ts`), what they look like (`vehicle-mesh.ts`, the plane in `plane.ts`, the dragon in `dragon/`), how they are lit (`lighting.ts`), the path flown lately (`path.ts`), which the dragon's body follows, and `session.ts`, which ties one flight together |
 | `sim/walk/` | The walk to the plane: how the walker moves and what they may stand on (`motion.ts`), the little cone-and-ball people (`figure.ts`), the walker and their shadow (`walker.ts`), the camera that circles them (`camera.ts`), where a visitor stands still on the walk, as views for the frame study to time (`views.ts`), and `session.ts`, which runs the visit from the plaza until the plane has taken off and then hands the frame loop to the flight |
 | `sim/input/` | Keyboard, mouse, trackpad, touch and game controllers |
+| `sim/audio/` | The sounds (`sound.ts`), made in the browser from noise and plain waves: nothing is loaded |
 | `sim/camera/` | The chase camera, and looking around with the mouse (`look.ts`) |
 | `components/sim/` | The page around the canvas: loading, the start card, the walk's prompts and ticket, speed and height, the pause menu and the tuning panel |
 | `sim/worlds/<id>/` | One folder per world. `greybox` is a plain test valley; `zhangjiajie` is the real setting. Its gate, where the visit starts on foot, is laid out in `gate.ts` (the arch, the stairs, the plaza, the booth, the people and the floor the walker may stand on; it imports nothing, so the bake and the checks load it too), built and drawn by `gateMasonry.ts`, `gateMaterials.ts` and `gateScene.ts`, brought to life by `gateLife.ts` (the ribbons on the balustrades, the birds, and the pigeons on the plaza that fly up when the walker comes at them) and `gateFalls.ts` (the waterfall on the cliff left of the stairs, hung down the face from the collision data), and lit by `gateGlow.ts`; the mountain the arch goes through is baked with the rest of the rock (`tools/worldgen/lib/gate.mjs`) |
@@ -74,8 +75,9 @@ The controls are Roblox's, and so are the numbers behind them at its scale of 28
 | `/`, or the Chat button at the top | Chat, as in Roblox: a bar opens at the top left; `Enter` (or a phone keyboard's send) says what was typed, in a bubble over the walker's head, and `Esc` closes the bar unsaid, without pausing. While the bar is open the keys type and the walker stands still; the mouse still looks around. People near the walker answer a hello, thanks or a goodbye |
 | `/e wave`, `/e point`, `/e cheer`, `/e laugh`, `/e dance`, `/e dance2` or `/e dance3`, said in the chat | One of Roblox's chat emotes, played by the walker as well as a figure without arms can (`sim/walk/emotes.ts`): a waggle of the head for a wave, a lean toward where they face for a point, two jumps for a cheer, a shake with the head thrown back for a laugh, and three dances: a sway, a twirl and a bounce. As in Roblox the dances go on until the walker moves or jumps, and the others play once; nothing goes up in a bubble. `/emote` works as `/e` does, and a name that is none of these brings a note listing them |
 | `.`, or the Emotes button at the top | Roblox's emote wheel: the emotes in eight slots round the middle of the view, the first at the top and the rest going round clockwise (the eighth is empty). Point at one and click, press its number, or tap it; it plays and the wheel closes. With the page holding the mouse, moving it moves a pointer over the wheel instead of the view. `.` again, `Esc` (without pausing) or a click outside it closes it unplayed. The keys still walk while it is open |
-| `Esc` or `P` | Pause and the menu: back to the start, and how fast the mouse or a finger turns the view (`Look speed`, kept between visits; 1.0 is Roblox's own) |
+| `Esc` or `P` | Pause and the menu: back to the start, how fast the mouse or a finger turns the view (`Look speed`, kept between visits; 1.0 is Roblox's own), and the sound on or off |
 | `R` | Back to where the walk starts, without a ticket |
+| `M` | Sound off or on, kept between visits. The Mute button at the top of the view does the same |
 
 A game controller plays the walk as it plays Roblox, with Roblox's own numbers (`pollPad` in `sim/input/controls.ts`). Buttons are named as on an Xbox controller; the browser reads every controller in its standard layout, where A is the bottom face button (Cross on a PlayStation one). A browser shows the page a controller only once one of its buttons has been pressed.
 
@@ -111,10 +113,11 @@ With `walk=0`, or in a world without a walk, the flight starts in the air at the
 | `Shift` | Faster |
 | `Space` | Slower; the carpet and the dragon slow right down to a hover |
 | `Q` `E` | Slide sideways (the carpet and the dragon, while hovering) |
-| `Esc` or `P` | Pause and the menu: vehicle, inverted pitch |
+| `Esc` or `P` | Pause and the menu: vehicle, inverted pitch, sound |
 | `R` | Back to the starting point |
 | `V` | Switch between the plane, the magic carpet and the dragon |
 | `T` | The tuning panel |
+| `M` | Sound off or on |
 
 | On a controller | What it does |
 | --- | --- |
@@ -135,6 +138,12 @@ The dragon flies the same model as the others; only its body is different. Its h
 The flight model is arcade: the controls set where the nose should go and smoothing takes it there, the wings and the nose level themselves when let go, and there is no stall. Nothing else steers: the vehicle does only what the pilot asks. The edge of the world and the ceiling hold it in like soft walls, slowing it against them without turning it, and a notice tells the pilot to turn back. A scrape bounces; a head-on hit fades out and puts the vehicle back on a safe stretch of its own path.
 
 A vehicle is a set of numbers in `sim/flight/profile.ts`. The tuning panel changes them while flying and keeps the changes in the browser (`localStorage`, under `fly:tuning:<vehicle>`; the menu's choices are under `fly:options`). "Copy settings" puts the changed values on the clipboard, ready to become the defaults in `profile.ts`.
+
+## Sound
+
+The sounds are made in the browser from noise and plain waves (`sim/audio/sound.ts`); none is a recording, and none is Roblox's. A browser lets a page make sound only once the visitor has clicked, tapped or pressed a key on it, so it starts with the visit. A game controller's buttons do not count: a visit started with one is silent until the next click or key press, and a note under the Mute button says so. Paused, the steady sounds fade out; with the page out of sight, or muted, there is none, and the browser's sound is stopped.
+
+On foot the walker's sounds follow Roblox's own rules for its characters (its `RbxCharacterSounds` script): steps while they walk on the ground faster than half a stud a second with the keys or the stick pushed more than half way, a sound as they leave the ground in a jump, and a thud on landing only from a fall faster than 75 studs a second; a plain jump comes down at 50, so it lands with a step if they are walking and silently if not. Roblox loops a recording of footsteps; here each step is heard as a drawn foot comes down. Taking the ticket chimes, and boarding rushes as the view fades. Under it all is a breeze, and the plane waiting at the gate idles, faint from the plaza and filling the gate beside it (all of it within 8 m of the plane, half at 16 m, a tenth at 80). On its run from the gate the engine runs up to full power, and in the air it follows the throttle. Every vehicle has the wind, rising with the airspeed; rock scrapes, or crashes. The steps, the engine and the thuds are pitched so that a phone's or a laptop's speaker, which plays nothing below about 200 Hz, still plays them.
 
 ## Checking the flight model
 
@@ -217,5 +226,13 @@ With the visit starting on foot there is also `__sim.walk`, for walking by scrip
 | `__sim.walk.route()` | The walk as the world lays it out (`start`, `ticket`, `plane`, `takeoff`, and `landmark` or null), with the walker's own measures (`walker`: speeds, the room they need, the highest step) |
 | `__sim.walk.floorAt(x, z)` | The floor's height at a spot, or null where the walker may not stand |
 | `__sim.walk.topAt(x, z)` | The height of the top of what stands on the floor at a spot, if a jump can land on it, or null |
+
+With a flight there is also `__sim.sound`:
+
+| Call | What it does |
+| --- | --- |
+| `__sim.sound.state()` | Whether the sound has started (`context`: `none` until the visit's start unlocks it, then `running`, or `suspended` while muted or out of sight), whether it is muted or paused, what the steady sounds are asked to do (`scene`: how much of the plane's engine reaches the camera, how hard it works, the airspeed, the breeze) and how many times each one-off sound has been heard (`played`) |
+| `__sim.sound.meter()` | How loud what comes out is over the last 43 ms, as its root mean square and its peak |
+| `await __sim.sound.render(what, seconds, value?)` | One sound (a name from `__sim.sound.names()`, with the number that goes with it: see `SoundName` in `sim/audio/sound.ts`) or `seconds` of the steady sounds in a scene, made away from the speakers: the samples at 48 kHz as 32-bit floats, in base64, for a script to measure |
 
 A flight starts paused behind its start card. For an exact, repeatable flight, keep it paused and step it: `__sim.pause()`, `__sim.flight.setInput({ turn: 1 })`, then `__sim.step(1 / 60)` as many times as needed and `await __sim.renderOnce()`.

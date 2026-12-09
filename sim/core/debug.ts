@@ -1,4 +1,4 @@
-import type { FlightDebugHandle } from "../flight/session";
+import type { FlightDebugHandle, SoundDebugHandle } from "../flight/session";
 import type { WalkDebugHandle } from "../walk/session";
 import type { DrawCount, PerfReport } from "./perf";
 import type { Sim, SimInfo } from "./sim";
@@ -38,6 +38,8 @@ export interface SimDebugHandle {
   flight?: FlightDebugHandle;
   /** Scripted walking. Present while the visit starts on foot: in a world with a walk to the plane, unless the page was opened with walk=0, t=, bm= or fly=0. */
   walk?: WalkDebugHandle;
+  /** The sound: what it is doing, how loud it is, and each sound made away from the speakers. Present with `flight`. */
+  sound?: SoundDebugHandle;
 }
 
 declare global {

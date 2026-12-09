@@ -59,6 +59,8 @@ const SQUASH = 0.035;
 const TURN_STRIDE = 0.22;
 /** Speed (m/s) at which the walk is in full swing. */
 const FULL_SWING = 1.2;
+/** A footfall counts for its sound only with the walk at least this far into its swing (0 to 1): not a shuffle round on the spot. */
+const FOOTFALL_SWING = 0.3;
 /** A jump for joy: how high the feet leave the ground (m), how long it lasts (s), and how much taller the body stretches going up and squashes coming down. */
 const HOP_HEIGHT = 0.3;
 const HOP_TIME = 0.42;
@@ -149,6 +151,8 @@ export class Walker {
   private turnStride = 0;
   /** How far through their steps the walker is (radians): one footfall every π. */
   private phase = 0;
+  /** How many times a drawn foot has come down on the ground while walking, for the sound of each step. */
+  private footfallCount = 0;
   private pace = 0;
   private swing = 0;
   private time = 0;
@@ -267,6 +271,11 @@ export class Walker {
     return this.emotes.now();
   }
 
+  /** How many times a drawn foot has come down on the ground in the walk so far: one more at each step. */
+  get footfalls(): number {
+    return this.footfallCount;
+  }
+
   /** Forget how the walker was moving, after they have been put somewhere rather than walked there. */
   snap(): void {
     this.emotes.clear();
@@ -318,7 +327,9 @@ export class Walker {
     const swing = this.swing;
 
     // One footfall every step length: rising between them, rocking onto each foot in turn, squashing a little as it lands.
+    const stepsBefore = Math.floor(this.phase / Math.PI);
     this.phase += (Math.max(0, moved) / (STEP_LENGTH + STEP_STRETCH * Math.max(0, this.pace))) * Math.PI;
+    if (!pose.aloft && swing > FOOTFALL_SWING && Math.floor(this.phase / Math.PI) > stepsBefore) this.footfallCount++;
     const phase = this.phase;
     const lift = Math.abs(Math.sin(phase));
     const landing = (1 - lift) ** 3;
