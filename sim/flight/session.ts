@@ -8,7 +8,7 @@ import { ChaseCamera, type VehiclePose } from "../camera/chase";
 import { LookAround } from "../camera/look";
 import type { Pilot, Sim } from "../core/sim";
 import type { SpawnPoint, Vec3Tuple } from "../core/types";
-import { Controls, type ControlAction, type ControlOptions, type LookInput, type TouchStick } from "../input/controls";
+import { Controls, LOOK_SPEEDS, type ControlAction, type ControlOptions, type LookInput, type TouchStick } from "../input/controls";
 import { PATH_LENGTH } from "./dragon/body";
 import {
   CRASH_FADE,
@@ -111,12 +111,15 @@ function save(key: string, value: unknown): void {
 }
 
 function loadOptions(): FlightOptions {
-  const options: FlightOptions = { vehicle: "plane", invertPitch: false };
+  const options: FlightOptions = { vehicle: "plane", invertPitch: false, lookSpeed: 1 };
   const saved = load(OPTIONS_KEY);
   if (saved !== null && typeof saved === "object") {
     const record = saved as Record<string, unknown>;
     if (typeof record.vehicle === "string" && record.vehicle in vehicles) options.vehicle = record.vehicle;
     if (typeof record.invertPitch === "boolean") options.invertPitch = record.invertPitch;
+    if (typeof record.lookSpeed === "number" && Number.isFinite(record.lookSpeed)) {
+      options.lookSpeed = clamp(record.lookSpeed, LOOK_SPEEDS.least, LOOK_SPEEDS.most);
+    }
   }
   return options;
 }

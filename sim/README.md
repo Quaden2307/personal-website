@@ -63,7 +63,7 @@ The controls are Roblox's, and so are the numbers behind them at its scale of 28
 | --- | --- |
 | `W` `A` `S` `D` | Move, against the way the view looks: `W` into the picture, `S` out of it, `A` and `D` across it. The walker turns to face the way they go |
 | The up and down arrows | The same as `W` and `S` |
-| The mouse, moved | Look around. No button is held: the page takes hold of the mouse when the walk starts, and `Esc` gives it back and pauses. Until the browser lets the page have it (it asks on a click or a key press, and a note on the page says so), dragging with a button held looks around instead |
+| The mouse, moved | Look around. No button is held: the page takes hold of the mouse when the walk starts, and `Esc` gives it back and pauses. Until the browser lets the page have it (it asks on a click or a key press, and a note on the page says so), dragging with a button held looks around instead. A browser will not hold the mouse again for a second or so after `Esc`, so a walk resumed sooner than that takes the mouse when that time is up |
 | The left and right arrows | Turn the view, 120 degrees a second |
 | The wheel, or two fingers on a trackpad | Zoom. Each click takes the camera a stud and a third of the rest nearer; nearer than a stud is first person, through the walker's own eyes, who then face the way the view looks and step sideways with `A` and `D`. `I` and `O` zoom too |
 | `Space` | Jump: 1.8 m up, and again on landing for as long as it is held |
@@ -71,7 +71,7 @@ The controls are Roblox's, and so are the numbers behind them at its scale of 28
 | `E` or `Enter`, or a click while the page holds the mouse | Use what is in reach: take the ticket at the booth, board at the plane. A prompt shows when there is something to use, and can be tapped instead |
 | A thumb on the lower left of a touch screen | A stick that rests where the thumb first touched: push it to move, all the way out to run |
 | A finger anywhere else on a touch screen | Dragged, it looks around; two fingers moved apart or together zoom. A button at the bottom right jumps |
-| `Esc` or `P` | Pause |
+| `Esc` or `P` | Pause and the menu: back to the start, and how fast the mouse or a finger turns the view (`Look speed`, kept between visits; 1.0 is Roblox's own) |
 | `R` | Back to where the walk starts, without a ticket |
 
 The walker keeps to the floor the world allows, with a little room all round, in the air as on the ground, and slides along its edges and walls. A step up to 45 cm high is walked up; anything higher is a wall unless a jump clears it; a drop is walked off and fallen down. The camera circles the walker's head and never turns by itself: only the visit's first view is chosen for the visitor, behind the walker and tilted so that the world's landmark, where it names one, is in the picture above their head. In a window taller than it is wide the camera starts twice as far back. Whatever comes between the camera and the walker brings it in closer at once, and it eases out again when the way is clear; close to the camera the walker fades, and in first person only their shadow is drawn. Once in the air, `R` starts the flight again from the gate's takeoff point, and the pause menu has "Walk from the plaza again".

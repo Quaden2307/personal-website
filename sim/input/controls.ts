@@ -33,7 +33,12 @@ export type ControlAction = "pause" | "reset" | "vehicle" | "tuning" | "use" | "
 export interface ControlOptions {
   /** Up on the keys pushes the nose down, as on a real stick. */
   invertPitch: boolean;
+  /** On foot: how fast the mouse or a finger turns the view, as a multiple of Roblox's own speed. */
+  lookSpeed: number;
 }
+
+/** The slowest and the fastest the view may be set to turn on foot, as multiples of Roblox's own speed. */
+export const LOOK_SPEEDS = { least: 0.2, most: 3 } as const;
 
 /** How far the mouse or a finger has asked the view to turn since it was last asked, and whether it is still being held. */
 export interface LookInput {
@@ -115,6 +120,11 @@ const PINCH_CLICK = 30;
 const SPREAD_CLICKS = 0.04;
 /** After the browser has given the mouse back, an Escape within this long (ms) is the press that made it do so, not a second one. */
 const SAME_ESCAPE = 400;
+/**
+ * A browser that has just given the mouse back on Esc refuses to hold it again for a little while, even on a click
+ * (Chrome: a second and a quarter). Asking is put off until this long (ms) after the mouse came back.
+ */
+const AFTER_ESCAPE = 1300;
 
 /** On foot a finger that lands in this much of the window from the left, and below this much of it from the top, is the stick. Roblox's own shares. */
 const STICK_ZONE_WIDE = 0.4;
@@ -189,6 +199,8 @@ export class Controls {
   private lettingGo = false;
   /** When the browser last took the mouse back unasked (ms). */
   private freedAt = -Infinity;
+  /** The timer of an asking put off until the browser will listen again, or null. */
+  private askLater: number | null = null;
   /** What the last press on the page was made with: a finger wants no mouse held. */
   private lastPointer: string | null = null;
 
@@ -399,6 +411,8 @@ export class Controls {
     this.host.removeEventListener("lostpointercapture", this.onPointerUp);
     this.host.removeEventListener("contextmenu", this.onContextMenu);
     this.host.removeEventListener("wheel", this.onWheel);
+    if (this.askLater !== null) window.clearTimeout(this.askLater);
+    this.askLater = null;
     if (document.pointerLockElement === this.host) document.exitPointerLock();
   }
 
@@ -430,9 +444,10 @@ export class Controls {
 
   // ----- The mouse, held by the page to look around on foot ---------------------------
 
-  /** Whether the page should be holding the mouse now: on foot, under way, and not being played with a finger. */
+  /** Whether the page should be holding the mouse now: on foot, under way, not being played with a finger, and in a browser that can hold one at all. */
   private wantsMouse(): boolean {
     if (!this.onFoot || !this.active || this.scriptedWalk !== null) return false;
+    if (typeof (this.host as { requestPointerLock?: unknown }).requestPointerLock !== "function") return false;
     if (this.lastPointer !== null) return this.lastPointer !== "touch";
     // Nothing pressed yet, so a key started this: a device with only a touch screen has no mouse to hold.
     return !(window.matchMedia?.("(hover: none) and (pointer: coarse)").matches ?? false);
@@ -449,10 +464,25 @@ export class Controls {
     }
   }
 
-  /** Asks the browser for the mouse. It may say no (no click or key press behind the asking, or too soon after Esc): then a drag looks around, and the next click on the view asks again. */
+  /**
+   * Asks the browser for the mouse. It may say no (no click or key press behind the asking): then a drag looks
+   * around, and the next click on the view asks again. Too soon after Esc it would say no whatever is behind the
+   * asking, so the asking waits until it will listen; the click or key press behind it still counts for some
+   * seconds.
+   */
   private askForMouse(): void {
     const host = this.host as HTMLElement & { requestPointerLock?: () => Promise<void> | void };
     if (typeof host.requestPointerLock !== "function") return;
+    const wait = this.freedAt + AFTER_ESCAPE - performance.now();
+    if (wait > 0) {
+      if (this.askLater === null) {
+        this.askLater = window.setTimeout(() => {
+          this.askLater = null;
+          if (this.wantsMouse() && document.pointerLockElement !== this.host) this.askForMouse();
+        }, wait);
+      }
+      return;
+    }
     try {
       const asked = host.requestPointerLock();
       if (asked && typeof asked.catch === "function") asked.catch(() => {});
@@ -488,8 +518,9 @@ export class Controls {
   private readonly onHeldMouseMove = (event: MouseEvent): void => {
     if (!this.mouseHeld) return;
     // Moving the mouse right turns the view right (a negative yaw); moving it down tilts the view down.
-    this.lookYaw -= clamp(event.movementX, -WILDEST_MOVE, WILDEST_MOVE) * MOUSE_TURN;
-    this.lookPitch += clamp(event.movementY, -WILDEST_MOVE, WILDEST_MOVE) * MOUSE_TILT;
+    const speed = this.options.lookSpeed;
+    this.lookYaw -= clamp(event.movementX, -WILDEST_MOVE, WILDEST_MOVE) * MOUSE_TURN * speed;
+    this.lookPitch += clamp(event.movementY, -WILDEST_MOVE, WILDEST_MOVE) * MOUSE_TILT * speed;
   };
 
   private readonly onWheel = (event: WheelEvent): void => {
@@ -567,8 +598,8 @@ export class Controls {
       finger.y = event.clientY;
       if (this.lookFingers.size === 1) {
         // One finger drags the view round, the way the mouse does.
-        this.lookYaw -= dx * FINGER_TURN;
-        this.fingerPitch += dy * FINGER_TILT;
+        this.lookYaw -= dx * FINGER_TURN * this.options.lookSpeed;
+        this.fingerPitch += dy * FINGER_TILT * this.options.lookSpeed;
       } else if (before > 0) {
         // Two pinch: moving apart brings the camera in, as the wheel does.
         this.zoomClicks += (this.fingerSpread() - before) * SPREAD_CLICKS;
@@ -583,8 +614,8 @@ export class Controls {
     if (dx === 0 && dy === 0) return;
     // Moving the mouse right turns the view right (a negative yaw); moving it down tilts the view down.
     if (this.onFoot) {
-      this.lookYaw -= dx * MOUSE_TURN;
-      this.lookPitch += dy * MOUSE_TILT;
+      this.lookYaw -= dx * MOUSE_TURN * this.options.lookSpeed;
+      this.lookPitch += dy * MOUSE_TILT * this.options.lookSpeed;
     } else {
       const perPixel = LOOK_PER_HEIGHT / Math.max(200, this.host.clientHeight);
       this.lookYaw -= dx * perPixel;

@@ -142,6 +142,17 @@
   font-size: 0.95rem;
   white-space: nowrap;
   transform: translateX(-50%);
+  /* The browser often takes the mouse a moment after it is asked, and after Esc only when a second or so has passed: the note waits that long, so that it shows only where a click is really needed. */
+  animation: clickToLookIn 250ms ease-out 1600ms both;
+}
+
+@keyframes clickToLookIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 /*
@@ -587,6 +598,34 @@
   background-color: var(--cream);
   color: #14191e;
   font-weight: 600;
+}
+
+/* A setting with a slider: its name, the slider, and the value it stands at. */
+.slider {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  margin-block-end: 0.5rem;
+}
+
+.slider label {
+  color: var(--soft);
+  white-space: nowrap;
+}
+
+.slider input {
+  flex: 1;
+  min-inline-size: 6rem;
+  margin: 0;
+  accent-color: var(--cream);
+  cursor: pointer;
+}
+
+.slider output {
+  min-inline-size: 2.6rem;
+  color: var(--soft);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
 }
 
 .check {

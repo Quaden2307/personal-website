@@ -5,7 +5,7 @@ import type { Sim } from "@/sim/core/sim";
 import type { WalkToPlane } from "@/sim/core/types";
 import { vehicles } from "@/sim/flight/profile";
 import type { FlightOptions, FlightReadout, FlightSession } from "@/sim/flight/session";
-import type { ControlOptions } from "@/sim/input/controls";
+import { LOOK_SPEEDS, type ControlOptions } from "@/sim/input/controls";
 import type { WalkPrompt, WalkReadout, WalkSession, WalkStage } from "@/sim/walk/session";
 import TuningPanel from "./TuningPanel";
 import styles from "./FlightHud.module.css";
@@ -622,6 +622,20 @@ export default function FlightHud({
               >
                 Back to the start
               </button>
+            </div>
+
+            <div className={styles.slider}>
+              <label htmlFor="fly-look-speed">Look speed</label>
+              <input
+                id="fly-look-speed"
+                type="range"
+                min={LOOK_SPEEDS.least}
+                max={LOOK_SPEEDS.most}
+                step={0.1}
+                value={options.lookSpeed}
+                onChange={(event) => change({ lookSpeed: Number(event.target.value) })}
+              />
+              <output htmlFor="fly-look-speed">{options.lookSpeed.toFixed(1)}×</output>
             </div>
 
             <WalkControlsList paused />
