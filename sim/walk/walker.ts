@@ -85,8 +85,8 @@ const SHADE_TIME = 0.15;
 const SHADOW_STEP = 0.4;
 const SHADOW_GAP = 1.5;
 const SHADOW_PAST = 0.8;
-/** With the camera nearer than this the walker is not drawn at all (their opacity, 0 to 1). */
-const UNSEEN = 0.04;
+/** Showing no more than this the walker is not drawn at all (their opacity, 0 to 1), and their fading in or out is not eased: Roblox's 95% see-through. */
+const UNSEEN = 0.05;
 /** The fastest the walker fades in or out as the camera comes and goes: this share of the whole a second. Roblox's. */
 const FADE_RATE = 2.8;
 

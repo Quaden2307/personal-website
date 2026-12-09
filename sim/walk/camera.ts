@@ -1,12 +1,21 @@
 /**
  * The camera while walking, which works the way Roblox's does. It circles the
  * walker's head at the end of an arm. Moving the mouse swings it round them
- * and up and down, as far as 80° either way, and nothing swings it back. The
- * wheel shortens and lengthens the arm in Roblox's own steps, each a larger
- * share of the distance the further out the camera is, eased by a spring;
- * wound all the way in, the view is through the walker's own eyes. The keys
- * that move the walker are read against the way this camera looks
- * (sim/walk/motion.ts), so W always goes into the picture.
+ * and up and down, as far as 80° either way, and with a mouse nothing swings
+ * it back (Roblox's "Classic" camera). The wheel shortens and lengthens the
+ * arm in Roblox's own steps, each a larger share of the distance the further
+ * out the camera is, eased by a spring; wound all the way in, the view is
+ * through the walker's own eyes. The keys that move the walker are read
+ * against the way this camera looks (sim/walk/motion.ts), so W always goes
+ * into the picture.
+ *
+ * Played with a finger, the camera is Roblox's "Follow" one, which is what
+ * Roblox gives a touch screen: two seconds after the view was last turned by
+ * hand, a walker who moves across the view draws the camera round after them,
+ * as if it stood where it was and turned to watch them go, then came after
+ * them to its usual distance (`follow`). Walking nearly straight into or out
+ * of the picture leaves it be, and through the walker's eyes it never turns
+ * by itself.
  *
  * It never looks through things. Whatever lies between the head and the end
  * of the arm brings the camera in closer at once, and when the way is clear
@@ -88,9 +97,18 @@ const FIND_STEP = 0.3;
 /** Past an edge of the floor the ground is taken to fall away from the floor's level by this much for each metre from the edge, and the arm is looked along in strides no longer than EDGE_STRIDE (m). */
 const FALL_AWAY = 0.5;
 const EDGE_STRIDE = 0.5;
-/** With the camera nearer the head than DIST_SOLID the walker begins to fade, and at DIST_GONE they are gone (studs). */
+/**
+ * How much of the walker shows with the camera near their head, as Roblox works it out: nothing at DIST_GONE studs
+ * or nearer, and from there to DIST_SOLID a share growing evenly with the distance; but whenever that share is
+ * more than HALF (from 1.25 studs out) all of them shows.
+ */
 const DIST_SOLID = 2;
 const DIST_GONE = 0.5;
+const HALF = 0.5;
+/** With a finger (Roblox's Follow camera), the view swings round after the walker only this long (s) after it was last turned by hand. */
+const FOLLOW_AFTER = 2;
+/** ... and only for a swing larger than this (radians) a second: a walker going almost straight into or out of the picture does not turn it. */
+const FOLLOW_LEAST = 0.4;
 
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 
@@ -149,6 +167,17 @@ export class WalkCamera {
   private moving = false;
   /** The waiting plane, while there is one. */
   private plane: SolidBox | null = null;
+  /**
+   * The camera swings round after the walker as Roblox's does on a touch screen (its "Follow" camera) rather than
+   * only when turned by hand. Set while the walk is played with a finger.
+   */
+  follow = false;
+  /** Seconds since the view was last turned by hand. */
+  private sinceTurned = 0;
+  /** Where the camera stood across the ground at the last update, at the distance asked for and before anything in the way brought it in: what Follow swings it from. Only while `followFrom` is true. */
+  private lastX = 0;
+  private lastZ = 0;
+  private followFrom = false;
 
   private readonly camera: THREE.PerspectiveCamera;
   private readonly field: CollisionField | undefined;
@@ -202,12 +231,17 @@ export class WalkCamera {
       }
     }
     this.fresh = true;
+    // As with a camera just made in Roblox, it waits a while before it follows, and from where it now stands.
+    this.sinceTurned = 0;
+    this.followFrom = false;
   }
 
-  /** Turns the view: `yaw` to the left and `tilt` downward (radians), as far as it tilts. */
+  /** Turns the view by hand: `yaw` to the left and `tilt` downward (radians), as far as it tilts. */
   turn(yaw: number, tilt: number): void {
+    if (yaw === 0 && tilt === 0) return;
     this.yaw = wrap(this.yaw + yaw);
     this.tilt = clamp(this.tilt + tilt, -MOST_TILT, MOST_TILT);
+    this.sinceTurned = 0;
   }
 
   /**
@@ -225,10 +259,11 @@ export class WalkCamera {
     this.turn(0, tilt);
   }
 
-  /** Points the view along `heading`, tilted down by `tilt` (radians). */
+  /** Points the view along `heading`, tilted down by `tilt` (radians), as turning it by hand would. */
   look(heading: number, tilt: number): void {
     this.yaw = wrap(heading);
     this.tilt = clamp(tilt, -MOST_TILT, MOST_TILT);
+    this.sinceTurned = 0;
   }
 
   /**
@@ -292,7 +327,8 @@ export class WalkCamera {
 
   /** How much of the walker should show from where the camera is, 1 to 0: they fade as it closes on their head. */
   get walkerShown(): number {
-    return clamp((this.distance / STUD - DIST_GONE) / (DIST_SOLID - DIST_GONE), 0, 1);
+    const shown = clamp((this.distance / STUD - DIST_GONE) / (DIST_SOLID - DIST_GONE), 0, 1);
+    return shown > HALF ? 1 : shown;
   }
 
   /** True while the camera is still on its way to the distance asked for: a paused view should go on being drawn. */
@@ -314,6 +350,10 @@ export class WalkCamera {
     const pivotX = walker.x;
     const pivotY = walker.y + this.headHeight;
     const pivotZ = walker.z;
+    if (dt > 0) this.sinceTurned += dt;
+    // A long gap between frames (the tab was hidden, the page busy) starts Follow afresh, as in Roblox.
+    if (dt > 1) this.followFrom = false;
+    if (this.follow && this.followFrom && !this.firstPerson && this.sinceTurned >= FOLLOW_AFTER) this.followWalker(pivotX, pivotZ, dt);
     // From the head out along the arm to the camera: behind the way the view looks, and above it by the tilt.
     const level = Math.cos(this.tilt);
     const outX = Math.sin(this.yaw) * level;
@@ -353,6 +393,12 @@ export class WalkCamera {
     this.moving = Math.abs(Math.min(goal, most) - distance) > 1e-3 || Math.abs(this.speed) > 1e-3;
 
     camera.position.set(pivotX + outX * distance, pivotY + outY * distance, pivotZ + outZ * distance);
+    // Where Roblox would have had the camera: at the distance asked for, whatever came in the way (FIRST_PERSON
+    // studs out through the walker's eyes).
+    const nominal = this.zoom * STUD;
+    this.lastX = pivotX + outX * nominal;
+    this.lastZ = pivotZ + outZ * nominal;
+    this.followFrom = true;
     camera.up.set(0, 1, 0);
     // The same way from anywhere along the arm, the eyes included: back down the arm.
     camera.lookAt(camera.position.x - outX, camera.position.y - outY, camera.position.z - outZ);
@@ -362,6 +408,20 @@ export class WalkCamera {
       camera.near = NEAR;
       camera.updateProjectionMatrix();
     }
+  }
+
+  /**
+   * Roblox's Follow camera: turns the view to look from where the camera stood last frame toward the head at
+   * (x, z) now, across the ground, unless that is a turn of no more than FOLLOW_LEAST radians a second. The camera
+   * then goes out from the head along that line, so it trails after a walker who moves across the view.
+   */
+  private followWalker(x: number, z: number, dt: number): void {
+    const towardX = x - this.lastX;
+    const towardZ = z - this.lastZ;
+    if (towardX * towardX + towardZ * towardZ < 1e-12) return;
+    // The view looks back down the arm, (-sin, -cos) of its heading across the ground.
+    const swing = wrap(Math.atan2(-towardX, -towardZ) - this.yaw);
+    if (Math.abs(swing) > 1e-4 && Math.abs(swing) > FOLLOW_LEAST * dt) this.yaw = wrap(this.yaw + swing);
   }
 
   /**

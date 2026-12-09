@@ -1290,6 +1290,14 @@ check("The wheel zooms in Roblox's steps, the camera gets there on a spring with
   expect(Math.abs(camera.wanted - STUD) < 1e-9, `the first click out of the walker's eyes asked for ${fmt(camera.wanted / STUD, 3)} studs, not 1`);
   settle();
   expect(camera.walkerShown > 0.3 && camera.walkerShown < 0.4, `a stud from the walker's head ${fmt(camera.walkerShown * 100, 0)}% of them shows, not a third`);
+  // As in Roblox, all of the walker shows until the camera is within 1.25 studs of their head, and from there half of them or less.
+  for (const [at, shown] of [[1.5, 1], [1.3, 1], [1.2, 0.7 / 1.5]]) {
+    camera.setDistance(at * STUD);
+    settle();
+    expect(Math.abs(camera.walkerShown - shown) < 1e-6, `${at} studs from the walker's head ${fmt(camera.walkerShown * 100, 0)}% of them shows, not ${fmt(shown * 100, 0)}%`);
+  }
+  camera.setDistance(STUD);
+  settle();
   studs = 1;
   for (let click = 1; click <= 3; click++) {
     camera.zoomBy(-1);
@@ -1336,6 +1344,70 @@ check("The wheel zooms in Roblox's steps, the camera gets there on a spring with
   blocked.camera.update(walker, FRAME);
   expect(Math.abs(blocked.camera.arm - pulledIn) < 1e-9, `turned back to the wall, the camera took more than a frame to come in: it is ${fmt(blocked.camera.arm, 2)} m out`);
   return `in from 12.5 studs: ${steps.join(", ")}, then the walker's eyes; out again by 1, 2.5, 4.75, 8.13; within 2 cm of each new distance in ${fmt(slowest, 2)} s at most; no further than ${fmt(furthest)} m; a wall brings it in at once`;
+});
+
+check("Played with a finger the camera follows the walker round, as Roblox's does on a touch screen: not until 2 s after it was last turned by hand, not for a walker going nearly straight on, and never through their eyes", () => {
+  const walk = { floor: () => 0 };
+  const speed = 16 * STUD;
+  const rig = (follow) => {
+    const { eye, camera } = walkCamera(walk, undefined, 16 / 9);
+    const walker = { x: 0, y: 0, z: 0 };
+    camera.reset(walker, 0);
+    camera.follow = follow;
+    camera.update(walker, 0);
+    return { eye, camera, walker };
+  };
+  /** Walks for `seconds`, a frame at a time, `side` radians to the right of the way the view looks, and says how far the view turned (radians, left positive). */
+  const walkFor = ({ camera, walker }, seconds, side) => {
+    let turned = 0;
+    for (let i = 0; i < Math.round(seconds / FRAME); i++) {
+      const before = camera.heading;
+      const way = camera.heading - side;
+      walker.x -= Math.sin(way) * speed * FRAME;
+      walker.z -= Math.cos(way) * speed * FRAME;
+      camera.update(walker, FRAME);
+      turned += wrapAngle(camera.heading - before);
+    }
+    return turned;
+  };
+  const across = Math.PI / 2;
+  // With a mouse (Roblox's Classic camera) nothing turns the view but the hand.
+  expect(walkFor(rig(false), 5, across) === 0, "with a mouse the view turned by itself after a walker walking across it");
+  // With a finger: still for the first 2 s, as after any turn by hand; then it swings round after them.
+  const finger = rig(true);
+  const early = walkFor(finger, 1.95, across);
+  expect(early === 0, `the view turned ${fmt(early * DEG)}° by itself within 2 s of being set`);
+  const swung = walkFor(finger, 1, across);
+  expect(swung < -1, `walking across the view for a second with a finger, the view turned ${fmt(-swung * DEG)}° right after the walker, not over 57°`);
+  // Exactly Roblox's rule: the view now looks along the line from where the camera stood a frame ago to the walker's head.
+  const stood = [finger.eye.position.x, finger.eye.position.z];
+  walkFor(finger, FRAME, across);
+  const look = lookingAlong(finger.eye);
+  const toward = [finger.walker.x - stood[0], finger.walker.z - stood[1]];
+  const off = Math.abs(wrapAngle(Math.atan2(look[0], look[2]) - Math.atan2(toward[0], toward[1])));
+  expect(off < 1e-9, `following, the view looks ${fmt(off * DEG, 4)}° off the line from where the camera stood to the walker`);
+  expect(Math.abs(finger.camera.arm - 12.5 * STUD) < 1e-9, `following, the camera is ${fmt(finger.camera.arm, 3)} m from the walker's head, not 12.5 studs`);
+  // A turn by hand holds it off for another 2 s.
+  finger.camera.turn(0.1, 0);
+  const held = walkFor(finger, 1.95, across);
+  const again = walkFor(finger, 0.5, across);
+  expect(held === 0 && again < 0, `after a turn by hand the view turned ${fmt(held * DEG)}° by itself in 2 s, then ${fmt(again * DEG)}°`);
+  // Walking nearly straight into the picture leaves it be; a wider slant does not.
+  const slants = [];
+  for (const [side, turns] of [[0, false], [0.2, false], [-0.2, false], [0.6, true]]) {
+    const r = rig(true);
+    walkFor(r, 2, side);
+    const turned = walkFor(r, 3, side);
+    expect((turned !== 0) === turns, `walking ${fmt(side * DEG)}° off the view's way, it turned ${fmt(turned * DEG)}° in 3 s`);
+    slants.push(`${fmt(side * DEG)}°: ${fmt(-turned * DEG)}°`);
+  }
+  // Through the walker's eyes it never turns by itself.
+  const eyes = rig(true);
+  eyes.camera.setDistance(0);
+  eyes.camera.arrive();
+  const inEyes = walkFor(eyes, 5, across);
+  expect(inEyes === 0, `through the walker's eyes the view turned ${fmt(inEyes * DEG)}° by itself`);
+  return `with a mouse never; with a finger after 2 s still, ${fmt(-swung * DEG)}° in a second after a walker crossing the view, along the line from the camera's last spot; walking 3 s at a slant, right ${slants.join(", ")}; through the eyes never`;
 });
 
 check("On foot at Zhangjiajie's gate the camera never goes under the floor, into rock, or into or behind the booth and the roofs, whichever way it is turned", () => {

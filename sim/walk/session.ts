@@ -218,6 +218,8 @@ export class WalkSession implements Pilot {
     pose.aloft = !s.grounded;
 
     this.turnView(frameSeconds);
+    // With a finger the camera follows the walker round, as Roblox's does on a touch screen.
+    this.camera.follow = this.flight.controls.byFinger;
     this.camera.update(pose, frameSeconds);
     this.walker.fade(this.camera.walkerShown, frameSeconds);
     if (this.route.light) this.walker.light(this.route.light(pose.x, pose.y + HEAD_MIDDLE / 2, pose.z, this.lightHere));

@@ -203,6 +203,8 @@ export class Controls {
   private askLater: number | null = null;
   /** What the last press on the page was made with: a finger wants no mouse held. */
   private lastPointer: string | null = null;
+  /** Matches on a device whose only pointer is a finger (a phone, a tablet): asked once, read when nothing has been pressed yet. */
+  private readonly touchOnly = typeof window.matchMedia === "function" ? window.matchMedia("(hover: none) and (pointer: coarse)") : null;
 
   // A finger as a stick: -1 to 1 on each axis, +y up, and the same in pixels for drawing it.
   private touchId: number | null = null;
@@ -301,6 +303,16 @@ export class Controls {
   /** True while the walk is under way with a mouse the page would hold but does not: a click on the view will take it. */
   get mouseWanted(): boolean {
     return this.wantsMouse() && !this.mouseHeld;
+  }
+
+  /**
+   * True while the simulator is being played with a finger rather than a mouse: the last press on the page was a
+   * touch, or nothing has been pressed yet on a device whose only pointer is a finger. The walk's camera then
+   * follows the walker, as Roblox's does on a touch screen.
+   */
+  get byFinger(): boolean {
+    if (this.lastPointer !== null) return this.lastPointer === "touch";
+    return this.touchOnly?.matches ?? false;
   }
 
   /** Replaces the keys and the finger with fixed values while walking, for scripted checks. Null hands control back. */
@@ -448,9 +460,8 @@ export class Controls {
   private wantsMouse(): boolean {
     if (!this.onFoot || !this.active || this.scriptedWalk !== null) return false;
     if (typeof (this.host as { requestPointerLock?: unknown }).requestPointerLock !== "function") return false;
-    if (this.lastPointer !== null) return this.lastPointer !== "touch";
-    // Nothing pressed yet, so a key started this: a device with only a touch screen has no mouse to hold.
-    return !(window.matchMedia?.("(hover: none) and (pointer: coarse)").matches ?? false);
+    // A finger has no mouse to hold: nor has a device with only a touch screen, where a key started this.
+    return !this.byFinger;
   }
 
   /** Takes hold of the mouse or lets go of it, whichever `wantsMouse` now says. */
