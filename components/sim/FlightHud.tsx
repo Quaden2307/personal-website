@@ -5,7 +5,7 @@ import type { Sim } from "@/sim/core/sim";
 import type { WalkToPlane } from "@/sim/core/types";
 import { vehicles } from "@/sim/flight/profile";
 import type { FlightOptions, FlightReadout, FlightSession } from "@/sim/flight/session";
-import { LOOK_SPEEDS, type ControlOptions } from "@/sim/input/controls";
+import { LOOK_SPEEDS, type ControlOptions, type Controls } from "@/sim/input/controls";
 import type { WalkPrompt, WalkReadout, WalkSession, WalkStage } from "@/sim/walk/session";
 import TuningPanel from "./TuningPanel";
 import styles from "./FlightHud.module.css";
@@ -22,6 +22,29 @@ const VEHICLE_NAME_TIME = 1600;
 
 function Key({ children }: { children: string }) {
   return <kbd className={styles.key}>{children}</kbd>;
+}
+
+/** A button a finger holds in the air for faster or slower, as Shift and Space are held on a keyboard. */
+function SpeedButton({ which, controls, children }: { which: "faster" | "slower"; controls: Controls; children: string }) {
+  const letGo = () => controls.setSpeedButton(which, false);
+  return (
+    <button
+      type="button"
+      className={styles.round}
+      data-sim-speed={which}
+      onPointerDown={(event) => {
+        // The finger stays the button's wherever it slides to, so that letting go is always heard.
+        event.currentTarget.setPointerCapture(event.pointerId);
+        controls.setSpeedButton(which, true);
+      }}
+      onPointerUp={letGo}
+      onPointerCancel={letGo}
+      onLostPointerCapture={letGo}
+      onContextMenu={(event) => event.preventDefault()}
+    >
+      {children}
+    </button>
+  );
 }
 
 /**
@@ -67,6 +90,8 @@ function ControlsList({ hovers, paused = false }: { hovers: boolean; paused?: bo
       <dl className={`${styles.controls} ${styles.touchOnly}`}>
         <dt>Steer</dt>
         <dd>Drag a finger anywhere on the screen.</dd>
+        <dt>Speed</dt>
+        <dd>Hold Faster or Slower, at the bottom right{hovers && ". Slower comes all the way down to a hover"}.</dd>
         {!paused && (
           <>
             <dt>Also</dt>
@@ -518,6 +543,17 @@ export default function FlightHud({
         </button>
       )}
 
+      {phase === "running" && flying && (
+        <div className={`${styles.speed} ${styles.touchOnly}`} data-sim-ui>
+          <SpeedButton which="faster" controls={flight.controls}>
+            Faster
+          </SpeedButton>
+          <SpeedButton which="slower" controls={flight.controls}>
+            Slower
+          </SpeedButton>
+        </div>
+      )}
+
       {phase === "running" && stage === "walking" && prompt !== null && (
         <div className={styles.prompt} data-sim-prompt={prompt} aria-live="polite">
           {prompt === "needTicket" ? (
@@ -552,7 +588,7 @@ export default function FlightHud({
           <span className={styles.pointerOnly}>
             <Key>Esc</Key> pause
           </span>
-          <span className={styles.touchOnly}>Drag a finger to steer</span>
+          <span className={styles.touchOnly}>Drag a finger to steer, hold Faster or Slower for speed</span>
         </p>
       )}
 

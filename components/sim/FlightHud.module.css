@@ -155,14 +155,22 @@
   }
 }
 
-/*
- * The jump button on a touch screen, at the bottom right where the right thumb rests, as in Roblox. It keeps a
- * finger's press to itself: no scrolling, no zooming, no selecting its word.
- */
-.jump {
+/* In the air, on a touch screen: Faster over Slower, where the jump button is on foot. */
+.speed {
   position: absolute;
   right: max(1.5rem, env(safe-area-inset-right));
   bottom: max(1.4rem, env(safe-area-inset-bottom));
+  flex-direction: column;
+  gap: 0.8rem;
+}
+
+/*
+ * The round buttons on a touch screen: jump on foot, at the bottom right where the right thumb rests, as in Roblox,
+ * and faster and slower in the air. Each keeps a finger's press to itself: no scrolling, no zooming, no selecting
+ * its word.
+ */
+.jump,
+.round {
   inline-size: 4.6rem;
   block-size: 4.6rem;
   padding: 0;
@@ -183,7 +191,18 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-.jump:active {
+.jump {
+  position: absolute;
+  right: max(1.5rem, env(safe-area-inset-right));
+  bottom: max(1.4rem, env(safe-area-inset-bottom));
+}
+
+.round {
+  font-size: 0.72rem;
+}
+
+.jump:active,
+.round:active {
   background-color: rgba(232, 238, 242, 0.3);
 }
 
@@ -536,6 +555,10 @@
 
   .jump.touchOnly {
     display: block;
+  }
+
+  .speed.touchOnly {
+    display: flex;
   }
 
   .pointerOnly {

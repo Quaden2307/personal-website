@@ -6,7 +6,8 @@
  * In the air the keys fly the vehicle (`read`) and the mouse only looks
  * around: holding the left button and moving the mouse turns the view around
  * the vehicle, and letting go brings it back behind (sim/camera/look.ts). On
- * a touch screen a finger is a stick that rests wherever it first touched.
+ * a touch screen a finger is a stick that rests wherever it first touched, and
+ * the page's own buttons say when faster or slower is held (`setSpeedButton`).
  *
  * On foot the controls are Roblox's (`readWalk`, `takeLook`, `takeZoom`). The
  * keys move the walker against the view and Space jumps. The mouse looks
@@ -191,6 +192,9 @@ export class Controls {
   private zoomClicks = 0;
   /** The page's jump button is held (a touch screen has no Space). */
   private jumpButton = false;
+  /** In the air, the page's faster and slower buttons are held (a touch screen has no Shift or Space). */
+  private fasterButton = false;
+  private slowerButton = false;
 
   // The mouse, held by the page to look around on foot.
   /** The page holds the mouse. */
@@ -266,7 +270,8 @@ export class Controls {
     }
     out.turn = turn;
     out.pitch = this.options.invertPitch ? -pitch : pitch;
-    out.throttle = down("ShiftLeft", "ShiftRight") - down("Space");
+    const buttons = (this.fasterButton ? 1 : 0) - (this.slowerButton ? 1 : 0);
+    out.throttle = Math.max(-1, Math.min(1, down("ShiftLeft", "ShiftRight") - down("Space") + buttons));
     out.strafe = down("KeyE") - down("KeyQ");
     return out;
   }
@@ -286,6 +291,8 @@ export class Controls {
     this.endTouches();
     this.zoomClicks = 0;
     this.jumpButton = false;
+    this.fasterButton = false;
+    this.slowerButton = false;
     this.holdMouse();
   }
 
@@ -372,6 +379,13 @@ export class Controls {
     this.jumpButton = held && this.onFoot;
   }
 
+  /** The page's faster or slower button, for a touch screen in the air: held or let go. They do what Shift and Space do. */
+  setSpeedButton(which: "faster" | "slower", held: boolean): void {
+    const on = held && !this.onFoot;
+    if (which === "faster") this.fasterButton = on;
+    else this.slowerButton = on;
+  }
+
   // ----- Looking around --------------------------------------------------------------
 
   /** True while a held button holds the view. */
@@ -408,6 +422,8 @@ export class Controls {
     this.endLook();
     this.endTouches();
     this.jumpButton = false;
+    this.fasterButton = false;
+    this.slowerButton = false;
   };
 
   dispose(): void {

@@ -84,7 +84,7 @@ With `walk=0`, or in a world without a walk, the flight starts in the air at the
 | --- | --- |
 | `W` `A` `S` `D` or the arrow keys | Climb, turn left, dive, turn right. The keys are all the steering there is |
 | Left mouse button held, and the mouse moved | Look around the vehicle. Let go and the view swings back behind it. Works while paused too |
-| A finger on a touch screen | A stick that rests wherever the finger first touched (touch screens have no keys) |
+| A finger on a touch screen | A stick that rests wherever the finger first touched (touch screens have no keys). Two buttons at the bottom right, held, are `Shift` and `Space`: faster and slower |
 | `Shift` | Faster |
 | `Space` | Slower; the carpet and the dragon slow right down to a hover |
 | `Q` `E` | Slide sideways (the carpet and the dragon, while hovering) |
@@ -93,7 +93,7 @@ With `walk=0`, or in a world without a walk, the flight starts in the air at the
 | `V` | Switch between the plane, the magic carpet and the dragon |
 | `T` | The tuning panel |
 
-A phone has no keys. Where a finger is the only pointer, the start card, the hints at the bottom of the view and the pause menu say what a finger does and leave the keys out (`touchOnly` and `pointerOnly` in `components/sim/FlightHud.module.css`). By finger there is steering only: the vehicle is changed from the pause menu, and nothing changes its speed. In a short window, such as a phone held sideways, the cards are laid out tighter so that they fit without scrolling.
+A phone has no keys. Where a finger is the only pointer, the start card, the hints at the bottom of the view and the pause menu say what a finger does and leave the keys out (`touchOnly` and `pointerOnly` in `components/sim/FlightHud.module.css`). By finger a finger steers and the Faster and Slower buttons change speed (Slower brings the carpet and the dragon down to a hover); the vehicle is changed from the pause menu, and there is no sliding sideways. In a short window, such as a phone held sideways, the cards are laid out tighter so that they fit without scrolling.
 
 The dragon flies the same model as the others; only its body is different. Its head is the vehicle, and its body is laid along the path the head has flown (`sim/flight/path.ts`, `sim/flight/dragon/body.ts`), so in flight it follows the head through every turn. When the dragon slows to a hover the path is no longer left where it was flown: the head drags it round behind itself like a rope, so turning on the spot, rising or sliding swings the body round instead of folding the neck back over it.
 
