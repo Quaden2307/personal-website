@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import type { Sim } from "@/sim/core/sim";
+import type { WalkToPlane } from "@/sim/core/types";
 import { vehicles } from "@/sim/flight/profile";
 import type { FlightOptions, FlightReadout, FlightSession } from "@/sim/flight/session";
 import type { ControlOptions } from "@/sim/input/controls";
@@ -88,6 +89,23 @@ function WalkControlsList() {
       </dd>
     </dl>
   );
+}
+
+/**
+ * Where the ticket booth lies from where the walk starts, in words for the start card: on a narrow screen such as
+ * a phone held upright the booth can be out of the first view, and a walker who misses it climbs to the plane for
+ * nothing.
+ */
+function boothSide(walk: WalkToPlane): string {
+  const acrossX = walk.ticket.position[0] - walk.start.position[0];
+  const acrossZ = walk.ticket.position[2] - walk.start.position[2];
+  // A walker with heading h faces (-sin h, -cos h), and their right hand points along (cos h, -sin h).
+  const sin = Math.sin(walk.start.heading);
+  const cos = Math.cos(walk.start.heading);
+  const angle = (Math.atan2(acrossX * cos - acrossZ * sin, -acrossX * sin - acrossZ * cos) * 180) / Math.PI;
+  if (Math.abs(angle) < 15) return "ahead of you";
+  if (Math.abs(angle) > 150) return "behind you";
+  return angle > 0 ? "on your right" : "on your left";
 }
 
 /** What the prompt at the bottom of the view says for each thing the walker can do. */
@@ -483,7 +501,7 @@ export default function FlightHud({
             </h1>
             <p className={styles.lead}>
               {walk
-                ? `Take a ticket at the booth, climb the stairs to the gate and board the plane waiting there, then fly out over ${sim.world.name}. This is a prototype: the scenery and the flying are both still being worked on.`
+                ? `Take a ticket at the booth${sim.world.walk ? ` ${boothSide(sim.world.walk)}` : ""}, climb the stairs to the gate and board the plane waiting there, then fly out over ${sim.world.name}. This is a prototype: the scenery and the flying are both still being worked on.`
                 : sim.world.id === "greybox"
                   ? "This is a prototype for tuning how flying feels. The scenery is a plain test valley; the real one comes later."
                   : `This is a prototype of flying through ${sim.world.name}. The scenery and the flying are both still being worked on.`}
