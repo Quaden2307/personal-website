@@ -83,17 +83,22 @@ const chunks = [
 // the layout. A walker stands at its foot and under its arch, so it is meshed finer than the cliff
 // blocks of the rim and keeps more triangles. The plane flies out through the arch, and can fly back
 // through it, so its collision data is sampled more closely than a cliff block's, and as closely upward
-// as across; the layout stands it as it is baked, so its upward distances need no squashing.
+// as across; the layout stands it as it is baked, so its upward distances need no squashing. Seen from the
+// plaza, a shrub stuck to a sheer wall with a few triangles to it reads as a dark scrap of paper: the gate
+// keeps a third of those (`crackPlants`, see lib/canopy.mjs), and its plants' triangles go to what shows
+// (`buriedPlants`, see lib/shape.mjs).
 const gate = {
   id: "gate",
   kind: "gate",
   voxelScale: 1.1,
   canopyVoxelScale: 1.1,
   rockBudget: 4,
-  budget: 3,
+  budget: 4,
   forestScale: 1.3,
   topTrees: 1.4,
   wallPlants: 1.2,
+  crackPlants: 0.33,
+  buriedPlants: 1.5,
   collisionStep: 2.6,
   collisionGrid: { squash: 1, upward: 1 },
 };

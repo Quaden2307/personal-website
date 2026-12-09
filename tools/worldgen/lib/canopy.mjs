@@ -10,7 +10,7 @@
  * skyline, and it is given a dark `hue` so that the material paints it darker
  * than the broadleaves around it.
  */
-import { createNoise, clamp, lerp, smin, smoothstep } from "./noise.mjs";
+import { createNoise, clamp, hash3, lerp, smin, smoothstep } from "./noise.mjs";
 
 /**
  * @typedef {object} Site
@@ -23,13 +23,14 @@ import { createNoise, clamp, lerp, smin, smoothstep } from "./noise.mjs";
  * @property {number} hue    0..1, colour variation between trees.
  * @property {number} flat   How flat and well supported the spot is, 0..1.
  * @property {number} [lift] How far the crown is raised above its usual height, for trees that stand taller than their neighbours.
+ * @property {boolean} [sheer] A shrub rooted in a crack of a sheer wall (not on a ledge, the ground or the skirt).
  */
 
 const RING = Array.from({ length: 8 }, (_, i) => [Math.cos((i / 8) * Math.PI * 2), Math.sin((i / 8) * Math.PI * 2)]);
 
 /**
  * @param {{positions: Float32Array, indices: Uint32Array}} mesh  The full-detail rock mesh.
- * @param {{sdf: Function, skirtTop: number, height: number, spec?: {treeScale?: number, wallPlants?: number, forestScale?: number, topTrees?: number}}} pillar
+ * @param {{sdf: Function, skirtTop: number, height: number, spec?: {treeScale?: number, wallPlants?: number, crackPlants?: number, forestScale?: number, topTrees?: number}}} pillar
  * @param {ReturnType<import("./rng.mjs").createRng>} rng
  * @param {number} noiseSeed
  * @returns {Site[]}
@@ -39,6 +40,10 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
   const noise = createNoise(noiseSeed);
   const treeScale = pillar.spec?.treeScale ?? 1;
   const wallPlants = pillar.spec?.wallPlants ?? 1;
+  // The share of the shrubs in cracks of the sheer walls that are kept (all, unless the shape says otherwise).
+  // The gate's cliff is seen from a hundred metres or two by a walker, and there a shrub stuck to a sheer wall
+  // reads as a dark scrap of paper; in the photos of it the green runs along the ledges, the walls bare between.
+  const crackPlants = pillar.spec?.crackPlants ?? 1;
   const forestScale = pillar.spec?.forestScale ?? 1;
   // The trees on the rock's flat ground (its summit and the broader ledges) can be grown
   // larger than the shrubs on its walls: seen from across the valley, a tower in the photos
@@ -143,7 +148,7 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
         // shade on the ledges: in the photos the plants on the pillars are a darker green than
         // the forest below.
         const hue = skirt ? 0.4 + rng() * 0.6 : 0.12 + rng() * 0.6;
-        candidates.push({ x, y, z, r, ry: r * (ground ? rng.range(0.9, 1.25) : rng.range(0.85, 1.2)), lift, kind, hue, flat });
+        candidates.push({ x, y, z, r, ry: r * (ground ? rng.range(0.9, 1.25) : rng.range(0.85, 1.2)), lift, kind, hue, flat, sheer: !ground && up <= 0.25 && !skirt });
       }
     }
   }
@@ -190,6 +195,9 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
     if (list) list.push(site);
     else cells.set(key, [site]);
   }
+  // The shrubs on the sheer walls are thinned last, by a hash of where each stands rather than by the random
+  // numbers above, so that every other plant stays just where it would be.
+  if (crackPlants < 1) return kept.filter((site) => !site.sheer || hash3(Math.floor(site.x * 8), Math.floor(site.y * 8), Math.floor(site.z * 8), 7121) < crackPlants);
   return kept;
 }
 
