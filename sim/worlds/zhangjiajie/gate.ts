@@ -679,6 +679,13 @@ const BANK_SLOPE = 0.56;
 const STAIRS_PROUD = 0.6;
 /** The sides of the bed under the stairs and the floor climb back to the forest floor over this far, metres. */
 const BED_BANK = 6;
+/**
+ * Beside the foot of the stairs, outside their walls, the slope stays at least this far above FOOT, metres. There
+ * the steps come down low, the bed's sides dip and the bank sinks toward the plaza, and the plain's ground
+ * (a little above FOOT here, and grass, the forest being cleared round the stairs) would show through in
+ * bright patches at the foot of the walls.
+ */
+const STAIRS_FOOT_LOWEST = 0.45;
 
 /**
  * Height above FOOT of the slope at the mountain's foot, at (x, z) in the gate's frame: a bank of fallen
@@ -709,7 +716,19 @@ export function slopeHeight(x: number, z: number): number {
   const width = FLOOR.halfWidth + 3 + (STAIRS.halfWidth + 1.8 - FLOOR.halfWidth - 3) * smooth(FLOOR.south - 1, FLOOR.south + 5, z);
   const cut = 1 - smooth(width, width + BED_BANK, off);
   // The bank ends inside the mountain: its top must not come out of the other face or into the passage.
-  return bank + (bed - bank) * cut - 3 * Math.max(0, front - 6 - z);
+  const height = bank + (bed - bank) * cut - 3 * Math.max(0, front - 6 - z);
+  // In front of the plaza it stays over the plain's ground beside the stairs: from inside their walls outward (the
+  // bed under the steps keeps its depth), out past where the bed's sides climb back, and not under the plaza. Behind
+  // the plaza's wall it drops away steeply, and the baked triangles across that drop would dip in front of the wall,
+  // so it rises a little toward the wall. (Carried on under the plaza, or raised further, it made the bake move the
+  // box of the gate's collision data or redraw its plants, which moves distances all over the mountain.)
+  const besideFoot =
+    smooth(STAIRS.halfWidth - 0.2, STAIRS.halfWidth + 0.5, off) *
+    (1 - smooth(STAIRS.halfWidth + BED_BANK, STAIRS.halfWidth + BED_BANK + 4, off)) *
+    smooth(PLAZA.north - 14, PLAZA.north - 8, z) *
+    (1 - smooth(PLAZA.north, PLAZA.north + 0.6, z));
+  const lowest = STAIRS_FOOT_LOWEST + 0.6 * smooth(PLAZA.north - 3, PLAZA.north - 0.3, z);
+  return height + Math.max(0, lowest - height) * besideFoot;
 }
 
 /** How much smaller the trees grow in front of the arch, where the plane flies out low over them: scrub, a quarter of their size. */
