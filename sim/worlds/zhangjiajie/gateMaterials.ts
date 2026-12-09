@@ -245,7 +245,7 @@ const PASSAGE_SKY = PASSAGE_LIGHT.sky;
  * off already, `share` how much of the change it takes (1 for stonework). Out on the stairs and the
  * plaza nothing changes.
  */
-function lightPassage(material: THREE.MeshStandardNodeMaterial, colour: Vec3Node, shine?: Vec3Node, share = 1): void {
+export function lightPassage(material: THREE.MeshStandardNodeMaterial, colour: Vec3Node, shine?: Vec3Node, share = 1): void {
   const z = positionLocal.z;
   // 0 out on the stairs, 1 from a little inside the near mouth to the far end of the floor: passageInside in gate.ts.
   const inside = smoothstep(PASSAGE.south - 6, PASSAGE.south + 14, z).oneMinus().mul(smoothstep(PASSAGE.north - 10, PASSAGE.north + 6, z)).mul(share);

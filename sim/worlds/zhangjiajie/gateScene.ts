@@ -5,14 +5,16 @@ import type { CollisionField } from "../../core/types";
 import { sunlightAt } from "../../flight/lighting";
 import { FIGURE } from "../../walk/figure";
 import { BOOTH, CENTRE, feetOf, FLOOR, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, STAIRS, stairHeight, toLocal, toWorld } from "./gate";
+import { createGateLife } from "./gateLife";
 import { buildGate } from "./gateMasonry";
 import { createFigureMaterial, createGrain, createPavingMaterial, createRoofMaterial, createStepsMaterial, createTimberMaterial, createWallMaterial, offerStudy } from "./gateMaterials";
 
 /**
  * What is built at the gate, put in the world: the plaza, the stairway, the paved floor through the
  * arch, the ticket booth, the pavilions and the lanterns (their shapes are in gateMasonry.ts, what they
- * are drawn with in gateMaterials.ts), the sign over the booth's window, and the people. The mountain,
- * its arch and the forested slope are baked with the rest of the scenery (tools/worldgen/lib/gate.mjs).
+ * are drawn with in gateMaterials.ts), the sign over the booth's window, the people, and the ribbons on
+ * the balustrades and the birds in the air (gateLife.ts). The mountain, its arch and the forested slope
+ * are baked with the rest of the scenery (tools/worldgen/lib/gate.mjs).
  *
  * Everything is laid out in the gate's own frame (see gate.ts) with heights in world metres, and the
  * group that holds it is turned and moved to where the gate stands.
@@ -170,6 +172,11 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     owned.push(sign);
   }
 
+  // --- The ribbons and the birds ---------------------------------------------------------------
+  const life = createGateLife({ posts: built.posts, toLight: options.toLight, sun: options.sun, random: options.random });
+  group.add(life.group);
+  owned.push(life);
+
   // --- The people ------------------------------------------------------------------------------
   const count = PEOPLE.length;
   const people = new THREE.Group();
@@ -284,6 +291,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   function update(time: number, camera: THREE.PerspectiveCamera): void {
     const [cameraX, cameraZ] = toLocal(camera.position.x, camera.position.z);
     const cameraY = camera.position.y;
+    life.update(time, cameraX, cameraZ);
     people.visible = Math.hypot(cameraX, cameraZ - 60) < PEOPLE_SEEN;
     if (!people.visible) return;
     let ducked = false;
@@ -395,6 +403,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
         sunlit.setX(i, sunlightAt(collision, centre.set(x, feet[i] + 0.7 * person.size, z), options.toLight, 1, ceiling));
       });
       sunlit.needsUpdate = true;
+      life.shade(collision, ceiling);
     },
     update,
     dispose() {

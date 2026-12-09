@@ -435,13 +435,30 @@ function litAcross(value: number, edge: number, from: number): number {
 }
 
 /**
+ * A balustrade's post in a straight run of it, in the gate's frame: the middle of its top under the cap,
+ * half its width, how far below its top the rail's top is, the way the balustrade runs there (a unit
+ * vector along x and z) and how steeply it climbs that way, rise over run.
+ */
+export interface RailPost {
+  x: number;
+  y: number;
+  z: number;
+  half: number;
+  neck: number;
+  along: readonly [number, number];
+  slope: number;
+}
+
+/**
  * A balustrade of white stone along a line of points on top of what it stands on: a post about every
  * metre and a half with a bud on top, and between the posts a kerb, a carved panel and a rail, all
  * sloping where the line does. Where a pier stands at an end of the line, that end has no post.
  */
-function balustrade(rails: Builder, line: readonly Point[], ends: { first?: boolean; last?: boolean } = {}): void {
-  const post = ([x, y, z]: Point) => {
+function balustrade(rails: Builder, line: readonly Point[], ends: { first?: boolean; last?: boolean } = {}, posts?: RailPost[]): void {
+  const post = ([x, y, z]: Point, run?: { along: readonly [number, number]; slope: number }) => {
     const h = RAIL.post;
+    // A post in a straight run is noted, for what is tied to it (gateLife.ts); one at a corner is not.
+    if (posts && run) posts.push({ x, y: y + RAIL.postTop, z, half: h, neck: RAIL.postTop - RAIL.railTop, ...run });
     rails.box(x - h, y - 0.06, z - h, x + h, y + RAIL.postTop, z + h, MARBLE, { top: false });
     rails.box(x - h - 0.025, y + RAIL.postTop, z - h - 0.025, x + h + 0.025, y + RAIL.postTop + 0.05, z + h + 0.025, MARBLE);
     rails.taper(x, z, y + RAIL.postTop + 0.05, 0.07, y + RAIL.postTop + 0.1, 0.085, MARBLE);
@@ -453,8 +470,9 @@ function balustrade(rails: Builder, line: readonly Point[], ends: { first?: bool
     const length = Math.hypot(b[0] - a[0], b[2] - a[2]);
     const bays = Math.max(1, Math.round(length / RAIL.bay));
     const along = (t: number): Point => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+    const run = { along: [(b[0] - a[0]) / length, (b[2] - a[2]) / length] as const, slope: (b[1] - a[1]) / length };
     for (let k = 0; k < bays; k++) {
-      if (k > 0 || s > 0 || ends.first !== false) post(along(k / bays));
+      if (k > 0 || s > 0 || ends.first !== false) post(along(k / bays), k > 0 || s === 0 ? run : undefined);
       // Between this post and the next, from the one's face to the other's.
       const inset = RAIL.post / length;
       const from = along(k / bays + inset);
@@ -470,7 +488,12 @@ function balustrade(rails: Builder, line: readonly Point[], ends: { first?: bool
       rails.beam(from, to, RAIL.railHalf, RAIL.panelTop, RAIL.railTop, MARBLE, { caps: false, bottom: true });
     }
   }
-  if (ends.last !== false) post(line[line.length - 1]);
+  if (ends.last !== false) {
+    const a = line[line.length - 2];
+    const b = line[line.length - 1];
+    const length = Math.hypot(b[0] - a[0], b[2] - a[2]);
+    post(b, { along: [(b[0] - a[0]) / length, (b[2] - a[2]) / length], slope: (b[1] - a[1]) / length });
+  }
 }
 
 /** A stone ball, for the top of a pier. */
@@ -493,7 +516,7 @@ function pier(walls: Builder, x: number, z: number, foot: number, top: number): 
 }
 
 /** The plaza: a raised terrace of dressed stone with a balustrade round it, open where the stairs leave it. */
-function buildPlaza(parts: GateParts, light: GateLight): void {
+function buildPlaza(parts: GateParts, light: GateLight, posts: RailPost[]): void {
   const { y, north, south, halfWidth } = PLAZA;
   // How far a shadow reaches along x and z for each metre its caster stands above the paving.
   const reachX = -light.x / light.y;
@@ -534,11 +557,12 @@ function buildPlaza(parts: GateParts, light: GateLight): void {
       [-pierAt - 0.3, y, north + inset],
     ],
     { first: false, last: false },
+    posts,
   );
 }
 
 /** The stairs: two flights of steps between low walls with a balustrade on each, the landing between them, and a pier at each end of each wall. */
-function buildStairs(parts: GateParts, light: GateLight): void {
+function buildStairs(parts: GateParts, light: GateLight, posts: RailPost[]): void {
   const half = STAIRS.halfWidth;
   const pitch = STAIRS.rise / STAIRS.run;
   const wallX = half + STAIR_WALL.half;
@@ -618,7 +642,7 @@ function buildStairs(parts: GateParts, light: GateLight): void {
       const inset = 0.6 / FLIGHT_RUN;
       const from: Point = [x, lerp(lineAtFoot, lineAtTop, flight === 0 ? 0 : inset) + STAIR_WALL.top, lerp(foot, top, flight === 0 ? 0 : inset)];
       const to: Point = [x, lerp(lineAtFoot, lineAtTop, 1 - (flight === 1 ? 0 : inset)) + STAIR_WALL.top, lerp(foot, top, 1 - (flight === 1 ? 0 : inset))];
-      balustrade(parts.rails, [from, to], { first: false, last: false });
+      balustrade(parts.rails, [from, to], { first: false, last: false }, posts);
     }
   }
 
@@ -639,6 +663,7 @@ function buildStairs(parts: GateParts, light: GateLight): void {
         [x, landingY + landingWall, landingSouth - 0.6],
       ],
       { first: false, last: false },
+      posts,
     );
     // Piers: at the foot of the stairs, either end of the landing, and the top.
     const pierTop = 0.95;
@@ -650,7 +675,7 @@ function buildStairs(parts: GateParts, light: GateLight): void {
 }
 
 /** The paved floor at the top of the stairs and through the arch, on walls of its own, with a balustrade along its sides. Its far end is open, for the plane. */
-function buildFloor(parts: GateParts): void {
+function buildFloor(parts: GateParts, posts: RailPost[]): void {
   const { y, halfWidth, north, south } = FLOOR;
   parts.paving.sheet([-halfWidth - LEDGE, halfWidth + LEDGE], [north - LEDGE, south], y, PAVING);
   parts.walls.box(-halfWidth, y - ROCK_UNDER - 1.7, north, halfWidth, y - COPING, south, GRANITE, { skin: coursed, top: false });
@@ -666,6 +691,7 @@ function buildFloor(parts: GateParts): void {
         [side * (halfWidth - inset), y, north + inset],
       ],
       { first: false },
+      posts,
     );
   }
 }
@@ -1171,8 +1197,8 @@ function buildLantern(parts: GateParts, shadows: ShadowBuilder, light: GateLight
   walls.taper(x, z, y + LANTERN_CAP.ridge, LANTERN_CAP.knob, y + LANTERN_CAP.tip, 0, GRANITE_PALE);
 }
 
-/** Builds everything, lit from `light`. */
-export function buildGate(light: GateLight): Record<keyof GateParts, THREE.BufferGeometry> & { shadows: THREE.BufferGeometry; triangles: number } {
+/** Builds everything, lit from `light`. `posts` are the balustrades' posts in their straight runs, for what is tied to them. */
+export function buildGate(light: GateLight): Record<keyof GateParts, THREE.BufferGeometry> & { shadows: THREE.BufferGeometry; triangles: number; posts: RailPost[] } {
   const parts: GateParts = {
     paving: new Builder(),
     steps: new Builder(),
@@ -1181,9 +1207,10 @@ export function buildGate(light: GateLight): Record<keyof GateParts, THREE.Buffe
     timber: new Builder(plainTimber(ROUGH.lacquer)),
     roofs: new Builder(),
   };
-  buildPlaza(parts, light);
-  buildStairs(parts, light);
-  buildFloor(parts);
+  const posts: RailPost[] = [];
+  buildPlaza(parts, light, posts);
+  buildStairs(parts, light, posts);
+  buildFloor(parts, posts);
   buildBooth(parts);
   const shadows = new ShadowBuilder();
   PAVILIONS.forEach((pavilion, i) => buildPavilion(parts, shadows, light, pavilion.x, pavilion.z, pavilion.half, PAVILION_ROOFS[i]));
@@ -1198,5 +1225,6 @@ export function buildGate(light: GateLight): Record<keyof GateParts, THREE.Buffe
     roofs: parts.roofs.build(),
     shadows: shadows.build(),
     triangles,
+    posts,
   };
 }
