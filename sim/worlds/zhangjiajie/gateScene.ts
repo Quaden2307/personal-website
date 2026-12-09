@@ -6,6 +6,7 @@ import { sunlightAt } from "../../flight/lighting";
 import { stillPose, type EmoteTrack } from "../../walk/emotes";
 import { FIGURE } from "../../walk/figure";
 import { BOOTH, CENTRE, feetOf, FLOOR, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, STAIRS, stairHeight, toLocal, toWorld } from "./gate";
+import { butterfliesSeen, createButterflies } from "./gateButterflies";
 import { createGateFalls } from "./gateFalls";
 import { createGateLife } from "./gateLife";
 import { createGateUndergrowth } from "./gateUndergrowth";
@@ -18,7 +19,8 @@ import type { SceneLight } from "./materials";
  * arch, the ticket booth, the pavilions and the lanterns (their shapes are in gateMasonry.ts, what they
  * are drawn with in gateMaterials.ts), the sign over the booth's window, the people, and the ribbons on
  * the balustrades, the birds in the air and the pigeons on the plaza (gateLife.ts), the waterfall on the
- * cliff left of the stairs (gateFalls.ts), and the shrubs on the banks beside the stairs (gateUndergrowth.ts).
+ * cliff left of the stairs (gateFalls.ts), the shrubs on the banks beside the stairs (gateUndergrowth.ts), and the
+ * butterflies over them (gateButterflies.ts).
  * The mountain, its arch and the forested slope are baked with the rest of the scenery
  * (tools/worldgen/lib/gate.mjs).
  *
@@ -203,6 +205,15 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     group.add(undergrowth.mesh);
     owned.push(undergrowth);
   }
+  // --- Butterflies over the shrubs (made last, so that their random numbers move nothing made before them) ---
+  const butterflies = createButterflies(options.random);
+  group.add(butterflies.mesh);
+  owned.push(butterflies);
+  offerStudy("gate life", "hidden", [butterflies.material]);
+  const flutter = (time: number, cameraX: number, cameraZ: number, feet: { x: number; y: number; z: number } | null) => {
+    butterflies.mesh.visible = butterfliesSeen(cameraX, cameraZ);
+    if (butterflies.mesh.visible) butterflies.update(time, feet);
+  };
 
   // --- The people ------------------------------------------------------------------------------
   const count = PEOPLE.length;
@@ -327,6 +338,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     people.visible = Math.hypot(cameraX, cameraZ - 60) < PEOPLE_SEEN;
     if (!people.visible) {
       life.update(time, cameraX, cameraZ, null);
+      flutter(time, cameraX, cameraZ, null);
       return;
     }
     let ducked = false;
@@ -347,7 +359,9 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     // Where the walker's feet are in the gate's frame, drawn or not.
     const walkerFeet = onFoot && walker?.parent ? walker.getWorldPosition(feetWorld) : null;
     const feetAt = walkerFeet ? [...toLocal(walkerFeet.x, walkerFeet.z), walkerFeet.y] : null;
-    life.update(time, cameraX, cameraZ, feetAt ? { x: feetAt[0], y: feetAt[2], z: feetAt[1] } : null);
+    const visitorFeet = feetAt ? { x: feetAt[0], y: feetAt[2], z: feetAt[1] } : null;
+    life.update(time, cameraX, cameraZ, visitorFeet);
+    flutter(time, cameraX, cameraZ, visitorFeet);
     // The walker's emotes, which people near them join in with where they are catching ones.
     const emotes = onFoot && walker?.parent ? (walker.userData.emotes as EmoteTrack | undefined) : undefined;
     const joinSettle = lastTime === null ? 1 : 1 - Math.exp(-dt / JOIN_TIME);
