@@ -101,6 +101,15 @@ const DEG = 180 / Math.PI;
 const KEY_TURN = (120 * Math.PI) / 180;
 const KEY_ZOOM = 6;
 
+/**
+ * A step up, such as onto a pavilion's base, puts the walker's feet on it at once. Drawn like that, they and the
+ * view with them would jolt, so what is drawn climbs it over a moment instead. A rise of more than STEP_NOTICED
+ * metres in one step of the walk is such a step (a stairway's ramp gives a tenth of that at a run), and what is
+ * left to climb shrinks by 1/e every STEP_EASE seconds.
+ */
+const STEP_NOTICED = 0.08;
+const STEP_EASE = 0.05;
+
 export class WalkSession implements Pilot {
   private readonly walker: Walker;
   private readonly camera: WalkCamera;
@@ -123,6 +132,8 @@ export class WalkSession implements Pilot {
   private arriving = 0;
   /** The walker was put somewhere rather than walked there, so nothing should be smoothed across the move. */
   private jumped = true;
+  /** How far below their feet's true height the walker is drawn (m, zero or less) while what is drawn climbs a step they have just taken. */
+  private climbing = 0;
   private listener: WalkListener = {};
   /** The walkable floor drawn for checking (WalkDebugHandle.showFloor). */
   private floorPreview: FloorPreview | null = null;
@@ -164,7 +175,16 @@ export class WalkSession implements Pilot {
       input.view = this.camera.heading;
       input.faceView = this.camera.firstPerson;
     }
-    stepWalk(this.state, input, this.route.floor, dt, this.route.headroom);
+    const s = this.state;
+    const from = s.y;
+    const stood = s.grounded;
+    stepWalk(s, input, this.route.floor, dt, this.route.headroom);
+    const rise = s.y - from;
+    if (stood && s.grounded && rise > STEP_NOTICED) {
+      // Up a step: the feet are on it, and what is drawn starts from where they were.
+      this.previous.y += rise;
+      this.climbing -= rise;
+    }
   }
 
   frame(blend: number, frameSeconds: number): void {
@@ -177,14 +197,19 @@ export class WalkSession implements Pilot {
     if (this.jumped) {
       this.copyState(this.previous);
       this.walker.snap();
+      this.climbing = 0;
       this.jumped = false;
+    }
+    if (this.climbing !== 0) {
+      this.climbing *= Math.exp(-frameSeconds / STEP_EASE);
+      if (this.climbing > -0.002) this.climbing = 0;
     }
     // Draw the walker between the last two steps, so motion is smooth at any refresh rate.
     const s = this.state;
     const from = this.previous;
     const pose = this.pose;
     pose.x = from.x + (s.x - from.x) * blend;
-    pose.y = from.y + (s.y - from.y) * blend;
+    pose.y = from.y + (s.y - from.y) * blend + this.climbing;
     pose.z = from.z + (s.z - from.z) * blend;
     pose.heading = from.heading + wrapHeading(s.heading - from.heading) * blend;
     pose.stride = from.stride + (s.stride - from.stride) * blend;
