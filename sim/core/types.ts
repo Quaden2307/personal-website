@@ -201,6 +201,29 @@ export interface WalkToPlane {
    * walker faces it from a distance the camera tips up toward it, so it is in the view without the mouse.
    */
   landmark?: Vec3Tuple;
+  /**
+   * Built things the view should not look out from inside of, or see straight through: a booth, a pavilion's
+   * roof, a thick wall. The walk's camera comes in closer to the walker rather than pass into one. The walker is
+   * kept out of them by `floor`, not by these; rock is in the world's collision field and needs no box.
+   */
+  solids?: readonly SolidBox[];
+  /**
+   * The clear height above the floor at (x, z), in metres, where something hangs over floor the walker can stand
+   * on: a roof, an awning, a lintel. Null under the open sky. A jump stops there instead of going through it.
+   */
+  headroom?(x: number, z: number): number | null;
+}
+
+/** A solid thing as a box turned about the vertical: the waiting plane, a booth, a roof. */
+export interface SolidBox {
+  /** The box's own origin (m), and how it is turned (radians, as a heading: 0 faces north, positive turns left). */
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  /** The box in its own frame: +X to its right, +Y up, -Z the way it faces. */
+  min: Vec3Tuple;
+  max: Vec3Tuple;
 }
 
 /**

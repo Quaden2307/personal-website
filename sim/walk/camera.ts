@@ -43,7 +43,7 @@
  * it (HIGH_NONE).
  */
 import type * as THREE from "three/webgpu";
-import type { CollisionField, Vec3Tuple, WalkToPlane } from "../core/types";
+import type { CollisionField, SolidBox, Vec3Tuple, WalkToPlane } from "../core/types";
 
 /** Where the walker is drawn this frame. */
 export interface WalkerView {
@@ -60,16 +60,7 @@ export interface ViewTurn {
 }
 
 /** Something standing on the floor that the camera keeps out of, as a box turned about the vertical: the waiting plane. */
-export interface KeepOut {
-  /** The box's own origin (m), and how it is turned (radians, as a heading: 0 faces north, positive turns left). */
-  x: number;
-  y: number;
-  z: number;
-  heading: number;
-  /** The box in its own frame: +X to its right, +Y up, -Z the way it faces. */
-  min: Vec3Tuple;
-  max: Vec3Tuple;
-}
+export type KeepOut = SolidBox;
 
 /** From the point the camera turns around to the camera (m), and that point's height above the feet: the walker's head. */
 const DISTANCE = 4.3;
