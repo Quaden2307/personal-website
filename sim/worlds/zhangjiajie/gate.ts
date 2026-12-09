@@ -65,6 +65,20 @@ export function toLocal(x: number, z: number): [number, number] {
  */
 export const PASSAGE = { south: 30, north: -30, halfWidth: 16, wall: 18, top: 36 } as const;
 
+/**
+ * How the passage through the mountain is lit. The sky's light is mostly shut out under the mountain and the gold
+ * of the lit air in it (gateGlow.ts) takes its place, from every side. `glow` is that gold as it falls on what
+ * stands there, linear RGB; `sky` the share of the open sky's light that reaches deep in; `figures` the share of
+ * the change that people take, since all of it would turn a pale head as orange as the stone and a blue coat grey.
+ * gateMaterials.ts lights the stonework and the people with it, and the walk (`light` in createWalk) the walker.
+ */
+export const PASSAGE_LIGHT = { glow: [0.95, 0.5, 0.17], sky: 0.35, figures: 0.55 } as const;
+
+/** How far into the passage's light a point at z in the gate's frame is: 0 out on the stairs, 1 from a little inside the near mouth to the far end of the floor. */
+export function passageInside(z: number): number {
+  return (1 - smooth(PASSAGE.south - 6, PASSAGE.south + 14, z)) * smooth(PASSAGE.north - 10, PASSAGE.north + 6, z);
+}
+
 /** The paved floor at the top of the stairs and through the arch: its height and its edges. Flat, so the plane stands level on it. */
 export const FLOOR = { y: 362, halfWidth: 10, north: -24, south: 44 } as const;
 
@@ -431,6 +445,15 @@ export function createWalk(): WalkToPlane {
     headroom(x, z) {
       const [lx, lz] = toLocal(x, z);
       return headroomAt(lx, lz);
+    },
+    // In the passage the walker takes its gold light as the people there do.
+    light(x, _y, z, out) {
+      const inside = passageInside(toLocal(x, z)[1]) * PASSAGE_LIGHT.figures;
+      out.sky = 1 - (1 - PASSAGE_LIGHT.sky) * inside;
+      out.glow[0] = PASSAGE_LIGHT.glow[0] * inside;
+      out.glow[1] = PASSAGE_LIGHT.glow[1] * inside;
+      out.glow[2] = PASSAGE_LIGHT.glow[2] * inside;
+      return out;
     },
   };
 }

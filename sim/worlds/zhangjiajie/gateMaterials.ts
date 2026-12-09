@@ -3,7 +3,7 @@ import { abs, attribute, cameraPosition, clamp, cos, dFdx, dFdy, diffuseColor, d
 import { noise3 } from "../../atmosphere/noise";
 import type { Sky } from "../../atmosphere/sky";
 import type { StudyVariants } from "../../core/types";
-import { FLOOR, FOOT, HEADING, MOUNTAIN, PASSAGE } from "./gate";
+import { FLOOR, FOOT, HEADING, MOUNTAIN, PASSAGE, PASSAGE_LIGHT } from "./gate";
 import { PANEL_HEIGHT, TIMBER } from "./gateMasonry";
 import { bumpNormal } from "./materials";
 
@@ -228,9 +228,9 @@ function skyShine(sky: Sky, gloss: FloatNode | number): Vec3Node {
 }
 
 /** The gold of the lit air in the passage (see gateGlow.ts) as it falls on stonework there from every side, linear RGB. */
-const PASSAGE_GLOW = vec3(0.95, 0.5, 0.17);
+const PASSAGE_GLOW = vec3(...PASSAGE_LIGHT.glow);
 /** How much of the open sky's light reaches the stonework deep in the passage, under the mountain. */
-const PASSAGE_SKY = 0.35;
+const PASSAGE_SKY = PASSAGE_LIGHT.sky;
 
 /**
  * Lights a material as the passage through the mountain is lit: the sky's light is mostly shut out
@@ -240,7 +240,7 @@ const PASSAGE_SKY = 0.35;
  */
 function lightPassage(material: THREE.MeshStandardNodeMaterial, colour: Vec3Node, shine?: Vec3Node, share = 1): void {
   const z = positionLocal.z;
-  // 0 out on the stairs, 1 from a little inside the near mouth to the far end of the floor.
+  // 0 out on the stairs, 1 from a little inside the near mouth to the far end of the floor: passageInside in gate.ts.
   const inside = smoothstep(PASSAGE.south - 6, PASSAGE.south + 14, z).oneMinus().mul(smoothstep(PASSAGE.north - 10, PASSAGE.north + 6, z)).mul(share);
   material.aoNode = mix(float(1), float(PASSAGE_SKY), inside);
   const glow = colour.mul(PASSAGE_GLOW).mul(inside);
@@ -248,7 +248,7 @@ function lightPassage(material: THREE.MeshStandardNodeMaterial, colour: Vec3Node
 }
 
 /** How much of the passage's light the people take: all of it would turn a pale head as orange as the stone, and a blue coat grey. */
-const FIGURE_SHARE = 0.55;
+const FIGURE_SHARE = PASSAGE_LIGHT.figures;
 
 /**
  * What the people are drawn with: one even colour each (their instance's), lit in the passage much as
