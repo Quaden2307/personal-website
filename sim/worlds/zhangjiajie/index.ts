@@ -4,6 +4,7 @@ import { createFog, type Fog } from "../../atmosphere/fog";
 import { createNoise3Volume, createWorleyVolume } from "../../atmosphere/noise";
 import { createNoiseVolume } from "../../atmosphere/noiseVolume";
 import { createAtmospherePipeline } from "../../atmosphere/pipeline";
+import { createSunShafts, type SunShafts } from "../../atmosphere/shafts";
 import { foliageDirection, lightDirection, sunDirection } from "../../atmosphere/settings";
 import { createSky } from "../../atmosphere/sky";
 import { LeanShadowNode } from "../../core/shadows";
@@ -13,7 +14,7 @@ import { createCollisionField, GroundMesh } from "./collision";
 import { CrownMap, canopyGrid, type ChunkArea } from "./crownLayout";
 import { CrownField } from "./crowns";
 import { createWalk, forest as gateForest } from "./gate";
-import { createGateGlow } from "./gateGlow";
+import { SHAFT_COLOUR, createGateGlow } from "./gateGlow";
 import { createGateScene, type GateScene } from "./gateScene";
 import { LeafCards, type LeafSource, type NearCover } from "./leaves";
 import { atmosphere } from "./look";
@@ -102,6 +103,7 @@ const createWorld: WorldFactory = () => {
   let crowns: CrownField | null = null;
   let gate: GateScene | null = null;
   let fog: Fog | null = null;
+  let shafts: SunShafts | null = null;
   let sun: THREE.DirectionalLight | null = null;
   let collision: (CollisionField & { pillarCount: number }) | undefined;
   /** Toward the source of the direct light, and toward the sun's place in the sky (see the settings: they can differ). */
@@ -349,6 +351,8 @@ const createWorld: WorldFactory = () => {
         glow: gateGlow.light,
       });
       owned.push(fog, gateGlow);
+      // And from the plaza, the stairs and the floor, where the sun is seen through the arch, its shafts fan out from the opening.
+      shafts = createSunShafts(camera, sky, { strength: gateGlow.shafts, beams: gateGlow.beams, colour: SHAFT_COLOUR });
 
       if (ctx.debug) {
         const { x, z } = assets.data.viewpoint;
@@ -361,7 +365,7 @@ const createWorld: WorldFactory = () => {
 
     createPipeline(ctx: SimContext) {
       if (!fog) throw new Error("createPipeline() was called before init().");
-      return createAtmospherePipeline(ctx, atmosphere, fog);
+      return createAtmospherePipeline(ctx, atmosphere, fog, shafts ?? undefined);
     },
 
     update(_dt: number, time: number) {

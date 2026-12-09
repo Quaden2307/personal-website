@@ -4,6 +4,7 @@ import { bloom } from "three/addons/tsl/display/BloomNode.js";
 import type { FramePipeline, SimContext } from "../core/types";
 import type { Fog } from "./fog";
 import type { AtmosphereSettings } from "./settings";
+import type { SunShafts } from "./shafts";
 
 type Vec3Node = THREE.Node<"vec3">;
 
@@ -15,10 +16,10 @@ const TONE_MAPPING = {
 
 /**
  * The frame, start to finish: draw the scene, lay the mist and haze over it,
- * let the brightest parts bloom, tone-map, then grade toward the look of the
- * reference photos.
+ * let the brightest parts bloom, add the sun's shafts where the world has any
+ * (see shafts.ts), tone-map, then grade toward the look of the reference photos.
  */
-export function createAtmospherePipeline(ctx: SimContext, settings: AtmosphereSettings, fog: Fog): FramePipeline {
+export function createAtmospherePipeline(ctx: SimContext, settings: AtmosphereSettings, fog: Fog, shafts?: SunShafts): FramePipeline {
   const pipeline = new THREE.RenderPipeline(ctx.renderer);
   const scenePass = pass(ctx.scene, ctx.camera);
   // Only the resolved colour is read after the scene is drawn, so the multisampled colour need
@@ -40,7 +41,8 @@ export function createAtmospherePipeline(ctx: SimContext, settings: AtmosphereSe
   // It takes the scene through the mist as fog.glowSource gives it, which is cheaper than the
   // finished frame and as good for a glow worked out at half size and blurred.
   const glare = bloom(vec4(fog.glowSource(sceneColor, sceneDepth), 1), 1, 0.7, 1.4);
-  const lit: Vec3Node = aired.add(glare.rgb.mul(bloomStrength)).mul(exposure);
+  const bloomed: Vec3Node = aired.add(glare.rgb.mul(bloomStrength));
+  const lit: Vec3Node = (shafts ? bloomed.add(shafts.apply(sceneDepth)) : bloomed).mul(exposure);
 
   // Tone mapping here, by hand, so that the grade can follow it.
   const mapped = renderOutput(vec4(lit, 1), TONE_MAPPING[settings.grade.toneMapping], THREE.LinearSRGBColorSpace).rgb;

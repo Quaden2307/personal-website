@@ -2,7 +2,7 @@ import * as THREE from "three/webgpu";
 import { Fn, If, dot, exp, float, max, min, uniform, vec3 } from "three/tsl";
 import type { ViewRay } from "../../atmosphere/fog";
 import type { StudyVariants } from "../../core/types";
-import { CENTRE, FLOOR, HEADING, PASSAGE, ROCK_UNDER } from "./gate";
+import { CENTRE, FLOOR, HEADING, PASSAGE, ROCK_UNDER, toLocal } from "./gate";
 
 type Vec3Node = THREE.Node<"vec3">;
 
@@ -32,16 +32,59 @@ const SEEN_WITHIN = 1500;
 const LOW = [-(PASSAGE.halfWidth + 8), FLOOR.y - ROCK_UNDER - 1, PASSAGE.north + 2] as const;
 const HIGH = [PASSAGE.halfWidth + 8, FLOOR.y + PASSAGE.wall + PASSAGE.top + 5, PASSAGE.south - 2] as const;
 
+/**
+ * The shafts of the sun through the arch (see sim/atmosphere/shafts.ts) show fully while the line from the camera
+ * to the sun passes through the opening, and fade out as it passes up to this far outside it, metres: beyond, the
+ * sun is behind the rock, or in the open sky above or beside the mountain, where it sends none.
+ */
+const SHAFTS_MARGIN = 24;
+/** And they fade out over this many metres before the far mouth, so that a camera leaving the passage (behind the plane, say) does not see them go out at once. */
+const SHAFTS_LEAVING = 15;
+/** The shafts' beams fade out from this far outside the near mouth to as far inside it, metres. */
+const SHAFTS_BEAMS_IN = 10;
+
+/** The light of the shafts at their brightest, linear RGB: the glow's gold, a little paler, as sunlight through thin haze is. */
+export const SHAFT_COLOUR = [1.5, 0.95, 0.42] as const;
+
+/**
+ * How far outside the arch's opening a point of one of its mouths lies, metres, 0 inside: (x, y) across the
+ * mouth in the gate's frame and the world's height. The walls rise straight for PASSAGE.wall metres and the arch
+ * over them is taken as half an ellipse PASSAGE.top tall, which is near enough for a fade over SHAFTS_MARGIN.
+ */
+function outsideOpening(x: number, y: number): number {
+  const up = y - FLOOR.y;
+  const across = Math.max(0, Math.abs(x) - PASSAGE.halfWidth);
+  if (up < 0) return Math.hypot(across, up);
+  if (up <= PASSAGE.wall) return across;
+  const u = x / PASSAGE.halfWidth;
+  const v = (up - PASSAGE.wall) / PASSAGE.top;
+  const r = Math.hypot(u, v);
+  return r <= 1 ? 0 : (r - 1) * Math.hypot(u * PASSAGE.halfWidth, v * PASSAGE.top) / r;
+}
+
 /** The glow, as createGateGlow gives it: the light for the fog, and a switch for the frame study. */
 export interface GateGlow {
   /** What to hand the fog as its `glow`. */
   light(ray: ViewRay): Vec3Node;
   /**
+   * How strongly the shafts of the sun through the arch show from where the camera is, 0 to 1 (see
+   * SunShaftOptions.strength in sim/atmosphere/shafts.ts): 1 while the sun is seen through the opening, as
+   * from the plaza, the stairs and the floor, 0 where it is not, as everywhere the flight goes once out of the
+   * passage.
+   */
+  shafts(camera: THREE.Camera): number;
+  /**
+   * How far the shafts are broken into beams (SunShaftOptions.beams): fully out on the floor, the stairs and the
+   * plaza, where the opening is a gap in the rock, and not at all deep in the passage, where it fills the view.
+   */
+  beams(camera: THREE.Camera): number;
+  /**
    * A mesh that draws nothing, to put in the scene, through which the frame study (`?perf=study`) can time
    * the glow. The glow is worked out in the fog's pass, not by a material on any mesh, and the study only
    * knows how to give meshes another material (StudyVariants in sim/core/types.ts). So this mesh's material
    * offers the study the way "off", and for as long as the mesh is drawn that way the sum is skipped for
-   * every pixel, as it is far from the gate: the time that saves is what the glow costs.
+   * every pixel, as it is far from the gate: the time that saves is what the glow costs. The shafts go with
+   * it: both are the evening light in the arch.
    */
   readonly study: THREE.Mesh;
   dispose(): void;
@@ -51,7 +94,7 @@ export interface GateGlow {
  * @param sunDirection Toward the sun, in the world: a unit vector, as the sky has it.
  * @param camera       The camera the frame is drawn from.
  */
-export function createGateGlow(sunDirection: THREE.Node<"vec3">, camera: THREE.Camera): GateGlow {
+export function createGateGlow(sunDirection: THREE.UniformNode<"vec3", THREE.Vector3>, camera: THREE.Camera): GateGlow {
   const cosH = Math.cos(HEADING);
   const sinH = Math.sin(HEADING);
 
@@ -101,8 +144,42 @@ export function createGateGlow(sunDirection: THREE.Node<"vec3">, camera: THREE.C
       return glow;
     })();
 
+  // Toward the sun in the gate's frame, worked out again should the sun move.
+  const sunSeen = new THREE.Vector3();
+  const sunHere = new THREE.Vector3();
+  const shafts = (eye: THREE.Camera): number => {
+    if (study.material === off) return 0;
+    const sun = sunDirection.value;
+    if (!sunSeen.equals(sun)) {
+      sunSeen.copy(sun);
+      sunHere.set(sun.x * cosH - sun.z * sinH, sun.y, sun.x * sinH + sun.z * cosH);
+    }
+    // The sun must stand out past the far mouth, and the camera on this side of it.
+    if (sunHere.z > -0.05) return 0;
+    const [x, z] = toLocal(eye.position.x, eye.position.z);
+    if (z <= PASSAGE.north) return 0;
+    let outside = 0;
+    for (const mouth of [PASSAGE.south, PASSAGE.north]) {
+      if (z <= mouth) continue;
+      const t = (mouth - z) / sunHere.z;
+      outside = Math.max(outside, outsideOpening(x + sunHere.x * t, eye.position.y + sunHere.y * t));
+    }
+    const fade = Math.min(1, outside / SHAFTS_MARGIN);
+    // Out of the far mouth the sun is in the open sky, where it sends none: they go as the camera nears it.
+    const leaving = Math.min(1, Math.max(0, (z - PASSAGE.north) / SHAFTS_LEAVING));
+    return (1 - fade * fade * (3 - 2 * fade)) * leaving * leaving * (3 - 2 * leaving);
+  };
+
+  const beams = (eye: THREE.Camera): number => {
+    const z = toLocal(eye.position.x, eye.position.z)[1];
+    const out = Math.min(1, Math.max(0, (z - (PASSAGE.south - SHAFTS_BEAMS_IN)) / (2 * SHAFTS_BEAMS_IN)));
+    return out * out * (3 - 2 * out);
+  };
+
   return {
     light,
+    shafts,
+    beams,
     study,
     dispose() {
       study.removeFromParent();
