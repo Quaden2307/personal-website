@@ -7,6 +7,7 @@ import { vehicles } from "@/sim/flight/profile";
 import type { FlightOptions, FlightReadout, FlightSession } from "@/sim/flight/session";
 import { LOOK_SPEEDS, type ControlOptions, type Controls, type MenuAction } from "@/sim/input/controls";
 import type { BubbleView, WalkPrompt, WalkReadout, WalkSession, WalkStage } from "@/sim/walk/session";
+import { EMOTES } from "@/sim/walk/emotes";
 import { CHAT_LONGEST } from "@/sim/walk/voices";
 import TuningPanel from "./TuningPanel";
 import styles from "./FlightHud.module.css";
@@ -24,6 +25,8 @@ const VEHICLE_NAME_TIME = 1600;
 const BUBBLE_GAP = 6;
 /** The browser gives the mouse back on the Esc that closes the chat: within this long of that (ms), it is that same press, not a pause. */
 const CHAT_ESCAPE = 600;
+/** How long a note under the chat bar stays up (ms). */
+const CHAT_NOTE_TIME = 5000;
 
 function Key({ children }: { children: string }) {
   return <kbd className={styles.key}>{children}</kbd>;
@@ -213,6 +216,8 @@ function WalkControlsList({ paused = false }: { paused?: boolean }) {
         <dd>
           <Key>/</Key>, type, then <Key>Enter</Key>. People near you may answer a hello.
         </dd>
+        <dt>Emotes</dt>
+        <dd>In the chat: {EMOTES.map((emote) => `/e\u00a0${emote}`).join(", ")}</dd>
         <dt>Also</dt>
         <dd>
           <Key>Esc</Key> pause, <Key>R</Key> back to the start
@@ -230,7 +235,7 @@ function WalkControlsList({ paused = false }: { paused?: boolean }) {
         <dt>Use</dt>
         <dd>Tap the button that appears at the ticket booth and at the plane.</dd>
         <dt>Chat</dt>
-        <dd>Chat, at the top of the screen. People near you may answer a hello.</dd>
+        <dd>Chat, at the top of the screen. People near you may answer a hello, and /e dance and the other Roblox emotes work.</dd>
         {!paused && (
           <>
             <dt>Also</dt>
@@ -377,6 +382,8 @@ export default function FlightHud({
   const [usingPad, setUsingPad] = useState(() => flight.controls.usingPad);
   // Typing in the chat on foot, as in Roblox: "/" or the Chat button opens the bar, Enter sends, Esc closes it.
   const [chatting, setChatting] = useState(false);
+  // A note under the chat bar, as for an emote there is none of.
+  const [chatNote, setChatNote] = useState<string | null>(null);
   const phaseRef = useRef<Phase>("start");
   const stageRef = useRef<WalkStage>(stage);
   const chattingRef = useRef(false);
@@ -432,7 +439,12 @@ export default function FlightHud({
       setChatting(false);
       const input = chatRef.current;
       if (!input) return;
-      if (send) walk?.say(input.value);
+      const said = send ? walk?.say(input.value) : null;
+      if (said && "unknown" in said) {
+        const asked = said.unknown ? `There is no emote called \u201c${said.unknown}\u201d.` : "Which emote?";
+        // A no-break space in each, so that no line ends between "/e" and its name.
+        setChatNote(`${asked} Try ${EMOTES.map((emote) => `/e\u00a0${emote}`).join(", ")}.`);
+      }
       input.value = "";
       input.blur();
     },
@@ -649,6 +661,12 @@ export default function FlightHud({
     if (phase !== "running" || stage !== "walking") closeChat(false);
   }, [phase, stage, closeChat]);
 
+  useEffect(() => {
+    if (chatNote === null) return;
+    const timer = window.setTimeout(() => setChatNote(null), CHAT_NOTE_TIME);
+    return () => window.clearTimeout(timer);
+  }, [chatNote]);
+
   // Speed, height, the fades, the walk's prompt, the pointer and a finger's stick, once per frame and only when they change.
   useEffect(() => {
     const readout: FlightReadout = { speed: 0, altitude: 0, heading: 0, throttle: 0, fade: 0, edge: 0 };
@@ -838,6 +856,12 @@ export default function FlightHud({
             onBlur={() => closeChat(false)}
           />
         </form>
+      )}
+
+      {phase === "running" && stage === "walking" && chatNote !== null && !chatting && (
+        <p className={styles.chatNote} role="status" data-sim-chat-note>
+          {chatNote}
+        </p>
       )}
 
       {phase !== "start" && (

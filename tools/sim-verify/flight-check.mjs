@@ -35,6 +35,7 @@ const { planTakeoff, takeoffAt, emptyMoment } = await load("sim/flight/takeoff.t
 const { createWalkState, placeWalker, stepWalk, walkingGround, within, WALK, HEAD_MIDDLE } = await load("sim/walk/motion.ts");
 const { WalkCamera, NEAR } = await load("sim/walk/camera.ts");
 const { Voices, VOICE_REACH, VOICE_LEAVE, VOICE_QUIET, BUBBLE_TIME, MOST_TALKING, MOST_EACH, WALKER, CHAT_LONGEST, ANSWER_AFTER, ANSWER_REACH } = await load("sim/walk/voices.ts");
+const { EMOTES, CATCHING, EMOTE_LENGTH, EMOTE_EASE, EMOTE_KEPT, EMOTE_TURN_BACK, EmoteTrack, emoteCommand, emoteDone, emotePose, stillPose } = await load("sim/walk/emotes.ts");
 const gate = await load("sim/worlds/zhangjiajie/gate.ts");
 const { createWalk } = gate;
 
@@ -1916,6 +1917,165 @@ check("The walker chats as in Roblox: what they type goes up over their head, an
   wait(BUBBLE_TIME);
   expect(theirs(WALKER) === "", `after ${BUBBLE_TIME} s the walker's bubbles were still up`);
   return `"well then" went unanswered; "Hi everyone!" was answered "${first}", then by the next nearest; thanks and a goodbye by the nearest alone; nobody beyond ${ANSWER_REACH} m or their reach answers`;
+});
+
+check("Roblox's chat emotes: /e and a name plays one, the one-offs play once and end still, the dances go on, and none jolts the figure or sinks it into the floor", () => {
+  const asks = [
+    ["/e dance", { emote: "dance" }],
+    ["  /E Wave ", { emote: "wave" }],
+    ["/emote cheer", { emote: "cheer" }],
+    ["/e dance3", { emote: "dance3" }],
+    ["/e moonwalk", { unknown: "moonwalk" }],
+    ["/e", { unknown: "" }],
+    ["/edance", null],
+    ["hello /e dance", null],
+    ["e dance", null],
+  ];
+  for (const [text, want] of asks) expect(JSON.stringify(emoteCommand(text)) === JSON.stringify(want), `"${text}" asked for ${JSON.stringify(emoteCommand(text))}, not ${JSON.stringify(want)}`);
+  expect(CATCHING.every((emote) => EMOTES.includes(emote)), "an emote people join in with is not one of the emotes");
+  const pose = stillPose();
+  const before = stillPose();
+  const angles = ["yaw", "roll", "lean", "headRoll", "headNod"];
+  const notes = [];
+  for (const emote of EMOTES) {
+    const length = EMOTE_LENGTH[emote];
+    const end = Number.isFinite(length) ? length + 0.5 : 30;
+    emotePose(emote, 0, before);
+    expect(Object.values(before).every((value) => value === 0), `${emote} does not start from standing still`);
+    let rise = 0;
+    let tilt = 0;
+    let stretch = 0;
+    let lately = 0;
+    for (let i = 1; i * FRAME <= end; i++) {
+      const t = i * FRAME;
+      emotePose(emote, t, pose);
+      for (const [key, value] of Object.entries(pose)) expect(Number.isFinite(value), `${emote} at ${fmt(t, 2)} s: ${key} is ${value}`);
+      expect(pose.rise >= -1e-9, `${emote} sinks the figure ${fmt(-pose.rise, 3)} m into the floor at ${fmt(t, 2)} s`);
+      rise = Math.max(rise, pose.rise);
+      stretch = Math.max(stretch, Math.abs(pose.stretch));
+      for (const key of angles) if (key !== "yaw") tilt = Math.max(tilt, Math.abs(pose[key]));
+      // No jolts: from one frame to the next nothing goes further than a quick move would.
+      expect(Math.abs(pose.rise - before.rise) < 0.04 && Math.abs(pose.stretch - before.stretch) < 0.03, `${emote} jolts up or down at ${fmt(t, 2)} s`);
+      for (const key of angles) expect(Math.abs(pose[key] - before[key]) < 0.1, `${emote} jolts its ${key} by ${fmt(pose[key] - before[key], 3)} at ${fmt(t, 2)} s`);
+      // After a one-off's end, or over a dance's last second.
+      if (Number.isFinite(length) ? t >= length : t > end - 1) lately = Math.max(lately, ...Object.values(pose).map(Math.abs));
+      Object.assign(before, pose);
+    }
+    expect(rise <= 0.4 && tilt <= 0.4 && stretch <= 0.15, `${emote} goes too far: up ${fmt(rise, 2)} m, tilted ${fmt(tilt, 2)}, stretched ${fmt(stretch, 2)}`);
+    if (Number.isFinite(length)) {
+      expect(emoteDone(emote, length) && !emoteDone(emote, length - 0.01), `${emote} is not over at its end, ${length} s`);
+      emotePose(emote, length - 0.001, pose);
+      expect(Object.values(pose).every((value) => Math.abs(value) < 0.02), `${emote} ends with a jolt: ${JSON.stringify(pose)}`);
+      expect(lately === 0, `${emote} still moves after its end`);
+    } else {
+      expect(!emoteDone(emote, 3600) && lately > 0.03, `${emote} has stopped by itself after ${fmt(end, 0)} s`);
+    }
+    notes.push(`${emote} ${Number.isFinite(length) ? `${length} s` : "on and on"}, up to ${fmt(rise, 2)} m`);
+  }
+  return notes.join(", ");
+});
+
+check("An emote stopped, or followed by another, eases out of what it was doing (a twirl the shorter way round), on the walker and on anyone joining in a beat behind", () => {
+  // From one frame to the next nothing may move further than a quick move would (a turn back to face front, with
+  // a dance's own sway on top, a little further); a snap would be a whole swing, 0.3 rad and more.
+  const MOST = { rise: 0.06, stretch: 0.05, angle: 0.15, yaw: 0.25 };
+  const angles = ["yaw", "roll", "lean", "headRoll", "headNod"];
+  const turn = (angle) => angle - Math.PI * 2 * Math.round(angle / (Math.PI * 2));
+  const worst = { rise: 0, stretch: 0, angle: 0, yaw: 0 };
+  const LAGS = [0, 0.25, 0.5, 0.75];
+  // Follows a track frame by frame, as the walker (lag 0, every emote) and people a beat behind (only those they
+  // join in with) see it, and checks every step.
+  const follower = (lag, joining) => ({ lag, joining, last: null, pose: stillPose() });
+  const followers = LAGS.flatMap((lag) => [follower(lag, false), follower(lag, true)]);
+  const step = (track, what) => {
+    for (const f of followers) {
+      if (track.clock - f.lag < 0) continue;
+      track.poseAt(track.clock - f.lag, f.pose, f.joining);
+      for (const [key, value] of Object.entries(f.pose)) expect(Number.isFinite(value), `${what}: ${key} is ${value}`);
+      expect(f.pose.rise >= -1e-9, `${what}: the figure sinks ${fmt(-f.pose.rise, 3)} m into the floor`);
+      if (f.last) {
+        const rise = Math.abs(f.pose.rise - f.last.rise);
+        const stretch = Math.abs(f.pose.stretch - f.last.stretch);
+        worst.rise = Math.max(worst.rise, rise);
+        worst.stretch = Math.max(worst.stretch, stretch);
+        expect(rise < MOST.rise && stretch < MOST.stretch, `${what} (${f.lag} s behind${f.joining ? ", joining in" : ""}): a jolt of ${fmt(rise, 3)} m up or ${fmt(stretch, 3)} in stretch at ${fmt(track.clock, 2)} s`);
+        for (const key of angles) {
+          const moved = Math.abs(key === "yaw" ? turn(f.pose[key] - f.last[key]) : f.pose[key] - f.last[key]);
+          if (key === "yaw") worst.yaw = Math.max(worst.yaw, moved);
+          else worst.angle = Math.max(worst.angle, moved);
+          expect(moved < (key === "yaw" ? MOST.yaw : MOST.angle), `${what} (${f.lag} s behind${f.joining ? ", joining in" : ""}): its ${key} jolts by ${fmt(moved, 3)} at ${fmt(track.clock, 2)} s`);
+        }
+      }
+      f.last = { ...f.pose };
+    }
+  };
+  const run = (track, until, what) => {
+    while (track.clock < until - 1e-9) {
+      track.advance(FRAME);
+      step(track, what);
+    }
+  };
+  const fresh = () => {
+    for (const f of followers) f.last = null;
+    return new EmoteTrack();
+  };
+  // Every emote stopped or followed by every other, part way through it: the twirl at a dozen angles.
+  let pairs = 0;
+  for (const from of EMOTES) {
+    const at = from === "dance2" ? Array.from({ length: 12 }, (_, k) => 1 + k * 0.139) : [0.1, 0.9, 1.43];
+    for (const to of [...EMOTES, null]) {
+      for (const when of at) {
+        const track = fresh();
+        track.play(from);
+        run(track, when, `${from} then ${to ?? "stopped"} at ${when} s`);
+        track.play(to);
+        expect(track.now() === (to === null ? null : to), `${from} then ${to}: ${track.now()} plays`);
+        run(track, when + 1.5, `${from} then ${to ?? "stopped"} at ${when} s`);
+        pairs++;
+      }
+      if (to === null) {
+        // Stopped, the figure stands as it did before once the ease is over, for everyone.
+        const track = fresh();
+        track.play(from);
+        run(track, 1.2, `${from} stopped`);
+        track.play(null);
+        run(track, 1.2 + Math.max(EMOTE_EASE, Math.PI / EMOTE_TURN_BACK) + 0.75 + FRAME, `${from} stopped`);
+        for (const f of followers) expect(Object.values(f.pose).every((value) => Math.abs(value) < 1e-9), `${from}, stopped, still moves the figure ${f.lag} s behind: ${JSON.stringify(f.pose)}`);
+      }
+    }
+  }
+  // What plays when.
+  const track = fresh();
+  expect(track.now() === null, "a new track plays something");
+  track.play("wave");
+  run(track, 1, "wave");
+  expect(track.now() === "wave", `${track.now()} plays a second into a wave`);
+  run(track, EMOTE_LENGTH.wave + FRAME, "wave");
+  expect(track.now() === null, `${track.now()} plays after a wave's end`);
+  track.play("dance");
+  run(track, 4, "dance");
+  expect(track.now() === "dance", `${track.now()} plays while dancing`);
+  track.play(null);
+  run(track, 4.1, "dance stopped");
+  // Stopping again, with nothing playing, must not start the ease again.
+  track.play(null);
+  run(track, 4 + EMOTE_EASE + 0.05, "dance stopped twice");
+  expect(Object.values(track.poseAt(track.clock, stillPose())).every((value) => value === 0), "a second stop started the ease out again");
+  // A long, random string of emotes, stops and changes of mind, some quicker than the ease: no jolts behind any
+  // lag, and the track keeps no more than it must.
+  const random = createRng(7, "flight-check/emotes");
+  const long = fresh();
+  let plays = 0;
+  let most = 0;
+  while (long.clock < 300) {
+    const pick = Math.floor(random() * (EMOTES.length + 2));
+    long.play(pick < EMOTES.length ? EMOTES[pick] : null);
+    plays++;
+    run(long, long.clock + (random() < 0.3 ? 0.02 + 0.2 * random() : 0.3 + 3 * random()), "a random string of emotes");
+    most = Math.max(most, long.changes.length);
+  }
+  expect(most <= Math.ceil(EMOTE_KEPT / 0.02) + 2, `the track kept ${most} changes`);
+  return `${pairs} stops and changes from part way through each emote, and ${plays} at random over 300 s, behind ${LAGS.join(", ")} s: at most ${fmt(worst.rise, 3)} m, ${fmt(worst.stretch, 3)} stretch, ${fmt(worst.angle, 3)} rad tilted and ${fmt(worst.yaw, 3)} rad turned a frame`;
 });
 
 check("The same keys give exactly the same walk", () => {

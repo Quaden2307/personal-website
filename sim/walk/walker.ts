@@ -3,7 +3,8 @@
  * in a colour of their own, who bobs and waddles from foot to foot as they
  * walk, leans into a run, breathes while standing still, stretches going up
  * in a jump and squashes as they land, and gives a little jump for joy when
- * something good happens. With the camera very close they fade away, and
+ * something good happens. They play Roblox's chat emotes too (emotes.ts): a
+ * wave, a point, a cheer, a laugh and three dances. With the camera very close they fade away, and
  * seen through their own eyes they are not drawn at all; their shadow still
  * is.
  *
@@ -21,6 +22,7 @@ import * as THREE from "three/webgpu";
 import { abs, dot, float, Fn, length, materialColor, mix, positionLocal, select, smoothstep, sqrt, uniform, vec2, vec3 } from "three/tsl";
 import type { CollisionField, WalkLight, WalkToPlane } from "../core/types";
 import { sunlightAt } from "../flight/lighting";
+import { EmoteTrack, stillPose, type Emote, type EmotePose } from "./emotes";
 import { createFigure, FIGURE, type FigureColours } from "./figure";
 import { WALK } from "./motion";
 
@@ -154,6 +156,9 @@ export class Walker {
   private shadeKnown = false;
   /** Seconds into a jump for joy, or null on the ground. */
   private hopping: number | null = null;
+  /** The emotes played over the last moments, and where they have the figure now. */
+  private readonly emotes = new EmoteTrack();
+  private readonly emoted = stillPose();
   /** The feet were off the floor last frame, and how much of the squash of landing is left, 1 to 0. */
   private wasAloft = false;
   private landing = 0;
@@ -170,7 +175,8 @@ export class Walker {
   ) {
     this.object.name = "walker and shadow";
     // A world finds the walker by this name to have its people look at them: the figure itself, which stands
-    // where the walker stands and is hidden (`visible`) while the view is through their eyes.
+    // where the walker stands and is hidden (`visible`) while the view is through their eyes. Its `userData.emote`
+    // names the emote playing, and `userData.emotes` is the walker's EmoteTrack (emotes.ts), for people to join in.
     this.figure.object.name = "walker";
     this.figure.object.rotation.order = "YXZ";
     this.object.add(this.figure.object);
@@ -247,8 +253,23 @@ export class Walker {
     return this.shown !== this.wanted;
   }
 
+  /**
+   * Plays one of Roblox's chat emotes from its start, or with null stops the one playing; the figure eases out of
+   * whatever it was doing. An emote stops by itself at its end, or as the walker leaves the floor; the walk session
+   * stops it when they move.
+   */
+  emote(emote: Emote | null): void {
+    this.emotes.play(emote);
+  }
+
+  /** The emote playing, or null. */
+  get emoteNow(): Emote | null {
+    return this.emotes.now();
+  }
+
   /** Forget how the walker was moving, after they have been put somewhere rather than walked there. */
   snap(): void {
+    this.emotes.clear();
     this.lastStride = null;
     this.pace = 0;
     this.swing = 0;
@@ -322,19 +343,32 @@ export class Walker {
     if (dt > 0) this.landing *= Math.exp(-dt / LAND_TIME);
     if (pose.aloft) stretch += JUMP_STRETCH * clamp(pose.vy / WALK.jump, -0.5, 1);
     stretch -= LAND_SQUASH * this.landing;
+    // An emote, on top of all that.
+    const emoted = this.playEmote(pose.aloft, dt);
     const base = this.floorUnder(pose, floor);
-    this.lifted.value = hop + Math.max(0, pose.y - base);
+    this.lifted.value = hop + emoted.rise + Math.max(0, pose.y - base);
     const body = this.figure.object;
-    body.position.set(pose.x, pose.y + BOB * lift * swing + hop, pose.z);
-    body.rotation.set(-LEAN * clamp(this.pace / WALK.run, 0, 1) * swing, pose.heading, WADDLE * Math.sin(phase) * swing);
-    const tall = 1 - squash + breathing + stretch;
-    const wide = 1 + squash * 0.5 - stretch * 0.5;
+    body.position.set(pose.x, pose.y + BOB * lift * swing + hop + emoted.rise, pose.z);
+    body.rotation.set(-LEAN * clamp(this.pace / WALK.run, 0, 1) * swing - emoted.lean, pose.heading + emoted.yaw, WADDLE * Math.sin(phase) * swing - emoted.roll);
+    const tall = 1 - squash + breathing + stretch + emoted.stretch;
+    const wide = 1 + squash * 0.5 - (stretch + emoted.stretch) * 0.5;
     body.scale.set(wide, tall, wide);
     // The head rocks a little less than the body, as if balancing.
-    this.figure.head.rotation.z = -0.4 * WADDLE * Math.sin(phase) * swing;
-    this.headHeight.value = (FIGURE.headHeight + BOB * lift * swing) * body.scale.y;
+    this.figure.head.rotation.set(-emoted.headNod, 0, -0.4 * WADDLE * Math.sin(phase) * swing - emoted.headRoll);
+    this.headHeight.value = (FIGURE.headHeight + BOB * lift * swing) * body.scale.y + emoted.rise;
 
     this.placeShadow(pose, base, floor, dt);
+  }
+
+  /** Moves the emotes on by `dt` seconds and says where they have the figure. */
+  private playEmote(aloft: boolean, dt: number): EmotePose {
+    this.emotes.advance(dt);
+    // Leaving the floor stops an emote, as in Roblox.
+    if (aloft) this.emotes.play(null);
+    const data = this.figure.object.userData;
+    data.emote = this.emotes.now() ?? undefined;
+    data.emotes = this.emotes;
+    return this.emotes.poseAt(this.emotes.clock, this.emoted);
   }
 
   /** Height of the floor under the walker (m), where their shadow lies: round what they stand on, if that is not the floor. */

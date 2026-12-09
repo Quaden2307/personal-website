@@ -22,6 +22,7 @@ import { WalkCamera } from "./camera";
 import { Vector3 } from "three/webgpu";
 import { createFloorPreview, type FloorPreview } from "./floor-preview";
 import { createWalkState, HEAD_MIDDLE, placeWalker, STUD, stepWalk, WALK, walkingGround, within, wrapHeading, type WalkInput, type WalkState } from "./motion";
+import { emoteCommand, type Emote } from "./emotes";
 import { bubbleLook, Voices, WALKER } from "./voices";
 import { Walker, type WalkerPose } from "./walker";
 
@@ -68,13 +69,19 @@ export interface BubbleView {
   away: number;
 }
 
+/**
+ * What a line sent in the chat did (WalkSession.say): said in a bubble (`said`, as it went up), played one of
+ * Roblox's emotes ("/e dance"), asked for an emote there is none of (`unknown`, the name asked for), or nothing.
+ */
+export type ChatResult = { said: string } | { emote: Emote } | { unknown: string } | null;
+
 /** Scripted walking, for checks and for the browser console: window.__sim.walk. */
 export interface WalkDebugHandle {
   /**
    * The stage, where the walker stands (heading in degrees), their speed, the ticket and what they can do here,
    * and the view: which way it looks (viewHeading, degrees as a heading), how far it is tilted down (viewTilt,
-   * degrees), how far from the head the camera is and is asked to be (metres), and whether it is through the
-   * walker's eyes.
+   * degrees), how far from the head the camera is and is asked to be (metres), whether it is through the
+   * walker's eyes, and the emote the walker is playing, if any.
    */
   state(): Record<string, number | string | boolean | null>;
   /**
@@ -116,7 +123,7 @@ export interface WalkDebugHandle {
   /** The bubbles up over people's heads: who says each (their place in the world's voices, or -1 for the walker), what, and for how long it has been up (s). */
   said(): { voice: number; text: string; age: number }[];
   /** What sending `text` in the chat does (WalkSession.say). */
-  say(text: string): string | null;
+  say(text: string): ChatResult;
 }
 
 /** Boarding: the view fades out, stays out while the walker goes and the flight begins, and fades in again (s). */
@@ -219,18 +226,25 @@ export class WalkSession implements Pilot {
 
   /**
    * The walker says `text` in the chat, as in Roblox: it goes up in a bubble over their head, and whoever is near
-   * answers a greeting, thanks or a goodbye. Only on foot. Returns what was said (spaces tidied, cut to Roblox's
-   * 200 characters), or null if nothing was.
+   * answers a greeting, thanks or a goodbye. "/e" and the name of one of Roblox's emotes plays it instead
+   * (sim/walk/emotes.ts), and nothing is said. Only on foot.
    */
-  say(text: string): string | null {
+  say(text: string): ChatResult {
     if (this.stage !== "walking") return null;
+    const command = emoteCommand(text);
+    if (command) {
+      if ("emote" in command) {
+        this.walker.emote(command.emote);
+        this.sim.requestFrame();
+      }
+      return command;
+    }
     const s = this.state;
     const said = this.voices.chat(text, s.x, s.y + WALK.height, s.z);
-    if (said !== null) {
-      this.passBubbles();
-      this.sim.requestFrame();
-    }
-    return said;
+    if (said === null) return null;
+    this.passBubbles();
+    this.sim.requestFrame();
+    return { said };
   }
 
   /**
@@ -257,6 +271,8 @@ export class WalkSession implements Pilot {
       input = this.flight.controls.readWalk(this.input);
       input.view = this.camera.heading;
       input.faceView = this.camera.firstPerson;
+      // Moving or jumping stops an emote, as in Roblox.
+      if (input.forward !== 0 || input.right !== 0 || input.jump) this.walker.emote(null);
     }
     const s = this.state;
     const from = s.y;
@@ -381,6 +397,7 @@ export class WalkSession implements Pilot {
       this.boarding = 0;
       this.arriving = 0;
       this.walker.hop();
+      this.walker.emote(null);
       // Talk stops as the walker boards.
       this.voices.hush();
       this.passBubbles();
@@ -562,6 +579,7 @@ export class WalkSession implements Pilot {
           viewWanted: this.camera.wanted,
           firstPerson: this.camera.firstPerson,
           mouseHeld: this.flight.controls.mouseCaptured,
+          emote: this.walker.emoteNow,
         };
       },
       setInput: (input) => this.flight.controls.setScriptedWalk(input),

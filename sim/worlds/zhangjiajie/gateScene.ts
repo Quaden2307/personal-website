@@ -3,6 +3,7 @@ import { Fn, abs, attribute, dot, float, length, mix, positionGeometry, select, 
 import type { Sky } from "../../atmosphere/sky";
 import type { CollisionField } from "../../core/types";
 import { sunlightAt } from "../../flight/lighting";
+import { stillPose, type EmoteTrack } from "../../walk/emotes";
 import { FIGURE } from "../../walk/figure";
 import { BOOTH, CENTRE, feetOf, FLOOR, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, STAIRS, stairHeight, toLocal, toWorld } from "./gate";
 import { createGateLife } from "./gateLife";
@@ -21,7 +22,8 @@ import { createFigureMaterial, createGrain, createPavingMaterial, createRoofMate
  *
  * The people are the walker's kind (sim/walk/figure.ts): a cone, a ball and two black dots, each drawn
  * once for all of them. They breathe, sway, blink and look about, the small ones bounce, and whoever
- * the camera's view passes close to turns their head to look. Their shadows are drawn the way the
+ * the camera's view passes close to turns their head to look. Near the walker they join in when the
+ * walker waves, cheers or dances (Roblox's chat emotes, sim/walk/emotes.ts). Their shadows are drawn the way the
  * walker's is (sim/walk/walker.ts): the scenery's sun draws shadows too coarsely for someone a metre
  * tall, so each has a sheet on the ground at their feet that darkens it in the shapes a cone and a
  * ball cast. The lantern posts and the pavilions' columns are too fine for the sun's shadows as well:
@@ -77,6 +79,14 @@ const HOLD_TIME = 0.05;
 /** The most a head turns from the way its body faces (radians), and how much of that turn the body follows. */
 const MOST_TURN = 1.35;
 const BODY_FOLLOWS = 0.35;
+/**
+ * People within this of the walker (metres) join in when the walker waves, cheers or dances (sim/walk/emotes.ts),
+ * each a beat after them (JOIN_LAG, more for some than others), and come into reach of it or out of it over
+ * JOIN_TIME (s).
+ */
+const JOIN_REACH = 8;
+const JOIN_LAG = 0.25;
+const JOIN_TIME = 0.3;
 
 export interface GateSceneOptions {
   /** Whether the world's sun casts shadows. */
@@ -263,6 +273,11 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   // their head (0 to 1), and the clock at the last frame.
   const turned = new Float32Array(count);
   const held = new Float32Array(count);
+  // How far each joins in with the walker's emotes (0 to 1): all the way near them, not at all far off. What they
+  // do comes from the walker's own track of emotes, a beat behind, so they ease out of one as the walker does.
+  const joined = new Float32Array(count);
+  const joinPose = stillPose();
+  const headEuler = new THREE.Euler(0, 0, 0, "YXZ");
   let lastTime: number | null = null;
   // The walker's figure, looked for in the scene now and then until it is found (see update).
   let walker: THREE.Object3D | null = null;
@@ -281,7 +296,6 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   const eyeTurn = new THREE.Quaternion();
   const scale = new THREE.Vector3();
   const euler = new THREE.Euler(0, 0, 0, "YXZ");
-  const up = new THREE.Vector3(0, 1, 0);
   const outward = new THREE.Vector3();
   const forward = new THREE.Vector3();
   const eyeOffset = new THREE.Vector3();
@@ -312,6 +326,9 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     // Where the walker's feet are in the gate's frame, drawn or not.
     const walkerFeet = onFoot && walker?.parent ? walker.getWorldPosition(feetWorld) : null;
     const feetAt = walkerFeet ? [...toLocal(walkerFeet.x, walkerFeet.z), walkerFeet.y] : null;
+    // The walker's emotes, which people near them join in with where they are catching ones.
+    const emotes = onFoot && walker?.parent ? (walker.userData.emotes as EmoteTrack | undefined) : undefined;
+    const joinSettle = lastTime === null ? 1 : 1 - Math.exp(-dt / JOIN_TIME);
     const ahead = onFoot ? 0 : VIEW_AHEAD;
     camera.getWorldDirection(forward);
     const [lookX, lookZ] = visitor ? toLocal(visitor.x, visitor.z) : toLocal(camera.position.x + forward.x * ahead, camera.position.z + forward.z * ahead);
@@ -344,7 +361,12 @@ export function createGateScene(options: GateSceneOptions): GateScene {
       const wide = 1 - 0.011 * breath;
       const hop = small ? 0.09 * Math.max(0, Math.sin(time * 3.3 + phase)) ** 2 * (1 - held[i]) : 0;
       const sway = 0.035 * Math.sin(time * 0.9 + phase * 1.3);
-      const y = feet[i] + hop;
+      // Joining in with the walker's wave, cheer or dance: near them, not under them, a beat behind.
+      const near = feetAt !== null && Math.hypot(feetAt[0] - person.x, feetAt[1] - person.z) < JOIN_REACH;
+      joined[i] += ((emotes && near && held[i] < 0.5 ? 1 : 0) - joined[i]) * joinSettle;
+      const join = emotes && joined[i] > 0.001 ? emotes.poseAt(emotes.clock - JOIN_LAG * (1 + (i % 3)), joinPose, true) : stillPose(joinPose);
+      const along = joined[i] * person.size;
+      const y = feet[i] + hop + join.rise * along;
       // Out of the camera's way: down to nothing where it would cut them open.
       const there = smooth(
         Math.max(cut * DUCK_TO, person.size * INSIDE_TO),
@@ -356,16 +378,17 @@ export function createGateScene(options: GateSceneOptions): GateScene {
         ducked = true;
       }
       const size = person.size * there;
-      euler.set(0, person.facing + turned[i] * BODY_FOLLOWS, sway);
+      euler.set(-join.lean * joined[i], person.facing + turned[i] * BODY_FOLLOWS + join.yaw * joined[i], sway - join.roll * joined[i]);
       quaternion.setFromEuler(euler);
-      matrix.compose(position.set(person.x, y, person.z), quaternion, scale.set(size * wide, size * tall, size * wide));
+      const stretch = join.stretch * joined[i];
+      matrix.compose(position.set(person.x, y, person.z), quaternion, scale.set(size * (wide - stretch / 2), size * (tall + stretch), size * (wide - stretch / 2)));
       bodies.setMatrixAt(i, matrix);
       // The head rides on the body as it sways.
-      headOffset.set(0, FIGURE.headHeight * size * tall, 0).applyQuaternion(quaternion);
+      headOffset.set(0, FIGURE.headHeight * size * (tall + stretch), 0).applyQuaternion(quaternion);
       const headX = person.x + headOffset.x;
       const headY = y + headOffset.y;
       const headZ = person.z + headOffset.z;
-      headTurn.setFromAxisAngle(up, person.facing + turned[i]);
+      headTurn.setFromEuler(headEuler.set(-join.headNod * joined[i], person.facing + turned[i] + join.yaw * joined[i], -join.headRoll * joined[i]));
       matrix.compose(position.set(headX, headY, headZ), headTurn, scale.setScalar(size));
       heads.setMatrixAt(i, matrix);
       // The eyes: two dots pressed flat on the front of the head, which close for a moment every few seconds.
