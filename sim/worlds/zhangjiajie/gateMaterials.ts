@@ -203,23 +203,30 @@ function skyShine(sky: Sky, gloss: FloatNode | number): Vec3Node {
   const ray = vec3(away.x.mul(COS).sub(away.z.mul(SIN)), away.y, away.x.mul(SIN).add(away.z.mul(COS)));
   const spring = FLOOR.y + PASSAGE.wall;
   const half = PASSAGE.halfWidth + 2;
+  // In the passage itself the walls and the roof are all round: a ray that does not leave by the mouth it heads
+  // for has met them, however far past the mountain's sides or top that mouth's plane would take it.
+  const inPassage = step(PASSAGE.north, from.z).mul(step(from.z, PASSAGE.south));
   const through = (plane: number): FloatNode => {
     const reach = float(plane).sub(from.z).div(ray.z.add(1e-5));
     const x = from.x.add(ray.x.mul(reach));
     const y = from.y.add(ray.y.mul(reach));
-    // Metres outside the opening's outline (below zero inside it): straight walls, then half an ellipse.
+    // Metres outside the opening's outline (below zero inside it): straight walls, then half an ellipse. Its
+    // floor counts from outside, where a ray that low has met the paving's front; from the paving in the passage
+    // a mirrored ray only rises, and leaves by the mouth along the paving's own level.
     const outline = length(vec2(x.div(half), y.sub(spring).max(0).div(PASSAGE.top)))
       .sub(1)
       .mul(half);
-    const outside = max(outline, float(FLOOR.y).sub(y));
+    const outside = max(outline, float(FLOOR.y).sub(y).sub(inPassage.mul(2)));
     // The mirror is not a perfect one: its picture of the opening's edge is soft, and softer the farther off.
     const soft = reach.abs().mul(0.03).add(1.5);
     const open = float(1).sub(smoothstep(soft.negate(), soft, outside));
     const mountain = float(1)
       .sub(smoothstep(MOUNTAIN.radiusU * 0.88, MOUNTAIN.radiusU * 1.02, x.sub(MOUNTAIN.offsetX).abs()))
       .mul(float(1).sub(smoothstep(FOOT + 150, FOOT + 232, y)));
-    // Only a crossing ahead along the ray counts.
-    return mix(float(1), float(1).sub(mountain.mul(open.oneMinus())), step(0, reach));
+    // Only a crossing ahead along the ray counts. From outside, what lies past the mountain's sides or over its top
+    // is open sky; from inside the passage only the opening is.
+    const blockedBy = mix(mountain, float(1), inPassage);
+    return mix(float(1), float(1).sub(blockedBy.mul(open.oneMinus())), step(0, reach));
   };
   const seen = through(PASSAGE.south).mul(through(PASSAGE.north));
   // Low over the ground the forest and the far ridges stand in the way.
