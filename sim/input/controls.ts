@@ -29,9 +29,10 @@ import type { WalkInput } from "../walk/motion";
  * mouse: take the ticket, board the plane. "freed" is not a key of ours: the browser gave the mouse back while it
  * was looking around on foot (Esc does that, and so does leaving the window), which the page takes as a pause.
  * The "menu-" ones come from a game controller while a card is up (the start card or the pause menu): move to the
- * next button on the card, press the one picked (A), close the pause menu (B).
+ * next button on the card, press the one picked (A), close the pause menu (B). "emotes" is "." (Roblox's key for
+ * its emote wheel), or Y on a controller on foot.
  */
-export type ControlAction = "pause" | "reset" | "vehicle" | "tuning" | "use" | "freed" | MenuAction;
+export type ControlAction = "pause" | "reset" | "vehicle" | "tuning" | "use" | "freed" | "emotes" | MenuAction;
 export type MenuAction = "menu-up" | "menu-down" | "menu-left" | "menu-right" | "menu-select" | "menu-back";
 
 export interface ControlOptions {
@@ -54,6 +55,22 @@ export interface LookInput {
   pitch: number;
   /** Radians, on foot only: the tilt a finger dragged over a touch screen asked for, kept apart from `pitch` because the walk's camera takes it more gently the further it is tilted already. */
   fingerPitch: number;
+}
+
+/**
+ * A menu over the walk that the held mouse and a controller point into while it is open (the emote wheel), instead
+ * of turning the view and walking: the mouse moves a pointer by as much as it moves, the left stick points the way
+ * it is pushed, and a click or A picks what is pointed at. Keys and fingers are left to the page.
+ */
+export interface PointingMenu {
+  /** The held mouse moved this many pixels: +x right, +y down. */
+  nudge(dx: number, dy: number): void;
+  /** The left stick of a controller, each way from -1 to 1 (+x right, +y down), once a frame while it is in use. */
+  point(x: number, y: number): void;
+  /** A click of the held mouse, or A. */
+  pick(): void;
+  /** B, or Y again: close it. */
+  back(): void;
 }
 
 /** What the keys and a finger's stick ask of the walker; which way the view looks is the walk's own to add. */
@@ -92,6 +109,7 @@ const ACTION_KEYS: Readonly<Record<string, ControlAction>> = {
   KeyT: "tuning",
   Enter: "use",
   NumpadEnter: "use",
+  Period: "emotes",
 };
 /** E also means "use" on foot. In the air it is still held to slide sideways, so it is both. */
 const USE_KEY = "KeyE";
@@ -288,6 +306,8 @@ export class Controls {
   private menuRepeat = 0;
   /** The controller was the last thing used, rather than the keys, the mouse or a finger. */
   private padUsed = false;
+  /** A menu the held mouse and the controller point into, while one is open (`setMenu`). */
+  private menu: PointingMenu | null = null;
   private onDevice: ((pad: boolean) => void) | null = null;
 
   constructor(
@@ -316,6 +336,21 @@ export class Controls {
 
   setOptions(options: ControlOptions): void {
     this.options = { ...options };
+  }
+
+  /**
+   * Opens a menu over the walk that the held mouse and the controller point into instead of looking around and
+   * walking (PointingMenu), or with null closes it.
+   */
+  setMenu(menu: PointingMenu | null): void {
+    this.menu = menu;
+    if (menu) {
+      // What the controller was walking with stops now; A held from here on is no jump.
+      this.padX = 0;
+      this.padY = 0;
+      this.padJump = false;
+      this.padJumpSpent = true;
+    }
   }
 
   /** Replaces the keys and the finger with fixed values, for scripted checks. Null hands control back. */
@@ -659,6 +694,10 @@ export class Controls {
 
   private readonly onHeldMouseMove = (event: MouseEvent): void => {
     if (!this.mouseHeld) return;
+    if (this.menu) {
+      this.menu.nudge(clamp(event.movementX, -WILDEST_MOVE, WILDEST_MOVE), clamp(event.movementY, -WILDEST_MOVE, WILDEST_MOVE));
+      return;
+    }
     // Moving the mouse right turns the view right (a negative yaw); moving it down tilts the view down.
     const speed = this.options.lookSpeed;
     this.lookYaw -= clamp(event.movementX, -WILDEST_MOVE, WILDEST_MOVE) * MOUSE_TURN * speed;
@@ -793,8 +832,12 @@ export class Controls {
       return;
     }
     if (this.mouseHeld) {
-      // With the mouse held there is no arrow to press the prompt's button with, so a click anywhere is that press.
-      if (this.onFoot && event.button === 0) this.onAction("use");
+      // With the mouse held there is no arrow to press the prompt's button with, so a click anywhere is that press,
+      // or picks what the pointer points at in a menu that is open.
+      if (this.onFoot && event.button === 0) {
+        if (this.menu) this.menu.pick();
+        else this.onAction("use");
+      }
       return;
     }
     // A click on the view takes hold of the mouse where the walk wants it held and the browser has not yet agreed.
@@ -874,8 +917,9 @@ export class Controls {
    * Reads the controller once a frame for as long as one is connected: its sticks and triggers into what `read`,
    * `readWalk` and `takeLook` hand over, and its presses as one-off actions. On foot as in Roblox: the left stick
    * walks, the right stick turns the view, A jumps, X uses what is in reach (Roblox's button for a prompt), R3
-   * moves the zoom on; and R2 runs. In the air the left stick steers, the right stick looks round the vehicle, R2
-   * and L2 are faster and slower, and R1 and L1 slide. Start pauses; Y changes the vehicle and Back starts again.
+   * moves the zoom on, Y opens the emote wheel (where the left stick points, A picks and B closes it); and R2 runs.
+   * In the air the left stick steers, the right stick looks round the vehicle, R2 and L2 are faster and slower, R1
+   * and L1 slide, and Y changes the vehicle. Start pauses and Back starts again.
    * While a card is up (the start card or the pause menu) the D-pad and the left stick move between its buttons, A
    * presses the one picked, and B closes the pause menu.
    */
@@ -901,7 +945,16 @@ export class Controls {
     const leftY = -axis(1);
     const rightX = axis(2);
     const rightY = axis(3);
-    if (this.onFoot) {
+    if (this.onFoot && this.menu) {
+      // A menu is open: the left stick points into it rather than walking.
+      this.padX = 0;
+      this.padY = 0;
+      this.menu.point(clamp(leftX, -1, 1), clamp(-leftY, -1, 1));
+      const speed = this.options.lookSpeed;
+      this.lookYaw -= padLookCurve(rightX) * PAD_TURN * speed * seconds;
+      this.lookPitch += padLookCurve(rightY) * PAD_TILT * speed * seconds;
+      this.padLooking = false;
+    } else if (this.onFoot) {
       const tilt = Math.hypot(leftX, leftY);
       this.padX = tilt > PAD_WALK_DEAD ? clamp(leftX, -1, 1) : 0;
       this.padY = tilt > PAD_WALK_DEAD ? clamp(leftY, -1, 1) : 0;
@@ -923,7 +976,7 @@ export class Controls {
     this.padSlower = this.onFoot ? 0 : button(PAD.l2);
     this.padSlide = this.onFoot ? 0 : (down[PAD.r1] ? 1 : 0) - (down[PAD.l1] ? 1 : 0);
     if (!down[PAD.a]) this.padJumpSpent = false;
-    this.padJump = this.onFoot && this.active && (down[PAD.a] ?? false) && !this.padJumpSpent;
+    this.padJump = this.onFoot && this.active && this.menu === null && (down[PAD.a] ?? false) && !this.padJumpSpent;
 
     const used =
       down.some((b) => b) || Math.hypot(leftX, leftY) > PAD_WALK_DEAD || Math.hypot(rightX, rightY) > PAD_AIR_DEAD || this.padFaster > 0.1 || button(PAD.l2) > 0.1;
@@ -954,8 +1007,19 @@ export class Controls {
         this.onAction("menu-back");
       }
     }
+    if (this.menu && this.active && this.onFoot) {
+      // A menu is open over the walk: A picks, B or Y again closes it.
+      if (pressed(PAD.a)) {
+        this.padJumpSpent = true;
+        this.menu?.pick();
+      } else if (pressed(PAD.b) || pressed(PAD.y)) {
+        this.menu?.back();
+      }
+    } else if (pressed(PAD.y)) {
+      // Y changes the vehicle in the air and opens the emote wheel on foot.
+      this.onAction(this.onFoot ? "emotes" : "vehicle");
+    }
     if (pressed(PAD.x)) this.onAction("use");
-    if (pressed(PAD.y)) this.onAction("vehicle");
     if (pressed(PAD.back)) this.onAction("reset");
     if (pressed(PAD.r3) && this.onFoot) this.padZoomPresses++;
     this.schedulePad();

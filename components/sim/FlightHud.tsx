@@ -1,13 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import type { Sim } from "@/sim/core/sim";
 import type { WalkToPlane } from "@/sim/core/types";
 import { vehicles } from "@/sim/flight/profile";
 import type { FlightOptions, FlightReadout, FlightSession } from "@/sim/flight/session";
-import { LOOK_SPEEDS, type ControlOptions, type Controls, type MenuAction } from "@/sim/input/controls";
+import { LOOK_SPEEDS, type ControlOptions, type Controls, type MenuAction, type PointingMenu } from "@/sim/input/controls";
 import type { BubbleView, WalkPrompt, WalkReadout, WalkSession, WalkStage } from "@/sim/walk/session";
-import { EMOTES } from "@/sim/walk/emotes";
+import { EMOTE_NAMES, EMOTES, WHEEL, wheelSlot as slotPointedAt } from "@/sim/walk/emotes";
 import { CHAT_LONGEST } from "@/sim/walk/voices";
 import TuningPanel from "./TuningPanel";
 import styles from "./FlightHud.module.css";
@@ -30,6 +30,118 @@ const CHAT_NOTE_TIME = 5000;
 
 function Key({ children }: { children: string }) {
   return <kbd className={styles.key}>{children}</kbd>;
+}
+
+// ----- Roblox's emote wheel ------------------------------------------------------------------------------------
+
+/** The wheel's rim and its middle, and the gap either side of each slot, in the units of its drawing (it is 200 across). */
+const WHEEL_RIM = 96;
+const WHEEL_MIDDLE = 40;
+const WHEEL_GAP = (1.6 * Math.PI) / 180;
+/** A controller's stick points at a slot once pushed this far, and its pointer shows from this far out. */
+const WHEEL_STICK = 0.5;
+const WHEEL_STICK_SHOWN = 0.2;
+
+/** A point `r` from the wheel's middle, `turn` radians clockwise from straight up, in its drawing's units. */
+function onWheel(r: number, turn: number): [number, number] {
+  return [r * Math.sin(turn), -r * Math.cos(turn)];
+}
+
+/** The outline of a slot: the ring between the middle and the rim, an eighth of a turn wide round its own direction. */
+function wheelWedge(slot: number): string {
+  const middle = (slot * 2 * Math.PI) / WHEEL.length;
+  const half = Math.PI / WHEEL.length - WHEEL_GAP;
+  const [ax, ay] = onWheel(WHEEL_RIM, middle - half);
+  const [bx, by] = onWheel(WHEEL_RIM, middle + half);
+  const [cx, cy] = onWheel(WHEEL_MIDDLE, middle + half);
+  const [dx, dy] = onWheel(WHEEL_MIDDLE, middle - half);
+  const f = (n: number) => n.toFixed(2);
+  return `M${f(ax)} ${f(ay)}A${WHEEL_RIM} ${WHEEL_RIM} 0 0 1 ${f(bx)} ${f(by)}L${f(cx)} ${f(cy)}A${WHEEL_MIDDLE} ${WHEEL_MIDDLE} 0 0 0 ${f(dx)} ${f(dy)}Z`;
+}
+
+/**
+ * Roblox's emote wheel, over the walk: the emotes in eight slots round a middle that names the one pointed at.
+ * With the mouse free a slot is picked by pointing at it and clicking, or tapping it; with the mouse held by the
+ * page, or with a controller, the page moves the pointer (`dotRef`) and says which slot it points at (`slot`).
+ */
+function EmoteWheel({
+  slot,
+  usingPad,
+  wheelRef,
+  dotRef,
+  onPoint,
+  onPick,
+  onClose,
+}: {
+  slot: number | null;
+  usingPad: boolean;
+  wheelRef: RefObject<SVGSVGElement | null>;
+  dotRef: RefObject<SVGCircleElement | null>;
+  onPoint: (slot: number | null) => void;
+  onPick: (slot: number) => void;
+  onClose: () => void;
+}) {
+  const pointed = slot === null ? null : WHEEL[slot];
+  return (
+    // A click or tap outside the wheel closes it.
+    <div className={styles.wheelBack} data-sim-ui data-sim-emote-wheel onClick={onClose}>
+      <svg ref={wheelRef} className={styles.wheel} viewBox="-100 -100 200 200" role="menu" aria-label="Emotes" onClick={(event) => event.stopPropagation()}>
+        {WHEEL.map((emote, i) => {
+          // The slot's number over its name, both in the middle of the slot, so that a long name never runs into it.
+          const [nx, ny] = onWheel((WHEEL_RIM + WHEEL_MIDDLE) / 2, (i * 2 * Math.PI) / WHEEL.length);
+          return (
+            <g
+              key={i}
+              className={styles.wheelSlot}
+              role="menuitem"
+              aria-label={emote ? `${i + 1}: ${EMOTE_NAMES[emote]}` : `${i + 1}: empty`}
+              aria-disabled={emote ? undefined : true}
+              data-slot={i + 1}
+              data-picked={slot === i ? "" : undefined}
+              data-empty={emote ? undefined : ""}
+              onPointerEnter={(event) => {
+                if (event.pointerType !== "touch") onPoint(emote ? i : null);
+              }}
+              onPointerLeave={(event) => {
+                if (event.pointerType !== "touch") onPoint(null);
+              }}
+              onClick={() => (emote ? onPick(i) : onClose())}
+            >
+              <path d={wheelWedge(i)} />
+              {emote && (
+                <text x={nx} y={ny + 3} className={styles.wheelName} dominantBaseline="central" textAnchor="middle">
+                  {EMOTE_NAMES[emote]}
+                </text>
+              )}
+              <text x={nx} y={emote ? ny - 8.5 : ny} className={styles.wheelNumber} dominantBaseline="central" textAnchor="middle">
+                {i + 1}
+              </text>
+            </g>
+          );
+        })}
+        <circle className={styles.wheelMiddle} r={WHEEL_MIDDLE - 4} onClick={onClose} />
+        <text className={styles.wheelPointed} y={pointed ? 0 : -4} dominantBaseline="central" textAnchor="middle">
+          {pointed ? EMOTE_NAMES[pointed] : "Emotes"}
+        </text>
+        {!pointed && usingPad && (
+          <text className={styles.wheelHint} y={9} dominantBaseline="central" textAnchor="middle">
+            A plays, B closes
+          </text>
+        )}
+        {!pointed && !usingPad && (
+          <>
+            <text className={`${styles.wheelHint} ${styles.pointerOnly}`} y={9} dominantBaseline="central" textAnchor="middle">
+              Pick one
+            </text>
+            <text className={`${styles.wheelHint} ${styles.touchOnly}`} y={9} dominantBaseline="central" textAnchor="middle">
+              Tap one
+            </text>
+          </>
+        )}
+        <circle ref={dotRef} className={styles.wheelDot} r={3.5} cx={0} cy={0} visibility="hidden" />
+      </svg>
+    </div>
+  );
 }
 
 // ----- A card (the start card or the pause menu) played with a game controller ---------------------------------
@@ -217,7 +329,9 @@ function WalkControlsList({ paused = false }: { paused?: boolean }) {
           <Key>/</Key>, type, then <Key>Enter</Key>. People near you may answer a hello.
         </dd>
         <dt>Emotes</dt>
-        <dd>In the chat: {EMOTES.map((emote) => `/e\u00a0${emote}`).join(", ")}</dd>
+        <dd>
+          <Key>.</Key> for the wheel, then a number or a click; or in the chat, {EMOTES.map((emote) => `/e\u00a0${emote}`).join(", ")}
+        </dd>
         <dt>Also</dt>
         <dd>
           <Key>Esc</Key> pause, <Key>R</Key> back to the start
@@ -235,7 +349,9 @@ function WalkControlsList({ paused = false }: { paused?: boolean }) {
         <dt>Use</dt>
         <dd>Tap the button that appears at the ticket booth and at the plane.</dd>
         <dt>Chat</dt>
-        <dd>Chat, at the top of the screen. People near you may answer a hello, and /e dance and the other Roblox emotes work.</dd>
+        <dd>Chat, at the top of the screen. People near you may answer a hello.</dd>
+        <dt>Emotes</dt>
+        <dd>Emotes, at the top of the screen: tap one to play it.</dd>
         {!paused && (
           <>
             <dt>Also</dt>
@@ -274,6 +390,10 @@ function PadControlsList({ walking, hovers }: { walking: boolean; hovers: boolea
         <dt>Use</dt>
         <dd>
           <Key>X</Key>, at the ticket booth and at the plane
+        </dd>
+        <dt>Emotes</dt>
+        <dd>
+          <Key>Y</Key> for the wheel: point with the left stick, <Key>A</Key> plays
         </dd>
         <dt>Also</dt>
         <dd>
@@ -384,6 +504,15 @@ export default function FlightHud({
   const [chatting, setChatting] = useState(false);
   // A note under the chat bar, as for an emote there is none of.
   const [chatNote, setChatNote] = useState<string | null>(null);
+  // Roblox's emote wheel on foot: "." (Y on a controller, or the Emotes button) opens it, and a pick plays the
+  // emote and closes it. `wheelSlot` is the slot pointed at.
+  const [wheelOpen, setWheelOpen] = useState(false);
+  const [wheelSlot, setWheelSlot] = useState<number | null>(null);
+  const wheelOpenRef = useRef(false);
+  const wheelSlotRef = useRef<number | null>(null);
+  const wheelClosedAt = useRef(-Infinity);
+  const wheelRef = useRef<SVGSVGElement>(null);
+  const wheelDotRef = useRef<SVGCircleElement>(null);
   const phaseRef = useRef<Phase>("start");
   const stageRef = useRef<WalkStage>(stage);
   const chattingRef = useRef(false);
@@ -422,6 +551,11 @@ export default function FlightHud({
   const openChat = useCallback(() => {
     const input = chatRef.current;
     if (!input || !walk || chattingRef.current || phaseRef.current !== "running" || stageRef.current !== "walking") return;
+    if (wheelOpenRef.current) {
+      wheelOpenRef.current = false;
+      flight.controls.setMenu(null);
+      setWheelOpen(false);
+    }
     input.value = "";
     flight.controls.releaseAll();
     chattingRef.current = true;
@@ -451,6 +585,97 @@ export default function FlightHud({
     [walk],
   );
 
+  /** Says which slot of the emote wheel is pointed at, re-drawing only when that changes. */
+  const pointWheel = useCallback((slot: number | null) => {
+    if (wheelSlotRef.current === slot) return;
+    wheelSlotRef.current = slot;
+    setWheelSlot(slot);
+  }, []);
+
+  /** Closes the emote wheel. `escaped`: by Esc, which may also have taken the mouse back. */
+  const closeWheel = useCallback(
+    (escaped = false) => {
+      if (!wheelOpenRef.current) return;
+      wheelOpenRef.current = false;
+      if (escaped) wheelClosedAt.current = performance.now();
+      flight.controls.setMenu(null);
+      setWheelOpen(false);
+    },
+    [flight],
+  );
+
+  /** Plays the emote in a slot of the wheel, if it holds one, and closes the wheel. */
+  const pickWheel = useCallback(
+    (slot: number) => {
+      const emote = WHEEL[slot];
+      if (emote) walk?.emote(emote);
+      closeWheel();
+    },
+    [walk, closeWheel],
+  );
+
+  /**
+   * Opens the emote wheel. The page goes on holding the mouse, if it does, and the mouse's movements move a pointer
+   * over the wheel instead of the view; a controller's left stick points instead of walking.
+   */
+  const openWheel = useCallback(() => {
+    if (!walk || wheelOpenRef.current || phaseRef.current !== "running" || stageRef.current !== "walking") return;
+    closeChat(false);
+    wheelOpenRef.current = true;
+    wheelSlotRef.current = null;
+    setWheelSlot(null);
+    setWheelOpen(true);
+    // Where the pointer is, in the wheel's own units from its middle, and how many of those a pixel is.
+    let x = 0;
+    let y = 0;
+    const show = (shown: boolean) => {
+      const dot = wheelDotRef.current;
+      if (!dot) return;
+      dot.setAttribute("cx", x.toFixed(2));
+      dot.setAttribute("cy", y.toFixed(2));
+      dot.setAttribute("visibility", shown ? "visible" : "hidden");
+    };
+    const menu: PointingMenu = {
+      nudge(dx, dy) {
+        // A browser holding the mouse also reports moves of nothing now and then, which must not pick anew.
+        if (dx === 0 && dy === 0) return;
+        const wide = wheelRef.current?.getBoundingClientRect().width ?? 0;
+        const perPixel = wide > 0 ? 200 / wide : 1;
+        x += dx * perPixel;
+        y += dy * perPixel;
+        // The pointer stays on the wheel, so that coming back toward the middle is never a long way.
+        const out = Math.hypot(x, y);
+        if (out > WHEEL_RIM) {
+          x *= WHEEL_RIM / out;
+          y *= WHEEL_RIM / out;
+        }
+        show(true);
+        pointWheel(slotPointedAt(x, y, WHEEL_MIDDLE));
+      },
+      point(sx, sy) {
+        const out = Math.hypot(sx, sy);
+        // Back in the middle, the stick leaves the pointer, and the slot it last pointed at picked, for A.
+        if (out <= WHEEL_STICK_SHOWN) {
+          show(false);
+          return;
+        }
+        x = (sx / Math.max(1, out)) * WHEEL_RIM;
+        y = (sy / Math.max(1, out)) * WHEEL_RIM;
+        show(true);
+        if (out > WHEEL_STICK) pointWheel(slotPointedAt(sx, sy, 0));
+      },
+      pick() {
+        const slot = wheelSlotRef.current;
+        if (slot !== null && WHEEL[slot]) pickWheel(slot);
+        else closeWheel();
+      },
+      back() {
+        closeWheel();
+      },
+    };
+    flight.controls.setMenu(menu);
+  }, [walk, flight, closeChat, closeWheel, pickWheel, pointWheel]);
+
   const change = useCallback(
     (next: Partial<ControlOptions>) => {
       flight.setOptions(next);
@@ -478,9 +703,13 @@ export default function FlightHud({
           if (card) moveOnCard(card, action as MenuAction);
         } else if (action === "freed") {
           // Esc, or leaving the window, took the mouse back from looking around: that pauses the walk, unless the
-          // Esc was closing the chat.
+          // Esc was closing the chat or the emote wheel.
           if (chattingRef.current || performance.now() - chatClosedAt.current < CHAT_ESCAPE) closeChat(false);
+          else if (wheelOpenRef.current || performance.now() - wheelClosedAt.current < CHAT_ESCAPE) closeWheel(true);
           else if (phaseRef.current === "running") go("paused");
+        } else if (action === "emotes") {
+          if (wheelOpenRef.current) closeWheel();
+          else openWheel();
         } else if (action === "use") {
           if (phaseRef.current === "running") walk?.use();
         } else if (action === "reset") {
@@ -503,7 +732,7 @@ export default function FlightHud({
       },
     });
     return () => flight.listen({});
-  }, [flight, walk, go, closeChat]);
+  }, [flight, walk, go, closeChat, openWheel, closeWheel]);
 
   useEffect(() => {
     flight.controls.listenDevice(setUsingPad);
@@ -658,8 +887,35 @@ export default function FlightHud({
   }, [walk, openChat]);
 
   useEffect(() => {
-    if (phase !== "running" || stage !== "walking") closeChat(false);
-  }, [phase, stage, closeChat]);
+    if (phase !== "running" || stage !== "walking") {
+      closeChat(false);
+      closeWheel();
+    }
+  }, [phase, stage, closeChat, closeWheel]);
+
+  // While the emote wheel is open a number key plays that slot, and Esc or "." closes it. Heard before the
+  // controls hear them, so that Esc does not pause and "." does not open the wheel again.
+  useEffect(() => {
+    if (!wheelOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const digit = /^(?:Digit|Numpad)([1-9])$/.exec(event.code);
+      if (digit) {
+        const slot = Number(digit[1]) - 1;
+        if (slot < WHEEL.length && WHEEL[slot]) pickWheel(slot);
+      } else if (event.code === "Escape") {
+        closeWheel(true);
+      } else if (event.code === "Period") {
+        closeWheel();
+      } else {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [wheelOpen, closeWheel, pickWheel]);
 
   useEffect(() => {
     if (chatNote === null) return;
@@ -782,7 +1038,14 @@ export default function FlightHud({
   const hovers = vehicles[options.vehicle]?.minSpeed === 0;
 
   return (
-    <div className={styles.hud} data-phase={phase} data-stage={stage} data-pad={usingPad ? "" : undefined} onPointerUp={releaseFocus}>
+    <div
+      className={styles.hud}
+      data-phase={phase}
+      data-stage={stage}
+      data-pad={usingPad ? "" : undefined}
+      data-wheel={wheelOpen ? "" : undefined}
+      onPointerUp={releaseFocus}
+    >
       <div ref={bubblesRef} className={styles.bubbles} aria-hidden="true" />
       <div ref={flashRef} className={styles.flash} aria-hidden="true" />
 
@@ -864,6 +1127,18 @@ export default function FlightHud({
         </p>
       )}
 
+      {phase === "running" && stage === "walking" && wheelOpen && (
+        <EmoteWheel
+          slot={wheelSlot}
+          usingPad={usingPad}
+          wheelRef={wheelRef}
+          dotRef={wheelDotRef}
+          onPoint={pointWheel}
+          onPick={pickWheel}
+          onClose={() => closeWheel()}
+        />
+      )}
+
       {phase !== "start" && (
         <div className={styles.corner} data-sim-ui>
           {flying && (
@@ -882,6 +1157,17 @@ export default function FlightHud({
               onClick={() => (chattingRef.current ? closeChat(false) : openChat())}
             >
               Chat
+            </button>
+          )}
+          {stage === "walking" && (
+            <button
+              type="button"
+              className={styles.small}
+              aria-pressed={wheelOpen}
+              data-sim-emotes-button
+              onClick={() => (wheelOpenRef.current ? closeWheel() : openWheel())}
+            >
+              Emotes
             </button>
           )}
           <button type="button" className={styles.small} onClick={() => go(phase === "running" ? "paused" : "running")}>
@@ -996,6 +1282,9 @@ export default function FlightHud({
             <Key>R2</Key> run
           </span>
           <span>
+            <Key>Y</Key> emotes
+          </span>
+          <span>
             <Key>Start</Key> pause
           </span>
         </p>
@@ -1016,6 +1305,9 @@ export default function FlightHud({
           </span>
           <span className={styles.pointerOnly}>
             <Key>/</Key> chat
+          </span>
+          <span className={styles.pointerOnly}>
+            <Key>.</Key> emotes
           </span>
           <span className={styles.pointerOnly}>
             <Key>Esc</Key> pause

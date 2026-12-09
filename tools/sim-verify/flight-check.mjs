@@ -35,7 +35,7 @@ const { planTakeoff, takeoffAt, emptyMoment } = await load("sim/flight/takeoff.t
 const { createWalkState, placeWalker, stepWalk, walkingGround, within, WALK, HEAD_MIDDLE } = await load("sim/walk/motion.ts");
 const { WalkCamera, NEAR } = await load("sim/walk/camera.ts");
 const { Voices, VOICE_REACH, VOICE_LEAVE, VOICE_QUIET, BUBBLE_TIME, MOST_TALKING, MOST_EACH, WALKER, CHAT_LONGEST, ANSWER_AFTER, ANSWER_REACH } = await load("sim/walk/voices.ts");
-const { EMOTES, CATCHING, EMOTE_LENGTH, EMOTE_EASE, EMOTE_KEPT, EMOTE_TURN_BACK, EmoteTrack, emoteCommand, emoteDone, emotePose, stillPose } = await load("sim/walk/emotes.ts");
+const { EMOTES, EMOTE_NAMES, CATCHING, EMOTE_LENGTH, EMOTE_EASE, EMOTE_KEPT, EMOTE_TURN_BACK, EmoteTrack, WHEEL, wheelSlot, emoteCommand, emoteDone, emotePose, stillPose } = await load("sim/walk/emotes.ts");
 const gate = await load("sim/worlds/zhangjiajie/gate.ts");
 const { createWalk } = gate;
 
@@ -1973,6 +1973,24 @@ check("Roblox's chat emotes: /e and a name plays one, the one-offs play once and
     notes.push(`${emote} ${Number.isFinite(length) ? `${length} s` : "on and on"}, up to ${fmt(rise, 2)} m`);
   }
   return notes.join(", ");
+});
+
+check("Roblox's emote wheel holds the emotes in eight slots from the top going clockwise, and a pointer picks the slot it points at", () => {
+  expect(WHEEL.length === 8, `the wheel has ${WHEEL.length} slots`);
+  expect(EMOTES.every((emote, i) => WHEEL[i] === emote) && WHEEL.slice(EMOTES.length).every((slot) => slot === null), `the wheel holds ${JSON.stringify(WHEEL)}`);
+  expect(EMOTES.every((emote) => typeof EMOTE_NAMES[emote] === "string" && EMOTE_NAMES[emote].length > 0 && EMOTE_NAMES[emote].length <= 8), "an emote has no name that fits its slot");
+  // Each slot straight out from the middle (x right, y down), and either side of it up to just short of half way to the next.
+  for (let slot = 0; slot < 8; slot++) {
+    for (const off of [0, 0.38, -0.38]) {
+      const turn = (slot + off) * (Math.PI / 4);
+      const x = Math.sin(turn) * 50;
+      const y = -Math.cos(turn) * 50;
+      expect(wheelSlot(x, y, 20) === slot, `pointing ${fmt(((slot + off) * 45 + 360) % 360, 0)} degrees round from the top picks slot ${wheelSlot(x, y, 20)}, not ${slot}`);
+    }
+  }
+  expect(wheelSlot(0, -19.9, 20) === null && wheelSlot(0, 0, 0) === null, "a pointer in the middle picks a slot");
+  expect(wheelSlot(0, -1, 0) === 0 && wheelSlot(1, 0, 0) === 2 && wheelSlot(0, 1, 0) === 4 && wheelSlot(-1, 0, 0) === 6, "up, right, down and left are not slots 1, 3, 5 and 7");
+  return `${WHEEL.filter(Boolean).length} emotes and an empty slot; up is ${EMOTE_NAMES[WHEEL[0]]}, right ${EMOTE_NAMES[WHEEL[2]]}, down ${EMOTE_NAMES[WHEEL[4]]}, left ${EMOTE_NAMES[WHEEL[6]]}`;
 });
 
 check("An emote stopped, or followed by another, eases out of what it was doing (a twirl the shorter way round), on the walker and on anyone joining in a beat behind", () => {

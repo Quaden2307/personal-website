@@ -225,6 +225,17 @@ export class WalkSession implements Pilot {
   }
 
   /**
+   * The walker plays one of Roblox's chat emotes (sim/walk/emotes.ts), as "/e" and its name in the chat or a pick
+   * from the emote wheel does. Only on foot; false if it was not played.
+   */
+  emote(emote: Emote): boolean {
+    if (this.stage !== "walking") return false;
+    this.walker.emote(emote);
+    this.sim.requestFrame();
+    return true;
+  }
+
+  /**
    * The walker says `text` in the chat, as in Roblox: it goes up in a bubble over their head, and whoever is near
    * answers a greeting, thanks or a goodbye. "/e" and the name of one of Roblox's emotes plays it instead
    * (sim/walk/emotes.ts), and nothing is said. Only on foot.
@@ -233,10 +244,7 @@ export class WalkSession implements Pilot {
     if (this.stage !== "walking") return null;
     const command = emoteCommand(text);
     if (command) {
-      if ("emote" in command) {
-        this.walker.emote(command.emote);
-        this.sim.requestFrame();
-      }
+      if ("emote" in command) this.emote(command.emote);
       return command;
     }
     const s = this.state;

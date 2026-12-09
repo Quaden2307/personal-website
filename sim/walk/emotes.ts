@@ -13,6 +13,34 @@
 export const EMOTES = ["wave", "point", "cheer", "laugh", "dance", "dance2", "dance3"] as const;
 export type Emote = (typeof EMOTES)[number];
 
+/** What each emote is called where a person reads it, as on Roblox's emote wheel. */
+export const EMOTE_NAMES: Readonly<Record<Emote, string>> = {
+  wave: "Wave",
+  point: "Point",
+  cheer: "Cheer",
+  laugh: "Laugh",
+  dance: "Dance",
+  dance2: "Dance 2",
+  dance3: "Dance 3",
+};
+
+/**
+ * Roblox's emote wheel: eight slots, the first at the top and the rest going round clockwise, holding the emotes
+ * in order; the last is empty.
+ */
+export const WHEEL: readonly (Emote | null)[] = [...EMOTES, null];
+
+/**
+ * The slot of the wheel that a pointer `x` across and `y` down from its middle points at (any units), or null
+ * within `dead` of the middle.
+ */
+export function wheelSlot(x: number, y: number, dead: number): number | null {
+  if (!(Math.hypot(x, y) >= dead) || (x === 0 && y === 0)) return null;
+  // Clockwise from straight up, in eighths of a turn.
+  const eighths = Math.round(Math.atan2(x, -y) / (Math.PI / 4));
+  return ((eighths % WHEEL.length) + WHEEL.length) % WHEEL.length;
+}
+
 /** The emotes that people near the walker join in with, where the world has people who do. */
 export const CATCHING: readonly Emote[] = ["wave", "cheer", "dance", "dance2", "dance3"];
 

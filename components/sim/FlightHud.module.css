@@ -358,6 +358,12 @@
   overflow: hidden;
   /* The bubbles' order among themselves (z-index, nearest on top) stays inside this layer. */
   isolation: isolate;
+  transition: opacity 150ms ease-out;
+}
+
+/* Behind the emote wheel the bubbles fade, so that they do not show through it. */
+.hud[data-wheel] .bubbles {
+  opacity: 0.2;
 }
 
 .bubble {
@@ -477,6 +483,104 @@
   font-size: 1.2rem;
   font-weight: 700;
   line-height: 1;
+}
+
+/* Roblox's emote wheel, in the middle of the view: dark slots round a middle that names the one pointed at. The
+   layer behind it takes a click or tap outside the wheel, which closes it. */
+.wheelBack {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  animation: wheelIn 120ms ease-out both;
+}
+
+.wheel {
+  inline-size: min(19rem, 82vw, 70vh);
+  block-size: auto;
+  aspect-ratio: 1;
+  overflow: visible;
+  filter: drop-shadow(0 4px 14px rgba(0, 0, 0, 0.25));
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+@keyframes wheelIn {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}
+
+.wheelSlot {
+  cursor: pointer;
+}
+
+.wheelSlot path {
+  fill: rgba(25, 27, 29, 0.8);
+  stroke: rgba(255, 255, 255, 0.14);
+  stroke-width: 0.6;
+  transition: fill 90ms ease-out;
+}
+
+.wheelSlot[data-picked] path {
+  fill: rgba(250, 250, 250, 0.94);
+}
+
+.wheelSlot[data-empty] {
+  cursor: default;
+}
+
+.wheelSlot[data-empty] path {
+  fill: rgba(25, 27, 29, 0.38);
+}
+
+.wheelName {
+  fill: #fff;
+  font-size: 10.5px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.wheelSlot[data-picked] .wheelName {
+  fill: #393b3d;
+}
+
+.wheelNumber {
+  fill: rgba(255, 255, 255, 0.6);
+  font-size: 7.5px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.wheelSlot[data-picked] .wheelNumber {
+  fill: rgba(57, 59, 61, 0.7);
+}
+
+.wheelMiddle {
+  fill: rgba(25, 27, 29, 0.62);
+  cursor: pointer;
+}
+
+.wheelPointed {
+  fill: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.wheelHint {
+  fill: rgba(255, 255, 255, 0.7);
+  font-size: 6.5px;
+  pointer-events: none;
+}
+
+.wheelDot {
+  fill: #fff;
+  stroke: rgba(0, 0, 0, 0.45);
+  stroke-width: 1;
+  pointer-events: none;
 }
 
 .hints {
