@@ -424,7 +424,11 @@ export default function FlightHud({
             <p className={styles.promptNote}>{promptText[prompt]}</p>
           ) : (
             <button type="button" className={styles.promptButton} data-sim-ui onClick={() => walk?.use()}>
-              <Key>E</Key> {promptText[prompt]}
+              {/* The key is no use where a finger is the pointer: there the button itself is tapped. */}
+              <span className={styles.pointerOnly}>
+                <Key>E</Key>
+              </span>
+              {promptText[prompt]}
             </button>
           )}
         </div>
