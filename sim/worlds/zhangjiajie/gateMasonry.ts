@@ -8,6 +8,7 @@ import {
   FLIGHT_RUN,
   FLOOR,
   LANTERNS,
+  LANTERN_CAP,
   LANTERN_HALF,
   PAPER_LANTERN,
   PAPER_LANTERNS,
@@ -21,6 +22,7 @@ import {
   ROOF_CURL,
   ROOF_DEPTH,
   STAIRS,
+  TABLE_HEIGHT,
   TABLE_RADIUS,
   roofHeight,
   roofSweep,
@@ -999,10 +1001,10 @@ function table(walls: Builder, x: number, y: number, z: number): void {
       [0.23, 0.13],
       [0.21, 0.3],
       [0.26, 0.46],
-      [TABLE_RADIUS - 0.04, 0.52],
-      [TABLE_RADIUS, 0.55],
-      [TABLE_RADIUS, 0.62],
-      [0, 0.62],
+      [TABLE_RADIUS - 0.04, TABLE_HEIGHT - 0.1],
+      [TABLE_RADIUS, TABLE_HEIGHT - 0.07],
+      [TABLE_RADIUS, TABLE_HEIGHT],
+      [0, TABLE_HEIGHT],
     ],
     20,
     MARBLE,
@@ -1146,9 +1148,9 @@ function buildLantern(parts: GateParts, shadows: ShadowBuilder, light: GateLight
       [0.73, 0.17],
       [0.98, 0.17],
       [0.98, 0.25],
-      [1.03, 0.29],
-      [1.22, 0.05],
-      [1.31, 0],
+      [LANTERN_CAP.eave, LANTERN_CAP.half],
+      [LANTERN_CAP.ridge, LANTERN_CAP.knob],
+      [LANTERN_CAP.tip, 0],
     ];
     castShadow(
       shadows,
@@ -1164,9 +1166,9 @@ function buildLantern(parts: GateParts, shadows: ShadowBuilder, light: GateLight
   walls.box(x - 0.22, y + 0.66, z - 0.22, x + 0.22, y + 0.73, z + 0.22, GRANITE_PALE, { bottom: true });
   for (const cx of [-1, 1]) for (const cz of [-1, 1]) walls.box(x + cx * 0.15 - 0.03, y + 0.73, z + cz * 0.15 - 0.03, x + cx * 0.15 + 0.03, y + 0.98, z + cz * 0.15 + 0.03, GRANITE_PALE, { top: false });
   timber.box(x - 0.13, y + 0.74, z - 0.13, x + 0.13, y + 0.97, z + 0.13, PAPER_GLOW, { skin: (u, v) => [TIMBER.glow, u, v - (y + 0.74), ROUGH.paper], top: false });
-  walls.box(x - 0.25, y + 0.98, z - 0.25, x + 0.25, y + 1.03, z + 0.25, GRANITE_PALE, { bottom: true });
-  walls.taper(x, z, y + 1.03, 0.29, y + 1.22, 0.05, GRANITE_PALE);
-  walls.taper(x, z, y + 1.22, 0.05, y + 1.31, 0, GRANITE_PALE);
+  walls.box(x - 0.25, y + 0.98, z - 0.25, x + 0.25, y + LANTERN_CAP.eave, z + 0.25, GRANITE_PALE, { bottom: true });
+  walls.taper(x, z, y + LANTERN_CAP.eave, LANTERN_CAP.half, y + LANTERN_CAP.ridge, LANTERN_CAP.knob, GRANITE_PALE);
+  walls.taper(x, z, y + LANTERN_CAP.ridge, LANTERN_CAP.knob, y + LANTERN_CAP.tip, 0, GRANITE_PALE);
 }
 
 /** Builds everything, lit from `light`. */

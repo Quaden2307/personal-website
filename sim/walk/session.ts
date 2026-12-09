@@ -20,7 +20,7 @@ import type { FlightSession } from "../flight/session";
 import type { LookInput, WalkKeys } from "../input/controls";
 import { WalkCamera } from "./camera";
 import { createFloorPreview, type FloorPreview } from "./floor-preview";
-import { createWalkState, HEAD_MIDDLE, placeWalker, stepWalk, WALK, within, wrapHeading, type WalkInput, type WalkState } from "./motion";
+import { createWalkState, HEAD_MIDDLE, placeWalker, stepWalk, WALK, walkingGround, within, wrapHeading, type WalkInput, type WalkState } from "./motion";
 import { Walker, type WalkerPose } from "./walker";
 
 /** On foot; boarding, while the view fades out; in the air. */
@@ -60,8 +60,8 @@ export interface WalkDebugHandle {
    */
   setInput(input: Partial<WalkKeys> | null): void;
   /**
-   * Puts the walker on the floor at (x, z), facing `heading` (radians: 0 north, positive left), with the view
-   * behind them as a visit starts with it. Throws where there is no floor.
+   * Puts the walker on the floor at (x, z), or on top of what stands there, facing `heading` (radians: 0 north,
+   * positive left), with the view behind them as a visit starts with it. Throws where there is nothing to stand on.
    */
   place(x: number, z: number, heading: number): void;
   /** What E does: takes the ticket at the booth, boards at the plane. */
@@ -88,6 +88,8 @@ export interface WalkDebugHandle {
   route(): Pick<WalkToPlane, "start" | "ticket" | "plane" | "takeoff"> & { landmark: Vec3Tuple | null; walker: typeof WALK };
   /** The floor's height at (x, z), or null where the walker may not stand (WalkToPlane.floor). */
   floorAt(x: number, z: number): number | null;
+  /** The height of the top of what stands on the floor at (x, z), if a jump can land on it, or null (WalkToPlane.top). */
+  topAt(x: number, z: number): number | null;
 }
 
 /** Boarding: the view fades out, stays out while the walker goes and the flight begins, and fades in again (s). */
@@ -102,10 +104,12 @@ const KEY_TURN = (120 * Math.PI) / 180;
 const KEY_ZOOM = 6;
 
 /**
- * A step up, such as onto a pavilion's base, puts the walker's feet on it at once. Drawn like that, they and the
- * view with them would jolt, so what is drawn climbs it over a moment instead. A rise of more than STEP_NOTICED
- * metres in one step of the walk is such a step (a stairway's ramp gives a tenth of that at a run), and what is
- * left to climb shrinks by 1/e every STEP_EASE seconds.
+ * A step up, such as onto a pavilion's base, puts the walker's feet on it at once, and so does coming down in a
+ * jump onto the top of something a little higher than the feet had got to (motion.ts lets them land within a
+ * step of it, as a Roblox character's legs catch a ledge). Drawn like that, they and the view with them would
+ * jolt, so what is drawn climbs it over a moment instead. A rise of more than STEP_NOTICED metres in one step of
+ * the walk that ends with the feet on the ground is such a step (a stairway's ramp gives a tenth of that at a
+ * run), and what is left to climb shrinks by 1/e every STEP_EASE seconds.
  */
 const STEP_NOTICED = 0.08;
 const STEP_EASE = 0.05;
@@ -119,6 +123,8 @@ export class WalkSession implements Pilot {
   /** What the walker is asked while boarding: nothing, so they come to a stop. */
   private readonly still: WalkInput = { right: 0, forward: 0, view: 0, run: false, jump: false, faceView: false };
   private readonly state: WalkState;
+  /** What the walker walks on: the world's floor and the tops of what stands on it (walkingGround). */
+  private readonly ground: WalkToPlane["floor"];
   /** Where the walker was one step ago, and where they are drawn this frame. */
   private readonly previous: WalkerPose = { x: 0, y: 0, z: 0, heading: 0, stride: 0, ground: 0, vy: 0, aloft: false };
   private readonly pose: WalkerPose = { x: 0, y: 0, z: 0, heading: 0, stride: 0, ground: 0, vy: 0, aloft: false };
@@ -145,6 +151,7 @@ export class WalkSession implements Pilot {
   ) {
     const world = sim.world;
     this.state = createWalkState(route.start);
+    this.ground = walkingGround(route);
     this.walker = new Walker(sim.scene, world.collision, world.bounds.ceiling + 100);
     this.camera = new WalkCamera(sim.camera, world.collision, route, HEAD_MIDDLE);
     flight.park(route.plane);
@@ -177,11 +184,10 @@ export class WalkSession implements Pilot {
     }
     const s = this.state;
     const from = s.y;
-    const stood = s.grounded;
-    stepWalk(s, input, this.route.floor, dt, this.route.headroom);
+    stepWalk(s, input, this.ground, dt, this.route.headroom);
     const rise = s.y - from;
-    if (stood && s.grounded && rise > STEP_NOTICED) {
-      // Up a step: the feet are on it, and what is drawn starts from where they were.
+    if (s.grounded && rise > STEP_NOTICED) {
+      // Up a step, or onto something in a jump: the feet are on it, and what is drawn starts from where they were.
       this.previous.y += rise;
       this.climbing -= rise;
     }
@@ -426,7 +432,7 @@ export class WalkSession implements Pilot {
       },
       setInput: (input) => this.flight.controls.setScriptedWalk(input),
       place: (x, z, heading) => {
-        const y = this.route.floor(x, z);
+        const y = this.ground(x, z);
         if (y === null) throw new Error(`There is no floor to stand on at ${x}, ${z}.`);
         if (this.stage !== "walking") this.restart();
         placeWalker(this.state, [x, y, z], heading);
@@ -469,6 +475,7 @@ export class WalkSession implements Pilot {
         return { start, ticket, plane, takeoff, landmark: landmark ?? null, walker: WALK };
       },
       floorAt: (x, z) => this.route.floor(x, z),
+      topAt: (x, z) => this.route.top?.(x, z) ?? null,
     };
   }
 }

@@ -4,7 +4,7 @@ import type { Sky } from "../../atmosphere/sky";
 import type { CollisionField } from "../../core/types";
 import { sunlightAt } from "../../flight/lighting";
 import { FIGURE } from "../../walk/figure";
-import { BOOTH, CENTRE, FLOOR, HEADING, PAVILIONS, PEOPLE, PLAZA, STAIRS, stairHeight, standingAt, toLocal, toWorld } from "./gate";
+import { BOOTH, CENTRE, FLOOR, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, STAIRS, stairHeight, standingAt, toLocal, toWorld } from "./gate";
 import { buildGate } from "./gateMasonry";
 import { createFigureMaterial, createGrain, createPavingMaterial, createRoofMaterial, createStepsMaterial, createTimberMaterial, createWallMaterial, offerStudy } from "./gateMaterials";
 
@@ -70,6 +70,8 @@ const WALKER = "walker";
 /** In the air, someone the middle of the view rests on, within the first of these of them (metres), looks back at the camera; from the second off, at what it follows. */
 const MEETS_EYES = 0.6;
 const LOOKS_PAST = 1.6;
+/** How quickly someone settles into holding still when the walker jumps up onto their head, and out of it again (s). */
+const HOLD_TIME = 0.05;
 /** The most a head turns from the way its body faces (radians), and how much of that turn the body follows. */
 const MOST_TURN = 1.35;
 const BODY_FOLLOWS = 0.35;
@@ -250,13 +252,16 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     owned.push(mesh.geometry, mesh.material as THREE.Material);
   }
 
-  // How each one's head is turned from the way they face just now, and the clock at the last frame.
+  // How each one's head is turned from the way they face just now, how still they hold for a walker standing on
+  // their head (0 to 1), and the clock at the last frame.
   const turned = new Float32Array(count);
+  const held = new Float32Array(count);
   let lastTime: number | null = null;
   // The walker's figure, looked for in the scene now and then until it is found (see update).
   let walker: THREE.Object3D | null = null;
   let frames = 0;
   const walkerAt = new THREE.Vector3();
+  const feetWorld = new THREE.Vector3();
   // Whether something is shown: it and all it hangs from.
   const shown = (object: THREE.Object3D): boolean => {
     for (let each: THREE.Object3D | null = object; each; each = each.parent) if (!each.visible) return false;
@@ -284,6 +289,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     let ducked = false;
     const dt = lastTime === null ? 0 : clamp(time - lastTime, 0, 0.1);
     const settle = lastTime === null ? 1 : 1 - Math.exp(-dt / 0.22);
+    const holdSettle = lastTime === null ? 1 : 1 - Math.exp(-dt / HOLD_TIME);
     lastTime = time;
     // How far from the camera the corners of its near plane are: nothing nearer than that is sure to be drawn whole.
     const slope = Math.tan((camera.getEffectiveFOV() * Math.PI) / 360);
@@ -295,6 +301,9 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     const onFoot = camera.near < options.near / 2;
     if (onFoot && (!walker || !walker.parent) && frames++ % 30 === 0) walker = group.parent?.getObjectByName(WALKER) ?? null;
     const visitor = onFoot && walker?.parent && shown(walker) ? walker.getWorldPosition(walkerAt) : null;
+    // Where the walker's feet are in the gate's frame, drawn or not.
+    const walkerFeet = onFoot && walker?.parent ? walker.getWorldPosition(feetWorld) : null;
+    const feetAt = walkerFeet ? [...toLocal(walkerFeet.x, walkerFeet.z), walkerFeet.y] : null;
     const ahead = onFoot ? 0 : VIEW_AHEAD;
     camera.getWorldDirection(forward);
     const [lookX, lookZ] = visitor ? toLocal(visitor.x, visitor.z) : toLocal(camera.position.x + forward.x * ahead, camera.position.z + forward.z * ahead);
@@ -310,17 +319,22 @@ export function createGateScene(options: GateSceneOptions): GateScene {
       const dz = lookZ - person.z;
       const off = Math.hypot(dx, dz);
       const range = i === 0 || i === count - 1 ? STAFF_NOTICE : NOTICE;
-      const noticed = (1 - smooth(range * 0.55, range, off)) * (1 - smooth(4, 9, Math.abs(lookY - feet[i] - 1)));
+      // Nobody turns to look at a walker who has jumped up onto their head: nothing there to turn to.
+      const noticed = (1 - smooth(range * 0.55, range, off)) * (1 - smooth(4, 9, Math.abs(lookY - feet[i] - 1))) * (onFoot ? smooth(0.3, 0.6, off) : 1);
       // In the air, someone the middle of the view rests on has nothing beside them to turn to: they look back at the camera.
       const back = onFoot ? 0 : 1 - smooth(MEETS_EYES, LOOKS_PAST, off);
       const toLook = clamp(wrap(Math.atan2(-(dx + (cameraX - lookX) * back), -(dz + (cameraZ - lookZ) * back)) - person.facing), -MOST_TURN, MOST_TURN);
       turned[i] += (idle + (toLook - idle) * noticed - turned[i]) * settle;
 
+      // Someone the walker has jumped up onto holds still under them (gate.ts has the walker stand on the top of a
+      // head at rest): over them and higher than their middle.
+      const under = feetAt !== null && Math.hypot(feetAt[0] - person.x, feetAt[1] - person.z) < PERSON_RADIUS * person.size + 0.12 && feetAt[2] > feet[i] + 0.5 * person.size;
+      held[i] += ((under ? 1 : 0) - held[i]) * holdSettle;
       // Breathing: a little taller and thinner, then shorter and wider. Swaying. The small ones bounce on their toes.
-      const breath = Math.sin(time * 2.1 + phase);
+      const breath = Math.sin(time * 2.1 + phase) * (1 - held[i]);
       const tall = 1 + 0.022 * breath;
       const wide = 1 - 0.011 * breath;
-      const hop = small ? 0.09 * Math.max(0, Math.sin(time * 3.3 + phase)) ** 2 : 0;
+      const hop = small ? 0.09 * Math.max(0, Math.sin(time * 3.3 + phase)) ** 2 * (1 - held[i]) : 0;
       const sway = 0.035 * Math.sin(time * 0.9 + phase * 1.3);
       const y = feet[i] + hop;
       // Out of the camera's way: down to nothing where it would cut them open.

@@ -119,8 +119,9 @@ export const PAVILIONS = [
 /** Each pavilion stands on a stone base this high, which the walker steps up onto, and this much wider than the pavilion all round, metres. */
 export const PAVILION_BASE = { height: 0.3, margin: 0.3 } as const;
 
-/** Radius of the round stone table in the middle of each pavilion, metres. */
+/** Radius of the round stone table in the middle of each pavilion, and how high its top stands on the pavilion's base, metres. */
 export const TABLE_RADIUS = 0.55;
+export const TABLE_HEIGHT = 0.62;
 
 /** How high the booth's walls stand above the plaza, and a pavilion's columns above its base, metres. */
 export const BOOTH_HEIGHT = 2.95;
@@ -189,6 +190,11 @@ export const LANTERNS: readonly { x: number; z: number }[] = [
   { x: FLOOR.halfWidth - 1.3, z: FLOOR.north + 1.3 },
 ];
 export const LANTERN_HALF = 0.3;
+/**
+ * A stone lantern's cap, above what the lantern stands on: its eaves, `half` wide either side of its middle at
+ * `eave` metres up, slope in to a knob `knob` wide at `ridge`, which comes to a point at `tip`. A jump can land on it.
+ */
+export const LANTERN_CAP = { half: 0.29, eave: 1.03, knob: 0.05, ridge: 1.22, tip: 1.31 } as const;
 
 /** Where the plane waits, on the axis just inside the arch, facing out, and how near the walker must come to board it. */
 export const PLANE = { z: PASSAGE.south - 12, reach: 9 } as const;
@@ -225,6 +231,12 @@ export interface Person {
 
 /** Radius of a person's body at the ground at size 1, metres: FIGURE.bodyRadius in sim/walk/figure.ts. */
 export const PERSON_RADIUS = 0.3;
+/**
+ * How high the top of a person's head is at size 1, metres: FIGURE.headHeight + FIGURE.headRadius in
+ * sim/walk/figure.ts. The people breathe and bounce where they stand, but hold still under a walker who has
+ * jumped up onto their head (gateScene.ts), so that is where the walker stands.
+ */
+export const PERSON_HEAD_TOP = 1.25;
 
 const UNIFORM = [0.07, 0.16, 0.42] as const;
 const QUEUE_X = BOOTH.x - BOOTH.halfWidth - 1.3;
@@ -323,9 +335,10 @@ function roofUnderside(roof: Roof, x: number, z: number): number | null {
 }
 
 /**
- * The clear height over the plaza or a pavilion's base at (x, z) in the gate's frame, where something built hangs
- * over it: the booth's eaves and the paper lanterns under them, a pavilion's eaves, its beams and the rafters
- * inside them. Null under the open sky (see WalkToPlane.headroom). The arch is far too high to count.
+ * The clear height over the plaza or a pavilion's base at (x, z) in the gate's frame, or over the top of what
+ * stands there (`topAt`), where something built hangs over it: the booth's eaves and the paper lanterns under
+ * them, a pavilion's eaves, its beams and the rafters inside them. Null under the open sky (see
+ * WalkToPlane.headroom). The arch is far too high to count.
  */
 export function headroomAt(x: number, z: number): number | null {
   let lowest = Infinity;
@@ -341,7 +354,7 @@ export function headroomAt(x: number, z: number): number | null {
     const off = Math.max(Math.abs(x - p.x), Math.abs(z - p.z)) - (p.half - PAVILION_FRAME.inset);
     if (Math.abs(off) <= PAVILION_FRAME.half) under(PLAZA.y + PAVILION_BASE.height + PAVILION_HEIGHT - PAVILION_FRAME.depth);
   });
-  return lowest === Infinity ? null : lowest - plazaHeight(x, z);
+  return lowest === Infinity ? null : lowest - (topAt(x, z) ?? plazaHeight(x, z));
 }
 
 /** Height of what a person stands on at (x, z) in the gate's frame: the plaza, a pavilion's base, a step, the floor. */
@@ -360,33 +373,59 @@ function onPlane(x: number, z: number): boolean {
   return (Math.abs(x) < 5.7 && Math.abs(along + 0.1) < 1.2) || (Math.abs(x) < 1.05 && along > -4.2 && along < 5.2) || (Math.abs(x) < 2.05 && along > 3.8 && along < 5.2);
 }
 
-/** Whether (x, z) in the gate's frame is somewhere the walker may not stand: the booth, a pavilion's columns or its table, a stone lantern, a person. */
-function blocked(x: number, z: number): boolean {
-  if (Math.abs(x - BOOTH.x) < BOOTH.halfWidth + 0.35 && Math.abs(z - BOOTH.z) < BOOTH.halfDepth + 0.35) return true;
+/**
+ * What stands at (x, z) in the gate's frame, where the walker may not stand on the floor: null for nothing,
+ * Infinity for something too tall to get on top of (the booth, a pavilion's column), or else the height of the
+ * top of what stands there, the highest where two meet: a pavilion's table, a stone lantern, a person's head.
+ * Each is taken out of the floor a little wider than it is (the walker's own half-width is the walking code's
+ * affair), and its top is taken to be level across all of that: the walker, half a metre across at the feet,
+ * stands as high as the highest of what is under them, the tip of a lantern's cap or the top of a head.
+ */
+function standing(x: number, z: number): number | null {
+  if (Math.abs(x - BOOTH.x) < BOOTH.halfWidth + 0.35 && Math.abs(z - BOOTH.z) < BOOTH.halfDepth + 0.35) return Infinity;
+  let top: number | null = null;
+  const reach = (height: number) => {
+    if (top === null || height > top) top = height;
+  };
   for (const p of PAVILIONS) {
-    for (const cx of [-1, 1]) for (const cz of [-1, 1]) if (Math.hypot(x - (p.x + cx * (p.half - 0.25)), z - (p.z + cz * (p.half - 0.25))) < 0.45) return true;
-    if (Math.hypot(x - p.x, z - p.z) < TABLE_RADIUS + 0.1) return true;
+    for (const cx of [-1, 1]) for (const cz of [-1, 1]) if (Math.hypot(x - (p.x + cx * (p.half - 0.25)), z - (p.z + cz * (p.half - 0.25))) < 0.45) return Infinity;
+    if (Math.hypot(x - p.x, z - p.z) < TABLE_RADIUS + 0.1) reach(PLAZA.y + PAVILION_BASE.height + TABLE_HEIGHT);
   }
-  for (const lantern of LANTERNS) if (Math.abs(x - lantern.x) < LANTERN_HALF + 0.1 && Math.abs(z - lantern.z) < LANTERN_HALF + 0.1) return true;
-  // A person's own body and a hand's breadth round it: the walker's own half-width is the walking code's affair.
-  for (const person of PEOPLE) if (Math.hypot(x - person.x, z - person.z) < PERSON_RADIUS * person.size + 0.12) return true;
-  return false;
+  for (const lantern of LANTERNS) {
+    if (Math.abs(x - lantern.x) < LANTERN_HALF + 0.1 && Math.abs(z - lantern.z) < LANTERN_HALF + 0.1) reach(standingAt(lantern.x, lantern.z) + LANTERN_CAP.tip);
+  }
+  for (const person of PEOPLE) {
+    if (Math.hypot(x - person.x, z - person.z) < PERSON_RADIUS * person.size + 0.12) reach(standingAt(person.x, person.z) + PERSON_HEAD_TOP * person.size);
+  }
+  return top;
+}
+
+/**
+ * Height of the ground the walker may walk on at (x, z) in the gate's frame, whatever stands on it, or null off
+ * it: the plaza inside its balustrade, the stairs between their walls, and the paved floor, short of its open far end.
+ */
+function groundAt(x: number, z: number): number | null {
+  const off = Math.abs(x);
+  // Between the stairs' walls the plaza and the floor run straight onto the steps; either side of them stands a balustrade.
+  const onStairs = off <= STAIRS.halfWidth - 0.35;
+  if (z >= PLAZA.north + (onStairs ? 0 : RAIL_INSET) && z <= PLAZA.south - RAIL_INSET && off <= PLAZA.halfWidth - RAIL_INSET) return plazaHeight(x, z);
+  if (z > FLOOR.south && z < PLAZA.north && onStairs) return stairHeight(z);
+  // The floor's far end is open, for the plane: the walker stops short of its edge.
+  if (z >= FLOOR.north + OPEN_EDGE && z <= FLOOR.south - (onStairs ? 0 : RAIL_INSET) && off <= FLOOR.halfWidth - RAIL_INSET) return FLOOR.y;
+  return null;
 }
 
 /** Height of the ground the walker may stand on at (x, z) in the gate's frame, or null (see WalkToPlane.floor). */
 export function floorAt(x: number, z: number): number | null {
-  const off = Math.abs(x);
-  // Between the stairs' walls the plaza and the floor run straight onto the steps; either side of them stands a balustrade.
-  const onStairs = off <= STAIRS.halfWidth - 0.35;
-  if (z >= PLAZA.north + (onStairs ? 0 : RAIL_INSET) && z <= PLAZA.south - RAIL_INSET && off <= PLAZA.halfWidth - RAIL_INSET) {
-    return blocked(x, z) ? null : plazaHeight(x, z);
-  }
-  if (z > FLOOR.south && z < PLAZA.north && onStairs) return blocked(x, z) ? null : stairHeight(z);
-  // The floor's far end is open, for the plane: the walker stops short of its edge.
-  if (z >= FLOOR.north + OPEN_EDGE && z <= FLOOR.south - (onStairs ? 0 : RAIL_INSET) && off <= FLOOR.halfWidth - RAIL_INSET) {
-    return onPlane(x, z) || blocked(x, z) ? null : FLOOR.y;
-  }
-  return null;
+  const ground = groundAt(x, z);
+  return ground === null || onPlane(x, z) || standing(x, z) !== null ? null : ground;
+}
+
+/** Height of the top of what stands at (x, z) in the gate's frame, if a jump can land on it, or null (see WalkToPlane.top). The plane is not one. */
+export function topAt(x: number, z: number): number | null {
+  if (groundAt(x, z) === null || onPlane(x, z)) return null;
+  const top = standing(x, z);
+  return top === Infinity ? null : top;
 }
 
 /** A point in the gate's frame at height y, in world coordinates. */
@@ -442,6 +481,10 @@ export function createWalk(): WalkToPlane {
       ...roofSolids(BOOTH_ROOF),
       ...PAVILION_ROOFS.flatMap(roofSolids),
     ],
+    top(x, z) {
+      const [lx, lz] = toLocal(x, z);
+      return topAt(lx, lz);
+    },
     headroom(x, z) {
       const [lx, lz] = toLocal(x, z);
       return headroomAt(lx, lz);

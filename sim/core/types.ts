@@ -176,11 +176,6 @@ export interface WorldModule {
 /** The default export of sim/worlds/<id>/index.ts. */
 export type WorldFactory = () => WorldModule;
 
-/**
- * The walk to the plane, for a world whose visit starts on foot: where the walker starts, the ground
- * they can stand on, where they can get a ticket, and where the plane waits for them. The world draws
- * the place and the people in it; the simulator draws the walker and the plane, and moves them.
- */
 /** How a spot on the walk is lit where the world's sun and sky do not tell the whole of it (WalkToPlane.light). */
 export interface WalkLight {
   /** The share of the sky's light that reaches the spot: 1 in the open, less under a mountain or a deep roof. */
@@ -189,6 +184,11 @@ export interface WalkLight {
   glow: [number, number, number];
 }
 
+/**
+ * The walk to the plane, for a world whose visit starts on foot: where the walker starts, the ground
+ * they can stand on, where they can get a ticket, and where the plane waits for them. The world draws
+ * the place and the people in it; the simulator draws the walker and the plane, and moves them.
+ */
 export interface WalkToPlane {
   /** Where the walker stands at the start, feet on the ground, and which way they face (radians, as SpawnPoint's heading). */
   start: { position: Vec3Tuple; heading: number };
@@ -198,6 +198,14 @@ export interface WalkToPlane {
    * of the steps' front edges, so a walker carried at this height climbs without bumping.
    */
   floor(x: number, z: number): number | null;
+  /**
+   * Height of the top of something standing on the floor at (x, z) that a jump can land on, where `floor` is
+   * null for it: a lantern, a table, a person's head. Null where nothing stands, or where what stands there is
+   * too tall to get on top of (a wall, a column, the plane). The walker takes a top for floor, as a Roblox
+   * character does a part: too high to step up onto, but a jump carries them over it or onto it, and from it they
+   * walk off and drop. The walk's camera and the plane's run from the gate go by `floor` alone.
+   */
+  top?(x: number, z: number): number | null;
   /** The ticket booth's window: where it is, and how near the walker must come to be served. */
   ticket: { position: Vec3Tuple; reach: number };
   /** Where the plane waits, wheels on the ground, which way it faces, and how near the walker must come to board it. */
@@ -216,8 +224,9 @@ export interface WalkToPlane {
    */
   solids?: readonly SolidBox[];
   /**
-   * The clear height above the floor at (x, z), in metres, where something hangs over floor the walker can stand
-   * on: a roof, an awning, a lintel. Null under the open sky. A jump stops there instead of going through it.
+   * The clear height above what the walker would stand on at (x, z), in metres: the floor, or the top of what
+   * stands on it (`top`). Given where something hangs over it: a roof, an awning, a lintel. Null under the open
+   * sky. A jump stops there instead of going through it.
    */
   headroom?(x: number, z: number): number | null;
   /**

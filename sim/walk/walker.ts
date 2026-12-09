@@ -37,7 +37,7 @@ export interface WalkerPose {
   heading: number;
   /** Metres walked so far, which the steps follow. */
   stride: number;
-  /** Height of the floor under them (m): below the feet in a jump. The shadow lies there. */
+  /** Height of what they stand on (m): below the feet in a jump. The floor, or the top of something standing on it. */
   ground: number;
   /** Their upward speed (m/s), and whether their feet are off the floor. */
   vy: number;
@@ -85,6 +85,12 @@ const SHADE_TIME = 0.15;
 const SHADOW_STEP = 0.4;
 const SHADOW_GAP = 1.5;
 const SHADOW_PAST = 0.8;
+/**
+ * Up on something that stands on the floor (a lantern, a table), or jumping over it, the walker is over no floor,
+ * and their shadow lies on the floor round it instead: looked for this far off on every side (m), nearest first.
+ */
+const ROUND_FAR = [0.6, 0.9, 1.2, 1.5] as const;
+const ROUND: readonly (readonly [number, number])[] = Array.from({ length: 8 }, (_, i) => [Math.cos((i * Math.PI) / 4), Math.sin((i * Math.PI) / 4)] as const);
 /** Showing no more than this the walker is not drawn at all (their opacity, 0 to 1), and their fading in or out is not eased: Roblox's 95% see-through. */
 const UNSEEN = 0.05;
 /** The fastest the walker fades in or out as the camera comes and goes: this share of the whole a second. Roblox's. */
@@ -316,7 +322,8 @@ export class Walker {
     if (dt > 0) this.landing *= Math.exp(-dt / LAND_TIME);
     if (pose.aloft) stretch += JUMP_STRETCH * clamp(pose.vy / WALK.jump, -0.5, 1);
     stretch -= LAND_SQUASH * this.landing;
-    this.lifted.value = hop + Math.max(0, pose.y - pose.ground);
+    const base = this.floorUnder(pose, floor);
+    this.lifted.value = hop + Math.max(0, pose.y - base);
     const body = this.figure.object;
     body.position.set(pose.x, pose.y + BOB * lift * swing + hop, pose.z);
     body.rotation.set(-LEAN * clamp(this.pace / WALK.run, 0, 1) * swing, pose.heading, WADDLE * Math.sin(phase) * swing);
@@ -327,7 +334,25 @@ export class Walker {
     this.figure.head.rotation.z = -0.4 * WADDLE * Math.sin(phase) * swing;
     this.headHeight.value = (FIGURE.headHeight + BOB * lift * swing) * body.scale.y;
 
-    this.placeShadow(pose, floor, dt);
+    this.placeShadow(pose, base, floor, dt);
+  }
+
+  /** Height of the floor under the walker (m), where their shadow lies: round what they stand on, if that is not the floor. */
+  private floorUnder(pose: Readonly<WalkerPose>, floor: Floor): number {
+    const here = floor(pose.x, pose.z);
+    if (here !== null) return here;
+    for (const far of ROUND_FAR) {
+      let sum = 0;
+      let count = 0;
+      for (const [ox, oz] of ROUND) {
+        const height = floor(pose.x + ox * far, pose.z + oz * far);
+        if (height === null) continue;
+        sum += height;
+        count++;
+      }
+      if (count > 0) return sum / count;
+    }
+    return pose.ground;
   }
 
   dispose(): void {
@@ -337,8 +362,8 @@ export class Walker {
     this.shadowMaterial.dispose();
   }
 
-  /** Lays the shadow sheet on the ground at the feet, pointing away from the sun, tilted with the ground. */
-  private placeShadow(pose: Readonly<WalkerPose>, floor: Floor, dt: number): void {
+  /** Lays the shadow sheet on the floor under the feet, at height `base`, pointing away from the sun, tilted with the floor. */
+  private placeShadow(pose: Readonly<WalkerPose>, base: number, floor: Floor, dt: number): void {
     const sun = this.sun;
     if (sun) {
       sun.updateMatrixWorld();
@@ -353,7 +378,7 @@ export class Walker {
     this.along.value = along;
     // Far enough to hold the head's shadow at the top of a jump: its middle falls `along` metres away for each metre
     // of the head's height, and it is stretched away from the sun by one over the sine of the sun's height.
-    const air = Math.max(HOP_HEIGHT, pose.y - pose.ground + (this.hopping === null ? 0 : HOP_HEIGHT));
+    const air = Math.max(HOP_HEIGHT, pose.y - base + (this.hopping === null ? 0 : HOP_HEIGHT));
     const reach = (FIGURE.headHeight * (1 + HOP_STRETCH) + BOB + air) * along + FIGURE.headRadius / high + 0.15;
     this.reach.value = reach;
 
@@ -369,7 +394,7 @@ export class Walker {
     this.sunlit.value = this.shade;
 
     // The slope of the ground under the feet, from the walkable floor around them.
-    const here = pose.ground;
+    const here = base;
     const probe = 0.3;
     const height = (x: number, z: number) => floor(x, z) ?? here;
     const slopeX = (height(pose.x + probe, pose.z) - height(pose.x - probe, pose.z)) / (2 * probe);

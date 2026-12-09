@@ -47,6 +47,8 @@ export interface WalkerView {
   x: number;
   y: number;
   z: number;
+  /** Height of what the walker stands on (m), below the feet in a jump: the floor, or the top of something standing on it (WalkToPlane.top). */
+  ground?: number;
 }
 
 /** Metres to one of Roblox's studs: its distances below are given in studs, as Roblox has them. */
@@ -178,6 +180,8 @@ export class WalkCamera {
   private lastX = 0;
   private lastZ = 0;
   private followFrom = false;
+  /** Height of what the walker stood on at the last update (WalkerView.ground), if they said. */
+  private standingOn: number | null = null;
 
   private readonly camera: THREE.PerspectiveCamera;
   private readonly field: CollisionField | undefined;
@@ -350,6 +354,7 @@ export class WalkCamera {
     const pivotX = walker.x;
     const pivotY = walker.y + this.headHeight;
     const pivotZ = walker.z;
+    this.standingOn = walker.ground ?? null;
     if (dt > 0) this.sinceTurned += dt;
     // A long gap between frames (the tab was hidden, the page busy) starts Follow afresh, as in Roblox.
     if (dt > 1) this.followFrom = false;
@@ -485,8 +490,9 @@ export class WalkCamera {
     const level = Math.hypot(dx, dz);
     // How far along the arm is known to be clear.
     let open = 0;
-    // The floor's height where the arm was last over it, and how far along the arm that was.
-    let lastHeight = floor(x, z);
+    // The floor's height where the arm was last over it, and how far along the arm that was. Up on something that
+    // stands on the floor, the walker is over no floor: what they stand on is the floor the arm starts from.
+    let lastHeight = floor(x, z) ?? this.standingOn;
     let lastAt = 0;
     // How far along the arm the thing standing on the floor that it is now passing over reaches.
     let standingUntil = -1;

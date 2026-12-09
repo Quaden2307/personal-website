@@ -26,6 +26,11 @@
  * map's axes. Floor that stands higher than a step is a wall unless a jump
  * has carried the feet above it; floor that lies lower is a drop, and the
  * walker steps off it and falls.
+ *
+ * What stands on the floor is solid to its top, as a part is in Roblox, not
+ * a wall up to the sky: where the world says how high it is
+ * (WalkToPlane.top), a jump carries the walker over it, or onto it to stand
+ * there (`walkingGround`).
  */
 import type { Vec3Tuple, WalkToPlane } from "../core/types";
 
@@ -117,6 +122,17 @@ const SIDES = [1, -1] as const;
 
 type Floor = WalkToPlane["floor"];
 type Headroom = NonNullable<WalkToPlane["headroom"]>;
+
+/**
+ * The ground the walker moves on: the world's floor, and where something stands on it, the top of that thing if
+ * the world gives one (WalkToPlane.top). A top is too high to step up onto, so it is a wall to someone walking,
+ * but a jump that carries the feet within a step of it can land there, and a walker on it walks off and drops.
+ */
+export function walkingGround(walk: Pick<WalkToPlane, "floor" | "top">): Floor {
+  const { floor, top } = walk;
+  if (!top) return floor;
+  return (x, z) => floor(x, z) ?? top(x, z);
+}
 
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 
@@ -256,18 +272,27 @@ function clearOfRoofs(floor: Floor, headroom: Headroom, state: Readonly<WalkStat
   };
 }
 
-/** The lowest thing over the walker's head at (x, z), as a height above the floor there (m), or null under the open sky. */
-function roofOver(headroom: Headroom, x: number, z: number): number | null {
+/**
+ * The height of the lowest thing over the walker's head (m), or null under the open sky. Each place round the head
+ * is measured up from what stands there (a table, a head, the floor), or from the walker's own ground where there
+ * is nothing to stand on.
+ */
+function roofOver(floor: Floor, headroom: Headroom, state: Readonly<WalkState>): number | null {
   let lowest: number | null = null;
   for (const [ox, oz] of OVERHEAD) {
-    const clear = headroom(x + ox * WALK.headRadius, z + oz * WALK.headRadius);
-    if (clear !== null && (lowest === null || clear < lowest)) lowest = clear;
+    const x = state.x + ox * WALK.headRadius;
+    const z = state.z + oz * WALK.headRadius;
+    const clear = headroom(x, z);
+    if (clear === null) continue;
+    const roof = (floor(x, z) ?? state.ground) + clear;
+    if (lowest === null || roof < lowest) lowest = roof;
   }
   return lowest;
 }
 
 /**
- * One fixed step of walking on `floor`. `headroom` is the world's word on what hangs over the floor
+ * One fixed step of walking on `floor`: the world's floor, or the ground `walkingGround` makes of it and of the
+ * tops of what stands on it. `headroom` is the world's word on what hangs over that ground
  * (WalkToPlane.headroom), if it has any: a jump stops under it.
  */
 export function stepWalk(state: WalkState, input: Readonly<WalkInput>, floor: Floor, dt: number, headroom?: Headroom): void {
@@ -332,10 +357,10 @@ export function stepWalk(state: WalkState, input: Readonly<WalkInput>, floor: Fl
   state.y += state.vy * dt - 0.5 * WALK.gravity * dt * dt;
   state.vy -= WALK.gravity * dt;
   if (headroom && state.vy > 0) {
-    const roof = roofOver(headroom, state.x, state.z);
-    if (roof !== null && state.y + WALK.height > state.ground + roof) {
+    const roof = roofOver(floor, headroom, state);
+    if (roof !== null && state.y + WALK.height > roof) {
       // The head has met a roof: no higher, and down from here.
-      state.y = Math.max(state.ground, state.ground + roof - WALK.height);
+      state.y = Math.max(state.ground, roof - WALK.height);
       state.vy = 0;
     }
   }
