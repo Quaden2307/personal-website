@@ -10,6 +10,11 @@
  * followed like a rail (sim/flight/session.ts). At its end the plane is at the
  * takeoff point, at speed, nose up, and the flight model takes it from there.
  *
+ * As a pilot does, the run raises the nose a little before the wheels leave the
+ * ground (ROTATE over ROTATE_TIME), so that the plane lifts off nose up and then
+ * climbs into the attitude it was raised to: the nose comes back along the
+ * path by the end of the run, where the flight model takes over.
+ *
  * A run is only laid out where the gate allows one: the takeoff point far
  * enough straight ahead, level ground under the wheels for the first part of
  * the way, nobody and nothing standing on that ground, and no rock in the way.
@@ -37,6 +42,8 @@ export interface TakeoffRun {
   speed: number;
   /** Seconds from standing still to the end. */
   duration: number;
+  /** Seconds from standing still to the wheels leaving the ground. */
+  liftTime: number;
 }
 
 /** Where the plane is at one moment of a run. */
@@ -44,9 +51,14 @@ export interface TakeoffMoment {
   x: number;
   y: number;
   z: number;
-  /** Radians, as the flight state's: yaw 0 north and positive left, pitch positive nose up. */
+  /**
+   * Radians, as the flight state's: yaw 0 north and positive left, pitch positive nose up. The nose is along the
+   * path, `climb`, but for the stretch around the wheels leaving the ground, where it is raised above it.
+   */
   yaw: number;
   pitch: number;
+  /** How steeply the path climbs here (radians): the way the plane is going, as against the way its nose points. */
+  climb: number;
   /** Speed across the ground (m/s). */
   speed: number;
   /** 0 while the wheels are on the ground, rising to 1 at the end of the run. */
@@ -93,6 +105,9 @@ const GROUND_LEAST = 0.15;
 const BEFORE_EDGE = 2;
 /** The steepest the run may end (radians). */
 const STEEPEST = 25 * DEG;
+/** The pilot raises the nose this far above the path (radians) over this many seconds before the wheels leave the ground. */
+const ROTATE = 6 * DEG;
+const ROTATE_TIME = 0.6;
 /** The floor is not looked at for this far (m) ahead of where the plane waits: there it has gaps in the plane's own outline. */
 const UNDER_PLANE = 7;
 /** The floor counts as level ground for the wheels within this (m) of the height they stand at. */
@@ -121,6 +136,18 @@ function wrap(angle: number): number {
 
 /** The share of the way done after the share `t` of the time: speed follows a smooth step from rest, so it is gathered gently at both ends. */
 const alongAt = (t: number) => t * t * t * (2 - t);
+
+/** The share of the time at which the share `along` of the way is done: the way back from alongAt, which only ever grows. */
+function timeAt(along: number): number {
+  let low = 0;
+  let high = 1;
+  for (let i = 0; i < 40; i++) {
+    const middle = (low + high) / 2;
+    if (alongAt(middle) < along) low = middle;
+    else high = middle;
+  }
+  return (low + high) / 2;
+}
 
 /** How high above where it started the plane is at the share `along` of the way (m), and how steeply it climbs there (rise over run). */
 function climbAt(run: TakeoffRun, along: number): { height: number; slope: number; airborne: number } {
@@ -192,7 +219,9 @@ export function planTakeoff(site: TakeoffSite): TakeoffRun | string {
     groundLength: groundEnd,
     speed,
     duration: (2 * length) / speed,
+    liftTime: 0,
   };
+  run.liftTime = timeAt(lift) * run.duration;
 
   // Nothing may stand in the way of the body or of either wing tip, at the height the plane's middle goes along.
   if (site.collision) {
@@ -224,7 +253,10 @@ export function takeoffAt(run: TakeoffRun, seconds: number, out: TakeoffMoment):
   out.z = run.from.z + (run.to.z - run.from.z) * along;
   // Along the line for most of the way, turning onto the heading flown from its end over the last part.
   out.yaw = wrap(run.heading + wrap(run.endHeading - run.heading) * smoothstep(0.6, 1, along));
-  out.pitch = Math.atan(slope);
+  out.climb = Math.atan(slope);
+  // The nose comes up over ROTATE_TIME before the wheels leave the ground, and back along the path as it climbs.
+  const raised = airborne > 0 ? 1 - smoothstep(0, 1, airborne) : smoothstep(run.liftTime - ROTATE_TIME, run.liftTime, seconds);
+  out.pitch = out.climb + ROTATE * raised;
   out.speed = run.speed * t * t * (3 - 2 * t);
   out.airborne = airborne;
   out.done = t;
@@ -232,5 +264,5 @@ export function takeoffAt(run: TakeoffRun, seconds: number, out: TakeoffMoment):
 }
 
 export function emptyMoment(): TakeoffMoment {
-  return { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, speed: 0, airborne: 0, done: 0 };
+  return { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, climb: 0, speed: 0, airborne: 0, done: 0 };
 }

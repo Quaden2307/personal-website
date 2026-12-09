@@ -172,6 +172,8 @@ const RUN_WAIT = 0.4;
  */
 const SHADOW_GONE = 6;
 const SHADOW_FADE = 7;
+/** How far ahead of the plane's origin its main wheels stand (m, along its own -Z): what it turns about as its nose comes up on the ground. */
+const MAIN_WHEELS_AHEAD = -Math.max(...PLANE_FOOTPRINT.wheels.map((wheel) => wheel.z));
 
 /**
  * The box around a vehicle's solid parts in its own frame, standing level at its origin (m): +X to its right, +Y up,
@@ -687,16 +689,20 @@ export class FlightSession implements Pilot {
     run.time += dt;
     s.time += dt;
     const now = takeoffAt(run.plan, run.time, this.runMoment);
+    // The nose raised above the path turns the plane about its main wheels, not its origin, so that they stay on
+    // the ground until the path leaves it: the origin is lowered by as much as turning about it would lift them.
+    const raised = now.pitch - now.climb;
+    const wheelsBelow = this.planeBox ? -this.planeBox.min.y : 0;
     s.x = now.x;
-    s.y = now.y;
+    s.y = now.y - wheelsBelow * (1 - Math.cos(raised)) - MAIN_WHEELS_AHEAD * Math.sin(raised);
     s.z = now.z;
     s.yaw = now.yaw;
     s.pitch = now.pitch;
     s.roll = 0;
-    // The speed along the nose that gives the run's speed across the ground, and the velocity that goes with it.
-    s.speed = now.speed / Math.cos(now.pitch);
+    // The speed along the path that gives the run's speed across the ground, and the velocity that goes with it.
+    s.speed = now.speed / Math.cos(now.climb);
     s.vx = -Math.sin(run.plan.heading) * now.speed;
-    s.vy = Math.tan(now.pitch) * now.speed;
+    s.vy = Math.tan(now.climb) * now.speed;
     s.vz = -Math.cos(run.plan.heading) * now.speed;
     this.path.record(s.x, s.y, s.z, s.yaw, s.pitch, s.roll);
     if (now.done >= 1) this.endRun();

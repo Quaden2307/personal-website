@@ -615,6 +615,7 @@ function followRun(run) {
   expect(last.x === run.from.x && last.y === run.from.y && last.z === run.from.z && last.speed === 0, "the run does not start standing where the plane waits");
   let steepest = 0;
   let liftedAt = null;
+  let raisedAtLift = null;
   for (let i = 1; i <= steps; i++) {
     takeoffAt(run, i * STEP, now);
     const moved = Math.hypot(now.x - last.x, now.z - last.z);
@@ -622,16 +623,25 @@ function followRun(run) {
     expect(moved <= Math.max(now.speed, last.speed) * STEP * 1.01 + 1e-9, `the plane jumped ${fmt(moved, 2)} m in one step ${fmt(i * STEP, 2)} s into the run`);
     expect(now.y >= last.y - 1e-9, `the plane sank ${fmt(i * STEP, 2)} s into the run`);
     expect(now.pitch >= 0, `the nose pointed down ${fmt(i * STEP, 2)} s into the run`);
-    // The nose points along the way the plane is going.
-    if (moved > 1e-6) expect(Math.abs(Math.atan2(now.y - last.y, moved) - (now.pitch + last.pitch) / 2) < 0.01, `the nose is off the path ${fmt(i * STEP, 2)} s into the run`);
-    if (liftedAt === null && now.y > run.from.y + 1e-6) liftedAt = Math.hypot(last.x - run.from.x, last.z - run.from.z);
+    // The path climbs as the plane goes, and the nose points along it or a little above, never below, and turns smoothly.
+    if (moved > 1e-6) expect(Math.abs(Math.atan2(now.y - last.y, moved) - (now.climb + last.climb) / 2) < 0.01, `the path is not as steep as it says ${fmt(i * STEP, 2)} s into the run`);
+    const raised = now.pitch - now.climb;
+    expect(raised >= -1e-12 && raised <= 6 / DEG + 1e-9, `the nose is ${fmt(raised * DEG, 2)}° off the path ${fmt(i * STEP, 2)} s into the run`);
+    expect(Math.abs(now.pitch - last.pitch) <= (40 / DEG) * STEP + 1e-9, `the nose turned ${fmt((Math.abs(now.pitch - last.pitch) / STEP) * DEG)}°/s ${fmt(i * STEP, 2)} s into the run`);
+    if (liftedAt === null && now.y > run.from.y + 1e-6) {
+      liftedAt = Math.hypot(last.x - run.from.x, last.z - run.from.z);
+      raisedAtLift = last.pitch - last.climb;
+    }
     steepest = Math.max(steepest, now.pitch);
     last = { ...now };
   }
   expect(Math.hypot(last.x - run.to.x, last.y - run.to.y, last.z - run.to.z) < 1e-9, "the run does not end at the takeoff point");
   expect(Math.abs(wrapAngle(last.yaw - run.endHeading)) < 1e-9, "the run does not end on the heading the flight leaves on");
   expect(Math.abs(last.speed - run.speed) < 1e-9 && last.done === 1, "the run does not end at its speed");
-  return { liftedAt: liftedAt ?? run.length, steepest, end: last };
+  // As a pilot takes off: the nose comes up before the wheels leave the ground, and is back along the path by the end.
+  expect(raisedAtLift !== null && raisedAtLift > 5.5 / DEG, `as the wheels left the ground the nose was raised ${fmt((raisedAtLift ?? 0) * DEG, 2)}°, not about 6°`);
+  expect(Math.abs(last.pitch - last.climb) < 1e-9, `at the end of the run the nose is ${fmt((last.pitch - last.climb) * DEG, 3)}° off the path`);
+  return { liftedAt: liftedAt ?? run.length, steepest, end: last, raisedAtLift: raisedAtLift ?? 0 };
 }
 
 /** The flight as it is handed the plane at the end of a run (FlightSession.stepRun). */
@@ -648,7 +658,7 @@ function flightFromRun(run, end) {
 check("From the gate the plane runs along the ground, lifts off and reaches the takeoff point at speed, in one smooth motion", () => {
   const run = planTakeoff(gateSite());
   expect(typeof run !== "string", `no run was laid out: ${run}`);
-  const { liftedAt, steepest, end } = followRun(run);
+  const { liftedAt, steepest, end, raisedAtLift } = followRun(run);
   expect(liftedAt <= 50 - 1.5 && liftedAt >= 0.15 * run.length, `the wheels left the ground ${fmt(liftedAt)} m along: the ground ends at 50 m`);
   expect(steepest * DEG <= 25, `the run climbs at ${fmt(steepest * DEG)}°`);
   // The flight model takes the plane from the end of the run without a jolt, and climbs away.
@@ -674,7 +684,7 @@ check("From the gate the plane runs along the ground, lifts off and reaches the 
     expect(typeof other !== "string", `no run was laid out to a takeoff point ${-site.takeoff.position[2]} m ahead: ${other}`);
     followRun(other);
   }
-  return `${fmt(run.length)} m in ${fmt(run.duration)} s: wheels up ${fmt(liftedAt)} m along, climbing ${fmt(steepest * DEG)}° at the end at ${fmt(end.speed)} m/s; then the flight rises ${fmt(s.y - end.y)} m more and levels off`;
+  return `${fmt(run.length)} m in ${fmt(run.duration)} s: the nose up ${fmt(raisedAtLift * DEG)}° as the wheels leave the ground ${fmt(liftedAt)} m along, climbing ${fmt(steepest * DEG)}° at the end at ${fmt(end.speed)} m/s; then the flight rises ${fmt(s.y - end.y)} m more and levels off`;
 });
 
 check("Where a gate has no room for a run, the plane is told why", () => {
