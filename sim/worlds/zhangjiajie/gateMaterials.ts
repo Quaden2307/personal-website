@@ -1,5 +1,5 @@
 import * as THREE from "three/webgpu";
-import { abs, attribute, cameraPosition, clamp, cos, dFdx, dFdy, diffuseColor, dot, float, floor, fract, hash, length, max, min, mix, normalWorldGeometry, positionLocal, positionWorld, pow, reflect, smoothstep, step, vec2, vec3 } from "three/tsl";
+import { abs, attribute, cameraPosition, clamp, cos, dFdx, dFdy, diffuseColor, dot, float, floor, fract, hash, length, max, min, mix, normalGeometry, normalWorldGeometry, positionLocal, positionWorld, pow, reflect, smoothstep, step, texture, vec2, vec3 } from "three/tsl";
 import { noise3 } from "../../atmosphere/noise";
 import type { Sky } from "../../atmosphere/sky";
 import type { StudyVariants } from "../../core/types";
@@ -16,6 +16,7 @@ import { bumpNormal } from "./materials";
  */
 
 type FloatNode = THREE.Node<"float">;
+type Vec2Node = THREE.Node<"vec2">;
 type Vec3Node = THREE.Node<"vec3">;
 
 const tone = attribute<"vec3">("tone", "vec3");
@@ -25,11 +26,121 @@ const lit = attribute<"float">("lit", "float");
 /** The strip of paler, worn stone up the middle of the way, from the plaza to the plane: half its width, metres, and how much paler it is. */
 const PATH_HALF = 3.2;
 const PATH_TINT = vec3(1.27, 1.23, 1.16);
-/** The width of a joint between two stones, metres. */
+/** The width of a joint between two stones, metres, and how far from it the stone is darkened by the dirt that gathers there. */
 const JOINT = 0.012;
+const GRIME = 0.045;
+/** How deep the stone's grain stands, a pit is sunk, and a joint lies below the stones' faces, metres: what the low sun picks out. */
+const RELIEF = { grain: 0.0007, pit: 0.002, joint: 0.004 } as const;
 
 /** How many metres of a measure one pixel spans. */
 const span = (measure: FloatNode): FloatNode => abs(dFdx(measure)).add(abs(dFdy(measure))).max(1e-4);
+
+/** How many metres of stone or timber one repeat of the grain sheet covers, and how many points it has along a side. */
+const GRAIN_TILE = 0.6;
+const GRAIN_SIZE = 512;
+
+/**
+ * A sheet of fine grain, for what is seen from a hand's breadth off on foot: stone, timber and plaster
+ * drawn with one even colour look like plastic that near. It repeats every GRAIN_TILE metres and holds
+ * nothing larger than a few centimetres, so the repeats do not show, and from farther off it blurs into
+ * the even colour it varies (the graphics chip keeps smaller copies of it for that), with no sparkle.
+ * Four patterns, one in each channel, all about a middle of 0.5:
+ * - red, speckle: grains a few millimetres across, as in granite;
+ * - green, pits: scattered small holes, 0 where there is none;
+ * - blue, clouds: soft patches a few centimetres across;
+ * - alpha, streaks: fine lines that run along the sheet's second direction, as the grain of wood does.
+ */
+export function createGrain(random: () => number): THREE.DataTexture {
+  const size = GRAIN_SIZE;
+  const count = size * size;
+  const wrap = (i: number) => (i + size) % size;
+  const at = (x: number, y: number) => wrap(y) * size + wrap(x);
+  const noise = () => {
+    const values = new Float32Array(count);
+    for (let i = 0; i < count; i++) values[i] = random() * 2 - 1;
+    return values;
+  };
+  /** Blurred over `reachX` points either side along x and `reachY` along y, round the sheet's edges, and scaled back to its old spread. */
+  const blur = (values: Float32Array, reachX: number, reachY: number): Float32Array => {
+    let from = values;
+    for (const [alongX, reach] of [
+      [true, reachX],
+      [false, reachY],
+    ] as const) {
+      if (reach === 0) continue;
+      const to = new Float32Array(count);
+      const scale = 1 / Math.sqrt(2 * reach + 1);
+      for (let line = 0; line < size; line++) {
+        const index = (k: number) => (alongX ? at(k, line) : at(line, k));
+        // The sum of the points within reach of the line's first, then moved along the line a point at a time.
+        let sum = 0;
+        for (let k = -reach; k <= reach; k++) sum += from[index(k)];
+        for (let k = 0; k < size; k++) {
+          to[index(k)] = sum * scale;
+          sum += from[index(k + reach + 1)] - from[index(k - reach)];
+        }
+      }
+      from = to;
+    }
+    return from;
+  };
+  const fine = blur(noise(), 1, 1);
+  const coarse = blur(noise(), 3, 3);
+  const cloudsNear = blur(noise(), 14, 14);
+  const cloudsWide = blur(noise(), 30, 30);
+  const streaks = blur(noise(), 1, 90);
+  const pits = new Float32Array(count);
+  for (let n = 0; n < 260; n++) {
+    const cx = random() * size;
+    const cy = random() * size;
+    const radius = 0.9 + 2.2 * random() * random();
+    const depth = 0.5 + 0.5 * random();
+    const reach = Math.ceil(radius + 1);
+    for (let y = Math.floor(cy) - reach; y <= Math.floor(cy) + reach; y++) {
+      for (let x = Math.floor(cx) - reach; x <= Math.floor(cx) + reach; x++) {
+        const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+        const i = at(x, y);
+        pits[i] = Math.max(pits[i], depth * Math.min(1, Math.max(0, radius + 0.5 - d)));
+      }
+    }
+  }
+  const pixels = new Uint8Array(count * 4);
+  const byte = (value: number) => Math.round(255 * Math.min(1, Math.max(0, value)));
+  for (let i = 0; i < count; i++) {
+    // Each blurred noise spreads about 0.58 either side of 0: scaled so that nearly all of it fits the channel.
+    pixels[i * 4] = byte(0.5 + 0.3 * (0.75 * fine[i] + 0.55 * coarse[i]));
+    pixels[i * 4 + 1] = byte(pits[i]);
+    pixels[i * 4 + 2] = byte(0.5 + 0.3 * (0.7 * cloudsNear[i] + 0.6 * cloudsWide[i]));
+    pixels[i * 4 + 3] = byte(0.5 + 0.38 * streaks[i]);
+  }
+  const grain = new THREE.DataTexture(pixels, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
+  grain.wrapS = THREE.RepeatWrapping;
+  grain.wrapT = THREE.RepeatWrapping;
+  grain.generateMipmaps = true;
+  grain.minFilter = THREE.LinearMipmapLinearFilter;
+  grain.magFilter = THREE.LinearFilter;
+  grain.anisotropy = 8;
+  grain.needsUpdate = true;
+  return grain;
+}
+
+/**
+ * Where on its face a point of the masonry lies, in metres: across the ground for a face that looks up or
+ * down, else along the face and up it. The masonry's faces are flat, so this does not tear within one;
+ * on a round column it changes sides along a line, which the grain is too fine to show.
+ */
+function onFace(): Vec2Node {
+  const n = normalGeometry.abs();
+  const p = positionLocal;
+  const upright = mix(vec2(p.x, p.y), vec2(p.z, p.y), step(n.z, n.x));
+  return mix(upright, vec2(p.x, p.z), step(0.7, n.y));
+}
+
+/** The grain at a point of a face (see createGrain): its speckle and clouds about 0, its pits from 0 to 1. */
+function grainAt(grain: THREE.Texture, face: Vec2Node): { speckle: FloatNode; pits: FloatNode; clouds: FloatNode } {
+  const sample = texture(grain, face.div(GRAIN_TILE));
+  return { speckle: sample.r.sub(0.5), pits: sample.g, clouds: sample.b.sub(0.5) };
+}
 
 /** The share of a pixel `pixel` wide that a line `width` wide covers, the line's middle `away` from the pixel's. */
 const lineShare = (away: FloatNode, width: number, pixel: FloatNode): FloatNode =>
@@ -54,7 +165,7 @@ function lines(measure: FloatNode, period: number, width: number, pixel: FloatNo
  * Stones `long` by `deep` laid in rows, each row half a stone along from the last: a number from 0 to 1
  * for each stone, and how much of the pixel is joint.
  */
-function stones(along: FloatNode, across: FloatNode, long: number, deep: number): { each: FloatNode; joint: FloatNode } {
+function stones(along: FloatNode, across: FloatNode, long: number, deep: number): { each: FloatNode; joint: FloatNode; grime: FloatNode } {
   const pixelAlong = span(along);
   // Counted from well below zero, so that the stones' numbers are whole and positive for the hash.
   const row = floor(across.div(deep)).add(4000);
@@ -62,7 +173,10 @@ function stones(along: FloatNode, across: FloatNode, long: number, deep: number)
   const each = hash(floor(shifted).add(row.mul(613)));
   const away = fract(shifted.add(0.5)).sub(0.5).abs().mul(long);
   const side = mix(lineShare(away, JOINT, pixelAlong), float(JOINT / long), smoothstep(long * 0.4, long, pixelAlong));
-  return { each, joint: max(side, lines(across, deep, JOINT)) };
+  // Dirt gathers along the joints: 1 at a joint, gone a few centimetres from it, and left out where it is too fine to draw.
+  const toRow = fract(across.div(deep).add(0.5)).sub(0.5).abs().mul(deep);
+  const grime = float(1).sub(smoothstep(0.0, GRIME, min(away, toRow))).mul(float(1).sub(smoothstep(GRIME * 0.5, GRIME * 2, max(pixelAlong, span(across)))));
+  return { each, joint: max(side, lines(across, deep, JOINT)), grime };
 }
 
 const COS = Math.cos(HEADING);
@@ -167,19 +281,24 @@ function mottle(pixel: FloatNode): FloatNode {
  * The paving of the plaza, the landing and the floor: slabs a metre by half a metre in rows across the
  * way, every slab its own tone of grey, with the worn strip up the middle.
  */
-export function createPavingMaterial(sky: Sky): THREE.MeshStandardNodeMaterial {
+export function createPavingMaterial(sky: Sky, grain: THREE.Texture): THREE.MeshStandardNodeMaterial {
   const material = new THREE.MeshStandardNodeMaterial({ metalness: 0 });
   const x = positionLocal.x;
   const z = positionLocal.z;
   const pixel = span(x);
-  const { each, joint } = stones(x, z, 1.0, 0.5);
+  const { each, joint, grime } = stones(x, z, 1.0, 0.5);
+  const { speckle, pits, clouds } = grainAt(grain, vec2(x, z));
   const path = float(1).sub(smoothstep(PATH_HALF - 0.03, PATH_HALF + 0.03, abs(x)));
   // A line of darker stone along each edge of the strip.
   const border = lineShare(abs(x).sub(PATH_HALF).abs(), 0.06, pixel);
-  const stone = tone.mul(mix(vec3(1, 1, 1), PATH_TINT, path)).mul(each.mul(0.2).add(0.9).add(mottle(pixel)));
-  const colour = stone.mul(joint.mul(-0.45).add(1)).mul(border.mul(-0.3).add(1));
+  // The worn strip is smoother: its grain shows less.
+  const rough = mix(float(1), float(0.6), path);
+  const grained = speckle.mul(0.2).add(clouds.mul(0.14)).mul(rough).add(1).mul(pits.mul(-0.3).mul(rough).add(1));
+  const stone = tone.mul(mix(vec3(1, 1, 1), PATH_TINT, path)).mul(each.mul(0.2).add(0.9).add(mottle(pixel))).mul(grained);
+  const colour = stone.mul(joint.mul(-0.45).add(1)).mul(grime.mul(-0.14).add(1)).mul(border.mul(-0.3).add(1));
   material.colorNode = colour;
-  material.roughnessNode = mix(float(0.86), float(0.72), path);
+  material.roughnessNode = mix(float(0.86), float(0.72), path).sub(clouds.mul(0.1));
+  material.normalNode = bumpNormal(speckle.mul(RELIEF.grain).mul(rough).sub(pits.mul(RELIEF.pit)).sub(joint.mul(RELIEF.joint)));
   lightPassage(material, colour, skyShine(sky, mix(float(0.14), float(0.26), path).mul(joint.oneMinus())));
   withBuiltShadows(material);
   return material;
@@ -189,7 +308,7 @@ export function createPavingMaterial(sky: Sky): THREE.MeshStandardNodeMaterial {
  * The stairs: every step a row of long stones, its front edge worn pale and the back of its tread dark
  * where it meets the next riser; a riser is darker under the step's edge above it and at its foot.
  */
-export function createStepsMaterial(sky: Sky): THREE.MeshStandardNodeMaterial {
+export function createStepsMaterial(sky: Sky, grain: THREE.Texture): THREE.MeshStandardNodeMaterial {
   const material = new THREE.MeshStandardNodeMaterial({ metalness: 0, roughness: 0.84 });
   const riser = step(0.5, finish.x);
   const x = finish.y;
@@ -212,8 +331,11 @@ export function createStepsMaterial(sky: Sky): THREE.MeshStandardNodeMaterial {
   const shade = mix(mix(float(0.98), float(0.85), riser), mix(onTread, onRiser, riser), fine);
   const path = float(1).sub(smoothstep(PATH_HALF - 0.03, PATH_HALF + 0.03, abs(x)));
   const tint = mix(vec3(1, 1, 1), PATH_TINT, path.mul(mix(float(1), float(0.5), riser)));
-  const colour = tone.mul(tint).mul(each.mul(0.18).add(0.91).add(mottle(pixel))).mul(shade).mul(joint.mul(-0.45).add(1));
+  const { speckle, pits, clouds } = grainAt(grain, onFace());
+  const grained = speckle.mul(0.2).add(clouds.mul(0.14)).add(1).mul(pits.mul(-0.3).add(1));
+  const colour = tone.mul(tint).mul(each.mul(0.18).add(0.91).add(mottle(pixel))).mul(grained).mul(shade).mul(joint.mul(-0.45).add(1));
   material.colorNode = colour;
+  material.normalNode = bumpNormal(speckle.mul(RELIEF.grain).sub(pits.mul(RELIEF.pit)).sub(joint.mul(RELIEF.joint)));
   lightPassage(material, colour, skyShine(sky, mix(float(0.14), float(0.26), path).mul(joint.oneMinus())));
   withBuiltShadows(material);
   return material;
@@ -223,7 +345,7 @@ export function createStepsMaterial(sky: Sky): THREE.MeshStandardNodeMaterial {
  * Walls, piers and balustrades. A coursed wall is laid in blocks, stained under its top and damp toward
  * its foot; a balustrade's panel has a sunk field inside a groove; the rest is plain dressed stone.
  */
-export function createWallMaterial(): THREE.MeshStandardNodeMaterial {
+export function createWallMaterial(grain: THREE.Texture): THREE.MeshStandardNodeMaterial {
   const material = new THREE.MeshStandardNodeMaterial({ metalness: 0, roughness: 0.86 });
   const kind = finish.x;
   const isCoursed = float(1).sub(abs(kind.sub(1)).min(1));
@@ -246,11 +368,23 @@ export function createWallMaterial(): THREE.MeshStandardNodeMaterial {
   // A panel: `third` is its length. A groove 7 cm in from its edges, and the field inside it a little darker.
   const inset = min(min(along, third.sub(along)), min(up, float(PANEL_HEIGHT).sub(up))).sub(0.07);
   const groove = lineShare(inset.abs(), 0.018, max(span(along), span(up)));
-  const panel = tone.mul(groove.mul(-0.38).add(1)).mul(smoothstep(-0.005, 0.005, inset).mul(-0.06).add(1));
+  const sunk = smoothstep(-0.005, 0.005, inset);
+  const panel = tone.mul(groove.mul(-0.38).add(1)).mul(sunk.mul(-0.06).add(1));
+
+  // The grain of the stone, and on upright faces the streaks that rain leaves down them: the grain's clouds,
+  // drawn out twelve times as tall as they are wide.
+  const face = onFace();
+  const { speckle, pits, clouds } = grainAt(grain, face);
+  const upright = float(1).sub(step(0.7, normalGeometry.y.abs()));
+  const streaks = smoothstep(0.44, 0.82, texture(grain, vec2(face.x.div(2.6), face.y.div(31))).b).mul(upright);
+  const grained = speckle.mul(0.2).add(clouds.mul(0.14)).add(1).mul(pits.mul(-0.3).add(1)).mul(streaks.mul(-0.15).add(1));
 
   const stone = mix(mix(tone, blocks, isCoursed), panel, isPanel);
-  const colour = stone.mul(mottle(span(positionLocal.x).max(span(positionLocal.y))).add(1));
+  const colour = stone.mul(mottle(span(positionLocal.x).max(span(positionLocal.y))).add(1)).mul(grained);
   material.colorNode = colour;
+  // What stands in or out: the grain, the pits, a coursed wall's joints, a panel's groove and its sunk field.
+  const carved = joint.mul(isCoursed).mul(RELIEF.joint).add(groove.mul(0.004).add(sunk.mul(0.003)).mul(isPanel));
+  material.normalNode = bumpNormal(speckle.mul(RELIEF.grain).sub(pits.mul(RELIEF.pit)).sub(carved));
   lightPassage(material, colour);
   return material;
 }
@@ -266,15 +400,28 @@ const LATTICE_WOOD = vec3(0.1, 0.02, 0.014);
  * discs), the glowing paper of a lantern, and rafters under a roof. Each face's fourth `finish` number
  * is how rough it is.
  */
-export function createTimberMaterial(): THREE.MeshStandardNodeMaterial {
+export function createTimberMaterial(grain: THREE.Texture): THREE.MeshStandardNodeMaterial {
   const material = new THREE.MeshStandardNodeMaterial({ metalness: 0 });
   const kind = finish.x;
   const along = finish.y;
   const up = finish.z;
   const is = (which: number): FloatNode => float(1).sub(abs(kind.sub(which)).min(1));
 
-  const boards = tone.mul(hash(floor(along.div(0.16)).add(3000)).mul(0.16).add(0.92)).mul(lines(along, 0.16, 0.012).mul(-0.55).add(1));
-  const plaster = tone.mul(noise3(vec3(along.mul(1.9), up.mul(1.9), 1.7)).mul(0.06).add(1)).mul(mix(float(0.86), float(1), smoothstep(0.0, 0.6, up)));
+  const { speckle, clouds } = grainAt(grain, onFace());
+  // The grain of a board runs along it: the sheet's streaks, drawn out far along the board, and each board
+  // read from a place of its own across the sheet.
+  const board = floor(along.div(0.16));
+  const figure = texture(grain, vec2(along.div(0.34), up.div(2.8).add(board.mul(0.37)))).a.sub(0.5);
+  const boards = tone
+    .mul(hash(board.add(3000)).mul(0.16).add(0.92))
+    .mul(lines(along, 0.16, 0.012).mul(-0.55).add(1))
+    .mul(figure.mul(0.5).add(1));
+  const plaster = tone
+    .mul(noise3(vec3(along.mul(1.9), up.mul(1.9), 1.7)).mul(0.06).add(1))
+    .mul(mix(float(0.86), float(1), smoothstep(0.0, 0.6, up)))
+    .mul(speckle.mul(0.1).add(clouds.mul(0.12)).add(1));
+  // Lacquer and plain timber are smooth: only the soft clouds show in them, faintly.
+  const plain = tone.mul(clouds.mul(0.1).add(1));
   const bars = max(lines(along.add(0.065), 0.13, 0.03), lines(up.add(0.065), 0.13, 0.03));
   const lattice = mix(PAPER, LATTICE_WOOD, bars);
   // The painted beam is 0.3 m tall: gilt along its edges, a gilt disc every 0.42 m, blue and green by turns.
@@ -284,7 +431,7 @@ export function createTimberMaterial(): THREE.MeshStandardNodeMaterial {
   const ribs = lines(along, 0.07, 0.014);
   const rafters = tone.mul(lines(along, 0.28, 0.1).mul(-0.6).add(1));
 
-  material.colorNode = tone
+  material.colorNode = plain
     .mul(is(TIMBER.plain))
     .add(boards.mul(is(TIMBER.boards)))
     .add(plaster.mul(is(TIMBER.plaster)))

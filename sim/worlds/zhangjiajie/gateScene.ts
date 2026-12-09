@@ -6,7 +6,7 @@ import { sunlightAt } from "../../flight/lighting";
 import { FIGURE } from "../../walk/figure";
 import { BOOTH, CENTRE, FLOOR, HEADING, PAVILIONS, PEOPLE, PLAZA, STAIRS, stairHeight, standingAt, toLocal, toWorld } from "./gate";
 import { buildGate } from "./gateMasonry";
-import { createFigureMaterial, createPavingMaterial, createRoofMaterial, createStepsMaterial, createTimberMaterial, createWallMaterial, offerStudy } from "./gateMaterials";
+import { createFigureMaterial, createGrain, createPavingMaterial, createRoofMaterial, createStepsMaterial, createTimberMaterial, createWallMaterial, offerStudy } from "./gateMaterials";
 
 /**
  * What is built at the gate, put in the world: the plaza, the stairway, the paved floor through the
@@ -86,6 +86,8 @@ export interface GateSceneOptions {
   sky: Sky;
   /** The camera's near plane as the world sets it, metres: what it is in the air. On foot the walk's camera draws from far nearer. */
   near: number;
+  /** Random numbers from 0 up to 1, the same every time for the same seed: for the grain of the stone and the timber. */
+  random: () => number;
 }
 
 export interface GateScene {
@@ -127,9 +129,10 @@ export function createGateScene(options: GateSceneOptions): GateScene {
 
   // --- The masonry -----------------------------------------------------------------------------
   const built = buildGate(light);
-  const stone = createWallMaterial();
-  const materials = { paving: createPavingMaterial(options.sky), steps: createStepsMaterial(options.sky), walls: stone, rails: stone, timber: createTimberMaterial(), roofs: createRoofMaterial(options.sky) };
-  owned.push(materials.paving, materials.steps, stone, materials.timber, materials.roofs);
+  const grain = createGrain(options.random);
+  const stone = createWallMaterial(grain);
+  const materials = { paving: createPavingMaterial(options.sky, grain), steps: createStepsMaterial(options.sky, grain), walls: stone, rails: stone, timber: createTimberMaterial(grain), roofs: createRoofMaterial(options.sky) };
+  owned.push(grain, materials.paving, materials.steps, stone, materials.timber, materials.roofs);
   // The frame study can draw all of it in one flat colour, to time what its patterns and its light cost.
   offerStudy("gate stonework", "flat", [materials.paving, materials.steps, stone, materials.timber, materials.roofs]);
   // The paving and the steps lie flat on what they are built on, and a balustrade's posts are far finer
@@ -253,6 +256,12 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   // The walker's figure, looked for in the scene now and then until it is found (see update).
   let walker: THREE.Object3D | null = null;
   let frames = 0;
+  const walkerAt = new THREE.Vector3();
+  // Whether something is shown: it and all it hangs from.
+  const shown = (object: THREE.Object3D): boolean => {
+    for (let each: THREE.Object3D | null = object; each; each = each.parent) if (!each.visible) return false;
+    return true;
+  };
   const matrix = new THREE.Matrix4();
   const position = new THREE.Vector3();
   const quaternion = new THREE.Quaternion();
@@ -285,7 +294,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     // draws from a hand's breadth off (sim/walk/camera.ts).
     const onFoot = camera.near < options.near / 2;
     if (onFoot && (!walker || !walker.parent) && frames++ % 30 === 0) walker = group.parent?.getObjectByName(WALKER) ?? null;
-    const visitor = onFoot && walker?.parent && walker.visible ? walker.position : null;
+    const visitor = onFoot && walker?.parent && shown(walker) ? walker.getWorldPosition(walkerAt) : null;
     const ahead = onFoot ? 0 : VIEW_AHEAD;
     camera.getWorldDirection(forward);
     const [lookX, lookZ] = visitor ? toLocal(visitor.x, visitor.z) : toLocal(camera.position.x + forward.x * ahead, camera.position.z + forward.z * ahead);

@@ -844,13 +844,12 @@ function buildBooth(parts: GateParts): void {
   // The room is in the shade of its roof and walls: the sun's own shadows are far too coarse to draw the patch of
   // light the window lets in, so what faces the room takes none.
   const dark: [number, number, number, number] = [0, 0, 0, 0];
-  const planks = (a: number, b: number, c: number, d: number, rough: number): [Finish, Finish, Finish, Finish] => [
-    [TIMBER.boards, a, 0, rough],
-    [TIMBER.boards, b, 0, rough],
-    [TIMBER.boards, c, 0, rough],
-    [TIMBER.boards, d, 0, rough],
-  ];
-  timber.quad([x - hw, floor + 0.02, z - hd], [x - hw, floor + 0.02, z + hd], [x + hw, floor + 0.02, z + hd], [x + hw, floor + 0.02, z - hd], WOOD, planks(-hd, hd, hd, -hd, ROUGH.wood), dark);
+  // Planks on a level face: each corner's place across the planks and along them, metres.
+  const planks = (...corners: [across: number, along: number][]): [Finish, Finish, Finish, Finish] => {
+    const [a, b, c, d] = corners.map(([across, along]): Finish => [TIMBER.boards, across, along, ROUGH.wood]);
+    return [a, b, c, d];
+  };
+  timber.quad([x - hw, floor + 0.02, z - hd], [x - hw, floor + 0.02, z + hd], [x + hw, floor + 0.02, z + hd], [x + hw, floor + 0.02, z - hd], WOOD, planks([-hd, -hw], [hd, -hw], [hd, hw], [-hd, hw]), dark);
 
   // Walls: red boards to the height of the counter, plaster above. The wall toward the way up has the window.
   const sill = floor + 0.62;
@@ -868,16 +867,34 @@ function buildBooth(parts: GateParts): void {
     timber.box(x0, floor, z0, x1, sill, z1, LACQUER, { skin: boards, top: false, indoors });
     timber.box(x0, sill, z0, x1, top, z1, PLASTER, { skin: plaster, top: false, indoors });
   }
-  timber.box(x - hw, floor, z - hd, x - hw + wall, sill, z + hd, LACQUER, { skin: boards, indoors: "+x" });
-  timber.box(x - hw, sill, z - hd, x - hw + wall, head, w0, PLASTER, { skin: plaster, top: false, indoors: "+x" });
-  timber.box(x - hw, sill, w1, x - hw + wall, head, z + hd, PLASTER, { skin: plaster, top: false, indoors: "+x" });
-  timber.box(x - hw, head, z - hd, x - hw + wall, top, z + hd, PLASTER, { skin: plaster, top: false, bottom: true, indoors: "+x" });
+  // The wall toward the way up is two sheets of faces, outside and in, with nothing between them, and the hole in
+  // them is a little larger than the window: its edges lie inside the window's frame and inside the counter,
+  // where nothing of them can be seen. Built of boxes the wall showed hairlines where two boxes met (the end of
+  // one, hidden in the wall, shares an edge with the other's face), and a face that ended a hair behind the
+  // frame showed through it as a line of dots at a glancing view.
+  const inset = 0.045;
+  const across = [z - hd, w0 - inset, w1 + inset, z + hd];
+  const heights = [floor, sill, head + inset, top];
+  const from = (skin: Skin, start: number): Skin => (along, y, above) => skin(along + start, y, above);
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 3; j++) {
+      if (i === 1 && j === 1) continue; // the window
+      const [z0, z1] = [across[i], across[i + 1]];
+      const [y0, y1] = [heights[j], heights[j + 1]];
+      const tone = j === 0 ? LACQUER : PLASTER;
+      const skin = j === 0 ? boards : plaster;
+      timber.wall(x - hw, z0, x - hw, z1, y0, y1, y0, y1, tone, from(skin, z0 - across[0]));
+      timber.wall(x - hw + wall, z1, x - hw + wall, z0, y0, y1, y0, y1, tone, from(skin, across[3] - z1), 0);
+    }
+  }
   // The counter, its edge toward the walker: planks along it, a pile of tickets by the seller and a bell to ring.
   const counter = sill + 0.02;
   const c0 = x - hw - 0.4;
   const c1 = x - hw + 0.34;
-  timber.box(c0, sill - 0.06, w0 - 0.14, c1, counter, w1 + 0.14, WOOD, { top: false, bottom: true });
-  timber.quad([c0, counter, w0 - 0.14], [c0, counter, w1 + 0.14], [c1, counter, w1 + 0.14], [c1, counter, w0 - 0.14], WOOD, planks(c0, c0, c1, c1, ROUGH.wood));
+  // Its edge is one plank on its side, the grain running along it.
+  const edge: Skin = (along, y) => [TIMBER.boards, y - sill + 0.1, along, ROUGH.wood];
+  timber.box(c0, sill - 0.06, w0 - 0.14, c1, counter, w1 + 0.14, WOOD, { skin: edge, top: false, bottom: true });
+  timber.quad([c0, counter, w0 - 0.14], [c0, counter, w1 + 0.14], [c1, counter, w1 + 0.14], [c1, counter, w0 - 0.14], WOOD, planks([c0, w0], [c0, w1], [c1, w1], [c1, w0]));
   timber.box(x - hw + 0.08, counter, z - 0.78, x - hw + 0.26, counter + 0.035, z - 0.67, TICKET);
   timber.box(x - hw + 0.09, counter, z - 0.63, x - hw + 0.27, counter + 0.02, z - 0.52, TICKET_PINK);
   timber.lathe(
@@ -961,7 +978,7 @@ function buildBooth(parts: GateParts): void {
   timber.box(x - hw - 0.06, top - 0.4, z - hd - 0.06, x + hw + 0.06, top - 0.28, z + hd + 0.06, LACQUER, { top: false, bottom: true });
   // The room's ceiling, of boards, on two joists that cross it from the window's wall to the back.
   const ceiling = top - 0.41;
-  timber.quad([x - hw + wall, ceiling, z - hd + wall], [x + hw - wall, ceiling, z - hd + wall], [x + hw - wall, ceiling, z + hd - wall], [x - hw + wall, ceiling, z + hd - wall], WOOD, planks(-hd, -hd, hd, hd, ROUGH.wood), dark);
+  timber.quad([x - hw + wall, ceiling, z - hd + wall], [x + hw - wall, ceiling, z - hd + wall], [x + hw - wall, ceiling, z + hd - wall], [x - hw + wall, ceiling, z + hd - wall], WOOD, planks([-hd, -hw], [-hd, hw], [hd, hw], [hd, -hw]), dark);
   for (const side of [-1, 1]) timber.box(x - hw + wall, ceiling - 0.14, z + side * 1.2 - 0.06, x + hw - wall, ceiling, z + side * 1.2 + 0.06, LACQUER_DARK, { top: false, bottom: true, indoors: INDOORS });
 
   roof(parts, BOOTH_ROOF);
