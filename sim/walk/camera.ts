@@ -254,13 +254,20 @@ export class WalkCamera {
   private foundAt = 0;
   private foundHeight = 0;
 
-  constructor(
-    private readonly camera: THREE.PerspectiveCamera,
-    private readonly field: CollisionField | undefined,
-    private readonly floor: WalkToPlane["floor"],
-    /** The sight to tip the view up toward (WalkToPlane.landmark), if the world has one. */
-    private readonly landmark?: Vec3Tuple,
-  ) {}
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly field: CollisionField | undefined;
+  private readonly floor: WalkToPlane["floor"];
+  /** The sight to tip the view up toward (WalkToPlane.landmark), if the world has one. */
+  private readonly landmark: Vec3Tuple | undefined;
+
+  // The fields are set by hand rather than declared in the parameter list, so that Node can load this file as it
+  // is for tools/sim-verify/flight-check.mjs, which walks the camera without a browser.
+  constructor(camera: THREE.PerspectiveCamera, field: CollisionField | undefined, floor: WalkToPlane["floor"], landmark?: Vec3Tuple) {
+    this.camera = camera;
+    this.field = field;
+    this.floor = floor;
+    this.landmark = landmark;
+  }
 
   /** Keep the camera out of this box as it is kept out of rock. Null: there is nothing to keep out of. */
   avoid(box: KeepOut | null): void {

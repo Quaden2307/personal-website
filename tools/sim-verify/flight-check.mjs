@@ -8,7 +8,9 @@
 // turning it, a crash puts it back somewhere safe. The walk to the plane is
 // arithmetic too, so it is walked here as well: from the plaza to the ticket
 // booth, up the stairs and to the plane, and into everything in the way. So is
-// the plane's run from the gate into the air, which is followed step by step.
+// the plane's run from the gate into the air, which is followed step by step,
+// and the camera that follows the walker, which must neither jump nor show
+// what lies under the floor.
 //
 //   npm run sim:flight-check
 //
@@ -30,7 +32,9 @@ const { buildLayout, createCollision, SPAWN } = await load("sim/worlds/greybox/l
 const { createRng } = await load("sim/core/rng.ts");
 const { planTakeoff, takeoffAt, emptyMoment } = await load("sim/flight/takeoff.ts");
 const { createWalkState, placeWalker, stepWalk, within, WALK } = await load("sim/walk/motion.ts");
-const { createWalk } = await load("sim/worlds/zhangjiajie/gate.ts");
+const { WalkCamera } = await load("sim/walk/camera.ts");
+const gate = await load("sim/worlds/zhangjiajie/gate.ts");
+const { createWalk } = gate;
 
 const STEP = 1 / 120;
 const DEG = 180 / Math.PI;
@@ -921,6 +925,156 @@ check("Walking at a slant into an edge, whichever way the edge lies, the walker 
     expect(Math.hypot(x1 - x0, z1 - z0) < 0.01, `walking straight at an edge lying at ${lies}°, the walker kept moving`);
   }
   return `${tried} slants into edges lying 12 ways: along the edge within ${fmt(widest, 3)} m/s of a slide every time; straight at it the walker stops`;
+});
+
+// The camera on foot. A sixtieth of a second a frame, in a wide window and on a phone held upright.
+const FRAME = 1 / 60;
+const WINDOWS = [
+  ["a wide window", 1920 / 929],
+  ["a phone held upright", 390 / 844],
+];
+
+/**
+ * A stand-in for the page's camera: the walk's camera only moves it, aims it and reads the shape of its view. It
+ * draws nothing nearer than `near` metres, 2 as at Zhangjiajie's gate.
+ */
+function standInCamera(aspect, near = 2) {
+  return {
+    aspect,
+    near,
+    fov: 50,
+    position: {
+      x: 0,
+      y: 0,
+      z: 0,
+      set(x, y, z) {
+        this.x = x;
+        this.y = y;
+        this.z = z;
+      },
+    },
+    up: { set() {} },
+    aim: [0, 0, 0],
+    lookAt(x, y, z) {
+      this.aim = [x, y, z];
+    },
+    updateProjectionMatrix() {},
+  };
+}
+
+/**
+ * How far under the floor the bottom edge of the view dips before the near plane, metres: 0 if nowhere. Where it
+ * does, the floor there is too near to be drawn and whatever lies under it shows along the bottom of the screen.
+ */
+function floorCut(eye, floor) {
+  const { x, y, z } = eye.position;
+  let fx = eye.aim[0] - x;
+  let fy = eye.aim[1] - y;
+  let fz = eye.aim[2] - z;
+  const length = Math.hypot(fx, fy, fz);
+  fx /= length;
+  fy /= length;
+  fz /= length;
+  const level = Math.hypot(fx, fz);
+  const tanUp = Math.tan((eye.fov * Math.PI) / 360);
+  const tanAcross = tanUp * eye.aspect;
+  let deepest = 0;
+  for (const side of [-1, 0, 1]) {
+    // Along the bottom edge of the view, by depth into it: forward, down by half the view, and to one side.
+    const ax = fx + ((fx * fy) / level) * tanUp - (fz / level) * tanAcross * side;
+    const ay = fy - level * tanUp;
+    const az = fz + ((fz * fy) / level) * tanUp + (fx / level) * tanAcross * side;
+    for (let depth = 0.1; depth <= eye.near + 1e-9; depth += 0.1) {
+      const under = floor(x + ax * depth, z + az * depth);
+      if (under !== null) deepest = Math.max(deepest, under - (y + ay * depth));
+    }
+  }
+  return deepest;
+}
+
+/**
+ * Follows a walker through `steps`, each a place in the gate's frame and a heading, a frame apart. Returns the
+ * most the camera's height over the walker's feet and its distance from them changed in one frame, and the
+ * deepest the bottom of its view cut the floor.
+ */
+function followWalker(route, steps, aspect) {
+  const eye = standInCamera(aspect);
+  const camera = new WalkCamera(eye, zhangjiajie.collision, route.floor, route.landmark);
+  const most = { height: 0, distance: 0, cut: 0 };
+  let last = null;
+  steps.forEach(([gx, gz, heading], i) => {
+    const [x, z] = gate.toWorld(gx, gz);
+    const y = route.floor(x, z);
+    expect(y !== null, `the check's own path leaves the floor at ${fmt(gx)}, ${fmt(gz)} in the gate's frame`);
+    camera.update({ x, y, z, heading }, { yaw: 0, pitch: 0 }, i === 0 ? 0 : FRAME);
+    const now = { height: eye.position.y - y, distance: Math.hypot(eye.position.x - x, eye.position.z - z) };
+    if (last) {
+      most.height = Math.max(most.height, Math.abs(now.height - last.height));
+      most.distance = Math.max(most.distance, Math.abs(now.distance - last.distance));
+    }
+    most.cut = Math.max(most.cut, floorCut(eye, route.floor));
+    last = now;
+  });
+  return most;
+}
+
+/** Straight down the stairs at x in the gate's frame, from z to z, facing the way they go, at `speed` m/s; cut short where something stands in the way. */
+function walkDown(route, gx, from, to, speed) {
+  const steps = [];
+  for (let gz = from; gz <= to; gz += speed * FRAME) {
+    if (route.floor(...gate.toWorld(gx, gz)) === null) break;
+    steps.push([gx, gz, gate.HEADING + Math.PI]);
+  }
+  return steps;
+}
+
+/** Standing at (x, z) in the gate's frame facing the gate: turn round at the walk's own rate, wait, turn back and wait. */
+function turnRound(gx, gz) {
+  const steps = [];
+  const turning = Math.ceil(Math.PI / WALK.turn / FRAME);
+  const turn = (from, to) => {
+    for (let i = 0; i <= turning; i++) steps.push([gx, gz, gate.HEADING + from + ((to - from) * i) / turning]);
+    for (let i = 0; i < 1.5 / FRAME; i++) steps.push([gx, gz, gate.HEADING + to]);
+  };
+  turn(0, Math.PI);
+  turn(Math.PI, 0);
+  return steps;
+}
+
+check("On foot at Zhangjiajie's gate, the camera never jumps, and walking down the stairs the bottom of its view never cuts the floor", () => {
+  const route = createWalk();
+  const { PLAZA, FLOOR, STAIRS, FLIGHT_RUN, PEOPLE } = gate;
+  const onStairs = PEOPLE.filter((person) => person.z > FLOOR.south && person.z < PLAZA.north && Math.abs(person.x) < STAIRS.halfWidth);
+  expect(onStairs.length > 0, "nobody stands on the stairs for the camera to pass over");
+  const lowerFlight = PLAZA.north - FLIGHT_RUN / 2;
+  // Walking and running down: the whole way on the stairs' middle line, and from just below each person standing
+  // on them, which carries the camera over where they stand.
+  const walks = [];
+  for (const speed of [WALK.walk, WALK.run]) {
+    walks.push(walkDown(route, 0, FLOOR.south - 2, PLAZA.north + 12, speed));
+    for (const person of onStairs) walks.push(walkDown(route, person.x, person.z + 0.6, PLAZA.north + 12, speed));
+  }
+  // Turning round: half way up the lower flight in its middle and beside its wall, on the landing, and at the
+  // foot of the stairs.
+  const turns = [turnRound(0, lowerFlight), turnRound(STAIRS.halfWidth - 0.8, lowerFlight), turnRound(1, PLAZA.north - FLIGHT_RUN - STAIRS.landing / 2), turnRound(0, PLAZA.north + 1.8)];
+  const notes = [];
+  for (const [window, aspect] of WINDOWS) {
+    const most = { height: 0, distance: 0, cut: 0 };
+    for (const steps of walks) {
+      const found = followWalker(route, steps, aspect);
+      expect(found.cut < 0.01, `in ${window}, walking down the stairs, the bottom of the view dips ${fmt(found.cut, 2)} m under the steps before the near plane: what lies under them would show`);
+      for (const key of Object.keys(most)) most[key] = Math.max(most[key], found[key]);
+    }
+    for (const steps of turns) {
+      const found = followWalker(route, steps, aspect);
+      most.height = Math.max(most.height, found.height);
+      most.distance = Math.max(most.distance, found.distance);
+    }
+    expect(most.height < 0.3, `in ${window} the camera's height changes by ${fmt(most.height, 2)} m in one frame`);
+    expect(most.distance < 0.5, `in ${window} the camera's distance from the walker changes by ${fmt(most.distance, 2)} m in one frame`);
+    notes.push(`${window}: height ${fmt(most.height * 100)} cm and distance ${fmt(most.distance * 100)} cm at most in a frame`);
+  }
+  return `${walks.length} walks down the stairs (walking and running, from the top and from below each of the ${onStairs.length} people standing on them) and ${turns.length} turns round on and by them; ${notes.join("; ")}; the view's bottom edge stays over the steps`;
 });
 
 check("The same keys give exactly the same walk", () => {
