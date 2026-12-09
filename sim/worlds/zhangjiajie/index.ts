@@ -242,8 +242,9 @@ const createWorld: WorldFactory = () => {
       scene.add(pillars.group);
 
       // What is built at the gate, on the mountain and the slope baked with the pillars: the plaza, the
-      // stairs, the paved floor through the arch, the ticket booth and the people.
-      gate = createGateScene({ castShadow: shadowSize > 0, toLight: lightVector, sun, ambient, sky, near: camera.near, random: ctx.rng("zhangjiajie/gate") });
+      // stairs, the paved floor through the arch, the ticket booth and the people; and, where leaf cards
+      // are drawn, the shrubs on the banks beside the stairs, lit as the other leaves are.
+      gate = createGateScene({ castShadow: shadowSize > 0, toLight: lightVector, sun, ambient, sky, near: camera.near, random: ctx.rng("zhangjiajie/gate"), leaves: ctx.quality !== "low" ? light : undefined });
       scene.add(gate.group);
 
       // Sprays of leaves on the crowns around the viewpoint: the ground there, and the

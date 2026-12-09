@@ -8,16 +8,19 @@ import { FIGURE } from "../../walk/figure";
 import { BOOTH, CENTRE, feetOf, FLOOR, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, STAIRS, stairHeight, toLocal, toWorld } from "./gate";
 import { createGateFalls } from "./gateFalls";
 import { createGateLife } from "./gateLife";
+import { createGateUndergrowth } from "./gateUndergrowth";
 import { buildGate } from "./gateMasonry";
 import { createFigureMaterial, createGrain, createPavingMaterial, createRoofMaterial, createStepsMaterial, createTimberMaterial, createWallMaterial, offerStudy } from "./gateMaterials";
+import type { SceneLight } from "./materials";
 
 /**
  * What is built at the gate, put in the world: the plaza, the stairway, the paved floor through the
  * arch, the ticket booth, the pavilions and the lanterns (their shapes are in gateMasonry.ts, what they
  * are drawn with in gateMaterials.ts), the sign over the booth's window, the people, and the ribbons on
- * the balustrades, the birds in the air and the pigeons on the plaza (gateLife.ts), and the waterfall on
- * the cliff left of the stairs (gateFalls.ts). The mountain, its arch and the forested slope are baked
- * with the rest of the scenery (tools/worldgen/lib/gate.mjs).
+ * the balustrades, the birds in the air and the pigeons on the plaza (gateLife.ts), the waterfall on the
+ * cliff left of the stairs (gateFalls.ts), and the shrubs on the banks beside the stairs (gateUndergrowth.ts).
+ * The mountain, its arch and the forested slope are baked with the rest of the scenery
+ * (tools/worldgen/lib/gate.mjs).
  *
  * Everything is laid out in the gate's own frame (see gate.ts) with heights in world metres, and the
  * group that holds it is turned and moved to where the gate stands.
@@ -104,6 +107,8 @@ export interface GateSceneOptions {
   near: number;
   /** Random numbers from 0 up to 1, the same every time for the same seed: for the grain of the stone and the timber. */
   random: () => number;
+  /** The light the leaf cards are lit by, where the quality draws them: the banks beside the stairs then get their shrubs. */
+  leaves?: SceneLight;
 }
 
 export interface GateScene {
@@ -192,6 +197,12 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   const falls = createGateFalls({ random: options.random });
   group.add(falls.group);
   owned.push(falls);
+  // --- Low shrubs on the banks beside the stairs, where leaf cards are drawn ------------------------
+  const undergrowth = options.leaves ? createGateUndergrowth(options.leaves, options.random) : null;
+  if (undergrowth) {
+    group.add(undergrowth.mesh);
+    owned.push(undergrowth);
+  }
 
   // --- The people ------------------------------------------------------------------------------
   const count = PEOPLE.length;
@@ -312,6 +323,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     const [cameraX, cameraZ] = toLocal(camera.position.x, camera.position.z);
     const cameraY = camera.position.y;
     falls.update(time, { x: cameraX, y: cameraY, z: cameraZ });
+    undergrowth?.update(camera);
     people.visible = Math.hypot(cameraX, cameraZ - 60) < PEOPLE_SEEN;
     if (!people.visible) {
       life.update(time, cameraX, cameraZ, null);
