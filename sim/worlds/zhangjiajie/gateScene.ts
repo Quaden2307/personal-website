@@ -6,6 +6,7 @@ import { sunlightAt } from "../../flight/lighting";
 import { stillPose, type EmoteTrack } from "../../walk/emotes";
 import { FIGURE } from "../../walk/figure";
 import { BOOTH, CENTRE, feetOf, FLOOR, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, STAIRS, stairHeight, toLocal, toWorld } from "./gate";
+import { createGateFalls } from "./gateFalls";
 import { createGateLife } from "./gateLife";
 import { buildGate } from "./gateMasonry";
 import { createFigureMaterial, createGrain, createPavingMaterial, createRoofMaterial, createStepsMaterial, createTimberMaterial, createWallMaterial, offerStudy } from "./gateMaterials";
@@ -14,8 +15,9 @@ import { createFigureMaterial, createGrain, createPavingMaterial, createRoofMate
  * What is built at the gate, put in the world: the plaza, the stairway, the paved floor through the
  * arch, the ticket booth, the pavilions and the lanterns (their shapes are in gateMasonry.ts, what they
  * are drawn with in gateMaterials.ts), the sign over the booth's window, the people, and the ribbons on
- * the balustrades, the birds in the air and the pigeons on the plaza (gateLife.ts). The mountain, its arch
- * and the forested slope are baked with the rest of the scenery (tools/worldgen/lib/gate.mjs).
+ * the balustrades, the birds in the air and the pigeons on the plaza (gateLife.ts), and the waterfall on
+ * the cliff left of the stairs (gateFalls.ts). The mountain, its arch and the forested slope are baked
+ * with the rest of the scenery (tools/worldgen/lib/gate.mjs).
  *
  * Everything is laid out in the gate's own frame (see gate.ts) with heights in world metres, and the
  * group that holds it is turned and moved to where the gate stands.
@@ -186,6 +188,10 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   const life = createGateLife({ posts: built.posts, toLight: options.toLight, sun: options.sun, random: options.random, shadeTint });
   group.add(life.group);
   owned.push(life);
+  // --- The waterfall on the cliff ----------------------------------------------------------------
+  const falls = createGateFalls({ random: options.random });
+  group.add(falls.group);
+  owned.push(falls);
 
   // --- The people ------------------------------------------------------------------------------
   const count = PEOPLE.length;
@@ -305,6 +311,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   function update(time: number, camera: THREE.PerspectiveCamera): void {
     const [cameraX, cameraZ] = toLocal(camera.position.x, camera.position.z);
     const cameraY = camera.position.y;
+    falls.update(time, { x: cameraX, y: cameraY, z: cameraZ });
     people.visible = Math.hypot(cameraX, cameraZ - 60) < PEOPLE_SEEN;
     if (!people.visible) {
       life.update(time, cameraX, cameraZ, null);
@@ -430,6 +437,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
       });
       sunlit.needsUpdate = true;
       life.shade(collision, ceiling);
+      falls.shade(collision);
     },
     update,
     dispose() {
