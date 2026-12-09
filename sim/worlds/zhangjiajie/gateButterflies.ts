@@ -32,14 +32,14 @@ const SHY = 3.2;
 const KINDS: readonly { base: number; edge: number; spot: number; body: number; margin: number; tips: number; spots: number; tail: number }[] = [
   // A cabbage white: black tips and a spot or two.
   { base: 0xf1efe4, edge: 0x3a3a38, spot: 0x2e2e2c, body: 0x2f2e2b, margin: 0, tips: 0.9, spots: 0.9, tail: 0 },
-  // A brimstone: yellow all over, an orange spot on each wing.
-  { base: 0xf2d54c, edge: 0xc9a92c, spot: 0xd08a2a, body: 0x7a7440, margin: 0.25, tips: 0, spots: 0.5, tail: 0 },
+  // A brimstone: yellow all over, faint orange spots.
+  { base: 0xf2d54c, edge: 0xc9a92c, spot: 0xd08a2a, body: 0x7a7440, margin: 0.25, tips: 0, spots: 0.25, tail: 0 },
   // An orange one with a dark margin and tips, and pale spots.
   { base: 0xea8a2e, edge: 0x2a1c14, spot: 0xf6e7c8, body: 0x2a1c14, margin: 0.9, tips: 0.6, spots: 0.55, tail: 0 },
   // A blue with a black margin.
   { base: 0x5a86de, edge: 0x15182a, spot: 0xdfe8f8, body: 0x23263a, margin: 0.75, tips: 0, spots: 0, tail: 0 },
-  // A swallowtail: pale yellow with black borders and spots, and tails.
-  { base: 0xf3e8a4, edge: 0x1c1a16, spot: 0x1c1a16, body: 0x1c1a16, margin: 1, tips: 0.5, spots: 1, tail: 1 },
+  // A swallowtail: pale yellow with black borders and tips, grey spots, and tails.
+  { base: 0xf3e8a4, edge: 0x1c1a16, spot: 0x1c1a16, body: 0x1c1a16, margin: 1, tips: 0.5, spots: 0.45, tail: 1 },
 ];
 
 export interface GateButterflies {
@@ -90,7 +90,8 @@ export function createButterflies(random: () => number): GateButterflies {
       beat: 8 + 3 * random(),
       away: new THREE.Vector3(),
     });
-    kinds.push(Math.floor(random() * KINDS.length));
+    // Each kind in turn, so that every kind is on both banks.
+    kinds.push((i * 2) % KINDS.length);
   }
 
   // --- Four cards a butterfly, four corners each: two wings, then the body seen from above and from the side ---
@@ -147,10 +148,10 @@ export function createButterflies(random: () => number): GateButterflies {
     const fore = max(costa, max(termen, dorsum));
     // The hindwing, rounder, behind the forewing and partly under it; a tail on its back edge where the kind has one.
     const oval = length(p.sub(vec2(0.27, 0.4)).div(vec2(0.43, 0.3))).sub(1).mul(0.3);
-    const fromRoot = p.sub(vec2(0.33, 0.14));
-    const tailWay = vec2(0.08, -0.11);
-    const tailAt = fromRoot.dot(tailWay).div(0.08 * 0.08 + 0.11 * 0.11).clamp(0, 1);
-    const tail = length(fromRoot.sub(tailWay.mul(tailAt))).sub(0.032).add(float(1).sub(marks.w).mul(0.5));
+    const fromRoot = p.sub(vec2(0.35, 0.17));
+    const tailWay = vec2(0.1, -0.13);
+    const tailAt = fromRoot.dot(tailWay).div(0.1 * 0.1 + 0.13 * 0.13).clamp(0, 1);
+    const tail = length(fromRoot.sub(tailWay.mul(tailAt))).sub(0.035).add(float(1).sub(marks.w).mul(0.5));
     const hind = min(oval, tail);
     // The body: an oval, narrower toward the end of the abdomen.
     const across = place.x.sub(0.5).div(mix(float(0.28), float(0.5), smoothstep(0.1, 0.65, place.y)));
