@@ -30,7 +30,7 @@ const PATH_TINT = vec3(1.27, 1.23, 1.16);
 const JOINT = 0.012;
 const GRIME = 0.045;
 /** How deep the stone's grain stands, a pit is sunk, and a joint lies below the stones' faces, metres: what the low sun picks out. */
-const RELIEF = { grain: 0.0007, pit: 0.002, joint: 0.004 } as const;
+const RELIEF = { grain: 0.0007, pit: 0.0011, joint: 0.004 } as const;
 
 /** How many metres of a measure one pixel spans. */
 const span = (measure: FloatNode): FloatNode => abs(dFdx(measure)).add(abs(dFdy(measure))).max(1e-4);
@@ -293,7 +293,7 @@ export function createPavingMaterial(sky: Sky, grain: THREE.Texture): THREE.Mesh
   const border = lineShare(abs(x).sub(PATH_HALF).abs(), 0.06, pixel);
   // The worn strip is smoother: its grain shows less.
   const rough = mix(float(1), float(0.6), path);
-  const grained = speckle.mul(0.2).add(clouds.mul(0.14)).mul(rough).add(1).mul(pits.mul(-0.3).mul(rough).add(1));
+  const grained = speckle.mul(0.2).add(clouds.mul(0.14)).mul(rough).add(1).mul(pits.mul(-0.22).mul(rough).add(1));
   const stone = tone.mul(mix(vec3(1, 1, 1), PATH_TINT, path)).mul(each.mul(0.2).add(0.9).add(mottle(pixel))).mul(grained);
   const colour = stone.mul(joint.mul(-0.45).add(1)).mul(grime.mul(-0.14).add(1)).mul(border.mul(-0.3).add(1));
   material.colorNode = colour;
@@ -332,7 +332,7 @@ export function createStepsMaterial(sky: Sky, grain: THREE.Texture): THREE.MeshS
   const path = float(1).sub(smoothstep(PATH_HALF - 0.03, PATH_HALF + 0.03, abs(x)));
   const tint = mix(vec3(1, 1, 1), PATH_TINT, path.mul(mix(float(1), float(0.5), riser)));
   const { speckle, pits, clouds } = grainAt(grain, onFace());
-  const grained = speckle.mul(0.2).add(clouds.mul(0.14)).add(1).mul(pits.mul(-0.3).add(1));
+  const grained = speckle.mul(0.2).add(clouds.mul(0.14)).add(1).mul(pits.mul(-0.22).add(1));
   const colour = tone.mul(tint).mul(each.mul(0.18).add(0.91).add(mottle(pixel))).mul(grained).mul(shade).mul(joint.mul(-0.45).add(1));
   material.colorNode = colour;
   material.normalNode = bumpNormal(speckle.mul(RELIEF.grain).sub(pits.mul(RELIEF.pit)).sub(joint.mul(RELIEF.joint)));
@@ -377,7 +377,7 @@ export function createWallMaterial(grain: THREE.Texture): THREE.MeshStandardNode
   const { speckle, pits, clouds } = grainAt(grain, face);
   const upright = float(1).sub(step(0.7, normalGeometry.y.abs()));
   const streaks = smoothstep(0.44, 0.82, texture(grain, vec2(face.x.div(2.6), face.y.div(31))).b).mul(upright);
-  const grained = speckle.mul(0.2).add(clouds.mul(0.14)).add(1).mul(pits.mul(-0.3).add(1)).mul(streaks.mul(-0.15).add(1));
+  const grained = speckle.mul(0.2).add(clouds.mul(0.14)).add(1).mul(pits.mul(-0.22).add(1)).mul(streaks.mul(-0.15).add(1));
 
   const stone = mix(mix(tone, blocks, isCoursed), panel, isPanel);
   const colour = stone.mul(mottle(span(positionLocal.x).max(span(positionLocal.y))).add(1)).mul(grained);

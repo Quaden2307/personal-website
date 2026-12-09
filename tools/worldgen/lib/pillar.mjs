@@ -303,6 +303,54 @@ export function createPillar(spec, seed) {
     return d;
   }
 
+  /**
+   * The block the columns would make with no joints between them: how far a point is from its faces, metres,
+   * negative inside it. Each column fills its whole cell of the grid here, and counts as part of the block at
+   * a height while its top is at least `clear` above that height. For a shape that closes the joints deep
+   * inside the pillar (the gate). Measured to the cells next to the point's own, which is far enough for a
+   * depth less than a cell's width.
+   */
+  function block(x, y, z, clear = 0) {
+    // To the joints' own axes at this height, as in macro().
+    const yl = Math.max(y, 0);
+    const px = x - leanX * yl;
+    const pz = z - leanZ * yl;
+    const yi = clamp(Math.floor((y + DEPTH_BELOW_FOOT) / yStep), 0, bedLookup.length - 1);
+    const k = bedLookup[yi];
+    const kLo = Math.max(k - 1, 0);
+    const kHi = Math.min(k + 1, nBeds - 1);
+    const t0 = smoothstep(-BED_BLEND, BED_BLEND, y - beds[k]);
+    const t1 = smoothstep(-BED_BLEND, BED_BLEND, y - beds[k + 1]);
+    const s = scale[kLo] + (scale[k] - scale[kLo]) * t0 + (scale[kHi] - scale[k]) * t1;
+    const u = (px * cosJ + pz * sinJ) / s;
+    const v = (-px * sinJ + pz * cosJ) / s;
+    let ci = 0;
+    while (ci < nu - 1 && u > U[ci + 1]) ci++;
+    let cj = 0;
+    while (cj < nv - 1 && v > V[cj + 1]) cj++;
+    const solid = (i, j) => i >= 0 && i < nu && j >= 0 && j < nv && present[j * nu + i] === 1 && colTop[j * nu + i] - clear >= y;
+    // How far the point is from a cell, 0 inside it. A cell past the grid's edge reaches on without end.
+    const away = (i, j) => {
+      const du = Math.max((i < 0 ? -Infinity : U[Math.min(i, nu)]) - u, u - (i >= nu ? Infinity : U[Math.max(i, -1) + 1]), 0);
+      const dv = Math.max((j < 0 ? -Infinity : V[Math.min(j, nv)]) - v, v - (j >= nv ? Infinity : V[Math.max(j, -1) + 1]), 0);
+      return Math.hypot(du, dv);
+    };
+    const inBlock = u >= U[0] && u <= U[nu] && v >= V[0] && v <= V[nv] && solid(ci, cj);
+    // Inside: as deep as the nearest cell that is not part of the block is far, and no deeper than the ring of
+    // cells looked at. Outside: as far as the nearest cell that is.
+    let nearest = Infinity;
+    for (let j = cj - 1; j <= cj + 1; j++) {
+      for (let i = ci - 1; i <= ci + 1; i++) {
+        if (solid(i, j) !== inBlock) nearest = Math.min(nearest, away(i, j));
+      }
+    }
+    if (inBlock) {
+      const ring = Math.min(u - (ci > 0 ? U[ci - 1] : -Infinity), (ci + 2 <= nu ? U[ci + 2] : Infinity) - u, v - (cj > 0 ? V[cj - 1] : -Infinity), (cj + 2 <= nv ? V[cj + 2] : Infinity) - v);
+      return -Math.min(nearest, ring) * s;
+    }
+    return Math.min(nearest, spec.cell) * s;
+  }
+
   const o1 = rng.range(0, 50);
   const o2 = rng.range(0, 50);
   const o3 = rng.range(0, 50);
@@ -440,6 +488,7 @@ export function createPillar(spec, seed) {
     spec,
     sdf,
     macro,
+    block,
     /** For a shape that cuts into the pillar and wants the cut faces weathered like the rest: the displacement and its limit. */
     weathering,
     maxDisp,

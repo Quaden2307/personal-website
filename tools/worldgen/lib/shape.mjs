@@ -34,8 +34,9 @@ export async function buildShape(spec, seed, options) {
 
 /**
  * The same, for any solid: `solid` needs sdf(), bounds, height and skirtTop. It may also give
- * `clearings` (circles with no trees), `keepSite` (which tree sites to keep), `clip` (a ground
- * chunk's region), `dropParts` (leave out separate parts of the rock smaller than this, metres),
+ * `clearings` (circles with no trees), `keepSite` (which tree sites to keep), `siteSdf` (another
+ * shape to find the plants' places on than the one drawn), `clip` (a ground chunk's region),
+ * `dropParts` (leave out separate parts of the rock smaller than this, metres),
  * `cover` (how much of the rock at a point is overgrown, 0 to 1, where its own plants do not say) and
  * `shade` (how much of the light reaches the rock at a point, 0 to 1, under trees the bake does not see).
  * @param {{sdf: Function, bounds: {min: number[], max: number[]}, height: number, skirtTop: number}} pillar
@@ -80,7 +81,16 @@ export async function buildSolid(pillar, spec, seed, options) {
   lap("rockMesh");
 
   // --- Vegetation --------------------------------------------------------------------------
-  let sites = findSites(full, pillar, rng, mix32(seed, hashString("sites:" + spec.id)));
+  // A solid may have its plants found on another shape than the one that is drawn (the gate): that shape is
+  // meshed the same way, for this alone.
+  let planted = full;
+  if (pillar.siteSdf) {
+    const siteGrid = sampleGrid(pillar.siteSdf, pillar.bounds, options.voxel);
+    if (pillar.dropParts) dropLooseParts(siteGrid, pillar.dropParts);
+    planted = surfaceNets(siteGrid);
+    orientOutward(planted.positions, planted.indices, sdfNormals(pillar.siteSdf, planted.positions, 0.3));
+  }
+  let sites = findSites(planted, pillar.siteSdf ? { ...pillar, sdf: pillar.siteSdf } : pillar, rng, mix32(seed, hashString("sites:" + spec.id)));
   // Clearings: no trees there (the viewpoint itself, for one).
   for (const c of pillar.clearings ?? []) sites = sites.filter((site) => Math.hypot(site.x - c.x, site.z - c.z) > c.r + site.r);
   // And none where the solid itself says so (the gate's stairs and floor).

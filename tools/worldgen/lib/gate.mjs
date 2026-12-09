@@ -28,6 +28,17 @@ const MOUNTAIN = { height: 232, radiusU: FOOTPRINT.radiusU, radiusV: FOOTPRINT.r
 /** The paved floor's height in the gate's frame, and the rock's under it. */
 const FLOOR_Y = FLOOR.y - FOOT;
 const ROCK_FLOOR = FLOOR_Y - ROCK_UNDER;
+/** The height of the passage's crown in the gate's frame, give or take three metres along it. */
+const CROWN = FLOOR_Y + PASSAGE.wall + PASSAGE.top;
+/**
+ * Over the passage the joints between the mountain's columns are closed. They run straight up through
+ * the whole mountain, weathered into clefts some metres wide, and from the passage's floor the sky showed
+ * through them as bright slits in its ceiling. The rock that closes them starts `above` the crown, give or
+ * take `uneven`, and ends `tall` above that, metres; it reaches `beside` the passage's walls to either
+ * side, as far as a line of sight from the floor can run up a joint; and it stays `inside` the mountain's
+ * faces, where the joints still show as clefts about that deep.
+ */
+const PLUG = { above: 6, uneven: 4, tall: 28, beside: 60, inside: 6 };
 
 /**
  * @param {object} spec  The gate's entry in the bake (its tree and grid settings).
@@ -79,11 +90,20 @@ export function createGateSolid(spec, seed) {
   const zMax = 104;
   const reach = pillar.maxDisp + 1.5;
 
-  function sdf(x, y, z) {
+  /** The rock. `plugged`: with the joints over the passage closed (see PLUG), as it is drawn. */
+  function shape(x, y, z, plugged) {
     // Under the passage the mountain is solid up to the floor: the joints between its columns would
     // otherwise cross the floor as clefts ten metres deep, under the paving and beside it.
     const under = Math.max(y - ROCK_FLOOR, Math.abs(x) - (PASSAGE.halfWidth + 12), Math.abs(z) - (faceAt(x) - 3));
-    const mountain = Math.min(pillar.macro(x - OFFSET_X, y, z), under);
+    const columns = pillar.macro(x - OFFSET_X, y, z);
+    let mountain = Math.min(columns, under);
+    if (plugged) {
+      // Its underside is higher here and lower there, so that the clefts in the passage's ceiling are not all as deep.
+      const foot = CROWN + PLUG.above + PLUG.uneven * noise.noise2(x / 19 + 11.3, z / 19 - 4.2);
+      const slab = Math.max(foot - y, y - (CROWN + PLUG.above + PLUG.tall), Math.abs(x) - (PASSAGE.halfWidth + PLUG.beside));
+      // The plug is no nearer than its slab is: where the columns are nearer than that, it changes nothing.
+      if (slab < columns) mountain = Math.min(mountain, Math.max(slab, pillar.block(x - OFFSET_X, y, z, PLUG.inside) + PLUG.inside));
+    }
     const rock = smax(mountain, -passage(x, y, z), 1.5);
     const bank = (y - slopeHeight(x, z)) * 0.6;
     let d = smin(rock, bank, 4);
@@ -102,6 +122,7 @@ export function createGateSolid(spec, seed) {
     // Closed off a little inside the grid, so the mesh has no open edge but at the bottom.
     return Math.max(d, x - (xMax - 2.5), xMin + 2.5 - x, z - (zMax - 2.5), zMin + 2.5 - z);
   }
+  const sdf = (x, y, z) => shape(x, y, z, true);
 
   /** How far a point of the rock is the slope in front of the mountain (1), not the mountain itself (0). */
   const onSlope = (x, y, z) => smoothstep(faceAt(x) - 6, faceAt(x) - 2, z) * (1 - smoothstep(1.5, 4, y - slopeHeight(x, z)));
@@ -109,6 +130,12 @@ export function createGateSolid(spec, seed) {
   return {
     sdf,
     macro: sdf,
+    /**
+     * The plants are found on the rock as it was before the joints over the passage were closed: they are
+     * placed by random numbers drawn in the order of the rock's faces, so any change to the rock would move
+     * every plant on the mountain.
+     */
+    siteSdf: (x, y, z) => shape(x, y, z, false),
     height: pillar.height,
     /** The mountain's foot is forest all over, like a pillar's skirt of fallen rock: up to here. */
     skirtTop: 34,
