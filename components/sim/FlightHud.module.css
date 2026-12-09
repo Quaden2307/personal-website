@@ -655,6 +655,177 @@
   pointer-events: none;
 }
 
+/* Roblox's notification of a badge won (its NotificationScript2): dark and see-through at the right, its bottom at
+   92% of the way down the view, the newest lowest and older ones 4 px above it; each slides in from the right edge
+   over 0.35 s, waits 5.7 s and slides out again. Held still, and hidden, while the walk is paused. */
+.toasts {
+  position: absolute;
+  right: max(0.25rem, env(safe-area-inset-right));
+  bottom: 8%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.toasts[data-paused] {
+  visibility: hidden;
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  inline-size: 15rem;
+  min-block-size: 64px;
+  padding: 8px;
+  border-radius: 4px;
+  background-color: rgba(0, 0, 0, 0.4);
+  color: #f7f7f7;
+  animation: toast 6.05s ease-in-out both;
+}
+
+.toasts[data-paused] .toast {
+  animation-play-state: paused;
+}
+
+@keyframes toast {
+  0% {
+    transform: translateX(calc(100% + 0.5rem));
+  }
+
+  5.8% {
+    transform: none;
+  }
+
+  94.2% {
+    transform: none;
+  }
+
+  100% {
+    transform: translateX(calc(100% + 0.5rem));
+  }
+}
+
+.toastMedal {
+  flex: none;
+  inline-size: 48px;
+  block-size: 48px;
+}
+
+.toastWords {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-inline-size: 0;
+}
+
+.toastTitle {
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.toastText {
+  color: #ebebeb;
+  font-size: 0.875rem;
+  line-height: 1.25;
+}
+
+/* The badges on the pause menu: one line counting those won, opened to list each with its medal and what wins it. */
+.badges {
+  margin: 0.2rem 0 0;
+}
+
+.badgesSummary {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  inline-size: fit-content;
+  padding: 0.3rem 0.1rem;
+  border-radius: 6px;
+  font-weight: 600;
+  list-style: none;
+  cursor: pointer;
+}
+
+.badgesSummary::-webkit-details-marker {
+  display: none;
+}
+
+/* A chevron that turns down as the list opens, in place of the marker a flex summary loses. */
+.badgesSummary::before {
+  content: "";
+  align-self: center;
+  inline-size: 0.42em;
+  block-size: 0.42em;
+  margin-inline-end: 0.1rem;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 120ms ease-out;
+}
+
+.badges[open] > .badgesSummary::before {
+  transform: rotate(45deg);
+}
+
+.badgesCount {
+  color: var(--soft);
+  font-size: 0.85rem;
+  font-weight: 400;
+}
+
+.badgeList {
+  display: grid;
+  gap: 0.45rem;
+  margin: 0.35rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.badgeRow {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.badgeRow:not([data-won]) {
+  opacity: 0.72;
+}
+
+.badgeMedal {
+  flex: none;
+  inline-size: 30px;
+  block-size: 30px;
+}
+
+.badgeWords {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
+.badgeName {
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+.badgeHow {
+  color: var(--soft);
+  font-size: 0.82rem;
+}
+
+.visuallyHidden {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* Roblox's emote wheel, in the middle of the view: dark slots round a middle that names the one pointed at. The
    layer behind it takes a click or tap outside the wheel, which closes it. */
 .wheelBack {
@@ -992,6 +1163,11 @@
 
   .pointerOnly {
     display: none;
+  }
+
+  /* Above the round buttons at the bottom right: jump on foot, faster and slower in the air. */
+  .toasts {
+    bottom: max(8%, calc(max(1.4rem, env(safe-area-inset-bottom)) + 10.8rem));
   }
 
   /* On a touch screen Roblox puts the choices narrower, down in the bottom left corner where the thumbstick is, and

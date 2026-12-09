@@ -7,6 +7,7 @@ import { vehicles } from "@/sim/flight/profile";
 import type { FlightOptions, FlightReadout, FlightSession, FlightSettings } from "@/sim/flight/session";
 import { LOOK_SPEEDS, type Controls, type MenuAction, type PointingMenu } from "@/sim/input/controls";
 import type { BubbleView, MarkView, WalkPrompt, WalkReadout, WalkSession, WalkStage } from "@/sim/walk/session";
+import { awardText, type Badge, type BadgeView } from "@/sim/walk/badges";
 import { EMOTE_NAMES, EMOTES, WHEEL, wheelSlot as slotPointedAt } from "@/sim/walk/emotes";
 import type { TalkView } from "@/sim/walk/talk";
 import { CHAT_LONGEST } from "@/sim/walk/voices";
@@ -31,6 +32,53 @@ const CHAT_NOTE_TIME = 5000;
 
 function Key({ children }: { children: string }) {
   return <kbd className={styles.key}>{children}</kbd>;
+}
+
+/** A badge's picture: a medal with a star on two ribbons, in gold once won and grey until then. */
+function Medal({ won, className }: { won: boolean; className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 48 48" aria-hidden="true">
+      <path d="M17 27 L11 46 L17.5 42.5 L21 47 L24.5 31 Z" fill={won ? "#d64545" : "#8a8f94"} />
+      <path d="M31 27 L37 46 L30.5 42.5 L27 47 L23.5 31 Z" fill={won ? "#2f6fd6" : "#7d8287"} />
+      <circle cx="24" cy="19" r="15" fill={won ? "#f2b632" : "#a3a8ad"} stroke={won ? "#b87c10" : "#7c8186"} strokeWidth="2.5" />
+      <path
+        d="M24 9.4 L26.35 15.76 L33.13 16.03 L27.8 20.24 L29.64 26.77 L24 23 L18.36 26.77 L20.2 20.24 L14.87 16.03 L21.65 15.76 Z"
+        fill={won ? "#fff6d6" : "#e3e5e8"}
+      />
+    </svg>
+  );
+}
+
+/** The most badge notifications up at once, as Roblox has it: a fourth pushes the oldest off. */
+const MOST_TOASTS = 3;
+
+/**
+ * Every badge there is, on the pause menu: folded to a line that counts those won, and opened to list each, as an
+ * experience's page on Roblox lists its badges, with what wins it.
+ */
+function BadgeList({ badges }: { badges: readonly BadgeView[] }) {
+  const won = badges.filter((badge) => badge.won).length;
+  return (
+    <details className={styles.badges} data-sim-badges>
+      <summary className={styles.badgesSummary}>
+        Badges <span className={styles.badgesCount}>{`${won} of ${badges.length} won`}</span>
+      </summary>
+      <ul className={styles.badgeList}>
+        {badges.map((badge) => (
+          <li key={badge.id} className={styles.badgeRow} data-sim-badge={badge.id} data-won={badge.won ? "" : undefined}>
+            <Medal won={badge.won} className={styles.badgeMedal} />
+            <span className={styles.badgeWords}>
+              <span className={styles.badgeName}>
+                {badge.name}
+                <span className={styles.visuallyHidden}>{badge.won ? ", won" : ", not won yet"}</span>
+              </span>
+              <span className={styles.badgeHow}>{badge.description}</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
 }
 
 // ----- Roblox's emote wheel ------------------------------------------------------------------------------------
@@ -238,9 +286,9 @@ function openCard(): HTMLElement | null {
   return document.querySelector<HTMLElement>("[data-sim-start], [data-sim-pause]");
 }
 
-/** What a controller can pick on a card: its buttons, links and inputs that are shown. */
+/** What a controller can pick on a card: its buttons, links, inputs and folded lists that are shown. */
 function pickable(card: HTMLElement): HTMLElement[] {
-  return [...card.querySelectorAll<HTMLElement>("button, a[href], input")].filter(
+  return [...card.querySelectorAll<HTMLElement>("button, a[href], input, summary")].filter(
     (item) => !(item as HTMLButtonElement).disabled && item.getClientRects().length > 0,
   );
 }
@@ -603,6 +651,9 @@ export default function FlightHud({
   // A conversation with someone on the walk, as with Roblox's NPC Dialog: what shows of it, which of the walker's
   // choices is pointed at, whom the prompt to talk names, and a note of Roblox's about it, as when the walker walks off.
   const [talk, setTalk] = useState<TalkView | null>(null);
+  // Badges just won, each announced at the bottom right for a while as Roblox does (MOST_TOASTS at once).
+  const [toasts, setToasts] = useState<{ key: number; badge: Badge }[]>([]);
+  const nextToast = useRef(0);
   const [talkPicked, setTalkPicked] = useState<number | null>(null);
   const [promptWith, setPromptWith] = useState<string | null>(null);
   const [talkNote, setTalkNote] = useState<{ text: string; at: number } | null>(null);
@@ -894,6 +945,9 @@ export default function FlightHud({
       setStage(next);
     };
     walk.listen({
+      onBadge(badge) {
+        setToasts((up) => [...up.slice(-(MOST_TOASTS - 1)), { key: nextToast.current++, badge }]);
+      },
       onEvent(event) {
         if (event === "ticket") setTicket(true);
         else if (event === "tooFarToTalk" || event === "walkedAway" || event === "noReply") setTalkNote({ text: TALK_NOTES[event], at: performance.now() });
@@ -1415,6 +1469,28 @@ export default function FlightHud({
         <TalkChoices view={talk} picked={talkPicked} usingPad={usingPad} onPoint={pointTalk} onPick={pickTalk} />
       )}
 
+      {/* Badges just won, as Roblox announces them; held still and out of sight while paused. */}
+      {toasts.length > 0 && (
+        <div className={styles.toasts} data-paused={phase !== "running" ? "" : undefined} role="status">
+          {toasts.map(({ key, badge }) => (
+            <div
+              key={key}
+              className={styles.toast}
+              data-sim-badge-toast={badge.id}
+              onAnimationEnd={(event) => {
+                if (event.target === event.currentTarget) setToasts((up) => up.filter((toast) => toast.key !== key));
+              }}
+            >
+              <Medal won className={styles.toastMedal} />
+              <span className={styles.toastWords}>
+                <span className={styles.toastTitle}>Badge Awarded</span>
+                <span className={styles.toastText}>{awardText(badge)}</span>
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
       {phase === "running" && stage === "walking" && talkNote !== null && (
         <p key={talkNote.at} className={styles.talkNote} role="status" data-sim-talk-note>
           {talkNote.text}
@@ -1686,6 +1762,7 @@ export default function FlightHud({
               <input type="checkbox" checked={options.sound} onChange={(event) => change({ sound: event.target.checked })} />
               Sound
             </label>
+            {walk && <BadgeList badges={walk.badgeList()} />}
 
             {usingPad ? <PadControlsList walking hovers={false} /> : <WalkControlsList paused />}
 
@@ -1755,6 +1832,7 @@ export default function FlightHud({
               <input type="checkbox" checked={options.sound} onChange={(event) => change({ sound: event.target.checked })} />
               Sound
             </label>
+            {walk && <BadgeList badges={walk.badgeList()} />}
 
             {usingPad ? <PadControlsList walking={false} hovers={hovers} /> : <ControlsList hovers={hovers} paused />}
 

@@ -23,7 +23,8 @@ import { WalkCamera } from "./camera";
 import { Vector3 } from "three/webgpu";
 import { createFloorPreview, type FloorPreview } from "./floor-preview";
 import { createWalkState, HEAD_MIDDLE, placeWalker, STUD, stepWalk, WALK, walkingGround, within, wrapHeading, type WalkInput, type WalkState } from "./motion";
-import { emoteCommand, type Emote } from "./emotes";
+import { Badges, SPEEDRUN_TIME, type Badge, type BadgeStore, type BadgeView } from "./badges";
+import { emoteCommand, EMOTES, type Emote } from "./emotes";
 import { bubbleLook, Voices, WALKER } from "./voices";
 import { Talk, type TalkView } from "./talk";
 import { Walker, type WalkerPose } from "./walker";
@@ -43,6 +44,8 @@ export type WalkEvent = "ticket" | "boarding" | "boarded" | "restart" | "tooFarT
 
 export interface WalkListener {
   onEvent?(event: WalkEvent): void;
+  /** A badge has just been won (sim/walk/badges.ts), for the page to announce as Roblox does. */
+  onBadge?(badge: Badge): void;
 }
 
 /** What the page shows about the walk. */
@@ -166,6 +169,8 @@ export interface WalkDebugHandle {
   talkTo(voice: number): boolean;
   /** Picks choice `n` of a conversation, or the goodbye with `n` one past the last (WalkSession.pick). */
   pick(n: number): boolean;
+  /** Every badge, won or not, and when (sim/walk/badges.ts). */
+  badges(): BadgeView[];
 }
 
 /** Boarding: the view fades out, stays out while the walker goes and the flight begins, and fades in again (s). */
@@ -174,6 +179,11 @@ const FADE_HOLD = 0.2;
 const FADE_IN = 0.7;
 
 const DEG = 180 / Math.PI;
+
+/** Where the badges won are kept in the browser. */
+const BADGES_KEY = "fly:badges";
+/** How fast the walker must go for the clock of "Speedrunner" to start (m/s): their first move. */
+const SETTING_OFF = 0.1;
 
 /** How fast the left and right arrows turn the view (rad/s), and I and O zoom it (clicks of the wheel a second): Roblox's. */
 const KEY_TURN = (120 * Math.PI) / 180;
@@ -250,6 +260,12 @@ export class WalkSession implements Pilot {
   private readonly talk: Talk;
   /** Where the walker's head is, as the conversations measure from it. */
   private readonly head: [number, number, number] = [0, 0, 0];
+  /** Badges won on visits to the gate (sim/walk/badges.ts), and how many people there can be talked with. */
+  private readonly badges: Badges;
+  private readonly talkers: number;
+  /** Seconds walked since the visit began or began again, and when in them the walker first moved (null until then): the clock for "Speedrunner". */
+  private walkClock = 0;
+  private setOffAt: number | null = null;
   /** The page's drawing of the bubbles, how many it was last given, and a point to work with. */
   private bubbleViewer: ((bubbles: readonly BubbleView[], marks: readonly MarkView[]) => void) | null = null;
   private bubblesPassed = 0;
@@ -276,6 +292,8 @@ export class WalkSession implements Pilot {
     this.walker = new Walker(sim.scene, world.collision, world.bounds.ceiling + 100);
     this.voices = new Voices(route.voices ?? []);
     this.talk = new Talk(this.voices, route.voices ?? []);
+    this.talkers = (route.voices ?? []).filter((voice) => voice.dialog && voice.dialog.prompt.trim().length > 0).length;
+    this.badges = new Badges(browserStore(BADGES_KEY), (badge) => this.listener.onBadge?.(badge));
     this.camera = new WalkCamera(sim.camera, world.collision, route, HEAD_MIDDLE);
     flight.park(route.plane);
     this.camera.avoid(flight.parkedPlane);
@@ -297,6 +315,7 @@ export class WalkSession implements Pilot {
   emote(emote: Emote): boolean {
     if (this.stage !== "walking") return false;
     this.walker.emote(emote);
+    this.badges.played(emote, EMOTES.length);
     this.sim.requestFrame();
     return true;
   }
@@ -330,6 +349,7 @@ export class WalkSession implements Pilot {
     const started = this.talk.start(voice, this.headNow());
     if (started === "far") this.listener.onEvent?.("tooFarToTalk");
     if (started !== "started") return false;
+    this.badges.talkedWith(voice, this.talkers);
     this.passBubbles();
     this.sim.requestFrame();
     return true;
@@ -348,6 +368,11 @@ export class WalkSession implements Pilot {
   /** The conversation going on, as the page shows it: with whom, and the walker's choices while they may pick. Null with none. */
   talkView(): TalkView | null {
     return this.talk.view();
+  }
+
+  /** Every badge there is (sim/walk/badges.ts), won or not, as the pause menu lists them. */
+  badgeList(): BadgeView[] {
+    return this.badges.list();
   }
 
   /**
@@ -396,6 +421,7 @@ export class WalkSession implements Pilot {
     this.fadeOn(frameSeconds);
     if (this.stage === "flying") {
       this.flight.frame(blend, frameSeconds);
+      if (this.flight.options.vehicle === "dragon") this.badges.award("dragon");
       return;
     }
     this.flight.frameParked(frameSeconds);
@@ -444,6 +470,7 @@ export class WalkSession implements Pilot {
       this.voices.update(s.x, s.z, this.ticket, frameSeconds);
       const ended = this.talk.update(this.headNow(), frameSeconds);
       if (ended === "walkedAway" || ended === "noReply") this.listener.onEvent?.(ended);
+      this.awardWalking(frameSeconds);
     }
     this.passBubbles();
   }
@@ -516,11 +543,14 @@ export class WalkSession implements Pilot {
       if (voice !== null) this.talkTo(voice);
     } else if (prompt === "ticket") {
       this.ticket = true;
+      this.badges.award("ticket");
       this.walker.hop();
       this.flight.sound.play("chime");
       this.voices.ticketTaken(this.state.x, this.state.z);
       this.listener.onEvent?.("ticket");
     } else if (prompt === "board") {
+      this.badges.award("aboard");
+      if (this.setOffAt !== null && this.walkClock - this.setOffAt <= SPEEDRUN_TIME) this.badges.award("speedrun");
       this.stage = "boarding";
       this.boarding = 0;
       this.arriving = 0;
@@ -545,6 +575,8 @@ export class WalkSession implements Pilot {
     this.camera.reset(this.state, this.state.heading);
     this.voices.reset();
     this.talk.reset();
+    this.walkClock = 0;
+    this.setOffAt = null;
     this.stage = "walking";
     this.ticket = false;
     this.boarding = null;
@@ -590,6 +622,23 @@ export class WalkSession implements Pilot {
   /** How fast the walker goes, 0 at a walk to 1 at a run, for how their steps sound. */
   private pace(): number {
     return Math.min(1, Math.max(0, (this.state.speed - WALK.walk) / (WALK.run - WALK.walk)));
+  }
+
+  /**
+   * The badges a frame of walking may win: "Welcome to Heaven's Gate" with the walker's first move (the walk is drawn
+   * behind the start card too, before the visit has begun), "High Ground" standing on something where there is no
+   * floor, and "Making Friends" once someone has said hello back. It also runs the clock for "Speedrunner", from
+   * that first move.
+   */
+  private awardWalking(frameSeconds: number): void {
+    const s = this.state;
+    this.walkClock += frameSeconds;
+    if (this.setOffAt === null && s.speed > SETTING_OFF) {
+      this.setOffAt = this.walkClock;
+      this.badges.award("welcome");
+    }
+    if (s.grounded && this.route.floor(s.x, s.z) === null) this.badges.award("highground");
+    if (this.voices.greeted > 0) this.badges.award("friends");
   }
 
   /** What the walker can do where they stand: the ticket and boarding come before talking, and talking before being told they need a ticket. */
@@ -836,8 +885,19 @@ export class WalkSession implements Pilot {
       said: () => this.voices.bubbles.map(({ voice, text, age }) => ({ voice, text, age })),
       say: (text) => this.say(text),
       talk: () => this.talk.view(),
+      badges: () => this.badges.list(),
       talkTo: (voice) => this.talkTo(voice),
       pick: (n) => this.pick(n),
     };
+  }
+}
+
+/** The browser's storage under `key`, or null where the browser keeps nothing. */
+function browserStore(key: string): BadgeStore | null {
+  try {
+    const storage = window.localStorage;
+    return { load: () => storage.getItem(key), save: (text) => storage.setItem(key, text) };
+  } catch {
+    return null;
   }
 }

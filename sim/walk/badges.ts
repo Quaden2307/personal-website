@@ -1,0 +1,121 @@
+/**
+ * Badges for things done on a visit to the gate, as a Roblox experience awards them: each is won once and kept
+ * (here in the browser's storage, as Roblox keeps them on the player's account), and winning one puts up Roblox's
+ * notification, "Badge Awarded", at the bottom right for five seconds (drawn by the page, components/sim/FlightHud.tsx).
+ *
+ * The walk (sim/walk/session.ts) says what happens and awards them; this keeps count. Plain arithmetic, so the checks
+ * run it without a browser (tools/sim-verify/flight-check.mjs): it imports nothing at run time.
+ */
+
+/** Every badge there is, in the order the pause menu lists them. */
+export const BADGES = [
+  { id: "welcome", name: "Welcome to Heaven's Gate", description: "Set off on a visit to the gate." },
+  { id: "ticket", name: "Ticket Holder", description: "Take a ticket at the booth." },
+  { id: "friends", name: "Making Friends", description: "Say hello in the chat and have someone say hello back." },
+  { id: "chatterbox", name: "Chatterbox", description: "Talk with everyone who has a question mark over their head." },
+  { id: "showoff", name: "Show-Off", description: "Play all seven emotes." },
+  { id: "highground", name: "High Ground", description: "Stand on top of a lantern, a table or someone's head." },
+  { id: "aboard", name: "Cleared for Takeoff", description: "Board the plane at the top of the stairs." },
+  { id: "speedrun", name: "Speedrunner", description: "Board the plane within 20 seconds of setting off." },
+  { id: "dragon", name: "Dragon Rider", description: "Fly the dragon." },
+] as const;
+
+export type BadgeId = (typeof BADGES)[number]["id"];
+export type Badge = (typeof BADGES)[number];
+
+/** Whose awards they are, as Roblox's notification names the experience's creator: the site's owner. */
+export const CREATOR = "Caden";
+
+/** What the notification says, in Roblox's words for it, the player being "You". */
+export function awardText(badge: Badge): string {
+  return `You won ${CREATOR}'s "${badge.name}" award!`;
+}
+
+/** The most seconds from the walker's first step to boarding that win "Speedrunner". */
+export const SPEEDRUN_TIME = 20;
+
+/** Where the badges won are kept between visits: the browser's storage, or anything else that holds a string. */
+export interface BadgeStore {
+  load(): string | null;
+  save(text: string): void;
+}
+
+/** A badge as the page lists it: won or not, and when (ms since 1970), as Roblox's badge list shows it. */
+export interface BadgeView {
+  id: BadgeId;
+  name: string;
+  description: string;
+  won: boolean;
+  at: number | null;
+}
+
+export class Badges {
+  private readonly store: BadgeStore | null;
+  private readonly onWon: (badge: Badge) => void;
+  private readonly won = new Map<BadgeId, number>();
+  /** Who has been talked with, and which emotes played, on this visit. */
+  private readonly talked = new Set<number>();
+  private readonly emoted = new Set<string>();
+
+  /** `onWon` hears of each badge as it is won, never of one won before (on an earlier visit or just now). */
+  constructor(store: BadgeStore | null, onWon: (badge: Badge) => void = () => {}) {
+    this.store = store;
+    this.onWon = onWon;
+    for (const [id, at] of read(store)) this.won.set(id, at);
+  }
+
+  has(id: BadgeId): boolean {
+    return this.won.has(id);
+  }
+
+  /** Awards badge `id` at time `now` (ms since 1970), unless it has been won already. True if it is won now. */
+  award(id: BadgeId, now = Date.now()): boolean {
+    if (this.won.has(id)) return false;
+    const badge = BADGES.find((each) => each.id === id);
+    if (!badge) return false;
+    this.won.set(id, now);
+    this.keep();
+    this.onWon(badge);
+    return true;
+  }
+
+  /** The walker has talked with voice `voice`, one of `everyone` people who can be talked with: all of them wins "Chatterbox". */
+  talkedWith(voice: number, everyone: number): void {
+    this.talked.add(voice);
+    if (everyone > 0 && this.talked.size >= everyone) this.award("chatterbox");
+  }
+
+  /** The walker has played emote `emote`, one of `every` there are: all of them wins "Show-Off". */
+  played(emote: string, every: number): void {
+    this.emoted.add(emote);
+    if (every > 0 && this.emoted.size >= every) this.award("showoff");
+  }
+
+  /** Every badge, in order, won or not. */
+  list(): BadgeView[] {
+    return BADGES.map((badge) => ({ ...badge, won: this.won.has(badge.id), at: this.won.get(badge.id) ?? null }));
+  }
+
+  private keep(): void {
+    if (!this.store) return;
+    try {
+      this.store.save(JSON.stringify({ won: Object.fromEntries(this.won) }));
+    } catch {
+      // A browser that keeps nothing (a private window that is full, say) still has the badges for this visit.
+    }
+  }
+}
+
+/** The badges `store` holds, leaving out anything it holds that is not one. */
+function read(store: BadgeStore | null): [BadgeId, number][] {
+  if (!store) return [];
+  try {
+    const text = store.load();
+    if (!text) return [];
+    const won: unknown = (JSON.parse(text) as { won?: unknown }).won;
+    if (typeof won !== "object" || won === null) return [];
+    return Object.entries(won).filter((entry): entry is [BadgeId, number] => BADGES.some((badge) => badge.id === entry[0]) && Number.isFinite(entry[1]));
+  } catch {
+    return [];
+  }
+}

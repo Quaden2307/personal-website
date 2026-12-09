@@ -91,7 +91,9 @@ export class Voices {
   private readonly hearers: Hearer[];
   private readonly up: Bubble[] = [];
   /** Answers to the walker on their way: who, what, and in how many seconds. */
-  private readonly answering: { voice: number; text: string; wait: number }[] = [];
+  private readonly answering: { voice: number; text: string; wait: number; greeting: boolean }[] = [];
+  /** How many times someone has said hello back to the walker. */
+  greeted = 0;
   private time = 0;
   private made = 0;
   private answered = 0;
@@ -128,6 +130,7 @@ export class Voices {
       }
       this.answering.splice(i, 1);
       this.bubble(answer.voice, answer.text, this.voices[answer.voice].head);
+      if (answer.greeting) this.greeted++;
     }
     for (let i = 0; i < this.voices.length; i++) {
       const voice = this.voices[i];
@@ -187,7 +190,7 @@ export class Voices {
     // Answers in turn through the list, from a place that moves on with each message and differs with who is nearest.
     const from = near[0].voice + this.answered++;
     near.slice(0, kind.most).forEach(({ voice }, nth) => {
-      this.answering.push({ voice, text: kind.answers[(from + nth) % kind.answers.length], wait: ANSWER_AFTER + nth * SECOND_ANSWER });
+      this.answering.push({ voice, text: kind.answers[(from + nth) % kind.answers.length], wait: ANSWER_AFTER + nth * SECOND_ANSWER, greeting: kind === ANSWERS[0] });
     });
     return said;
   }

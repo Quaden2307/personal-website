@@ -37,6 +37,7 @@ const { WalkCamera, NEAR } = await load("sim/walk/camera.ts");
 const { Voices, VOICE_REACH, VOICE_LEAVE, VOICE_QUIET, BUBBLE_TIME, MOST_TALKING, MOST_EACH, WALKER, CHAT_LONGEST, ANSWER_AFTER, ANSWER_REACH } = await load("sim/walk/voices.ts");
 const { EMOTES, EMOTE_NAMES, CATCHING, EMOTE_LENGTH, EMOTE_EASE, EMOTE_KEPT, EMOTE_TURN_BACK, EmoteTrack, WHEEL, wheelSlot, emoteCommand, emoteDone, emotePose, stillPose } = await load("sim/walk/emotes.ts");
 const { Talk, TALK_REACH, TALK_NEAR, MOST_CHOICES, GOODBYE, ANSWER_WAIT, REPLY_WAIT, TALK_AGAIN, readingTime, dialogProblems } = await load("sim/walk/talk.ts");
+const { Badges, BADGES, SPEEDRUN_TIME, CREATOR, awardText } = await load("sim/walk/badges.ts");
 const gate = await load("sim/worlds/zhangjiajie/gate.ts");
 const { createWalk } = gate;
 
@@ -2110,6 +2111,58 @@ check("Talking to someone is Roblox's NPC Dialog: started within 25 studs, their
   const seller = gateTalk.nearest([tx, ty + WALK.height, tz]);
   expect(seller !== null && gateVoices[seller].dialog.name === "the ticket seller", "where the ticket is taken, E would not talk to the ticket seller once it has been");
   return `${talkers.length} of the gate's people can be talked to (${talkers.map(({ voice }) => voice.dialog.name ?? `"${voice.dialog.prompt.slice(0, 18)}..."`).join(", ")}), down ${paths} ways of up to ${deepest} picks; the rules hold, with choices ${fmt(readingTime("Hi! Need help?"), 2)} s after a ${"Hi! Need help?".length}-character line, an answer ${ANSWER_WAIT} s after a pick, and an end ${REPLY_WAIT} s after the last pick, at ${TALK_REACH} m or with "${GOODBYE}"`;
+});
+
+check("Badges are won once each and kept for the next visit, as Roblox's are, and the gate can be run to the plane in time for Speedrunner", () => {
+  // Each with an id of its own, a name short enough for Roblox's notification, and a sentence on what wins it.
+  expect(new Set(BADGES.map((badge) => badge.id)).size === BADGES.length, "two badges share an id");
+  for (const badge of BADGES) {
+    expect(badge.name.length > 0 && badge.name.length <= 28, `"${badge.name}" is too long a name for the notification`);
+    expect(/^[A-Z].*\.$/.test(badge.description) && badge.description.length <= 70, `"${badge.name}": "${badge.description}" is not a short sentence`);
+  }
+  expect(awardText(BADGES[1]) === `You won ${CREATOR}'s "Ticket Holder" award!`, `the notification says "${awardText(BADGES[1])}"`);
+  // Won once and announced once, and still won on the next visit, when it is not announced again.
+  let kept = null;
+  const store = {
+    load: () => kept,
+    save: (text) => {
+      kept = text;
+    },
+  };
+  const heard = [];
+  const book = new Badges(store, (badge) => heard.push(badge.id));
+  expect(book.award("ticket", 1000) && !book.award("ticket", 2000) && heard.join() === "ticket", `the ticket badge was announced ${heard.length} times`);
+  expect(!book.award("nonsense") && heard.length === 1, "a badge that does not exist was won");
+  const next = new Badges(store, (badge) => heard.push(badge.id));
+  const ticket = next.list().find((badge) => badge.id === "ticket");
+  expect(ticket.won && ticket.at === 1000 && !next.award("ticket") && heard.length === 1, "the ticket badge was not kept for the next visit, or was won again there");
+  expect(next.list().filter((badge) => badge.won).length === 1 && next.list().map((badge) => badge.id).join() === BADGES.map((badge) => badge.id).join(), "the list is not every badge in order, with only the one won");
+  // What was kept is shrugged off when it is not badges, and storage that fails leaves them working for the visit.
+  for (const junk of ["{", "null", "[]", '{"won":5}', '{"won":{"bogus":1,"ticket":"soon"}}']) {
+    kept = junk;
+    expect(new Badges(store).list().every((badge) => !badge.won), `kept as ${junk}, a badge counted as won`);
+  }
+  const fail = () => {
+    throw new Error("no storage");
+  };
+  const unkept = new Badges({ load: fail, save: fail });
+  expect(unkept.award("welcome") && unkept.has("welcome"), "with storage that fails, no badge could be won");
+  // Chatterbox takes everyone who can be talked with, each counted once; Show-Off takes every emote.
+  const chat = new Badges(null);
+  for (const voice of [4, 4, 9]) chat.talkedWith(voice, 3);
+  const early = chat.has("chatterbox");
+  chat.talkedWith(11, 3);
+  expect(!early && chat.has("chatterbox"), "Chatterbox was won before talking with all three, or not after");
+  const show = new Badges(null);
+  for (const emote of [...EMOTES.slice(0, -1), ...EMOTES.slice(0, -1)]) show.played(emote, EMOTES.length);
+  const allButOne = show.has("showoff");
+  show.played(EMOTES[EMOTES.length - 1], EMOTES.length);
+  expect(!allButOne && show.has("showoff"), "Show-Off was won with an emote not played, or not once all were");
+  // At Zhangjiajie's gate a run straight to the ticket and on to the plane must leave a person at the keys time to spare.
+  const { times } = walkTheVisit(createWalk(), true);
+  const run = times[0] + times[1];
+  expect(run <= SPEEDRUN_TIME - 3, `at a run the visit takes ${fmt(run)} s, too near the ${SPEEDRUN_TIME} s Speedrunner allows`);
+  return `${BADGES.length} badges, each won once, announced once and kept, odd storage shrugged off; at a run the gate's visit takes ${fmt(run)} s of the ${SPEEDRUN_TIME} s Speedrunner allows`;
 });
 
 check("Roblox's chat emotes: /e and a name plays one, the one-offs play once and end still, the dances go on, and none jolts the figure or sinks it into the floor", () => {
