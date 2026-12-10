@@ -37,9 +37,10 @@ const { WalkCamera, NEAR } = await load("sim/walk/camera.ts");
 const { Voices, VOICE_REACH, VOICE_LEAVE, VOICE_QUIET, BUBBLE_TIME, MOST_TALKING, MOST_EACH, WALKER, CHAT_LONGEST, ANSWER_AFTER, ANSWER_REACH } = await load("sim/walk/voices.ts");
 const { EMOTES, FIGURE_EMOTES, EMOTE_NAMES, CATCHING, EMOTE_LENGTH, EMOTE_EASE, EMOTE_KEPT, EMOTE_TURN_BACK, EmoteTrack, WHEEL, wheelSlot, emoteCommand, emoteDone, emotePose, stillPose, BOW, bowDip, STROKE } = await load("sim/walk/emotes.ts");
 const { PromptHold, HOLD_DRAIN, PROMPT_REACH, ROOT_HEIGHT } = await load("sim/walk/hold.ts");
-const { Talk, TALK_REACH, TALK_NEAR, MOST_CHOICES, GOODBYE, ANSWER_WAIT, REPLY_WAIT, TALK_AGAIN, readingTime, dialogProblems } = await load("sim/walk/talk.ts");
+const { Talk, TALK_REACH, TALK_NEAR, MOST_CHOICES, GOODBYE, ANSWER_WAIT, REPLY_WAIT, TALK_AGAIN, HANDS_FULL, readingTime, dialogProblems } = await load("sim/walk/talk.ts");
 const { Badges, BADGES, SPEEDRUN_TIME, CREATOR, awardText } = await load("sim/walk/badges.ts");
-const { Backpack, HOTBAR_SLOTS, BOTH_SHOULDERS, slotKey } = await load("sim/walk/backpack.ts");
+const { Backpack, TOOLS, HOTBAR_SLOTS, PHONE_HOTBAR_SLOTS, BOTH_SHOULDERS, slotKey } = await load("sim/walk/backpack.ts");
+const { Treat, TREATS, TREAT_KINDS, BITE, TREAT_REACTIONS, raisedAt } = await load("sim/walk/treats.ts");
 const { PaperPlanes, PAPER_PLANE, insideBox: insideSolid } = await load("sim/walk/paperPlane.ts");
 const { HATS, FACES, SKIN_TONES, SHIRT_COLOURS, CHARACTERS, PETS, DEFAULT_AVATAR, colourOf, sameAvatar, sameLook, readAvatar, loadAvatar, saveAvatar } = await load("sim/walk/avatar.ts");
 const { Pet, PET, CHASE, PETTING, CAT_REACTIONS, clearLine, jumpShape } = await load("sim/walk/pet.ts");
@@ -2430,6 +2431,153 @@ check("The backpack is Roblox's: a tool comes into the lowest empty slot, its ke
   twice.tick(51);
   expect(twice.held === "ticket", `RB pressed twice quickly holds ${twice.held}`);
   return `slots 1 to 10 keyed 1 to 9 and 0; RB steps ${on}, LB ${back}; both within ${BOTH_SHOULDERS * 1000} ms put the tool away`;
+});
+
+check("A treat is Roblox's food gear: a click brings it up to the mouth for a bite, no click does anything until it is back down, each bite takes one off, and the last leaves nothing in the backpack; a shop's dialog hands one over as it answers, one at a time, and the cart at Zhangjiajie's gate sells both", () => {
+  // Each treat is a tool the backpack knows, of a few bites.
+  expect(TREAT_KINDS.join() === Object.keys(TREATS).join(), `the treats are listed as ${TREAT_KINDS.join(", ")}`);
+  for (const kind of TREAT_KINDS) {
+    expect(TOOLS.some((tool) => tool.id === kind), `the backpack has no tool for a ${kind}`);
+    expect(Number.isInteger(TREATS[kind].bites) && TREATS[kind].bites >= 2 && TREATS[kind].bites <= 8, `a ${kind} is ${TREATS[kind].bites} bites`);
+  }
+  expect(BITE.raise <= BITE.at && BITE.at < BITE.lower && BITE.lower < BITE.time, "a bite's moments are out of order");
+  // A bite: up to the mouth, the bite taken at its moment, held, back down; a click meanwhile does nothing.
+  const treat = new Treat("tanghulu");
+  const bites = TREATS.tanghulu.bites;
+  expect(treat.remaining === bites && treat.biteTime === null && treat.raised === 0, "a new tanghulu is not whole, or is being bitten");
+  expect(treat.bite() && !treat.bite(), "a click in the middle of a bite began another");
+  let bitten = null;
+  let ended = null;
+  let highest = 0;
+  for (let t = FRAME; t < 2 && ended === null; t += FRAME) {
+    const happened = treat.step(FRAME);
+    if (happened === "bitten") bitten = t;
+    if (treat.biteTime === null) ended = t;
+    highest = Math.max(highest, treat.raised);
+    if (t > BITE.raise + FRAME && t < BITE.lower - FRAME) expect(treat.raised === 1, `${fmt(t, 2)} s into a bite the treat was not at the mouth`);
+    if (t < BITE.time - 2 * FRAME) expect(!treat.bite(), `${fmt(t, 2)} s into a bite a click began another`);
+  }
+  expect(bitten !== null && Math.abs(bitten - BITE.at) <= FRAME, `the bite was taken ${bitten === null ? "never" : `${fmt(bitten, 3)} s`} after the click, not ${BITE.at} s`);
+  expect(ended !== null && Math.abs(ended - BITE.time) <= FRAME && treat.raised === 0 && highest === 1, `the bite was over after ${ended === null ? "never" : `${fmt(ended, 3)} s`}, not ${BITE.time} s, or the treat never reached the mouth or stayed up`);
+  expect(treat.remaining === bites - 1, `a bite left ${treat.remaining} of ${bites}`);
+  expect(raisedAt(null) === 0 && raisedAt(BITE.raise / 2) > 0 && raisedAt(BITE.raise / 2) < 1 && raisedAt((BITE.lower + BITE.time) / 2) < 1, "a bite does not ease up and back down");
+  // Clicked again and again, it is eaten up in as many bites as it has, and is finished only once the last is down.
+  let finishedAt = null;
+  let clicks = 1;
+  for (let t = 0; t < 20 && finishedAt === null; t += FRAME) {
+    if (treat.bite()) clicks++;
+    if (treat.step(FRAME) === "finished") finishedAt = t;
+  }
+  expect(clicks === bites && treat.remaining === 0 && finishedAt !== null, `eaten up in ${clicks} bites, ${treat.remaining} left, ${finishedAt === null ? "never finished" : "finished"}`);
+  expect(!treat.bite() && treat.step(1) === null, "a treat eaten up could be bitten again");
+  // Put away mid-bite: before the bite nothing is taken; straight after the last bite it is finished.
+  const potato = new Treat("sweetPotato");
+  potato.bite();
+  potato.step(BITE.at / 2);
+  expect(potato.cancel() === null && potato.remaining === TREATS.sweetPotato.bites && potato.biteTime === null, "put away before the bite, a bite was taken");
+  for (let n = 0; n < TREATS.sweetPotato.bites - 1; n++) {
+    potato.bite();
+    potato.step(BITE.time + 0.01);
+    potato.step(0);
+  }
+  potato.bite();
+  expect(potato.step(BITE.at + 0.01) === "bitten" && potato.remaining === 0 && potato.cancel() === "finished", "put away just after the last bite, the sweet potato was not finished");
+  // A step long enough to take the bite and the rest: the bite is heard, and the end comes on the next step.
+  const slow = new Treat("tanghulu");
+  slow.bite();
+  expect(slow.step(2) === "bitten" && slow.biteTime !== null && slow.step(0) === null && slow.biteTime === null && slow.bite(), "a step longer than a bite lost the bite or the end of it");
+
+  // A phone's hotbar shows every tool a walker can carry at once: the paper plane, the kite, the ticket and one treat.
+  const pack = new Backpack();
+  for (const id of ["paperPlane", "kite", "ticket", "tanghulu"]) pack.add(id);
+  expect(pack.views().length === PHONE_HOTBAR_SLOTS, `a walker can carry ${pack.views().length} tools, and a phone's hotbar shows ${PHONE_HOTBAR_SLOTS}`);
+  expect(pack.equip("tanghulu") && pack.held === "tanghulu" && !pack.equip("sweetPotato") && pack.held === "tanghulu", "a treat handed over could not be taken in hand, or one not carried could");
+
+  // A shop's dialog: the treat is handed over as the answer is said, not before; with one still carried they are told
+  // to finish it first, and that ends it; a choice that hands nothing over never asks.
+  const shop = [
+    {
+      head: [0, 1.25, 0],
+      lines: [],
+      dialog: {
+        purpose: "shop",
+        prompt: "Treats!",
+        choices: [
+          { say: "One, please!", answer: "Here you go!", gives: "tanghulu" },
+          { say: "What are they?", answer: "Sweet.", choices: [{ say: "Thanks", answer: "Bye!" }] },
+        ],
+      },
+    },
+  ];
+  const voices = new Voices(shop);
+  const handed = [];
+  let full = false;
+  const talk = new Talk(voices, shop, (kind, voice) => {
+    handed.push(`${kind}@${voice}`);
+    return !full;
+  });
+  const head = [1, 1.25, 0];
+  let end = null;
+  const until = (seconds, done) => {
+    for (let i = 1; i <= Math.round(seconds / FRAME); i++) {
+      voices.update(head[0], head[2], false, FRAME);
+      const e = talk.update(head, FRAME);
+      if (e) end = e;
+      if (done()) return i * FRAME;
+    }
+    return null;
+  };
+  const said = () => voices.bubbles.filter((bubble) => bubble.voice === 0).map((bubble) => bubble.text).join(" | ");
+  talk.start(0, head);
+  until(5, () => talk.view()?.choices !== null);
+  talk.pick(0, head);
+  const before = until(ANSWER_WAIT - 2 * FRAME, () => handed.length > 0);
+  const at = until(1, () => handed.length > 0);
+  expect(before === null && at !== null && handed.join() === "tanghulu@0" && said().endsWith("Here you go!"), `the treat was handed over ${before === null ? "" : "before the answer, "}as "${said()}" (${handed.join(", ")})`);
+  end = null;
+  until(10, () => end !== null);
+  expect(end === "done" && handed.length === 1, `after buying, the conversation ended "${end}" with ${handed.length} handed over`);
+  full = true;
+  until(TALK_AGAIN + 0.1, () => false);
+  talk.start(0, head);
+  until(5, () => talk.view()?.choices !== null);
+  talk.pick(0, head);
+  end = null;
+  const told = until(ANSWER_WAIT + 0.1, () => said().endsWith(HANDS_FULL));
+  const over = until(10, () => end !== null);
+  expect(told !== null && over !== null && end === "done" && handed.length === 2, `with a treat still carried the seller said "${said()}", and the conversation ended "${end}"`);
+  until(TALK_AGAIN + 0.1, () => false);
+  talk.start(0, head);
+  until(5, () => talk.view()?.choices !== null);
+  talk.pick(1, head);
+  until(5, () => talk.view()?.choices !== null);
+  expect(handed.length === 2 && talk.view()?.choices?.join() === "Thanks", "a choice that hands nothing over handed something over, or did not lead on");
+
+  // Sweet Tooth: one of each eaten up, each counted once.
+  const book = new Badges(null);
+  book.ate("tanghulu", TREAT_KINDS.length);
+  book.ate("tanghulu", TREAT_KINDS.length);
+  const one = book.has("sweettooth");
+  book.ate("sweetPotato", TREAT_KINDS.length);
+  expect(!one && book.has("sweettooth"), "Sweet Tooth was won eating one kind twice, or not with both eaten");
+
+  // The gate's cart: its seller is a shop selling both treats, the way to each within a pick or two, and every line fits a bubble.
+  const gateVoices = createWalk().voices ?? [];
+  const sellers = gateVoices.filter((voice) => voice.dialog?.purpose === "shop");
+  const sold = new Set();
+  const gifts = (choices, depth) => {
+    for (const choice of choices) {
+      if (choice.gives !== undefined) {
+        expect(TREAT_KINDS.includes(choice.gives), `the gate's "${choice.say}" hands over a "${choice.gives}", which the walk has no treat for`);
+        if (depth <= 1) sold.add(choice.gives);
+      }
+      gifts(choice.choices ?? [], depth + 1);
+    }
+  };
+  for (const voice of gateVoices) if (voice.dialog) gifts(voice.dialog.choices, 0);
+  expect(sellers.length === 1 && TREAT_KINDS.every((kind) => sold.has(kind)), `the gate has ${sellers.length} shops, selling ${[...sold].join(", ") || "nothing"} within two picks`);
+  expect(TREAT_REACTIONS.lines.every((line) => line.length <= CHAT_LONGEST), "a remark on a treat is too long for a bubble");
+  return `a tanghulu is ${TREATS.tanghulu.bites} bites and a sweet potato ${TREATS.sweetPotato.bites}, a bite ${BITE.time} s from click to back down with the bite at ${BITE.at} s; handed over ${fmt(at + ANSWER_WAIT - 2 * FRAME, 2)} s after the pick, as it is answered, one at a time; at the gate ${sellers[0]?.dialog.name ?? "the seller"} sells both; a phone's hotbar holds the ${PHONE_HOTBAR_SLOTS} tools a walker can carry`;
 });
 
 /** Throws a paper plane with the checks' own random numbers, and flies it through `world` for `seconds`, calling `each` after every frame. */

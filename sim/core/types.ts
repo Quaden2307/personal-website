@@ -380,7 +380,20 @@ export interface WalkDialogChoice {
   choices?: readonly WalkDialogChoice[];
   /** What the goodbye offered with those next choices says. Left out, the goodbye offered before it (Roblox would say "Goodbye!"). */
   goodbye?: string;
+  /**
+   * Something the one talked with hands the walker as they answer, as a Roblox game hands a player a tool when a
+   * shop's DialogChoiceSelected fires: a treat, which goes into the walker's backpack (sim/walk/treats.ts). The walker
+   * carries one treat at a time; with one not yet eaten they are told to finish it first, in place of `answer`, and
+   * the conversation ends there. Left out, nothing is handed over.
+   */
+  gives?: WalkTreat;
 }
+
+/**
+ * A treat someone about the walk can hand the walker (WalkDialogChoice.gives), as sold from a street seller's cart
+ * at any scenic spot in China: a tanghulu, candied hawthorns on a bamboo stick, or a roast sweet potato.
+ */
+export type WalkTreat = "tanghulu" | "sweetPotato";
 
 /** A solid thing as a box turned about the vertical: the waiting plane, a booth, a roof. */
 export interface SolidBox {

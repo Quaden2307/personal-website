@@ -524,6 +524,16 @@ function askAny(questions: readonly WalkDialogChoice[]): WalkDialogChoice[] {
   return questions.map((question, i) => ({ ...question, choices: question.choices ?? askAny(questions.filter((_, j) => j !== i)) }));
 }
 
+/**
+ * What the walker can buy at the seller's cart (CART), as the board along its front prices them: a tanghulu at ten
+ * yuan a stick, and a sweet potato at fifteen a jin (half a kilo), weighed. Each choice hands the treat over as it is
+ * answered (WalkDialogChoice.gives), as a Roblox shop's dialog does; the walk keeps the walker to one at a time.
+ */
+const CART_TREATS: readonly WalkDialogChoice[] = [
+  { say: "A tanghulu, please!", answer: "Here you go, ten yuan. Scan the card to pay! Mind the sugar, it's crunchy.", gives: "tanghulu" },
+  { say: "A sweet potato, please!", answer: "This one's just under a jin, so twelve yuan. Scan the card! Careful, it's hot.", gives: "sweetPotato" },
+];
+
 export const PEOPLE: readonly Person[] = [
   // The ticket seller in the booth, calling out to whoever comes near its window, and the queue beside it, which is left free for the walker.
   {
@@ -717,7 +727,26 @@ export const PEOPLE: readonly Person[] = [
     facing: CART.facing,
     size: 0.97,
     colour: [0.42, 0.2, 0.14],
-    says: { lines: ["Tanghulu! Sweet and sour!", "Hot roast sweet potatoes!"], reach: 5 },
+    says: {
+      lines: ["Tanghulu! Sweet and sour!", "Hot roast sweet potatoes!"],
+      reach: 5,
+      // A shop: a dollar sign over the seller's head, as over a Roblox shopkeeper's (DialogPurpose.Shop).
+      dialog: {
+        name: "the seller at the cart",
+        purpose: "shop",
+        tone: "friendly",
+        prompt: "Tanghulu, ten yuan a stick! Sweet potatoes, hot from the drum!",
+        choices: [
+          ...CART_TREATS,
+          {
+            say: "What's tanghulu?",
+            answer: "Hawthorns on a bamboo stick, dipped in hot sugar. It sets like glass: crunchy, then sour!",
+            choices: CART_TREATS,
+          },
+        ],
+        goodbye: "Just looking, thanks!",
+      },
+    },
   },
   {
     ...onCartFrame(0.45, 1.2),

@@ -12,7 +12,7 @@ export const BADGES = [
   { id: "welcome", name: "Welcome to Heaven's Gate", description: "Set off on a visit to the gate." },
   { id: "ticket", name: "Ticket Holder", description: "Take a ticket at the booth." },
   { id: "friends", name: "Making Friends", description: "Say hello in the chat and have someone say hello back." },
-  { id: "chatterbox", name: "Chatterbox", description: "Talk with everyone who has a question mark over their head." },
+  { id: "chatterbox", name: "Chatterbox", description: "Talk with everyone who has a ?, ! or $ over their head." },
   { id: "showoff", name: "Show-Off", description: "Play all seven emotes." },
   { id: "highground", name: "High Ground", description: "Stand on top of a lantern, a table or someone's head." },
   { id: "paperpilot", name: "Paper Pilot", description: "Jump and throw a paper plane out of Heaven's Gate, over the valley." },
@@ -20,6 +20,7 @@ export const BADGES = [
   { id: "petcat", name: "Purrfect Friends", description: "Pet your cat when it sits down beside you." },
   { id: "fortune", name: "Good Fortune", description: "Find every red envelope hidden round the gate." },
   { id: "kite", name: "High Flyer", description: "Fly your kite twenty metres above your hand." },
+  { id: "sweettooth", name: "Sweet Tooth", description: "Eat a whole tanghulu and a whole sweet potato." },
   { id: "postcard", name: "Wish You Were Here", description: "Take a capture with Heaven's Gate in the picture." },
   { id: "aboard", name: "Cleared for Takeoff", description: "Board the plane at the top of the stairs." },
   { id: "speedrun", name: "Speedrunner", description: "Board the plane within 20 seconds of setting off." },
@@ -59,9 +60,10 @@ export class Badges {
   private readonly store: BadgeStore | null;
   private readonly onWon: (badge: Badge) => void;
   private readonly won = new Map<BadgeId, number>();
-  /** Who has been talked with, and which emotes played, on this visit. */
+  /** Who has been talked with, which emotes played, and which treats eaten up, on this visit. */
   private readonly talked = new Set<number>();
   private readonly emoted = new Set<string>();
+  private readonly eaten = new Set<string>();
 
   /** `onWon` hears of each badge as it is won, never of one won before (on an earlier visit or just now). */
   constructor(store: BadgeStore | null, onWon: (badge: Badge) => void = () => {}) {
@@ -89,6 +91,12 @@ export class Badges {
   talkedWith(voice: number, everyone: number): void {
     this.talked.add(voice);
     if (everyone > 0 && this.talked.size >= everyone) this.award("chatterbox");
+  }
+
+  /** The walker has eaten every bite of treat `treat`, one of `every` kinds there are: all of them wins "Sweet Tooth". */
+  ate(treat: string, every: number): void {
+    this.eaten.add(treat);
+    if (every > 0 && this.eaten.size >= every) this.award("sweettooth");
   }
 
   /** The walker has played emote `emote`, one of `every` there are: all of them wins "Show-Off". */

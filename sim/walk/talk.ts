@@ -14,13 +14,19 @@
  *   goodbye says goodbye and ends it at once.
  * - Going 25 studs away ends it ("Chat ended because you walked away"), and so do 15 s without a pick since it
  *   began or since the last pick ("Chat ended because you didn't reply").
+ * - A choice may hand the walker something (WalkDialogChoice.gives), as a Roblox game hands a player a tool from a
+ *   shop's DialogChoiceSelected: it is handed over as its answer is said, if the walk takes it (`give`). If not (the
+ *   walker carries a treat already) the one talked with says HANDS_FULL instead, and that ends it.
  *
  * Plain arithmetic, so the checks run it without a browser (tools/sim-verify/flight-check.mjs): it imports nothing
  * at run time, and speaks through the walk's voices (sim/walk/voices.ts), whose bubbles the page draws. Distances
  * are between heads: the walker's and the one talked with's.
  */
-import type { Vec3Tuple, WalkDialog, WalkDialogChoice, WalkVoice } from "../core/types";
+import type { Vec3Tuple, WalkDialog, WalkDialogChoice, WalkTreat, WalkVoice } from "../core/types";
 import type { Voices } from "./voices";
+
+/** What the one talked with says, in place of their answer, when the walk will not take what a choice hands over (`Talk`'s `give`). */
+export const HANDS_FULL = "You've still got one! Finish that first.";
 
 /** How near someone the walker must be to start a conversation, and to go on with it (m): 25 studs, Roblox's ConversationDistance. */
 export const TALK_REACH = 7;
@@ -100,11 +106,18 @@ export class Talk {
   private picked: WalkDialogChoice | null = null;
   /** Goes up by one whenever what the page shows of the conversation changes (`view`). */
   turn = 0;
+  /** What the walk does with a treat a choice hands over (WalkDialogChoice.gives): true if the walker took it. */
+  private readonly give: (treat: WalkTreat, voice: number) => boolean;
 
-  constructor(voices: Voices, people: readonly WalkVoice[]) {
+  /**
+   * `give` is what the walk does with a treat a choice hands over, as the answer is said: true if the walker took it.
+   * Left out, nothing is ever taken.
+   */
+  constructor(voices: Voices, people: readonly WalkVoice[], give: (treat: WalkTreat, voice: number) => boolean = () => false) {
     this.voices = voices;
     this.people = people;
     this.hidden = people.map(() => 0);
+    this.give = give;
   }
 
   /** Whom the walker is talking with (their place in the world's voices), or null. */
@@ -195,7 +208,9 @@ export class Talk {
     if (this.stage === "answering") {
       const choice = this.picked!;
       this.picked = null;
-      this.say(choice.answer, choice.choices ?? [], choice.goodbye);
+      // Handed over as the answer is said; with the walker's hands full, told so, which leads nowhere further.
+      if (choice.gives !== undefined && !this.give(choice.gives, this.voice)) this.say(HANDS_FULL, [], undefined);
+      else this.say(choice.answer, choice.choices ?? [], choice.goodbye);
       return null;
     }
     // Read: the choices come up, or with none to offer the conversation is over.

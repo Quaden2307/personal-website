@@ -51,13 +51,14 @@ interface Voice {
  * 0 at a walk to 1 at a run; for "land" the speed they come down at (m/s); for "scrape" and "crash" the vehicle's
  * speed (m/s); for "paper", a paper plane coming down or striking something, "meow", and "bonk" and "thump", the
  * walker's head and body striking the floor as they fall apart, and "bell", a wind bell's clapper striking it, how
- * loud, 0 to 1; for "reel", the kite's line running off its reel or onto it, how long it runs, 0 to 1 (a second and a
+ * loud, 0 to 1; for "crunch" and "munch", a bite of a tanghulu and of a sweet potato, how much is left after it, 0 to
+ * 1; for "reel", the kite's line running off its reel or onto it, how long it runs, 0 to 1 (a second and a
  * half). The others take none.
  */
-export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper" | "light" | "bowl" | "meow" | "purr" | "oof" | "bonk" | "thump" | "find" | "reel" | "tug" | "shutter" | "bell";
+export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper" | "light" | "bowl" | "meow" | "purr" | "oof" | "bonk" | "thump" | "find" | "reel" | "tug" | "shutter" | "bell" | "crunch" | "munch" | "paid";
 
 /** The one-off sounds, for a script to go through. */
-export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper", "light", "bowl", "meow", "purr", "oof", "bonk", "thump", "find", "reel", "tug", "shutter", "bell"];
+export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper", "light", "bowl", "meow", "purr", "oof", "bonk", "thump", "find", "reel", "tug", "shutter", "bell", "crunch", "munch", "paid"];
 
 /** What the steady sounds should be doing, as the walk and the flight say each frame. */
 export interface SoundScene {
@@ -557,6 +558,58 @@ function playShutter(voice: Voice): void {
   tone(shut, envelope(shut, voice.out, 0.06, 0.001, 0.05), "sine", 210, 160, 0.04, 0.07);
 }
 
+/**
+ * A bite of a tanghulu: the glassy sugar round a hawthorn cracking, a few sharp bright snaps close together over the
+ * dull bite into the fruit, and then two chews, the shards crunching, softer. `left` 0 to 1, how much is left after
+ * the bite: the last hawthorn, pulled off the bare stick, ends with a scrape of wood. Each a little different.
+ */
+function playCrunch(voice: Voice, left: number): void {
+  for (let i = 0; i < 4; i++) {
+    const snap: Voice = { ...voice, at: voice.at + i * 0.014 + Math.random() * 0.01 };
+    noiseBand(snap, voice.out, 3000 + Math.random() * 2600, 1.8, 0.3 - i * 0.05, 0.0005, 0.018, 0.03);
+  }
+  noiseBand(voice, voice.out, 850 + Math.random() * 150, 1, 0.5, 0.002, 0.07, 0.09);
+  for (const [after, loud] of [[0.2, 0.55], [0.36, 0.4]]) {
+    const chew: Voice = { ...voice, at: voice.at + after + Math.random() * 0.03 };
+    noiseBand(chew, voice.out, 2200 + Math.random() * 1500, 1.4, 0.16 * loud, 0.002, 0.035, 0.05);
+    noiseBand(chew, voice.out, 650, 1, 0.3 * loud, 0.004, 0.06, 0.08);
+  }
+  if (left <= 0) {
+    const scrape: Voice = { ...voice, at: voice.at + 0.05 };
+    noiseBand(scrape, voice.out, 1500, 2.2, 0.08, 0.01, 0.08, 0.1);
+  }
+}
+
+/**
+ * A bite of a roast sweet potato: soft, with no crunch, a low dull bite through the skin into the flesh and a
+ * breath out over it (it is hot), then a quiet chew. `left` 0 to 1, how much is left after the bite: the last, from
+ * down in its paper, with a rustle of the paper.
+ */
+function playMunch(voice: Voice, left: number): void {
+  noiseBand(voice, voice.out, 520 + Math.random() * 120, 1.1, 0.55, 0.004, 0.09, 0.12);
+  noiseBand(voice, voice.out, 1700, 1.2, 0.08, 0.003, 0.05, 0.07);
+  const puff: Voice = { ...voice, at: voice.at + 0.08 };
+  noiseBand(puff, voice.out, 2600, 0.6, 0.05, 0.04, 0.22, 0.28);
+  const chew: Voice = { ...voice, at: voice.at + 0.3 + Math.random() * 0.03 };
+  noiseBand(chew, voice.out, 600, 1, 0.22, 0.006, 0.07, 0.09);
+  if (left <= 0) {
+    const rustle: Voice = { ...voice, at: voice.at + 0.02 };
+    noiseBand(rustle, voice.out, 4200, 0.9, 0.07, 0.01, 0.12, 0.15);
+  }
+}
+
+/**
+ * Paid: the little box by a street seller's card that beeps as a payment comes in, scanned with a phone: two quick
+ * electronic beeps, the second higher, as square waves softened so as not to be shrill.
+ */
+function playPaid(voice: Voice): void {
+  [1760, 2349].forEach((pitch, i) => {
+    const beep: Voice = { ...voice, at: voice.at + i * 0.1 };
+    const soft = filter(beep, envelope(beep, voice.out, 0.1, 0.003, 0.09), "lowpass", 3800, 0.7);
+    tone(beep, soft, "square", pitch, pitch, 0, 0.085);
+  });
+}
+
 /** Plays a one-off sound. Returns whether it made one: a soft landing makes none. */
 function play(name: SoundName, voice: Voice, value: number): boolean {
   if (name === "land") return playLand(voice, value);
@@ -579,6 +632,9 @@ function play(name: SoundName, voice: Voice, value: number): boolean {
   else if (name === "tug") playTug(voice);
   else if (name === "shutter") playShutter(voice);
   else if (name === "bell") playBell(voice, value);
+  else if (name === "crunch") playCrunch(voice, value);
+  else if (name === "munch") playMunch(voice, value);
+  else if (name === "paid") playPaid(voice);
   else playCrash(voice, value);
   return true;
 }

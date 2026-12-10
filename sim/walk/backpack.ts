@@ -11,21 +11,28 @@
  */
 
 /**
- * The tools there are: a paper plane to throw and a kite to fly, which every walker has (Roblox's StarterPack), and
- * the ticket once taken.
+ * The tools there are: a paper plane to throw and a kite to fly, which every walker has (Roblox's StarterPack), the
+ * ticket once taken, and a treat bought to eat (treats.ts): a tanghulu or a roast sweet potato, one at a time.
  */
 export const TOOLS = [
   { id: "paperPlane", name: "Paper Plane", tip: "Throw it and watch it glide" },
   { id: "kite", name: "Kite", tip: "Fly it on the breeze; click to tug the line" },
   { id: "ticket", name: "Ticket", tip: "One seat on the plane at the gate" },
+  { id: "tanghulu", name: "Tanghulu", tip: "Hawthorns candied in sugar; click to take a bite" },
+  { id: "sweetPotato", name: "Sweet Potato", tip: "Roast and hot from the drum; click to take a bite" },
 ] as const;
 
 export type Tool = (typeof TOOLS)[number];
 export type ToolId = Tool["id"];
 
-/** How many slots the hotbar has: Roblox's ten, or three on a phone (a touch screen under 1024 pixels wide). */
+/**
+ * How many slots the hotbar has: Roblox's ten, and on a phone (a touch screen under 1024 pixels wide) four. Roblox's
+ * phone hotbar has three, with any more tools on an inventory screen opened from the top of the view; this backpack
+ * has no such screen, and a walker carries four tools at most (the paper plane, the kite, the ticket and a treat), so
+ * a phone shows a fourth slot in its place.
+ */
 export const HOTBAR_SLOTS = 10;
-export const PHONE_HOTBAR_SLOTS = 3;
+export const PHONE_HOTBAR_SLOTS = 4;
 export const PHONE_WIDTH = 1024;
 
 /** Both shoulder buttons pressed within this long of each other put the tool away, rather than step (s): Roblox's. */
@@ -109,6 +116,18 @@ export class Backpack {
       this.lastSlot = slot;
     }
     this.turn++;
+    return true;
+  }
+
+  /** Takes tool `id` out into the walker's hand, as Roblox's Humanoid:EquipTool does: false if it is not in the backpack. */
+  equip(id: ToolId): boolean {
+    const slot = this.slots.indexOf(id);
+    if (slot < 0) return false;
+    if (this.holding !== id) {
+      this.holding = id;
+      this.lastSlot = slot;
+      this.turn++;
+    }
     return true;
   }
 

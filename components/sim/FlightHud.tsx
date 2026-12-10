@@ -248,10 +248,45 @@ const TOOL_USES: Record<ToolId, { pointer: string; touch: string; tapToMove: str
   paperPlane: { pointer: "Click to throw it", touch: "Tap where to throw it", tapToMove: "Tap with two fingers where to throw it", pad: "throws it" },
   kite: { pointer: "Click to tug the line", touch: "Tap the view to tug the line", tapToMove: "Tap with two fingers to tug the line", pad: "tugs the line" },
   ticket: { pointer: "Click to show it", touch: "Tap the view to show it", tapToMove: "Tap with two fingers to show it", pad: "shows it" },
+  tanghulu: { pointer: "Click to take a bite", touch: "Tap the view to take a bite", tapToMove: "Tap with two fingers to take a bite", pad: "takes a bite" },
+  sweetPotato: { pointer: "Click to take a bite", touch: "Tap the view to take a bite", tapToMove: "Tap with two fingers to take a bite", pad: "takes a bite" },
 };
 
-/** A tool's picture in its slot, as a Roblox tool's TextureId: a white paper dart, the swallow kite, and the ticket with its red stub. */
+/**
+ * A tool's picture in its slot, as a Roblox tool's TextureId: a white paper dart, the swallow kite, the ticket with its
+ * red stub, a tanghulu's red hawthorns on their stick, and a sweet potato in its paper.
+ */
 function ToolIcon({ id }: { id: ToolId }) {
+  if (id === "tanghulu") {
+    // Six hawthorns up a bamboo stick, glossy under their sugar: a highlight on each.
+    return (
+      <svg className={styles.slotIcon} viewBox="0 0 48 48" aria-hidden="true">
+        <g transform="rotate(28 24 24)">
+          <rect x="22.9" y="2" width="2.2" height="45" rx="1.1" fill="#d8c08a" stroke="#2b2e31" strokeWidth="0.8" />
+          {[0, 1, 2, 3, 4, 5].map((n) => (
+            <g key={n}>
+              <ellipse cx="24" cy={8 + n * 5.6} rx="3.9" ry="3.4" fill="#b3141c" stroke="#2b2e31" strokeWidth="0.9" />
+              <ellipse cx="22.6" cy={6.9 + n * 5.6} rx="1.3" ry="0.9" fill="#ffd9d0" />
+            </g>
+          ))}
+        </g>
+      </svg>
+    );
+  }
+  if (id === "sweetPotato") {
+    // The potato standing up out of a brown paper sleeve, its top bitten to show the golden flesh.
+    return (
+      <svg className={styles.slotIcon} viewBox="0 0 48 48" aria-hidden="true">
+        <g transform="rotate(18 24 24)">
+          <path d="M16.5 15 Q15 8 24 6.5 Q33 8 31.5 15 L31 30 L17 30 Z" fill="#5b2a22" stroke="#2b2e31" strokeWidth="1.1" strokeLinejoin="round" />
+          <ellipse cx="24" cy="10.2" rx="6.4" ry="2.6" fill="#f0a23a" stroke="#2b2e31" strokeWidth="0.9" />
+          <path d="M20 17 Q21 15.5 22 17 M26.5 21 Q27.5 19.5 28.5 21" fill="none" stroke="#2f140f" strokeWidth="1.1" strokeLinecap="round" />
+          <path d="M14.5 26 L33.5 26 L31.5 44 L16.5 44 Z" fill="#b08a5c" stroke="#2b2e31" strokeWidth="1.1" strokeLinejoin="round" />
+          <path d="M14.5 26 L16.5 28.5 L18.5 26 L20.5 28.5 L22.5 26 L24.5 28.5 L26.5 26 L28.5 28.5 L30.5 26 L32.5 28.5 L33.5 26" fill="none" stroke="#2b2e31" strokeWidth="0.9" strokeLinejoin="round" />
+        </g>
+      </svg>
+    );
+  }
   if (id === "kite") {
     // The swallow (sim/walk/kiteView.ts paints it): a black-capped head, wings with a blue sweep and a red tip, a
     // pink peach on the belly, a forked tail banded in colour, and its line trailing off to the corner.
@@ -305,7 +340,8 @@ function ToolIcon({ id }: { id: ToolId }) {
  * see-through square for each tool carried, side by side in the middle, the one held rimmed in Roblox's blue, the
  * key that picks it at its top left, and its name over it while the mouse is on it. A click or a tap on a square
  * takes its tool out, or puts it away. Played with a controller, LB and RB at the ends say which buttons step along
- * it, and the keys are not shown. On a phone it has room for three.
+ * it, and the keys are not shown. On a phone it has room for four (PHONE_HOTBAR_SLOTS), narrowing where the screen is
+ * narrow to keep clear of the jump button.
  */
 function Hotbar({ slots, usingPad, onSelect }: { slots: readonly SlotView[]; usingPad: boolean; onSelect: (slot: number) => void }) {
   return (

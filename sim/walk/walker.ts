@@ -8,8 +8,9 @@
  * seen through their own eyes they are not drawn at all; their shadow still
  * is. A tool taken out of the backpack (backpack.ts) they hold out in front of
  * them in a hand of their own, as a Roblox character holds one out: a paper
- * plane, which they throw with a flick, or the ticket, which they hold up to
- * show. As in Roblox the tool never fades with them, so through their eyes it
+ * plane, which they throw with a flick, the ticket, which they hold up to
+ * show, or a treat, which they bring up to their mouth to take a bite (treats.ts),
+ * nodding into it. As in Roblox the tool never fades with them, so through their eyes it
  * is still there, low in the view on the right. They wear what their player
  * chose for them, as a Roblox avatar does (avatar.ts): a hat (hats.ts), a face
  * painted on the front of the head (faces.ts), a skin tone and a shirt colour.
@@ -33,7 +34,7 @@
  */
 import * as THREE from "three/webgpu";
 import { abs, dot, float, Fn, length, materialColor, mix, normalView, positionLocal, positionViewDirection, positionWorld, select, sin, smoothstep, sqrt, uniform, vec2, vec3 } from "three/tsl";
-import type { CollisionField, WalkLight, WalkToPlane } from "../core/types";
+import type { CollisionField, WalkLight, WalkToPlane, WalkTreat } from "../core/types";
 import { sunlightAt } from "../flight/lighting";
 import { colourOf, DEFAULT_AVATAR, SHIRT_COLOURS, SKIN_TONES, type Avatar, type FaceId } from "./avatar";
 import type { ToolId } from "./backpack";
@@ -45,7 +46,8 @@ import { WALK } from "./motion";
 import { IncenseSmoke } from "./incenseSmoke";
 import type { WreckPose } from "./wreck";
 import { WreckShadows } from "./wreckShadows";
-import { createIncenseModel, createKiteReelModel, createPaperPlaneGeometry, createTicketModel, INCENSE_STICK, KITE_REEL, PAPER_COLOUR, PAPER_ROUGHNESS } from "./toolModels";
+import { createIncenseModel, createKiteReelModel, createPaperPlaneGeometry, createSweetPotatoModel, createTanghuluModel, createTicketModel, INCENSE_STICK, KITE_REEL, PAPER_COLOUR, PAPER_ROUGHNESS, TANGHULU } from "./toolModels";
+import { BITE, raisedAt, TREATS } from "./treats";
 
 /** The walker's colours: a red body and a cream head, so they stand out among the people on the plaza. */
 export const WALKER_COLOURS: FigureColours = { body: 0xd4503a, head: 0xf5e6d0 };
@@ -193,6 +195,23 @@ const PLANE_ON_HAND = { y: HAND_RADIUS + 0.012, z: 0.02, tilt: 0.12, tiltEyes: 0
 /** Where the kite's reel sits on the hand: its spool beside the hand toward the walker's middle, the hand on the end of its axle. */
 const REEL_ON_HAND = { x: -0.06, y: 0.005, z: -0.01 } as const;
 /**
+ * A bite of a treat (treats.ts): the hand brings it up in front of the face, tipped back toward it by `tilt` radians,
+ * until the bite point (the top of what is left of it) is at the mouth, `mouth` (m, the walker's frame), low on the
+ * front of the head, a little right of the middle; through the walker's own eyes, to `mouthEyes`, low in the middle of
+ * the view and close. The head nods into the bite by `nod` radians and comes back over `nodTime` (s), then chews: small
+ * nods `chew` radians deep every `chewTime` until the treat goes back down.
+ */
+const EAT = {
+  mouth: { x: 0.03, y: FIGURE.headHeight - 0.08, z: -FIGURE.headRadius + 0.01 },
+  mouthEyes: { x: 0.01, y: FIGURE.headHeight - 0.13, z: -0.3 },
+  tilt: 0.35,
+  tiltEyes: 0.45,
+  nod: 0.14,
+  nodTime: 0.2,
+  chew: 0.035,
+  chewTime: 0.16,
+} as const;
+/**
  * The head turned to watch something (`watch`, the kite): at most this far round either side of the way the body
  * faces and this far up or down (radians), easing there by 1/e every LOOK_EASE seconds.
  */
@@ -299,6 +318,16 @@ export class Walker {
   /** The kite's reel, and its spool, which turns as the line runs off it or onto it. */
   private readonly heldReel: THREE.Group;
   private readonly reelSpool: THREE.Group;
+  /** The treats (treats.ts): the tanghulu and its hawthorns, and the sweet potato, cut down as it is eaten. */
+  private readonly heldTanghulu: THREE.Group;
+  private readonly hawthorns: THREE.Mesh[];
+  private readonly heldPotato: { model: THREE.Group; bitten(left: number): void; top(left: number): number };
+  /** The treat held: bites left, and seconds into the bite under way (null with none), as `eat` last said. */
+  private treatLeft = 0;
+  private biteSince: number | null = null;
+  /** How far the head is nodded into a bite now (radians). */
+  private biteNod = 0;
+  private readonly mouthAt = new THREE.Vector3();
   private readonly toolsOwned: { dispose(): void }[] = [];
   /** What the head turns to watch, if anything (`watch`), and how far round and up it is turned (radians). */
   private watching = false;
@@ -424,7 +453,14 @@ export class Walker {
     this.heldReel = reel;
     this.reelSpool = spool;
     this.heldReel.position.set(REEL_ON_HAND.x, REEL_ON_HAND.y, REEL_ON_HAND.z);
-    this.tools.add(this.heldPlane, this.heldTicket, this.heldIncense, this.heldReel);
+    const tanghulu = createTanghuluModel(this.toolsOwned);
+    this.heldTanghulu = tanghulu.model;
+    this.hawthorns = tanghulu.berries;
+    this.heldPotato = createSweetPotatoModel(this.toolsOwned, TREATS.sweetPotato.bites);
+    // Each treat turns about the hand as it is brought up to the mouth: about the origin of its own group.
+    this.heldTanghulu.rotation.order = "YXZ";
+    this.heldPotato.model.rotation.order = "YXZ";
+    this.tools.add(this.heldPlane, this.heldTicket, this.heldIncense, this.heldReel, this.heldTanghulu, this.heldPotato.model);
     this.tools.traverse((part) => {
       const lit = (part as THREE.Mesh).material as THREE.MeshStandardNodeMaterial | undefined;
       if (!lit?.isMeshStandardNodeMaterial) return;
@@ -442,7 +478,13 @@ export class Walker {
     this.heldReel.traverse((part) => {
       if ((part as THREE.Mesh).isMesh) reelParts.push(part);
     });
-    for (const part of [this.hand, this.heldPlane, ...this.heldTicket.children, ...sticks, ...reelParts, this.smoke.mesh]) {
+    const treatParts: THREE.Object3D[] = [];
+    for (const treat of [this.heldTanghulu, this.heldPotato.model]) {
+      treat.traverse((part) => {
+        if ((part as THREE.Mesh).isMesh) treatParts.push(part);
+      });
+    }
+    for (const part of [this.hand, this.heldPlane, ...this.heldTicket.children, ...sticks, ...reelParts, ...treatParts, this.smoke.mesh]) {
       this.unready.add(part);
       part.onAfterRender = () => {
         this.unready.delete(part);
@@ -821,6 +863,21 @@ export class Walker {
     this.holding = tool;
     this.showing = null;
     this.sinceThrow = Infinity;
+    this.biteSince = null;
+  }
+
+  /**
+   * Says how much is left of the treat in the walker's hand, `left` bites, and how far into a bite they are, `since`
+   * seconds from its click (null with none under way), as treats.ts keeps them: the walker draws what is left, and
+   * brings it up to the mouth through the bite.
+   */
+  eat(left: number, since: number | null): void {
+    if (left !== this.treatLeft) {
+      this.treatLeft = left;
+      this.hawthorns.forEach((berry, i) => (berry.visible = i < left));
+      this.heldPotato.bitten(left);
+    }
+    this.biteSince = since;
   }
 
   /** The walker throws the paper plane in their hand: the hand flicks forward, and the next plane comes into it RELOAD_TIME later. */
@@ -997,7 +1054,7 @@ export class Walker {
       if (through >= 1) this.shaking = null;
       else shake = SHAKE.turn * Math.sin(this.shaking * SHAKE.often * Math.PI * 2) * (1 - through);
     }
-    this.figure.head.rotation.set(-emoted.headNod + this.lookUp, this.lookRound + shake, -0.4 * WADDLE * Math.sin(phase) * swing - emoted.headRoll, "YXZ");
+    this.figure.head.rotation.set(-emoted.headNod - this.biteNod + this.lookUp, this.lookRound + shake, -0.4 * WADDLE * Math.sin(phase) * swing - emoted.headRoll, "YXZ");
     this.headHeight.value = (FIGURE.headHeight + BOB * lift * swing) * body.scale.y + emoted.rise;
     const spinner = this.hat?.spinner;
     if (spinner) {
@@ -1035,6 +1092,9 @@ export class Walker {
       this.heldPlane.visible = warming;
       this.heldTicket.visible = warming;
       this.heldReel.visible = warming;
+      this.heldTanghulu.visible = warming;
+      this.heldPotato.model.visible = warming;
+      this.biteNod = 0;
       if (warming) this.hand.position.set(HOLD.x, HOLD.y, HOLD.z);
       return 0;
     }
@@ -1062,6 +1122,29 @@ export class Walker {
         hand.lerp(this.showAt, up);
       }
     }
+    // A treat up to the mouth for a bite, tipped back toward the face, and the head nodding into it.
+    const kind: WalkTreat | null = holding === "tanghulu" || holding === "sweetPotato" ? holding : null;
+    const treat = kind === "tanghulu" ? this.heldTanghulu : kind === "sweetPotato" ? this.heldPotato.model : null;
+    this.biteNod = 0;
+    if (kind && treat) {
+      const up = offering ? 0 : raisedAt(this.biteSince);
+      const full = eyes ? EAT.tiltEyes : EAT.tilt;
+      treat.rotation.set(full * up, 0, 0);
+      if (up > 0) {
+        // Where the hand must be for the top of what is left to be at the mouth, tipped as it is there.
+        const reach = this.biteReach(kind);
+        const mouth = eyes ? EAT.mouthEyes : EAT.mouth;
+        this.mouthAt.set(mouth.x, mouth.y - reach * Math.cos(full), mouth.z - reach * Math.sin(full));
+        hand.lerp(this.mouthAt, up);
+      }
+      const since = this.biteSince;
+      if (since !== null && since >= BITE.at && !eyes) {
+        const after = since - BITE.at;
+        const nod = after < EAT.nodTime ? Math.sin((after / EAT.nodTime) * Math.PI) : 0;
+        const chewing = after >= EAT.nodTime && since < BITE.lower ? Math.max(0, Math.sin(((after - EAT.nodTime) / EAT.chewTime) * Math.PI * 2)) : 0;
+        this.biteNod = EAT.nod * nod + EAT.chew * chewing;
+      }
+    }
     // Up with the sticks of an offering, from where the tool is held (or from there with nothing held), and back
     // down to the tool once they are planted.
     const raised = offering ? smoothstepJs(0, OFFER_RAISE, this.offering ?? 0) : 1 - smoothstepJs(0, OFFER_LOWER, this.sincePlanted);
@@ -1075,7 +1158,16 @@ export class Walker {
     else this.heldPlane.rotation.set(PLANE_ON_HAND.tilt, 0, 0);
     this.heldTicket.visible = !offering && holding === "ticket";
     this.heldReel.visible = !offering && holding === "kite";
+    this.heldTanghulu.visible = !offering && holding === "tanghulu";
+    this.heldPotato.model.visible = !offering && holding === "sweetPotato";
     return lean;
+  }
+
+  /** How far the bite point of the treat in hand is from the hand, along it (m): the top of the highest hawthorn left, or the cut. */
+  private biteReach(treat: WalkTreat): number {
+    const left = Math.max(1, this.treatLeft);
+    if (treat === "tanghulu") return TANGHULU.first + TANGHULU.spacing * (Math.min(left, TANGHULU.berries) - 1) + TANGHULU.radius * 0.88;
+    return this.heldPotato.top(left);
   }
 
   /** Puts the tools where the hand is, turned with the walker but never squashed or stretched with them. */

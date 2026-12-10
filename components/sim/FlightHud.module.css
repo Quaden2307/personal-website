@@ -597,10 +597,21 @@
   block-size: 40px;
 }
 
-/* On a phone Roblox's hotbar has three squares. */
+/*
+ * On a phone Roblox's hotbar has three squares, and an inventory screen for any more tools. This backpack has no such
+ * screen and a walker carries four tools at most, so a phone has four squares (PHONE_HOTBAR_SLOTS in
+ * sim/walk/backpack.ts). Where the screen is narrow, as a phone held upright, they narrow from Roblox's 60 pixels to
+ * leave the hotbar, in the middle of the bottom, clear of the jump button at the bottom right.
+ */
 @media (hover: none) and (pointer: coarse) and (max-width: 1023.98px) {
   .slot[data-beyond-phone] {
     display: none;
+  }
+
+  .slot {
+    --slot: min(60px, calc((100vw - 2 * (max(1.5rem, env(safe-area-inset-right)) + 4.6rem + 4px) - 15px) / 4));
+    inline-size: var(--slot);
+    block-size: var(--slot);
   }
 }
 

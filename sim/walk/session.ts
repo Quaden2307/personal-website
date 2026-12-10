@@ -28,7 +28,7 @@
  */
 import type { SoundScene } from "../audio/sound";
 import type { Pilot, Sim } from "../core/sim";
-import type { SolidBox, Vec3Tuple, WalkLight, WalkToPlane } from "../core/types";
+import type { SolidBox, Vec3Tuple, WalkLight, WalkToPlane, WalkTreat } from "../core/types";
 import type { FlightSession } from "../flight/session";
 import type { LookInput, WalkKeys } from "../input/controls";
 import { WalkCamera } from "./camera";
@@ -53,6 +53,7 @@ import { emoteCommand, EMOTES, type ChatEmote } from "./emotes";
 import { PROMPT_REACH, PromptHold, ROOT_HEIGHT, type HoldPhase } from "./hold";
 import { bubbleLook, Voices, WALKER } from "./voices";
 import { Talk, type TalkView } from "./talk";
+import { Treat, TREAT_KINDS, TREAT_REACTIONS, type TreatStep } from "./treats";
 import { Walker, type WalkerPose } from "./walker";
 import { RESPAWN, Wreck, WRECK_REACTIONS, type WreckPose } from "./wreck";
 
@@ -267,6 +268,13 @@ export interface WalkDebugHandle {
   shoulder(way: 1 | -1): void;
   /** What a click of the held mouse, a tap at `at` (x and y from -1 to 1 across and up the view) or R2 does (WalkSession.activate). */
   activate(at?: { x: number; y: number } | null): void;
+  /**
+   * The treat the walker carries (sim/walk/treats.ts), or null: which, how many bites are left of how many, and how far
+   * into a bite they are (s from its click, null with none under way).
+   */
+  treat(): { kind: WalkTreat; left: number; bites: number; biting: number | null } | null;
+  /** Hands the walker treat `kind` as a conversation's choice does (WalkDialogChoice.gives): false with one still carried. */
+  give(kind: WalkTreat): boolean;
   /**
    * The paper planes about: where each is and where it was thrown from (m), how fast it goes (m/s), whether it is
    * gliding, falling or resting, how long since it was thrown (s), and how much of it shows (1, fading to 0).
@@ -486,6 +494,8 @@ const KITE_REACTIONS = {
  * plane toward the start, `speed` m/s and up to `gust` more, coming and going slowly.
  */
 const KITE_BREEZE = { speed: 3.5, gust: 2.5 } as const;
+/** How long after a treat is handed over the seller's box beeps, paid (s): the time it takes to hold a phone to the card. */
+const PAY_BEEP = 0.9;
 
 export class WalkSession implements Pilot {
   private readonly walker: Walker;
@@ -593,6 +603,11 @@ export class WalkSession implements Pilot {
   private huntClock = 0;
   /** Someone near is to remark on the envelope just found: when (on the hunt's clock), and where the walker found it; or null. */
   private findRemark: { at: number; x: number; z: number; line: string } | null = null;
+  /** The treat the walker carries (treats.ts), one at a time, and how many treats have been remarked on so far. */
+  private treat: Treat | null = null;
+  private treatRemarks = 0;
+  /** Seconds until the seller's box beeps for a treat just handed over, paid for by scanning its card; null with none to come. */
+  private payBeep: number | null = null;
   /** Roblox's Shift Lock was switched on (`toggleShiftLock`); `shiftLocked` says whether it is in force. */
   private shiftLock = false;
   /** How far over the walker's shoulder the camera was last asked to look from (m): Shift Lock's offset, or 0. */
@@ -668,7 +683,7 @@ export class WalkSession implements Pilot {
     this.cat = new Cat(sim.scene);
     this.cat.visible = this.walker.avatar.pet !== "none";
     this.voices = new Voices(route.voices ?? []);
-    this.talk = new Talk(this.voices, route.voices ?? []);
+    this.talk = new Talk(this.voices, route.voices ?? [], (treat) => this.giveTreat(treat));
     this.talkers = (route.voices ?? []).filter((voice) => voice.dialog && voice.dialog.prompt.trim().length > 0).length;
     this.badges = new Badges(browserStore(BADGES_KEY), (badge) => this.listener.onBadge?.(badge));
     this.backpack.add("paperPlane");
@@ -881,7 +896,8 @@ export class WalkSession implements Pilot {
   /**
    * What a click of the held mouse, a tap on the view or R2 does, as with a Roblox tool: with the paper plane held
    * it is thrown, at whatever is in the middle of the view or where the finger tapped (`at`: x and y from -1 to 1
-   * across and up the view); with the kite held its line is tugged; with the ticket held it is shown. With nothing
+   * across and up the view); with the kite held its line is tugged; with the ticket held it is shown; with a treat
+   * held a bite is taken (treats.ts). With nothing
    * held a click is what E does (`use`), and a tap nothing. Only on foot, and not while the walker is offering
    * incense, with the sticks in their hand.
    */
@@ -891,6 +907,7 @@ export class WalkSession implements Pilot {
     if (held === "paperPlane") this.throwPlane(at);
     else if (held === "kite") this.tugKite();
     else if (held === "ticket") this.showTicket();
+    else if (held === "tanghulu" || held === "sweetPotato") this.biteTreat();
     else if (at === null) this.use();
   }
 
@@ -1105,6 +1122,7 @@ export class WalkSession implements Pilot {
     // A shoulder button pressed a moment ago, unless the other came with it (Backpack.shoulder).
     this.backpack.tick(performance.now() / 1000);
     if (this.backpack.turn !== this.backpackSeen) this.backpackChanged();
+    this.eatTreat(frameSeconds);
     this.walker.update(pose, this.route.floor, frameSeconds);
     this.walker.shield(this.forceField, frameSeconds);
     // The sticks are planted once the bows are done, or as soon as they stop (the walker moving or jumping, say).
@@ -1350,8 +1368,11 @@ export class WalkSession implements Pilot {
     this.setOffAt = null;
     this.stage = "walking";
     this.ticket = false;
-    // As a Roblox character comes back with what the StarterPack gives, and nothing in hand.
+    // As a Roblox character comes back with what the StarterPack gives, and nothing in hand: no ticket, no treat.
     this.backpack.remove("ticket");
+    if (this.treat) this.backpack.remove(this.treat.kind);
+    this.treat = null;
+    this.payBeep = null;
     this.backpack.putAway();
     this.backpackChanged();
     this.paperPlanes.clear();
@@ -1645,6 +1666,86 @@ export class WalkSession implements Pilot {
   }
 
   /**
+   * A treat handed over in a conversation (WalkDialogChoice.gives, as a Roblox shop hands over a tool on
+   * DialogChoiceSelected): it goes into the lowest empty slot of the backpack, and into the walker's hand if that is
+   * empty, as a game hands a tool straight to the hand with Humanoid:EquipTool; the seller's box beeps a moment later,
+   * paid. False with a treat still carried, one at a time, or nowhere to put it.
+   */
+  private giveTreat(kind: WalkTreat): boolean {
+    if (this.stage !== "walking" || this.wreck || this.treat !== null) return false;
+    if (!this.backpack.add(kind)) return false;
+    this.treat = new Treat(kind);
+    if (this.backpack.held === null) this.backpack.equip(kind);
+    this.walker.eat(this.treat.remaining, null);
+    this.backpackChanged();
+    this.payBeep = PAY_BEEP;
+    return true;
+  }
+
+  /** A click with a treat in hand: a bite begins, if the last is over (Treat.bite), and any dance stops for it. */
+  private biteTreat(): void {
+    const treat = this.treat;
+    if (!treat || this.backpack.held !== treat.kind || !treat.bite()) return;
+    this.walker.emote(null);
+    this.sim.requestFrame();
+  }
+
+  /**
+   * The treat carried, each frame: the bite under way moves on, heard as it is taken (a crunch of sugar, or the soft
+   * bite of a sweet potato), and the first bite of each treat remarked on by someone near; once the last is eaten and
+   * the hand back down, the treat is gone from the backpack, as a food tool is Destroyed. A treat put away mid-bite
+   * leaves the bite where it was. And the seller's box beeps once a treat has been paid for.
+   */
+  private eatTreat(dt: number): void {
+    if (this.payBeep !== null) {
+      this.payBeep -= dt;
+      if (this.payBeep <= 0) {
+        this.payBeep = null;
+        this.flight.sound.play("paid");
+      }
+    }
+    const treat = this.treat;
+    if (!treat) return;
+    let step: TreatStep;
+    if (this.backpack.held === treat.kind) step = treat.step(dt);
+    else step = treat.cancel();
+    if (step === "bitten") {
+      this.flight.sound.play(treat.kind === "tanghulu" ? "crunch" : "munch", treat.remaining / treat.bites);
+      if (treat.remaining === treat.bites - 1) this.remarkOnTreat();
+      this.sim.requestFrame();
+    } else if (step === "finished") {
+      this.treat = null;
+      this.backpack.remove(treat.kind);
+      this.backpackChanged();
+      this.badges.ate(treat.kind, TREAT_KINDS.length);
+      return;
+    }
+    this.walker.eat(treat.remaining, treat.biteTime);
+    if (treat.biteTime !== null) this.sim.requestFrame();
+  }
+
+  /** Whoever is nearest the walker, within TREAT_REACTIONS.near and not talking with them, says something of the treat they have started on. */
+  private remarkOnTreat(): void {
+    const voices = this.route.voices ?? [];
+    const s = this.state;
+    let nearest = -1;
+    let best: number = TREAT_REACTIONS.near;
+    for (let i = 0; i < voices.length; i++) {
+      if (this.talk.with === i) continue;
+      const head = voices[i].head;
+      const away = Math.hypot(head[0] - s.x, head[2] - s.z);
+      if (away < best) {
+        best = away;
+        nearest = i;
+      }
+    }
+    if (nearest < 0) return;
+    const lines = TREAT_REACTIONS.lines;
+    this.voices.speak(nearest, lines[this.treatRemarks++ % lines.length]);
+    this.passBubbles();
+  }
+
+  /**
    * Where on the view a click, a controller's R2 or anything else without a spot of its own throws a paper plane (x
    * and y from -1 to 1 across and up it): through the walker's eyes the middle of the view, and from behind them
    * AIM_SHOULDER to the right of their head, wherever the camera is. Writes into `out` and returns it.
@@ -1825,6 +1926,7 @@ export class WalkSession implements Pilot {
     if (held === "paperPlane") this.throwPlane(null, this.aimTo.set(at[0], at[1], at[2]));
     else if (held === "kite") this.tugKite();
     else if (held === "ticket") this.showTicket();
+    else if (held === "tanghulu" || held === "sweetPotato") this.biteTreat();
   }
 
   /** Click to Move, each frame: the trail's dots, sized for how far they are from the camera, and the marker's clock. */
@@ -2560,6 +2662,8 @@ export class WalkSession implements Pilot {
       select: (slot) => this.selectSlot(slot),
       shoulder: (way) => this.shoulder(way),
       activate: (at) => this.activate(at ?? null),
+      treat: () => (this.treat ? { kind: this.treat.kind, left: this.treat.remaining, bites: this.treat.bites, biting: this.treat.biteTime } : null),
+      give: (kind) => this.giveTreat(kind),
       planes: () =>
         this.paperPlanes.planes.map(({ id, x, y, z, vx, vy, vz, flight, age, shown, from }) => ({
           id,
