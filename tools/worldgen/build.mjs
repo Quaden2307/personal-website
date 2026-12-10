@@ -85,8 +85,9 @@ const chunks = [
 // through it, so its collision data is sampled more closely than a cliff block's, and as closely upward
 // as across; the layout stands it as it is baked, so its upward distances need no squashing. Seen from the
 // plaza, a shrub stuck to a sheer wall with a few triangles to it reads as a dark scrap of paper: the gate
-// keeps none of those (`crackPlants`, see lib/canopy.mjs), so that its green grows on ledges and on top, as
-// in the photo, and its plants' triangles go to what shows (`buriedPlants`, see lib/shape.mjs).
+// keeps none of those but in the bands of green it gives along its beds and over its tops (`crackPlants`,
+// see lib/canopy.mjs, and `plantBand` in lib/gate.mjs), so that its green runs as it does in the photo, and
+// its plants' triangles go to what shows (`buriedPlants`, see lib/shape.mjs).
 const gate = {
   id: "gate",
   kind: "gate",

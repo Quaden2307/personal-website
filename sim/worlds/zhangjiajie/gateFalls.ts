@@ -1,7 +1,7 @@
 import * as THREE from "three/webgpu";
 import { abs, attribute, float, mix, mx_noise_float, positionLocal, sin, smoothstep, sqrt, uniform, vec3 } from "three/tsl";
 import type { CollisionField } from "../../core/types";
-import { FOOT, faceAt, slopeHeight, toWorld } from "./gate";
+import { FALLS_OUTLET, FOOT, faceAt, slopeHeight, toWorld } from "./gate";
 import { offerStudy } from "./gateMaterials";
 
 /**
@@ -22,8 +22,8 @@ import { offerStudy } from "./gateMaterials";
 
 /** Where the water comes out (gate frame x; world y), and the veil's shape. */
 const FALLS = {
-  x: -52,
-  lip: FOOT + 85,
+  x: FALLS_OUTLET.x,
+  lip: FOOT + FALLS_OUTLET.height,
   /** How wide the veil is at the crack, metres, and how much wider it grows for each metre it falls. */
   width: 2.6,
   spread: 0.1,

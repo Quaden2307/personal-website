@@ -24,13 +24,21 @@ import { createNoise, clamp, hash3, lerp, smin, smoothstep } from "./noise.mjs";
  * @property {number} flat   How flat and well supported the spot is, 0..1.
  * @property {number} [lift] How far the crown is raised above its usual height, for trees that stand taller than their neighbours.
  * @property {boolean} [sheer] A shrub rooted in a crack of a sheer wall (not on a ledge, the ground or the skirt).
+ * @property {number} [band] Where the shape says where its walls are green (`plantBand`): how far in that green the plant stands, 0..1.
  */
 
 const RING = Array.from({ length: 8 }, (_, i) => [Math.cos((i / 8) * Math.PI * 2), Math.sin((i / 8) * Math.PI * 2)]);
+/** Ground with at least this share of rock round it is broad (a summit, a wide shelf), not a narrow ledge. */
+const BROAD = 0.75;
+/** How much fuller a shrub grows in the middle of a band of green than on its own. */
+const BAND_GROWTH = 1.35;
+/** A spot with rock within WALL_OVER metres of the point OPEN_ABOVE metres over it is a ledge on a wall, not a top. */
+const OPEN_ABOVE = 6;
+const WALL_OVER = 3.6;
 
 /**
  * @param {{positions: Float32Array, indices: Uint32Array}} mesh  The full-detail rock mesh.
- * @param {{sdf: Function, skirtTop: number, height: number, spec?: {treeScale?: number, wallPlants?: number, crackPlants?: number, forestScale?: number, topTrees?: number}}} pillar
+ * @param {{sdf: Function, skirtTop: number, height: number, plantBand?: (x: number, y: number, z: number) => number, spec?: {treeScale?: number, wallPlants?: number, crackPlants?: number, forestScale?: number, topTrees?: number}}} pillar
  * @param {ReturnType<import("./rng.mjs").createRng>} rng
  * @param {number} noiseSeed
  * @returns {Site[]}
@@ -99,15 +107,23 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
       const y = positions[a + 1] + uy * s + vy * w;
       const z = positions[a + 2] + uz * s + vz * w;
 
+      // A shape may say itself where its walls are green (the gate: in bands along its beds, as in the photo
+      // of the real one), 0 to 1; -1 where it does not.
+      const band = pillar.plantBand ? pillar.plantBand(x, y, z) : -1;
       if (!ground) {
-        // Shrubs on the walls gather where water does: in the clefts between columns, and
-        // in patches that run down the wall. Between the patches the rock is bare.
-        const out = 2.2 / len;
-        const cleft = 1 - smoothstep(0.7, 1.9, pillar.sdf(x + nx * out, y + ny * out, z + nz * out));
-        // Plants hang on the walls in long patches, as they do in the photos: whole strips of
-        // a tower are green, the rock between them bare.
-        const patch = smoothstep(-0.25, 0.3, noise.noise3(x / 14 + 5.1, y / 30, z / 14));
-        const suits = Math.min(1, 0.18 + 0.6 * cleft + 0.9 * patch) * (up > 0.25 ? 1 : 0.75) * wallPlants;
+        let suits;
+        if (band >= 0) {
+          suits = band * wallPlants;
+        } else {
+          // Shrubs on the walls gather where water does: in the clefts between columns, and
+          // in patches that run down the wall. Between the patches the rock is bare.
+          const out = 2.2 / len;
+          const cleft = 1 - smoothstep(0.7, 1.9, pillar.sdf(x + nx * out, y + ny * out, z + nz * out));
+          // Plants hang on the walls in long patches, as they do in the photos: whole strips of
+          // a tower are green, the rock between them bare.
+          const patch = smoothstep(-0.25, 0.3, noise.noise3(x / 14 + 5.1, y / 30, z / 14));
+          suits = Math.min(1, 0.18 + 0.6 * cleft + 0.9 * patch) * (up > 0.25 ? 1 : 0.75) * wallPlants;
+        }
         if (rng() > suits) continue;
       }
 
@@ -116,6 +132,9 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
       for (const [dx, dz] of RING) if (pillar.sdf(x + dx * 3.4, y - 1.6 - (skirt ? 3 : 0), z + dz * 3.4) < 0) support++;
       support /= 8;
       const flat = clamp((up - 0.25) / 0.5, 0, 1) * support;
+      // Where the shape says where the green is, a narrow ledge's trees keep to it too; broad ground keeps its
+      // own, and so does the top of a column, however narrow: a ledge has its wall close over it, a top has not.
+      if (band >= 0 && ground && !skirt && support < BROAD && pillar.sdf(x, y + OPEN_ABOVE, z) < WALL_OVER && rng() > band) continue;
 
       // Bare patches: tops are mostly covered, but not completely.
       const patch = noise.noise3(x / 21, y / 30, z / 21);
@@ -131,6 +150,8 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
       else if (ground) r = lerp(1.9, 4.4, Math.pow(support, 1.3)) * rng.range(0.75, 1.25) * treeScale * topTrees;
       else if (up > 0.25) r = rng.range(1.3, 2.8) * treeScale;
       else r = rng.range(1.0, 2.2) * treeScale;
+      // In a band of green the shrubs grow fuller, and run together into one mass.
+      if (band > 0 && !ground) r *= lerp(1, BAND_GROWTH, band);
 
       // Conifers: dark, pointed trees. They take the exposed rims of the tops, where they
       // stand against the sky, and grow in stands here and there through the forest.
@@ -148,7 +169,7 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
         // shade on the ledges: in the photos the plants on the pillars are a darker green than
         // the forest below.
         const hue = skirt ? 0.4 + rng() * 0.6 : 0.12 + rng() * 0.6;
-        candidates.push({ x, y, z, r, ry: r * (ground ? rng.range(0.9, 1.25) : rng.range(0.85, 1.2)), lift, kind, hue, flat, sheer: !ground && up <= 0.25 && !skirt });
+        candidates.push({ x, y, z, r, ry: r * (ground ? rng.range(0.9, 1.25) : rng.range(0.85, 1.2)), lift, kind, hue, flat, sheer: !ground && up <= 0.25 && !skirt, ...(band >= 0 ? { band } : {}) });
       }
     }
   }
@@ -196,8 +217,9 @@ export function findSites(mesh, pillar, rng, noiseSeed) {
     else cells.set(key, [site]);
   }
   // The shrubs on the sheer walls are thinned last, by a hash of where each stands rather than by the random
-  // numbers above, so that every other plant stays just where it would be.
-  if (crackPlants < 1) return kept.filter((site) => !site.sheer || hash3(Math.floor(site.x * 8), Math.floor(site.y * 8), Math.floor(site.z * 8), 7121) < crackPlants);
+  // numbers above, so that every other plant stays just where it would be. One well inside a band of green is
+  // part of its mass, not a scrap on bare rock, and stays.
+  if (crackPlants < 1) return kept.filter((site) => !site.sheer || (site.band ?? 0) > 0.5 || hash3(Math.floor(site.x * 8), Math.floor(site.y * 8), Math.floor(site.z * 8), 7121) < crackPlants);
   return kept;
 }
 

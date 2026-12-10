@@ -16,7 +16,7 @@
  * measurements both sides share): x across the arch, z along it with the plaza toward +z, and
  * y up from FOOT, the height of the plateau's ground around it.
  */
-import { FLOOR, FOOT, MOUNTAIN as FOOTPRINT, PASSAGE, ROCK_UNDER, faceAt, forest, slopeHeight, toWorld } from "../../../sim/worlds/zhangjiajie/gate.ts";
+import { FALLS_OUTLET, FLOOR, FOOT, MOUNTAIN as FOOTPRINT, PASSAGE, ROCK_UNDER, faceAt, forest, slopeHeight, toWorld } from "../../../sim/worlds/zhangjiajie/gate.ts";
 import { clamp, createNoise, lerp, smax, smin, smoothstep } from "./noise.mjs";
 import { createPillar } from "./pillar.mjs";
 import { hashString, mix32 } from "./rng.mjs";
@@ -39,6 +39,26 @@ const CROWN = FLOOR_Y + PASSAGE.wall + PASSAGE.top;
  * faces, where the joints still show as clefts about that deep.
  */
 const PLUG = { above: 6, uneven: 4, tall: 28, beside: 60, inside: 6 };
+/**
+ * The green on the mountain's walls. In the photo of the real gate it runs in bands along the beds of the rock,
+ * which dip away from the arch on either side, with bare grey walls between them; scattered evenly over the
+ * walls instead, the plants read from the plaza as dark spots. Bands every `spacing` metres up the wall, the
+ * lower `thick` of each green, dipping `dip` (rise over run) away from the arch, their lines wandering up and
+ * down by up to `wander` metres, and broken off here and there, so that about a third of their length is bare.
+ */
+const BANDS = { spacing: 32, thick: 0.5, dip: 0.45, wander: 7 };
+/**
+ * The mountain's tops are green all over, as in the photo, and so are the walls just under their rims: wherever
+ * the rock is more than `open` metres from the point `above` metres over a spot (fully green from there, none
+ * below two thirds of it).
+ */
+const CAP = { above: 20, open: 15 };
+/**
+ * The waterfall's way down the face (FALLS_OUTLET) is kept clear of the bands: a crown in it would be a ledge
+ * the water lands on. Clear for `clear` metres either side of its line where it leaves the rock, and wider by
+ * `spread` for each metre it falls, as its veil does; the plants come back over `fade` metres beyond that.
+ */
+const FALLS_CLEAR = { clear: 10, spread: 0.06, fade: 6 };
 
 /**
  * @param {object} spec  The gate's entry in the bake (its tree and grid settings).
@@ -157,6 +177,20 @@ export function createGateSolid(spec, seed) {
         if (site.y < FLOOR_Y + 6 || Math.abs(site.z) < 22) return false;
       }
       return true;
+    },
+    /** How far a spot on the mountain lies in one of its bands of green (see BANDS), 0 to 1: where its walls bear plants. */
+    plantBand(x, y, z) {
+      const along = (y + BANDS.dip * Math.abs(x) + BANDS.wander * noise.noise2(x / 55 + 4.7, z / 55 - 2.2)) / BANDS.spacing;
+      const through = along - Math.floor(along);
+      const edge = 0.08;
+      const inBand = smoothstep(0, edge, through) * (1 - smoothstep(BANDS.thick - edge, BANDS.thick, through));
+      // Broken off where a gradient noise is low: it lies below -0.1 over about a third of space.
+      const kept = smoothstep(-0.1, 0.15, noise.noise3(x / 38 - 1.9, y / 26 + 6.4, z / 38 + 3.3));
+      const fallen = Math.max(0, FALLS_OUTLET.height - y);
+      const clear = FALLS_CLEAR.clear + FALLS_CLEAR.spread * fallen;
+      const falls = z > 0 && y < FALLS_OUTLET.height + 6 ? smoothstep(clear, clear + FALLS_CLEAR.fade, Math.abs(x - FALLS_OUTLET.x)) : 1;
+      const cap = smoothstep(CAP.open * (2 / 3), CAP.open, shape(x, y + CAP.above, z, false));
+      return Math.max(inBand * kept, cap) * falls;
     },
     /** The slope's rock is forest floor, mossed over (1), where the rest of the rock is as bare as its plants leave it (0). */
     cover(x, y, z) {

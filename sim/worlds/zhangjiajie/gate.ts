@@ -42,6 +42,12 @@ export const FOOT = 338;
  */
 export const MOUNTAIN = { offsetX: -15, radiusU: 110, radiusV: 36 } as const;
 
+/**
+ * Where the waterfall on the cliff left of the stairs (gateFalls.ts) comes out of the rock: `x` across in the
+ * gate's frame, `height` metres above FOOT. The bake keeps the plants on the face below it out of the water's way.
+ */
+export const FALLS_OUTLET = { x: -52, height: 85 } as const;
+
 const cosH = Math.cos(HEADING);
 const sinH = Math.sin(HEADING);
 
