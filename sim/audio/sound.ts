@@ -20,7 +20,9 @@
  * thumping down. A red envelope found rings a quick run of bells going up,
  * over the rustle of its paper. The kite's reel clicks as its line runs off
  * or is wound in, and a tug on the line twangs it. A capture of the view
- * clicks like a camera's shutter.
+ * clicks like a camera's shutter. The wind bells under the gate's eaves
+ * ring as their clappers strike them, and the walker sits down on a seat
+ * with a soft thump.
  * In the air the plane's engine follows the throttle and the
  * speed, every vehicle has the wind, rising with the airspeed, and rock
  * scrapes or crashes.
@@ -48,13 +50,14 @@ interface Voice {
  * The one-off sounds, by name, and what the number played with each means: for "step" how fast the walker goes,
  * 0 at a walk to 1 at a run; for "land" the speed they come down at (m/s); for "scrape" and "crash" the vehicle's
  * speed (m/s); for "paper", a paper plane coming down or striking something, "meow", and "bonk" and "thump", the
- * walker's head and body striking the floor as they fall apart, how loud, 0 to 1; for "reel", the kite's line
- * running off its reel or onto it, how long it runs, 0 to 1 (a second and a half). The others take none.
+ * walker's head and body striking the floor as they fall apart, and "bell", a wind bell's clapper striking it, how
+ * loud, 0 to 1; for "reel", the kite's line running off its reel or onto it, how long it runs, 0 to 1 (a second and a
+ * half). The others take none.
  */
-export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper" | "light" | "bowl" | "meow" | "purr" | "oof" | "bonk" | "thump" | "find" | "reel" | "tug" | "shutter";
+export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper" | "light" | "bowl" | "meow" | "purr" | "oof" | "bonk" | "thump" | "find" | "reel" | "tug" | "shutter" | "bell";
 
 /** The one-off sounds, for a script to go through. */
-export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper", "light", "bowl", "meow", "purr", "oof", "bonk", "thump", "find", "reel", "tug", "shutter"];
+export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper", "light", "bowl", "meow", "purr", "oof", "bonk", "thump", "find", "reel", "tug", "shutter", "bell"];
 
 /** What the steady sounds should be doing, as the walk and the flight say each frame. */
 export interface SoundScene {
@@ -326,6 +329,37 @@ function playBowl(voice: Voice): void {
 }
 
 /**
+ * A small bronze wind bell under a temple's eave, its clapper striking the inside of its lip: a bright tick of metal on
+ * metal, then the bell's ring, four partials as far apart as a small cast bell's are (not harmonics of one note), the
+ * higher dying sooner, each two tones a few hertz apart so that the ring shimmers as it dies away. No two bells are
+ * cast alike, so each strike is a little higher or lower than the last. `strength` 0 to 1, by how hard the clapper
+ * struck and how far off the bell is.
+ */
+const BELL = {
+  pitch: 1250,
+  spread: 0.08,
+  partials: [
+    [1, 0.03, 3, 2.1],
+    [2.43, 0.017, 1.8, 3.3],
+    [4.32, 0.0085, 0.9, 4.6],
+    [6.37, 0.0042, 0.45, 6.1],
+  ],
+} as const;
+
+function playBell(voice: Voice, strength: number): void {
+  const loud = clamp(strength, 0, 1);
+  if (loud <= 0.01) return;
+  const pitch = BELL.pitch * (1 + (Math.random() * 2 - 1) * BELL.spread);
+  noiseBand(voice, voice.out, 6500, 1.4, 0.03 * loud, 0.0005, 0.012, 0.02);
+  for (const [ratio, level, decay, beat] of BELL.partials) {
+    const note = pitch * ratio;
+    const ring = envelope(voice, voice.out, level * loud, 0.002, decay);
+    tone(voice, ring, "sine", note, note, 0, decay + 0.1);
+    tone(voice, ring, "sine", note + beat, note + beat, 0, decay + 0.1);
+  }
+}
+
+/**
  * A cat's meow, "mi-a-ow": a buzzing voice (a sawtooth wave) that rises in pitch and falls again, sung through two
  * bands that move as a mouth does opening from "ee" to "ah" and closing to "oo", with a breath of noise as it starts.
  * `strength` 0 to 1, by how far off it is. Each is a little higher or lower and longer or shorter than the last.
@@ -544,6 +578,7 @@ function play(name: SoundName, voice: Voice, value: number): boolean {
   else if (name === "reel") playReel(voice, value);
   else if (name === "tug") playTug(voice);
   else if (name === "shutter") playShutter(voice);
+  else if (name === "bell") playBell(voice, value);
   else playCrash(voice, value);
   return true;
 }

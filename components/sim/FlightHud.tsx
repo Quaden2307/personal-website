@@ -237,6 +237,8 @@ function EmoteWheel({
 
 /** How long the line over the hotbar that says what a tool just taken out does stays up (ms). */
 const TOOL_NOTE_TIME = 3500;
+/** How long the line that says how to get up stays up after the walker sits down on a seat (ms). */
+const SEAT_NOTE_TIME = 3500;
 
 /** What doing something with each tool takes, with the mouse, with a finger and on a controller. */
 const TOOL_USES: Record<ToolId, { pointer: string; touch: string; pad: string }> = {
@@ -620,9 +622,9 @@ function ShiftLockCursor() {
 
 /**
  * The controls on foot, which are Roblox's, for keys and for a finger as in ControlsList. `shiftLock`: Roblox's Shift
- * Lock Switch is on, so Shift is Shift Lock's rather than a run's.
+ * Lock Switch is on, so Shift is Shift Lock's rather than a run's. `seats`: the walk has seats to sit on.
  */
-function WalkControlsList({ paused = false, shiftLock = false }: { paused?: boolean; shiftLock?: boolean }) {
+function WalkControlsList({ paused = false, shiftLock = false, seats = false }: { paused?: boolean; shiftLock?: boolean; seats?: boolean }) {
   return (
     <>
       <dl className={`${styles.controls} ${styles.pointerOnly}`}>
@@ -652,6 +654,14 @@ function WalkControlsList({ paused = false, shiftLock = false }: { paused?: bool
             <dt>Run</dt>
             <dd>
               <Key>Shift</Key>
+            </dd>
+          </>
+        )}
+        {seats && (
+          <>
+            <dt>Sit</dt>
+            <dd>
+              Walk into a seat, or jump onto one. <Key>Space</Key> gets you up.
             </dd>
           </>
         )}
@@ -690,6 +700,12 @@ function WalkControlsList({ paused = false, shiftLock = false }: { paused?: bool
         <dd>Pinch. All the way in is first person.</dd>
         <dt>Jump</dt>
         <dd>The button at the bottom right.</dd>
+        {seats && (
+          <>
+            <dt>Sit</dt>
+            <dd>Walk into a seat, or jump onto one. The jump button gets you up.</dd>
+          </>
+        )}
         <dt>Use</dt>
         <dd>Tap the button that appears at the ticket booth and at the plane.</dd>
         <dt>Tools</dt>
@@ -718,7 +734,7 @@ function WalkControlsList({ paused = false, shiftLock = false }: { paused?: bool
  * The controls on a game controller, which replace the lists for keys and for a finger while one is being played
  * with: on foot Roblox's, in the air ours. Buttons are named as on an Xbox controller, as Roblox names them.
  */
-function PadControlsList({ walking, hovers }: { walking: boolean; hovers: boolean }) {
+function PadControlsList({ walking, hovers, seats = false }: { walking: boolean; hovers: boolean; seats?: boolean }) {
   if (walking) {
     return (
       <dl className={styles.controls} data-sim-pad-controls>
@@ -738,6 +754,14 @@ function PadControlsList({ walking, hovers }: { walking: boolean; hovers: boolea
         <dd>
           Hold <Key>L2</Key>, or <Key>R2</Key> with nothing in hand
         </dd>
+        {seats && (
+          <>
+            <dt>Sit</dt>
+            <dd>
+              Walk into a seat, or jump onto one. <Key>A</Key> gets you up.
+            </dd>
+          </>
+        )}
         <dt>Use</dt>
         <dd>
           <Key>X</Key>, at the ticket booth and at the plane
@@ -1019,6 +1043,8 @@ export default function FlightHud({
   // looking around, a ring in the middle of the view where a click throws it.
   const [slots, setSlots] = useState<SlotView[]>(() => walk?.backpackView() ?? []);
   const [toolNote, setToolNote] = useState<{ id: ToolId; at: number } | null>(null);
+  // For a moment after the walker sits down on a seat, a line that says how to get up: when they sat, or null.
+  const [seatNote, setSeatNote] = useState<number | null>(null);
   const heldRef = useRef<ToolId | null>(null);
   const aimRef = useRef<HTMLDivElement>(null);
   const lockRef = useRef<HTMLDivElement>(null);
@@ -1457,8 +1483,12 @@ export default function FlightHud({
           heldRef.current = held;
           setSlots(next);
         }
-        else if (event === "boarding") move("boarding");
-        else if (event === "boarded") {
+        else if (event === "seated") setSeatNote(performance.now());
+        else if (event === "stood") setSeatNote(null);
+        else if (event === "boarding") {
+          move("boarding");
+          setSeatNote(null);
+        } else if (event === "boarded") {
           move("flying");
           setFallen(false);
         } else if (event === "fallen") setFallen(true);
@@ -1467,6 +1497,7 @@ export default function FlightHud({
           setTicket(false);
           setTuningOpen(false);
           setFallen(false);
+          setSeatNote(null);
         }
       },
     });
@@ -1792,6 +1823,12 @@ export default function FlightHud({
     return () => window.clearTimeout(timer);
   }, [toolNote]);
 
+  useEffect(() => {
+    if (seatNote === null) return;
+    const timer = window.setTimeout(() => setSeatNote(null), SEAT_NOTE_TIME);
+    return () => window.clearTimeout(timer);
+  }, [seatNote]);
+
   // Speed, height, the fades, the walk's prompt, the pointer and a finger's stick, once per frame and only when they change.
   useEffect(() => {
     const readout: FlightReadout = { speed: 0, altitude: 0, heading: 0, throttle: 0, fade: 0, edge: 0 };
@@ -2038,6 +2075,10 @@ export default function FlightHud({
   // What the tool just taken out does goes over the hotbar, over what can be done here if that is up too, and in place
   // of the key hints.
   const toolNoteShown = hotbarShown && toolNote !== null;
+  // How to get up from a seat goes where a tool's note does, unless one is up.
+  const seatNoteShown = phase === "running" && stage === "walking" && !fallen && !talk?.choices && !toolNoteShown && seatNote !== null;
+  // Seats are mentioned only where the walk has any.
+  const seatsHere = (walk?.seatCount ?? 0) > 0;
   // The captures on the pause menu, on foot and in the air, as Roblox's menu has them.
   const captureList = (
     <CaptureList
@@ -2403,6 +2444,23 @@ export default function FlightHud({
         </p>
       )}
 
+      {seatNoteShown && (
+        <p key={seatNote} className={styles.toolNote} data-sim-seat-note data-over-prompt={prompt === "needTicket" ? "" : undefined} aria-live="polite">
+          {usingPad ? (
+            <span>
+              <Key>A</Key> gets you up
+            </span>
+          ) : (
+            <>
+              <span className={styles.pointerOnly}>
+                <Key>Space</Key> gets you up
+              </span>
+              <span className={styles.touchOnly}>The jump button gets you up</span>
+            </>
+          )}
+        </p>
+      )}
+
       {phase === "running" && flying && usingPad && (
         <p className={styles.hints} data-on={hintsShown} data-above="readout" aria-hidden="true">
           <span>Left stick steers</span>
@@ -2444,7 +2502,7 @@ export default function FlightHud({
         </p>
       )}
 
-      {phase === "running" && stage === "walking" && prompt === null && !talk?.choices && !toolNoteShown && usingPad && (
+      {phase === "running" && stage === "walking" && prompt === null && !talk?.choices && !toolNoteShown && !seatNoteShown && usingPad && (
         <p className={styles.hints} data-on={hintsShown} aria-hidden="true">
           <span>Left stick moves</span>
           <span>Right stick looks</span>
@@ -2466,7 +2524,7 @@ export default function FlightHud({
         </p>
       )}
 
-      {phase === "running" && stage === "walking" && prompt === null && !talk?.choices && !toolNoteShown && !usingPad && (
+      {phase === "running" && stage === "walking" && prompt === null && !talk?.choices && !toolNoteShown && !seatNoteShown && !usingPad && (
         <p className={styles.hints} data-on={hintsShown} aria-hidden="true">
           <span className={styles.pointerOnly}>
             <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key> move
@@ -2514,9 +2572,9 @@ export default function FlightHud({
                   : `This is a prototype of flying through ${sim.world.name}. The scenery and the flying are both still being worked on.`}
             </p>
             {usingPad ? (
-              <PadControlsList walking={walk !== null} hovers={hovers} />
+              <PadControlsList walking={walk !== null} hovers={hovers} seats={seatsHere} />
             ) : walk ? (
-              <WalkControlsList shiftLock={options.shiftLockSwitch} />
+              <WalkControlsList shiftLock={options.shiftLockSwitch} seats={seatsHere} />
             ) : (
               <ControlsList hovers={hovers} />
             )}
@@ -2660,7 +2718,7 @@ export default function FlightHud({
             {walk && <BadgeList badges={walk.badgeList()} />}
             {captureList}
 
-            {usingPad ? <PadControlsList walking hovers={false} /> : <WalkControlsList paused shiftLock={options.shiftLockSwitch} />}
+            {usingPad ? <PadControlsList walking hovers={false} seats={seatsHere} /> : <WalkControlsList paused shiftLock={options.shiftLockSwitch} seats={seatsHere} />}
 
             <div className={styles.links}>
               <a className={styles.link} href="/">

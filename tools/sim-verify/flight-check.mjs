@@ -47,6 +47,15 @@ const { FACE_BOX, FACE_PARTS } = await load("sim/walk/faces.ts");
 const { Wreck, WRECK, RESPAWN, BODY_DOWN, WRECK_REACTIONS, turnVector } = await load("sim/walk/wreck.ts");
 const { EnvelopeHunt, ENVELOPE, BLESSINGS, FIND_REACTIONS } = await load("sim/walk/envelopes.ts");
 const { Kite, KITE } = await load("sim/walk/kite.ts");
+const { Seats: SeatsOf, SEAT, seatGap, touchesSeat: touchesSeatOf } = await load("sim/walk/seats.ts");
+const { stepAmongSeats } = await load("sim/walk/motion.ts");
+/** The seats as the walk has them, felt by the walker's body (WALK). */
+const Seats = class extends SeatsOf {
+  constructor(seats) {
+    super(seats, WALK);
+  }
+};
+const touchesSeat = (seat, x, feet, z) => touchesSeatOf(seat, x, feet, z, WALK);
 const gate = await load("sim/worlds/zhangjiajie/gate.ts");
 /**
  * The gate's walk as the browser has it: given the plain's ground and the trees' crowns as drawn, which the ground round
@@ -4081,6 +4090,178 @@ check("At Zhangjiajie's gate a kite flown all through the visit, walked and run,
   expect(!upUnder, "standing in the middle of a pavilion, under its roof, the kite went up again");
   expect(upAgain !== null, "out from under the pavilion's roof the kite never went up again");
   return `${winds.length * 2} visits ${winds.map((wind) => wind.name).join(", ")}, walked and run: the kite in the air ${fmt((100 * tally.flying) / tally.steps, 0)}% of the time, up ${tally.launched} times, its line caught ${tally.snagged} time${tally.snagged === 1 ? "" : "s"}, at the closest ${fmt(closest, 2)} m from the rock; walked in under a pavilion's roof, its line caught ${fmt(caught - 25)} s after setting off and it was back in the hand ${fmt(home - caught, 2)} s later, and up again ${fmt(upAgain - 29 - goes)} s after setting off back out`;
+});
+
+/**
+ * A made-up plaza to sit on: a floor at 0 everywhere but under three seats, which stand on it as a part does in Roblox,
+ * with no floor under them and their tops a `top`: a stool facing north in the middle, another 3 m east of it facing
+ * west, and a bench 5 m south facing south.
+ */
+function seatPlaza() {
+  const seats = [
+    { position: [0, 0.35, 0], heading: 0, halfWidth: 0.2, halfDepth: 0.2 },
+    { position: [3, 0.35, 0], heading: Math.PI / 2, halfWidth: 0.2, halfDepth: 0.2 },
+    { position: [0, 0.42, 5], heading: Math.PI, halfWidth: 0.9, halfDepth: 0.22 },
+  ];
+  const over = (x, z) => seats.find((seat) => seatGap(seat, x, z) === 0) ?? null;
+  return { seats, floor: (x, z) => (over(x, z) ? null : 0), top: (x, z) => over(x, z)?.position[1] ?? null };
+}
+
+/**
+ * Walks among `seats` on `place` (its floor, tops and headroom) for `seconds`, with the keys `keys` (or what
+ * `keys(t)` gives at t seconds in), as the walk does (stepAmongSeats), `free` to sit or not. Returns the seats sat down on.
+ */
+function sitAbout(seats, state, place, keys, seconds, free = true) {
+  const ground = walkingGround(place);
+  const sat = [];
+  for (let i = 0; i < Math.round(seconds / STEP); i++) {
+    const seat = stepAmongSeats(seats, state, walkInput(typeof keys === "function" ? keys(i * STEP) : keys), ground, STEP, place.headroom, free);
+    if (seat !== null) sat.push(seat);
+  }
+  return sat;
+}
+
+/** Whether the walker is seated on `seat`: feet on the middle of its top, facing its way. */
+const sittingOn = (state, seat) =>
+  Math.hypot(state.x - seat.position[0], state.z - seat.position[2]) < 1e-9 && Math.abs(state.y - seat.position[1]) < 1e-9 && Math.abs(wrapAngle(state.heading - seat.heading)) < 1e-9;
+
+check("A seat is Roblox's: walking into it or coming down on it sits the walker on the middle of its top, facing its way; the keys then move nothing; a jump gets them up, and the seat lets them be for Roblox's 3 s while another takes them at once; standing on it or against it they stay standing until they come into touch with it again; passing by, held back, or with the jump held down, they never sit", () => {
+  const place = seatPlaza();
+  const [stool, east, bench] = place.seats;
+
+  // Walked into from behind, the stool takes them: on the middle of its top, facing its way.
+  let seats = new Seats(place.seats);
+  let state = createWalkState({ position: [0, 0, 2.5], heading: 0 });
+  let sat = sitAbout(seats, state, place, { forward: 1 }, 1.5);
+  expect(sat.length === 1 && sat[0] === 0 && seats.seated === 0, `walking into the stool sat the walker on ${JSON.stringify(sat)}`);
+  expect(sittingOn(state, stool), `sat down at ${fmt(state.x, 2)}, ${fmt(state.y, 2)}, ${fmt(state.z, 2)} facing ${fmt(state.heading * DEG)}°, not on the stool facing its way`);
+
+  // Sitting, the keys move nothing, whichever way the view looks, walking or running.
+  for (const keys of [{ forward: 1 }, { right: 1, view: 1 }, { forward: -1, run: true }, { right: -1, forward: 0.5, view: -2 }]) {
+    sitAbout(seats, state, place, keys, 0.5);
+    expect(seats.seated === 0 && sittingOn(state, stool) && state.speed === 0, `sitting, ${JSON.stringify(keys)} moved the walker`);
+  }
+
+  // A jump gets them up and off it, and they come down on its top again, standing: it lets them be.
+  sat = sitAbout(seats, state, place, (t) => ({ jump: t === 0 }), 1.2);
+  expect(seats.seated === null && sat.length === 0, "a jump did not get the walker up off the stool, or they sat straight back down");
+  expect(state.grounded && Math.abs(state.y - stool.position[1]) < 1e-9, `up with a jump, the walker came down at ${fmt(state.y, 2)} m, not standing on the stool's top`);
+  expect(state.jumps === 1, `getting up took ${state.jumps} jumps`);
+
+  // Standing on it, they stay standing however long, until they leave it and come back into touch with it.
+  sat = sitAbout(seats, state, place, {}, SEAT.cooldown + 1);
+  expect(sat.length === 0 && seats.seated === null, "standing on the stool after its cooldown, the walker was sat down on it");
+  sat = sitAbout(seats, state, place, { forward: -1 }, 0.5);
+  expect(sat.length === 0 && !touchesSeat(stool, state.x, state.y, state.z), "walking off the stool, the walker sat down on it, or did not get away from it");
+  sat = sitAbout(seats, state, place, { forward: 1 }, 1.5);
+  expect(sat[0] === 0 && sittingOn(state, stool), "walked back into the stool after its cooldown, the walker did not sit on it");
+
+  // The seat got up from lets them be for 3 s and no longer: touched again just before that it does not take them, just after it does.
+  for (const [wait, takes] of [[SEAT.cooldown - 0.05, false], [SEAT.cooldown + 0.05, true]]) {
+    const one = new Seats([stool]);
+    expect(one.step(0, 0, 0.5, STEP, true, false) === 0, "the stool did not take a walker touching its side");
+    one.rise();
+    expect(one.step(0, 0, 2, wait - STEP, true, false) === null, "the stool took a walker 2 m from it");
+    const again = one.step(0, 0, 0.5, STEP, true, false);
+    expect((again === 0) === takes, `touched again ${fmt(wait, 2)} s after getting up, the stool ${again === 0 ? "took" : "did not take"} the walker`);
+  }
+  expect(SEAT.cooldown === 3, `the cooldown is ${SEAT.cooldown} s, not Roblox's 3`);
+
+  // Up with a jump and straight over to the next stool, before the first lets them be, the next takes them at once.
+  seats = new Seats(place.seats);
+  state = createWalkState({ position: [0, 0, 2.5], heading: 0 });
+  sitAbout(seats, state, place, { forward: 1 }, 1);
+  expect(seats.seated === 0, "the walker did not sit on the stool");
+  sat = sitAbout(seats, state, place, (t) => ({ right: 1, jump: t === 0 }), 2);
+  expect(sat.length === 1 && sat[0] === 1 && sittingOn(state, east), `jumped up and over to the next stool, the walker sat on ${JSON.stringify(sat)}`);
+
+  // Coming down on a stool from above, it takes them.
+  seats = new Seats(place.seats);
+  state = createWalkState({ position: [0, 0.35, 0], heading: 2 });
+  state.y = 2;
+  state.grounded = false;
+  sat = sitAbout(seats, state, place, {}, 1);
+  expect(sat[0] === 0 && sittingOn(state, stool), `dropped onto the stool, the walker ${seats.seated === null ? "stood on it" : "sat elsewhere"}`);
+
+  // Walking past within a hand's breadth of both stools, they do not sit.
+  seats = new Seats(place.seats);
+  state = createWalkState({ position: [-2, 0, stool.halfDepth + WALK.radius + SEAT.reach + 0.03], heading: -Math.PI / 2 });
+  sat = sitAbout(seats, state, place, { right: 1 }, 1.5);
+  expect(sat.length === 0 && state.x > 4, `walking past the stools ${fmt(SEAT.reach + 0.03, 2)} m off, the walker sat on ${JSON.stringify(sat)}, or was stopped at ${fmt(state.x)}`);
+
+  // Held back (the avatar editor up, an offering under way), walking into it seats nobody.
+  seats = new Seats(place.seats);
+  state = createWalkState({ position: [0, 0, 2.5], heading: 0 });
+  sat = sitAbout(seats, state, place, { forward: 1 }, 1.5, false);
+  expect(sat.length === 0 && seats.seated === null, "held back, the walker sat down");
+
+  // Running at the bench with Space held, they bounce over and about it and never sit.
+  seats = new Seats(place.seats);
+  state = createWalkState({ position: [0, 0, 8], heading: 0 });
+  sat = sitAbout(seats, state, place, { forward: 1, run: true, jump: true }, 0.6);
+  expect(sat.length === 0 && state.jumps >= 2, `running at the bench with Space held, the walker sat on ${JSON.stringify(sat)} after ${state.jumps} jumps`);
+  // And let go of Space on the far side, they walk back into it and sit, facing its way.
+  sat = sitAbout(seats, state, place, { forward: -1 }, 1.5);
+  expect(sat[0] === 2 && sittingOn(state, bench), `walked back into the bench, the walker sat on ${JSON.stringify(sat)}`);
+  return `walked into, dropped onto and jumped over to; still whatever the keys; up with a jump; ${SEAT.cooldown} s for the seat got up from, none for another`;
+});
+
+check("At Zhangjiajie's gate every seat can be sat on and got up from, with room for the head under any roof over it, and none is touched walking or running the visit", () => {
+  const route = createWalk();
+  const seats = route.seats ?? [];
+  if (seats.length === 0) return "the gate has no seats yet";
+  const ground = walkingGround(route);
+  const tried = [];
+  for (const [index, seat] of seats.entries()) {
+    const [x, y, z] = seat.position;
+    const name = `seat ${index} at ${fmt(x)}, ${fmt(y, 2)}, ${fmt(z)}`;
+    expect(route.floor(x, z) === null, `${name} has floor under its middle: the walker would walk through it`);
+    const top = route.top?.(x, z) ?? null;
+    expect(top === null || Math.abs(top - y) < 0.02, `${name}: what stands there has its top at ${fmt(top ?? 0, 2)} m`);
+    const roof = route.headroom?.(x, z) ?? null;
+    expect(roof === null || roof >= WALK.height + 0.05, `${name}: the roof ${fmt(roof ?? 0, 2)} m over it leaves no room for the head of whoever sits there`);
+    // Walked at from the floor round it, from one side or another, it takes them, facing its way.
+    let from = null;
+    for (let k = 0; k < 24 && from === null; k++) {
+      const angle = (k / 24) * Math.PI * 2;
+      const sx = x + Math.sin(angle) * 1.5;
+      const sz = z + Math.cos(angle) * 1.5;
+      const under = route.floor(sx, sz);
+      if (under === null || Math.abs(under - y) > 1) continue;
+      const heading = Math.atan2(-(x - sx), -(z - sz));
+      const state = createWalkState({ position: [sx, under, sz], heading });
+      const each = new Seats(seats);
+      const sat = sitAbout(each, state, route, { forward: 1, view: heading }, 2.5);
+      if (sat[0] !== index) continue;
+      expect(sittingOn(state, seat), `${name}: sat down at ${fmt(state.x, 2)}, ${fmt(state.y, 2)}, ${fmt(state.z, 2)}, not on it`);
+      from = { state, each };
+    }
+    expect(from !== null, `${name}: walking at it from the floor all round it never sat the walker on it`);
+    // Up with a jump, they come down on something to stand on and can walk away from it.
+    const { state, each } = from;
+    sitAbout(each, state, route, (t) => ({ jump: t === 0 }), 1.5);
+    expect(each.seated === null && state.grounded && ground(state.x, state.z) !== null, `${name}: up with a jump, the walker came down at ${fmt(state.x, 2)}, ${fmt(state.y, 2)}, ${fmt(state.z, 2)} on nothing`);
+    expect(Math.abs(state.y - (ground(state.x, state.z) ?? 0)) < 0.01, `${name}: up with a jump, the walker stands ${fmt(state.y - (ground(state.x, state.z) ?? 0), 2)} m off what is under them`);
+    let away = false;
+    for (let k = 0; k < 8 && !away; k++) {
+      const trial = { ...state };
+      sitAbout(new Seats([]), trial, route, { forward: 1, view: (k / 8) * Math.PI * 2 }, 1);
+      away = Math.hypot(trial.x - x, trial.z - z) > 1;
+    }
+    expect(away, `${name}: got up from it, the walker could not walk away`);
+    tried.push(index);
+  }
+  // On the way to the ticket and the plane, walked and run, no seat is touched: nobody sits down on the way by accident.
+  for (const run of [false, true]) {
+    walkTheVisit(route, run, 4, {
+      each: (state) => {
+        for (const [index, seat] of seats.entries()) {
+          expect(!touchesSeat(seat, state.x, state.y, state.z), `${run ? "running" : "walking"} the visit, the walker touched seat ${index} at ${fmt(state.x)}, ${fmt(state.z)}`);
+        }
+      },
+    });
+  }
+  return `${tried.length} seats, each sat on from the floor round it and got up from; none touched on the visit, walked or run`;
 });
 
 check("The same keys give exactly the same walk", () => {

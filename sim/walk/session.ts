@@ -41,7 +41,8 @@ import { KiteView } from "./kiteView";
 import { EnvelopeHunt, FIND_REACTIONS, type EnvelopeFind, type EnvelopeView as EnvelopeListing } from "./envelopes";
 import { EnvelopeView } from "./envelopeView";
 import { createFloorPreview, type FloorPreview } from "./floor-preview";
-import { createWalkState, HEAD_MIDDLE, placeWalker, STUD, stepWalk, WALK, walkingGround, within, wrapHeading, type WalkInput, type WalkState } from "./motion";
+import { createWalkState, HEAD_MIDDLE, placeWalker, stepAmongSeats, STUD, WALK, walkingGround, within, wrapHeading, type WalkInput, type WalkState } from "./motion";
+import { Seats } from "./seats";
 import { Badges, SPEEDRUN_TIME, type Badge, type BadgeStore, type BadgeView } from "./badges";
 import { loadAvatar, readAvatar, saveAvatar, type Avatar } from "./avatar";
 import { Cat } from "./cat";
@@ -66,10 +67,11 @@ export type WalkPrompt = "ticket" | "board" | "incense" | "talk" | "pet" | "need
  * What happens on the walk that the page tells of. Besides the ticket, boarding, starting again and the walker falling
  * apart as they are reset (`respawn`, after which they come back with "restart"): someone was
  * clicked on to talk to from too far away, and a conversation ended because the walker walked away or did not reply
- * (sim/walk/talk.ts), each of which Roblox says in a note; and the backpack changed (a tool taken out, put away or
- * given), for the page to draw its hotbar again (WalkSession.backpackView).
+ * (sim/walk/talk.ts), each of which Roblox says in a note; the backpack changed (a tool taken out, put away or
+ * given), for the page to draw its hotbar again (WalkSession.backpackView); and the walker sat down on a seat or got
+ * up from it (sim/walk/seats.ts), for the page to say how to get up.
  */
-export type WalkEvent = "ticket" | "boarding" | "boarded" | "restart" | "fallen" | "tooFarToTalk" | "walkedAway" | "noReply" | "backpack";
+export type WalkEvent = "ticket" | "boarding" | "boarded" | "restart" | "fallen" | "tooFarToTalk" | "walkedAway" | "noReply" | "backpack" | "seated" | "stood";
 
 export interface WalkListener {
   onEvent?(event: WalkEvent): void;
@@ -273,6 +275,12 @@ export interface WalkDebugHandle {
    * null), and whether it is out at all (the avatar's pet, sim/walk/avatar.ts).
    */
   pet(): { x: number; y: number; z: number; heading: number; speed: number; mode: PetMode; idle: number; settled: boolean; petting: number; leap: number | null; shown: boolean };
+  /**
+   * The seats about the walk (WalkToPlane.seats, sim/walk/seats.ts): the middle of each one's top (m), the way a sitter
+   * faces (degrees as a heading), its half size across and from front to back (m), whether the walker sits on it, and
+   * for how long yet it lets them be after they got up from it (s).
+   */
+  seats(): { position: Vec3Tuple; heading: number; halfWidth: number; halfDepth: number; seated: boolean; cooling: number }[];
 }
 
 /**
@@ -337,6 +345,15 @@ const STEP_NOTICED = 0.08;
 const STEP_EASE = 0.05;
 
 /**
+ * Sitting down on a seat (seats.ts) puts the walker's feet on the middle of its top and turns them to face its way
+ * at once, as Roblox's seat welds a character to itself; what is drawn goes there over a moment instead, what is
+ * left shrinking by 1/e every SIT_EASE seconds, so that neither they nor the view jolts. They come down on it with a
+ * soft thump, this loud (0 to 1, as the thump of a respawn's body).
+ */
+const SIT_EASE = 0.06;
+const SIT_THUMP = 0.3;
+
+/**
  * A bubble's tail points at this far over the speaker's head (m). Nearer the camera than BUBBLE_NEAREST it is not
  * drawn (the camera is about inside them). As in Roblox's bubble chat, further from the camera than BUBBLE_MINIMIZE
  * (MinimizeDistance, 40 studs) a speaker's bubbles become one "..." bubble, and none is drawn beyond BUBBLE_FAR
@@ -394,6 +411,20 @@ const POSTCARD_FARTHEST = 400;
 /** A meow is heard at full strength within this far of the camera, and half as loud for each this much further (m). */
 const MEOW_NEAR = 4;
 const MEOW_FADE = 8;
+/**
+ * Wind bells about the walk ring as their clappers strike them. The world's group named BELLS (the gate's wind bells
+ * under its eaves, gateBells.ts) keeps the strikes of the frame it last moved them in on its userData (`strikes`: where,
+ * and how hard, 0 to 1), as the gate finds the walker by name. Each is heard at full strength within BELL_NEAR of the
+ * camera, half as loud for each BELL_FADE further (m), not at all fainter than BELL_QUIET, and of a frame's strikes no
+ * more than BELL_MOST, the loudest.
+ */
+const BELLS = "gate-bells";
+const BELL_NEAR = 3;
+const BELL_FADE = 7;
+const BELL_QUIET = 0.04;
+const BELL_MOST = 3;
+/** Frames between looking for the world's bells while it has none to be found. */
+const BELLS_LOOK = 60;
 /** A paper plane coming down further from the camera than PAPER_NEAR (m) is heard more faintly, by half again every PAPER_FADE metres. */
 const PAPER_NEAR = 3;
 const PAPER_FADE = 5;
@@ -563,6 +594,18 @@ export class WalkSession implements Pilot {
   private readonly captureSight = new Vector3();
   private readonly aimScreen = { x: 0, y: 0 };
   private readonly bumped: PlaneVector = { x: 0, y: 0, z: 0 };
+  /** The seats about the walk, and which the walker sits on (seats.ts). */
+  private readonly seats: Seats;
+  /** The world's wind bells (BELLS), once found; frames until they are looked for again; the world's clock when their strikes were last heard; how loud this frame's are. */
+  private bells: { parent: unknown; userData: Record<string, unknown> } | null = null;
+  private bellsLook = 0;
+  private bellsHeardAt = -1;
+  private readonly bellsLoud: number[] = [];
+  /**
+   * How far from where they are the walker is drawn (m, and radians of heading) while what is drawn settles onto a
+   * seat they have just sat down on (SIT_EASE).
+   */
+  private readonly settling = { x: 0, y: 0, z: 0, heading: 0 };
 
   constructor(
     private readonly sim: Sim,
@@ -589,6 +632,7 @@ export class WalkSession implements Pilot {
     this.kiteView = new KiteView(sim.scene, route);
     this.hunt = new EnvelopeHunt(route.hidingSpots ?? [], browserStore(ENVELOPES_KEY));
     this.envelopeView = new EnvelopeView(sim.scene, route, this.hunt);
+    this.seats = new Seats(route.seats ?? [], WALK);
     this.camera = new WalkCamera(sim.camera, world.collision, route, HEAD_MIDDLE);
     flight.park(route.plane);
     this.camera.avoid(flight.parkedPlane);
@@ -605,10 +649,11 @@ export class WalkSession implements Pilot {
 
   /**
    * The walker plays one of Roblox's chat emotes (sim/walk/emotes.ts), as "/e" and its name in the chat or a pick
-   * from the emote wheel does. Only on foot; false if it was not played.
+   * from the emote wheel does. Only on foot, and not sitting; false if it was not played.
    */
   emote(emote: ChatEmote): boolean {
-    if (this.stage !== "walking" || this.wreck) return false;
+    // Not sitting: Roblox's Animate script plays emotes only standing.
+    if (this.stage !== "walking" || this.wreck || this.seats.seated !== null) return false;
     this.walker.emote(emote);
     this.badges.played(emote, EMOTES.length);
     this.sim.requestFrame();
@@ -839,21 +884,28 @@ export class WalkSession implements Pilot {
     const s = this.state;
     const from = s.y;
     const rising = s.vy;
-    this.pushing = Math.hypot(input.right, input.forward) > STEPS_PUSHED;
-    stepWalk(s, input, this.ground, dt, this.route.headroom);
+    const wasSeated = this.seats.seated !== null;
+    // Sitting, the keys move nothing and only a jump gets the walker up; walking into a seat, or coming down on one,
+    // sits them on it. Not while bowing at the burner, nor while the avatar editor is up.
+    const free = this.stage === "walking" && !this.dressing && !this.offering && input !== this.still;
+    const sat = stepAmongSeats(this.seats, s, input, this.ground, dt, this.route.headroom, free);
+    this.pushing = this.seats.seated === null && Math.hypot(input.right, input.forward) > STEPS_PUSHED;
+    if (wasSeated && this.seats.seated === null) this.listener.onEvent?.("stood");
     // Offering, and standing still, the walker turns to face the burner (through their own eyes they face the view);
     // petting the cat, to face the cat.
     if (this.petTurn !== null && (this.pet.state.petting <= 0 || input.forward !== 0 || input.right !== 0)) this.petTurn = null;
     // Standing still a moment with the kite up, to face the kite.
     this.kiteStill = this.kite.flying && input.forward === 0 && input.right === 0 && !input.jump ? this.kiteStill + dt : 0;
     const facing = this.offering?.heading ?? this.petTurn ?? (this.kiteStill >= KITE_FACING ? Math.atan2(-(this.kite.at.x - s.x), -(this.kite.at.z - s.z)) : null);
-    if (facing !== null && input !== this.still && !input.faceView && input.forward === 0 && input.right === 0) {
+    if (facing !== null && this.seats.seated === null && input !== this.still && !input.faceView && input.forward === 0 && input.right === 0) {
       const off = wrapHeading(facing - s.heading);
       const most = OFFER_TURN_MOST * dt;
       s.heading = wrapHeading(s.heading + Math.min(most, Math.max(-most, off * (1 - Math.exp(-dt / OFFER_TURN_EASE)))));
     }
     const rise = s.y - from;
-    if (s.grounded && rise > STEP_NOTICED) {
+    if (sat !== null) {
+      this.satDown();
+    } else if (s.grounded && rise > STEP_NOTICED) {
       // Up a step, or onto something in a jump: the feet are on it, and what is drawn starts from where they were.
       this.previous.y += rise;
       this.climbing -= rise;
@@ -861,6 +913,24 @@ export class WalkSession implements Pilot {
     this.hearJumps(rising, dt);
     if (this.stage === "walking" && !this.dressing) this.findEnvelope();
     if (this.cat.visible) this.stepPet(dt);
+  }
+
+  /**
+   * The walker has just sat down on a seat (stepAmongSeats put them on it): what is drawn starts from where they were
+   * and settles onto it (SIT_EASE), and any emote stops, as Roblox's play only standing.
+   */
+  private satDown(): void {
+    const s = this.state;
+    const from = this.previous;
+    const settling = this.settling;
+    settling.x += from.x - s.x;
+    settling.y += from.y - s.y;
+    settling.z += from.z - s.z;
+    settling.heading += wrapHeading(from.heading - s.heading);
+    this.copyState(from);
+    this.walker.emote(null);
+    this.flight.sound.play("thump", SIT_THUMP);
+    this.listener.onEvent?.("seated");
   }
 
   frame(blend: number, frameSeconds: number): void {
@@ -875,13 +945,24 @@ export class WalkSession implements Pilot {
       this.drawWreck(blend, frameSeconds);
       return;
     }
+    const settling = this.settling;
+    this.walker.seated = this.seats.seated !== null;
     if (this.jumped) {
       this.copyState(this.previous);
       this.walker.snap();
       this.climbing = 0;
+      settling.x = settling.y = settling.z = settling.heading = 0;
       this.jumped = false;
       // The walker was put somewhere: so is the cat, beside them.
       this.pet.reset(this.petSees(), this.ground);
+    }
+    if (settling.x !== 0 || settling.y !== 0 || settling.z !== 0 || settling.heading !== 0) {
+      const keep = Math.exp(-frameSeconds / SIT_EASE);
+      settling.x *= keep;
+      settling.y *= keep;
+      settling.z *= keep;
+      settling.heading *= keep;
+      if (Math.abs(settling.x) + Math.abs(settling.y) + Math.abs(settling.z) < 0.002 && Math.abs(settling.heading) < 0.002) settling.x = settling.y = settling.z = settling.heading = 0;
     }
     if (this.climbing !== 0) {
       this.climbing *= Math.exp(-frameSeconds / STEP_EASE);
@@ -891,10 +972,10 @@ export class WalkSession implements Pilot {
     const s = this.state;
     const from = this.previous;
     const pose = this.pose;
-    pose.x = from.x + (s.x - from.x) * blend;
-    pose.y = from.y + (s.y - from.y) * blend + this.climbing;
-    pose.z = from.z + (s.z - from.z) * blend;
-    pose.heading = from.heading + wrapHeading(s.heading - from.heading) * blend;
+    pose.x = from.x + (s.x - from.x) * blend + settling.x;
+    pose.y = from.y + (s.y - from.y) * blend + this.climbing + settling.y;
+    pose.z = from.z + (s.z - from.z) * blend + settling.z;
+    pose.heading = from.heading + wrapHeading(s.heading - from.heading) * blend + settling.heading;
     pose.stride = from.stride + (s.stride - from.stride) * blend;
     pose.ground = from.ground + (s.ground - from.ground) * blend;
     pose.vy = s.vy;
@@ -920,6 +1001,7 @@ export class WalkSession implements Pilot {
     this.flyPlanes(frameSeconds);
     this.drawEnvelopes(frameSeconds);
     if (this.cat.visible) this.drawPet(blend, frameSeconds);
+    this.ringBells();
 
     // A step heard as each drawn foot comes down, unless it came down with a landing just now, which was heard.
     const footfalls = this.walker.footfalls;
@@ -970,7 +1052,7 @@ export class WalkSession implements Pilot {
     const s = this.state;
     const camera = this.camera;
     return [
-      `on foot at ${s.x.toFixed(1)}, ${s.y.toFixed(1)}, ${s.z.toFixed(1)}   heading ${Math.round((((-s.heading * DEG) % 360) + 360) % 360)}°   ${s.speed.toFixed(1)} m/s${s.grounded ? "" : "   in the air"}`,
+      `on foot at ${s.x.toFixed(1)}, ${s.y.toFixed(1)}, ${s.z.toFixed(1)}   heading ${Math.round((((-s.heading * DEG) % 360) + 360) % 360)}°   ${s.speed.toFixed(1)} m/s${s.grounded ? "" : "   in the air"}${this.seats.seated === null ? "" : `   sitting on seat ${this.seats.seated}`}`,
       `view ${camera.firstPerson ? "through their eyes" : `${camera.arm.toFixed(1)} m back`}   tilted ${Math.round(camera.tiltDown * DEG)}° down   ${this.flight.controls.mouseCaptured ? "mouse held" : "mouse free"}`,
       `${this.stage}   ticket ${this.ticket ? "yes" : "no"}   ${this.prompt() ?? "nothing to do here"}${this.talk.with === null ? "" : `   talking with voice ${this.talk.with}`}`,
       ...(this.wreck ? [`in pieces: back at the start in ${Math.max(0, RESPAWN.wait - this.wreck.time).toFixed(1)} s`] : this.forceField > 0 ? [`ForceField for ${this.forceField.toFixed(1)} s`] : []),
@@ -997,6 +1079,11 @@ export class WalkSession implements Pilot {
   }
 
   // ----- What the page can ask and change -------------------------------------
+
+  /** How many seats the walk has to sit on (WalkToPlane.seats), for the page to say how to sit where there are any. */
+  get seatCount(): number {
+    return this.seats.seats.length;
+  }
 
   readout(out: WalkReadout): WalkReadout {
     out.stage = this.stage;
@@ -1079,6 +1166,7 @@ export class WalkSession implements Pilot {
       this.stage = "boarding";
       this.boarding = 0;
       this.arriving = 0;
+      this.seats.rise();
       // The kite comes down: there is no flying it from a seat in the plane.
       this.kite.pack();
       this.walker.hop();
@@ -1111,6 +1199,7 @@ export class WalkSession implements Pilot {
     }
     this.flight.park(this.route.plane);
     this.camera.avoid(this.flight.parkedPlane);
+    this.seats.reset();
     placeWalker(this.state, this.route.start.position, this.route.start.heading);
     this.camera.reset(this.state, this.state.heading);
     // An offering under way is dropped, sticks and all.
@@ -1160,6 +1249,11 @@ export class WalkSession implements Pilot {
     if (this.stage !== "walking" || this.wreck || this.dressing) return false;
     const s = this.state;
     this.walker.emote(null);
+    // Off any seat, which the pieces fall from.
+    if (this.seats.seated !== null) {
+      this.seats.rise();
+      this.listener.onEvent?.("stood");
+    }
     this.plantIncense(false);
     this.incenseHold.clear();
     this.talk.stop();
@@ -1234,6 +1328,7 @@ export class WalkSession implements Pilot {
     this.flyPlanes(frameSeconds);
     this.drawEnvelopes(frameSeconds);
     if (this.cat.visible) this.drawPet(blend, frameSeconds);
+    this.ringBells();
     this.flight.sound.setScene(this.walkingSound);
     if (this.stage === "walking") {
       this.voices.update(this.state.x, this.state.z, this.ticket, frameSeconds);
@@ -1355,7 +1450,8 @@ export class WalkSession implements Pilot {
       this.setOffAt = this.walkClock;
       this.badges.award("welcome");
     }
-    if (s.grounded && this.route.floor(s.x, s.z) === null) this.badges.award("highground");
+    // Standing on top of something, not sitting on a seat (which stands on the floor too).
+    if (s.grounded && this.seats.seated === null && this.route.floor(s.x, s.z) === null) this.badges.award("highground");
     if (this.voices.greeted > 0) this.badges.award("friends");
   }
 
@@ -1703,10 +1799,12 @@ export class WalkSession implements Pilot {
     if (!this.ticket && within(this.state, ticket.position, ticket.reach)) return "ticket";
     const atPlane = within(this.state, plane.position, plane.reach);
     if (atPlane && this.ticket) return "board";
-    if (this.atBurner()) return "incense";
+    // Offering bows and petting the cat bends down to it, neither of which is done sitting.
+    const seated = this.seats.seated !== null;
+    if (!seated && this.atBurner()) return "incense";
     if (this.talk.nearest(this.headNow()) !== null) return "talk";
     if (atPlane) return "needTicket";
-    return this.nearPet() ? "pet" : null;
+    return !seated && this.nearPet() ? "pet" : null;
   }
 
   /** The walker as the cat sees them: in pieces, their head, which it goes to. */
@@ -1744,6 +1842,36 @@ export class WalkSession implements Pilot {
       this.pet.call();
     }
     for (const event of this.pet.events) this.petEvent(event);
+  }
+
+  /**
+   * The wind bells about the walk ring as their clappers strike them (BELLS): the strikes of the frame the world last
+   * moved its bells in, each once, fainter the further from the camera.
+   */
+  private ringBells(): void {
+    if (!this.bells?.parent) {
+      this.bells = null;
+      if (this.bellsLook-- > 0) return;
+      this.bellsLook = BELLS_LOOK;
+      this.bells = this.sim.scene.getObjectByName(BELLS) ?? null;
+      if (!this.bells) return;
+    }
+    // The world moves its bells once a frame as its clock goes on; with the clock still they have not struck again.
+    const clock = this.sim.worldClock;
+    if (clock === this.bellsHeardAt) return;
+    this.bellsHeardAt = clock;
+    const strikes = this.bells.userData.strikes as readonly { x: number; y: number; z: number; strength: number }[] | undefined;
+    if (!strikes?.length) return;
+    const camera = this.sim.camera.position;
+    const loud = this.bellsLoud;
+    loud.length = 0;
+    for (const strike of strikes) {
+      const away = Math.hypot(strike.x - camera.x, strike.y - camera.y, strike.z - camera.z);
+      const heard = Math.min(1, Math.max(0, strike.strength)) * 0.5 ** (Math.max(0, away - BELL_NEAR) / BELL_FADE);
+      if (heard >= BELL_QUIET) loud.push(heard);
+    }
+    loud.sort((a, b) => b - a);
+    for (let i = 0; i < Math.min(BELL_MOST, loud.length); i++) this.flight.sound.play("bell", loud[i]);
   }
 
   /** Something the cat did, heard: a meow, fainter the further off; the paper of a plane it pounced on. */
@@ -2074,6 +2202,7 @@ export class WalkSession implements Pilot {
           forceField: this.forceField,
           shiftLock: this.shiftLocked(),
           shoulder: this.camera.shoulderOffset,
+          seated: this.seats.seated,
         };
       },
       setInput: (input) => this.flight.controls.setScriptedWalk(input),
@@ -2081,6 +2210,10 @@ export class WalkSession implements Pilot {
         const y = this.ground(x, z);
         if (y === null) throw new Error(`There is no floor to stand on at ${x}, ${z}.`);
         if (this.stage !== "walking" || this.wreck) this.restart();
+        if (this.seats.seated !== null) {
+          this.seats.rise();
+          this.listener.onEvent?.("stood");
+        }
         placeWalker(this.state, [x, y, z], heading);
         this.camera.reset(this.state, this.state.heading);
         this.jumped = true;
@@ -2170,6 +2303,15 @@ export class WalkSession implements Pilot {
         const { x, y, z, heading, speed, mode, idle, petting, leap } = this.pet.state;
         return { x, y, z, heading: heading * DEG, speed, mode, idle, settled: this.pet.settled, petting, leap, shown: this.cat.visible };
       },
+      seats: () =>
+        this.seats.seats.map((seat, index) => ({
+          position: seat.position,
+          heading: seat.heading * DEG,
+          halfWidth: seat.halfWidth,
+          halfDepth: seat.halfDepth,
+          seated: this.seats.seated === index,
+          cooling: this.seats.coolingFor(index),
+        })),
     };
   }
 }

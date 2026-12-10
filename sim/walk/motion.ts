@@ -32,7 +32,8 @@
  * (WalkToPlane.top), a jump carries the walker over it, or onto it to stand
  * there (`walkingGround`).
  */
-import type { Vec3Tuple, WalkToPlane } from "../core/types";
+import type { Vec3Tuple, WalkSeat, WalkToPlane } from "../core/types";
+import type { Seats } from "./seats";
 
 /** What the keys or a finger ask of the walker. */
 export interface WalkInput {
@@ -370,6 +371,55 @@ export function stepWalk(state: WalkState, input: Readonly<WalkInput>, floor: Fl
     state.grounded = true;
     state.landings++;
   }
+}
+
+/** Puts the walker on `seat` (WalkToPlane.seats): feet on the middle of its top, facing the way it faces, still. */
+export function sitOn(state: WalkState, seat: Readonly<WalkSeat>): void {
+  state.x = seat.position[0];
+  state.y = seat.position[1];
+  state.z = seat.position[2];
+  state.ground = seat.position[1];
+  state.heading = seat.heading;
+  state.vx = 0;
+  state.vy = 0;
+  state.vz = 0;
+  state.speed = 0;
+  state.grounded = true;
+}
+
+/**
+ * One fixed step of walking among seats (sim/walk/seats.ts): as `stepWalk`, except that a walker sitting stays where
+ * they are, whatever the keys ask, until a jump gets them up (out of the seat and up into the air in the same step,
+ * as Roblox's jump from a seat), and one who comes into touch with a seat that takes them sits on it (`sitOn`).
+ * `free`: nothing keeps them from sitting or getting up (they are on foot and not busy). Returns the seat sat down on
+ * in this step, if any.
+ */
+export function stepAmongSeats(
+  seats: Seats,
+  state: WalkState,
+  input: Readonly<WalkInput>,
+  floor: Floor,
+  dt: number,
+  headroom: Headroom | undefined,
+  free: boolean,
+): number | null {
+  if (seats.seated !== null) {
+    if (input.jump && free) {
+      seats.rise();
+    } else {
+      // Sitting: still, as Roblox's Seat holds a character whatever the keys ask.
+      state.vx = 0;
+      state.vz = 0;
+      state.vy = 0;
+      state.speed = 0;
+      seats.step(state.x, state.y, state.z, dt, false, input.jump);
+      return null;
+    }
+  }
+  stepWalk(state, input, floor, dt, headroom);
+  const seat = seats.step(state.x, state.y, state.z, dt, free, input.jump);
+  if (seat !== null) sitOn(state, seats.seats[seat]);
+  return seat;
 }
 
 /** Whether the walker stands within `reach` of `at` across the ground, and on about the same level. */

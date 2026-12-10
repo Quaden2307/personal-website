@@ -90,6 +90,12 @@ const HOP_STRETCH = 0.1;
 const JUMP_STRETCH = 0.1;
 const LAND_SQUASH = 0.2;
 const LAND_TIME = 0.09;
+/**
+ * Sitting on a seat: how much shorter the body settles (a share of its height, some of it going into its width), how
+ * far it leans back (radians), how much of a landing's squash it plops down with as it arrives, and the time scale of
+ * settling in and of getting up again (s).
+ */
+const SIT = { settle: 0.07, lean: 0.07, plop: 0.55, ease: 0.08 } as const;
 
 /** How fast a propeller on the walker's hat turns (radians a second): by itself, more for each m/s they go, and more in the air. */
 const PROPELLER_IDLE = 2.5;
@@ -270,6 +276,9 @@ export class Walker {
   /** The feet were off the floor last frame, and how much of the squash of landing is left, 1 to 0. */
   private wasAloft = false;
   private landing = 0;
+  /** The walker is sitting on a seat (`seated`), and how far they have settled into it, 0 to 1. */
+  private sitting = false;
+  private sat = 0;
   /** The figure's materials, to fade it with, how much of it shows now, 0 to 1, and how much it is asked to. */
   private readonly materials: THREE.Material[] = [];
   private shown = 1;
@@ -776,6 +785,17 @@ export class Walker {
     this.hopping = null;
     this.wasAloft = false;
     this.landing = 0;
+    this.sat = this.sitting ? 1 : 0;
+  }
+
+  /**
+   * Whether the walker sits on a seat (sim/walk/seats.ts), with their base on its top: they settle onto it, a little
+   * shorter and rounder as a sitter's weight comes down, leaning back a touch, and plop down as they arrive. Set each
+   * frame; nothing comes of setting it to what it is.
+   */
+  set seated(on: boolean) {
+    if (on && !this.sitting) this.landing = Math.max(this.landing, SIT.plop);
+    this.sitting = on;
   }
 
   /** A little jump for joy, wherever the walker is and whatever they are doing. */
@@ -941,6 +961,9 @@ export class Walker {
     if (dt > 0) this.landing *= Math.exp(-dt / LAND_TIME);
     if (pose.aloft) stretch += JUMP_STRETCH * clamp(pose.vy / WALK.jump, -0.5, 1);
     stretch -= LAND_SQUASH * this.landing;
+    // Sitting: settled down onto the seat, leaning back a touch.
+    if (dt > 0) this.sat += ((this.sitting ? 1 : 0) - this.sat) * (1 - Math.exp(-dt / SIT.ease));
+    const settled = SIT.settle * this.sat;
     // An emote, on top of all that.
     const emoted = this.playEmote(pose.aloft, dt);
     const toolLean = this.moveTools(dt);
@@ -948,9 +971,9 @@ export class Walker {
     this.lifted.value = hop + emoted.rise + Math.max(0, pose.y - base);
     const body = this.figure.object;
     body.position.set(pose.x, pose.y + BOB * lift * swing + hop + emoted.rise, pose.z);
-    body.rotation.set(-LEAN * clamp(this.pace / WALK.run, 0, 1) * swing - emoted.lean - toolLean, pose.heading + emoted.yaw, WADDLE * Math.sin(phase) * swing - emoted.roll);
-    const tall = 1 - squash + breathing + stretch + emoted.stretch;
-    const wide = 1 + squash * 0.5 - (stretch + emoted.stretch) * 0.5;
+    body.rotation.set(-LEAN * clamp(this.pace / WALK.run, 0, 1) * swing - emoted.lean - toolLean + SIT.lean * this.sat, pose.heading + emoted.yaw, WADDLE * Math.sin(phase) * swing - emoted.roll);
+    const tall = 1 - squash + breathing + stretch + emoted.stretch - settled;
+    const wide = 1 + squash * 0.5 - (stretch + emoted.stretch) * 0.5 + settled * 0.5;
     body.scale.set(wide, tall, wide);
     // The head rocks a little less than the body, as if balancing, and turns to watch what it is asked to: round
     // first, then up (the order the head's turn is put together in).
