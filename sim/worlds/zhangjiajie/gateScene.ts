@@ -8,6 +8,7 @@ import { FIGURE } from "../../walk/figure";
 import type { PaperPlane } from "../../walk/paperPlane";
 import { BOOTH, CART, CENTRE, feetOf, FLOOR, gust, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, SIGNPOST, STAIRS, stairHeight, STOOL, toLocal, toWorld, WIND } from "./gate";
 import { createGateBells } from "./gateBells";
+import { createBoothSigns } from "./gateBoothSign";
 import { butterfliesSeen, createButterflies } from "./gateButterflies";
 import { buildCart, createCartSigns } from "./gateCart";
 import { createGateCenser } from "./gateCenser";
@@ -30,7 +31,7 @@ import type { SceneLight } from "./materials";
 /**
  * What is built at the gate, put in the world: the plaza, the stairway, the paved floor through the
  * arch, the ticket booth, the pavilions and the lanterns (their shapes are in gateMasonry.ts, what they
- * are drawn with in gateMaterials.ts), the sign over the booth's window, the inscribed stone on the plaza
+ * are drawn with in gateMaterials.ts), the signs over the booth's window (gateBoothSign.ts), the inscribed stone on the plaza
  * (gateStone.ts), the people, and the ribbons on the balustrades, the birds in the air and the pigeons on
  * the plaza (gateLife.ts), the waterfall on the cliff left of the stairs (gateFalls.ts), the shrubs on the
  * banks beside the stairs (gateUndergrowth.ts), the butterflies over them (gateButterflies.ts), and the
@@ -273,13 +274,11 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   group.add(signpost);
   owned.push(signpostBuilt);
 
-  // The sign over the booth's window, leaning out a little as such boards do.
-  const sign = createSign();
-  if (sign) {
-    sign.mesh.position.set(BOOTH.x - BOOTH.halfWidth - 0.05, PLAZA.y + 2.31, BOOTH.z);
-    sign.mesh.rotation.set(0.1, -Math.PI / 2, 0, "YXZ");
-    group.add(sign.mesh);
-    owned.push(sign);
+  // The signs over the booth's window: the board that names it, and the strip of red lights over that (gateBoothSign.ts).
+  const boothSigns = createBoothSigns();
+  if (boothSigns) {
+    group.add(boothSigns.group);
+    owned.push(boothSigns);
   }
 
   // --- The inscribed stone on the plaza ---------------------------------------------------------
@@ -664,6 +663,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     undergrowth?.update(camera);
     people.visible = Math.hypot(cameraX, cameraZ - 60) < PEOPLE_SEEN;
     cart.visible = Math.hypot(cameraX - CART.x, cameraZ - CART.z) < CART_SEEN;
+    boothSigns?.update(time);
     signpost.visible = Math.hypot(cameraX - SIGNPOST.x, cameraZ - SIGNPOST.z) < SIGNPOST_SEEN;
     if (!people.visible) {
       life.update(time, cameraX, cameraZ, null);
@@ -942,38 +942,3 @@ function createShadowMaterial(along: number, reach: number, shadeTint: THREE.Nod
   return material;
 }
 
-/** The board over the booth's window, lettered in gold. Null where there is no canvas to letter it on. */
-function createSign(): { mesh: THREE.Mesh; dispose(): void } | null {
-  if (typeof document === "undefined") return null;
-  const canvas = document.createElement("canvas");
-  canvas.width = 640;
-  canvas.height = 128;
-  const context = canvas.getContext("2d");
-  if (!context) return null;
-  context.fillStyle = "#1c0f0a";
-  context.fillRect(0, 0, 640, 128);
-  context.strokeStyle = "#d9a441";
-  context.lineWidth = 6;
-  context.strokeRect(9, 9, 622, 110);
-  context.fillStyle = "#e3b04f";
-  context.font = "bold 72px Georgia, 'Times New Roman', serif";
-  context.textAlign = "center";
-  context.textBaseline = "middle";
-  context.fillText("TICKETS", 320, 68);
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 8;
-  const material = new THREE.MeshStandardNodeMaterial({ map: texture, roughness: 0.55, metalness: 0 });
-  const geometry = new THREE.PlaneGeometry(2.0, 0.4);
-  const mesh = new THREE.Mesh(geometry, material);
-  mesh.name = "gate-sign";
-  mesh.receiveShadow = true;
-  return {
-    mesh,
-    dispose() {
-      geometry.dispose();
-      material.dispose();
-      texture.dispose();
-    },
-  };
-}
