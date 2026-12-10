@@ -12,6 +12,7 @@ import { createGateFalls } from "./gateFalls";
 import { createGateLife } from "./gateLife";
 import { createGateStone } from "./gateStone";
 import { createGateUndergrowth } from "./gateUndergrowth";
+import { GateVisitors } from "./gateVisitors";
 import { buildGate } from "./gateMasonry";
 import { createFigureMaterial, createGrain, createMultiplyMaterial, createPavingMaterial, createRoofMaterial, createStepsMaterial, createTimberMaterial, createWallMaterial, offerStudy } from "./gateMaterials";
 import type { SceneLight } from "./materials";
@@ -31,7 +32,8 @@ import type { SceneLight } from "./materials";
  * group that holds it is turned and moved to where the gate stands.
  *
  * The people are the walker's kind (sim/walk/figure.ts): a cone, a ball and two black dots, each drawn
- * once for all of them. They breathe, sway, blink and look about, the small ones bounce, and whoever
+ * once for all of them: those who stand about the gate (gate.ts, PEOPLE), and the visitors who walk its
+ * round, up the stairs and down again (gateVisitors.ts). They breathe, sway, blink and look about, the small ones bounce, and whoever
  * the camera's view passes close to turns their head to look. Near the walker they join in when the
  * walker waves, cheers or dances (Roblox's chat emotes, sim/walk/emotes.ts). Their shadows are drawn the way the
  * walker's is (sim/walk/walker.ts): the scenery's sun draws shadows too coarsely for someone a metre
@@ -203,7 +205,9 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   offerStudy("gate stonework", "flat", [inscribed.material]);
 
   // --- The ribbons, the birds and the pigeons --------------------------------------------------
-  const life = createGateLife({ posts: built.posts, toLight: options.toLight, sun: options.sun, random: options.random, shadeTint });
+  // The visitors who walk the round are drawn with the people (below); the pigeons keep off their way.
+  const visitors = new GateVisitors();
+  const life = createGateLife({ posts: built.posts, toLight: options.toLight, sun: options.sun, random: options.random, shadeTint, offRound: (x, z) => visitors.offRound(x, z, 2.5) });
   group.add(life.group);
   owned.push(life);
   // --- The waterfall on the cliff ----------------------------------------------------------------
@@ -240,7 +244,9 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   };
 
   // --- The people ------------------------------------------------------------------------------
-  const count = PEOPLE.length;
+  // Those who stand about, then the visitors who walk the round.
+  const standing = PEOPLE.length;
+  const count = standing + visitors.count;
   const people = new THREE.Group();
   people.name = "gate-people";
   group.add(people);
@@ -257,13 +263,27 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   const eyeGeometry = new THREE.SphereGeometry(FIGURE.eyeRadius, 16, 12);
   const eyeMaterial = new THREE.MeshBasicNodeMaterial({ color: EYES });
   const eyes = new THREE.InstancedMesh(eyeGeometry, eyeMaterial, count * 2);
-  PEOPLE.forEach((person, i) => {
-    bodies.setColorAt(i, colour.setRGB(person.colour[0], person.colour[1], person.colour[2]));
+  for (let i = 0; i < count; i++) {
+    const body = i < standing ? PEOPLE[i].colour : visitors.colour[i - standing];
+    bodies.setColorAt(i, colour.setRGB(body[0], body[1], body[2]));
     heads.setColorAt(i, colour.setHex(HEADS[(i * 3) % HEADS.length]));
-  });
+  }
 
-  // Where each stands. The ticket seller stands on the booth's floor.
-  const feet = PEOPLE.map(feetOf);
+  // Where each one is, which way they face, how big they are, and how high their feet are. Those who stand about stay
+  // where they are (the ticket seller on the booth's floor); the visitors are moved on every frame.
+  const placeX = new Float32Array(count);
+  const placeZ = new Float32Array(count);
+  const facing = new Float32Array(count);
+  const sizes = new Float32Array(count);
+  const feet = new Float32Array(count);
+  PEOPLE.forEach((person, i) => {
+    placeX[i] = person.x;
+    placeZ[i] = person.z;
+    facing[i] = person.facing;
+    sizes[i] = person.size;
+    feet[i] = feetOf(person);
+  });
+  sizes.set(visitors.size, standing);
 
   // Their shadows: a sheet for each on the ground at their feet, pointing away from the light.
   const high = Math.max(light.y, 0.12);
@@ -271,6 +291,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   const reach = (FIGURE.headHeight + 0.05) * along + FIGURE.headRadius / high + 0.15;
   const shadowGeometry = new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0);
   const sunlit = new THREE.InstancedBufferAttribute(new Float32Array(count).fill(1), 1);
+  sunlit.setUsage(THREE.DynamicDrawUsage);
   shadowGeometry.setAttribute("sunlit", sunlit);
   // How much of each person is there: 1, or less while they shrink out of the camera's way.
   const present = new THREE.InstancedBufferAttribute(new Float32Array(count).fill(1), 1);
@@ -278,31 +299,38 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   shadowGeometry.setAttribute("present", present);
   const shadowMaterial = createShadowMaterial(along, reach, shadeTint);
   const shadows = new THREE.InstancedMesh(shadowGeometry, shadowMaterial, count);
+  shadows.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   shadows.renderOrder = 1;
-  {
+  const placeShadow = (() => {
     const matrix = new THREE.Matrix4();
     const normal = new THREE.Vector3();
     const away = new THREE.Vector3();
     const across = new THREE.Vector3();
     const origin = new THREE.Vector3();
     const level = Math.hypot(light.x, light.z) || 1;
-    PEOPLE.forEach((person, i) => {
+    return (i: number) => {
+      const x = placeX[i];
+      const z = placeZ[i];
+      const size = sizes[i];
       // On a flight of the stairs the sheet lies along the line of the steps' edges, as the walker's does.
-      const onStairs = person.z > FLOOR.south && person.z < PLAZA.north;
-      const slope = onStairs ? (stairHeight(person.z + 0.3) - stairHeight(person.z - 0.3)) / 0.6 : 0;
-      const ground = onStairs && Math.abs(slope) > 0.05 ? stairHeight(person.z) : feet[i];
+      const onStairs = z > FLOOR.south && z < PLAZA.north;
+      const slope = onStairs ? (stairHeight(z + 0.3) - stairHeight(z - 0.3)) / 0.6 : 0;
+      const ground = onStairs && Math.abs(slope) > 0.05 ? stairHeight(z) : feet[i];
       normal.set(0, 1, -slope).normalize();
       const awayX = -light.x / level;
       const awayZ = -light.z / level;
       away.set(awayX, slope * awayZ, awayZ).normalize();
       across.crossVectors(away, normal).normalize();
-      origin.set(person.x, ground, person.z).addScaledVector(normal, SHADOW_LIFT).addScaledVector(away, -SHADOW_BEHIND * person.size);
-      matrix.makeBasis(across.multiplyScalar(SHADOW_WIDTH * person.size), away.multiplyScalar((reach + SHADOW_BEHIND) * person.size), normal);
+      origin.set(x, ground, z).addScaledVector(normal, SHADOW_LIFT).addScaledVector(away, -SHADOW_BEHIND * size);
+      matrix.makeBasis(across.multiplyScalar(SHADOW_WIDTH * size), away.multiplyScalar((reach + SHADOW_BEHIND) * size), normal);
       matrix.setPosition(origin);
       shadows.setMatrixAt(i, matrix);
-      // Under a roof there is no sun to block: only the dark patch under the feet is left.
-      if (underRoof(person.x, person.z)) sunlit.setX(i, 0);
-    });
+    };
+  })();
+  for (let i = 0; i < standing; i++) {
+    placeShadow(i);
+    // Under a roof there is no sun to block: only the dark patch under the feet is left.
+    if (underRoof(placeX[i], placeZ[i])) sunlit.setX(i, 0);
   }
 
   // The frame study can leave the people out, shadows and all, to time what drawing them costs.
@@ -385,7 +413,6 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     const walkerFeet = onFoot && walker?.parent ? walker.getWorldPosition(feetWorld) : null;
     const feetAt = walkerFeet ? [...toLocal(walkerFeet.x, walkerFeet.z), walkerFeet.y] : null;
     const visitorFeet = feetAt ? { x: feetAt[0], y: feetAt[2], z: feetAt[1] } : null;
-    life.update(time, cameraX, cameraZ, visitorFeet);
     flutter(time, cameraX, cameraZ, visitorFeet);
     // The walker's emotes, which people near them join in with where they are catching ones.
     const emotes = onFoot && walker?.parent ? (walker.userData.emotes as EmoteTrack | undefined) : undefined;
@@ -395,61 +422,85 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     const [lookX, lookZ] = visitor ? toLocal(visitor.x, visitor.z) : toLocal(camera.position.x + forward.x * ahead, camera.position.z + forward.z * ahead);
     const lookY = visitor ? visitor.y + FIGURE.headHeight : camera.position.y + forward.y * ahead;
 
+    // The visitors walk on round: aside out of the walker's way, and stopping to join in with the walker's emotes.
+    visitors.update(time, dt, feetAt ? { x: feetAt[0], z: feetAt[1] } : null, (j) => joined[standing + j] > 0.5);
+    for (let j = 0; j < visitors.count; j++) {
+      const i = standing + j;
+      placeX[i] = visitors.x[j];
+      placeZ[i] = visitors.z[j];
+      facing[i] = visitors.facing[j];
+      feet[i] = visitors.y[j];
+      sunlit.setX(i, visitors.sunlit[j]);
+      placeShadow(i);
+    }
+    // The ribbons, the birds and the pigeons, which the walker and the visitors walking past put up.
+    life.update(time, cameraX, cameraZ, visitorFeet, visitors.passers());
+
     for (let i = 0; i < count; i++) {
-      const person = PEOPLE[i];
+      // Which visitor this is, from 0: less than 0 for those who stand about.
+      const j = i - standing;
+      const x = placeX[i];
+      const z = placeZ[i];
+      const own = sizes[i];
       const phase = i * 1.7;
-      const small = person.size < 0.8;
+      const small = own < 0.8;
+      // How far into their walk a visitor is: walking, their body keeps to the way they go.
+      const walking = j >= 0 ? visitors.walking[j] : 0;
       // Looking about: slowly from side to side. Whoever the view passes near looks at it instead.
-      const idle = 0.5 * Math.sin(time * 0.45 + phase * 2.3) + 0.18 * Math.sin(time * 1.3 + phase);
-      const dx = lookX - person.x;
-      const dz = lookZ - person.z;
+      const idle = j >= 0 ? visitors.look[j] : 0.5 * Math.sin(time * 0.45 + phase * 2.3) + 0.18 * Math.sin(time * 1.3 + phase);
+      const dx = lookX - x;
+      const dz = lookZ - z;
       const off = Math.hypot(dx, dz);
-      const range = i === 0 || i === count - 1 ? STAFF_NOTICE : NOTICE;
+      const range = i === 0 || i === standing - 1 ? STAFF_NOTICE : NOTICE;
       // Nobody turns to look at a walker who has jumped up onto their head: nothing there to turn to.
-      const noticed = (1 - smooth(range * 0.55, range, off)) * (1 - smooth(4, 9, Math.abs(lookY - feet[i] - 1))) * (onFoot ? smooth(0.3, 0.6, off) : 1);
+      const noticed = (1 - smooth(range * 0.55, range, off)) * (1 - smooth(4, 9, Math.abs(lookY - feet[i] - 1))) * (onFoot ? smooth(0.3, 0.6, off) : 1) * (j >= 0 ? visitors.heed[j] : 1);
       // In the air, someone the middle of the view rests on has nothing beside them to turn to: they look back at the camera.
       const back = onFoot ? 0 : 1 - smooth(MEETS_EYES, LOOKS_PAST, off);
-      const toLook = clamp(wrap(Math.atan2(-(dx + (cameraX - lookX) * back), -(dz + (cameraZ - lookZ) * back)) - person.facing), -MOST_TURN, MOST_TURN);
+      const toLook = clamp(wrap(Math.atan2(-(dx + (cameraX - lookX) * back), -(dz + (cameraZ - lookZ) * back)) - facing[i]), -MOST_TURN, MOST_TURN);
       turned[i] += (idle + (toLook - idle) * noticed - turned[i]) * settle;
 
       // Someone the walker has jumped up onto holds still under them (gate.ts has the walker stand on the top of a
       // head at rest): over them and higher than their middle.
-      const under = feetAt !== null && Math.hypot(feetAt[0] - person.x, feetAt[1] - person.z) < PERSON_RADIUS * person.size + 0.12 && feetAt[2] > feet[i] + 0.5 * person.size;
+      const under = feetAt !== null && Math.hypot(feetAt[0] - x, feetAt[1] - z) < PERSON_RADIUS * own + 0.12 && feetAt[2] > feet[i] + 0.5 * own;
       held[i] += ((under ? 1 : 0) - held[i]) * holdSettle;
-      // Breathing: a little taller and thinner, then shorter and wider. Swaying. The small ones bounce on their toes.
-      const breath = Math.sin(time * 2.1 + phase) * (1 - held[i]);
-      const tall = 1 + 0.022 * breath;
-      const wide = 1 - 0.011 * breath;
-      const hop = small ? 0.09 * Math.max(0, Math.sin(time * 3.3 + phase)) ** 2 * (1 - held[i]) : 0;
-      const sway = 0.035 * Math.sin(time * 0.9 + phase * 1.3);
+      // Breathing: a little taller and thinner, then shorter and wider; harder for a visitor resting on the landing.
+      // Swaying. The small ones bounce on their toes, a visitor's child only where the party stops. A visitor walking
+      // bobs, rocks and squashes at each step instead (gateVisitors.ts).
+      const breath = Math.sin(time * 2.1 + phase) * (1 - held[i]) * (j >= 0 ? visitors.breath[j] * (1 - walking) : 1);
+      const squash = j >= 0 ? visitors.squash[j] : 0;
+      const tall = 1 + 0.022 * breath - squash;
+      const wide = 1 - 0.011 * breath + squash / 2;
+      const hop = small ? 0.09 * Math.max(0, Math.sin(time * 3.3 + phase)) ** 2 * (1 - held[i]) * (j >= 0 ? visitors.bounce[j] : 1) : 0;
+      const sway = 0.035 * Math.sin(time * 0.9 + phase * 1.3) * (1 - walking);
+      const roll = j >= 0 ? visitors.roll[j] : 0;
+      const lean = j >= 0 ? visitors.lean[j] : 0;
+      const nod = j >= 0 ? visitors.nod[j] : 0;
       // Joining in with the walker's wave, cheer or dance: near them, not under them, a beat behind.
-      const near = feetAt !== null && Math.hypot(feetAt[0] - person.x, feetAt[1] - person.z) < JOIN_REACH;
+      const near = feetAt !== null && Math.hypot(feetAt[0] - x, feetAt[1] - z) < JOIN_REACH;
       joined[i] += ((emotes && near && held[i] < 0.5 ? 1 : 0) - joined[i]) * joinSettle;
       const join = emotes && joined[i] > 0.001 ? emotes.poseAt(emotes.clock - JOIN_LAG * (1 + (i % 3)), joinPose, true) : stillPose(joinPose);
-      const along = joined[i] * person.size;
-      const y = feet[i] + hop + join.rise * along;
+      const along = joined[i] * own;
+      const y = feet[i] + hop + (j >= 0 ? visitors.bob[j] : 0) + join.rise * along;
       // Out of the camera's way: down to nothing where it would cut them open.
-      const there = smooth(
-        Math.max(cut * DUCK_TO, person.size * INSIDE_TO),
-        Math.max(cut * DUCK_FROM, person.size * INSIDE_FROM),
-        Math.hypot(person.x - cameraX, feet[i] + 0.6 * person.size - cameraY, person.z - cameraZ),
-      );
+      const there = smooth(Math.max(cut * DUCK_TO, own * INSIDE_TO), Math.max(cut * DUCK_FROM, own * INSIDE_FROM), Math.hypot(x - cameraX, feet[i] + 0.6 * own - cameraY, z - cameraZ));
       if (present.getX(i) !== there) {
         present.setX(i, there);
         ducked = true;
       }
-      const size = person.size * there;
-      euler.set(-join.lean * joined[i], person.facing + turned[i] * BODY_FOLLOWS + join.yaw * joined[i], sway - join.roll * joined[i]);
+      const size = own * there;
+      euler.set(-lean - join.lean * joined[i], facing[i] + turned[i] * BODY_FOLLOWS * (1 - walking) + join.yaw * joined[i], roll + sway - join.roll * joined[i]);
       quaternion.setFromEuler(euler);
       const stretch = join.stretch * joined[i];
-      matrix.compose(position.set(person.x, y, person.z), quaternion, scale.set(size * (wide - stretch / 2), size * (tall + stretch), size * (wide - stretch / 2)));
+      matrix.compose(position.set(x, y, z), quaternion, scale.set(size * (wide - stretch / 2), size * (tall + stretch), size * (wide - stretch / 2)));
       bodies.setMatrixAt(i, matrix);
       // The head rides on the body as it sways.
+      // A visitor's head tips with their body as they lean, by half as much again, and rocks with it a little less, as
+      // the walker's does (sim/walk/walker.ts).
       headOffset.set(0, FIGURE.headHeight * size * (tall + stretch), 0).applyQuaternion(quaternion);
-      const headX = person.x + headOffset.x;
+      const headX = x + headOffset.x;
       const headY = y + headOffset.y;
-      const headZ = person.z + headOffset.z;
-      headTurn.setFromEuler(headEuler.set(-join.headNod * joined[i], person.facing + turned[i] + join.yaw * joined[i], -join.headRoll * joined[i]));
+      const headZ = z + headOffset.z;
+      headTurn.setFromEuler(headEuler.set(-nod - lean * 0.5 - join.headNod * joined[i], facing[i] + turned[i] + join.yaw * joined[i], roll * 0.6 - join.headRoll * joined[i]));
       matrix.compose(position.set(headX, headY, headZ), headTurn, scale.setScalar(size));
       heads.setMatrixAt(i, matrix);
       // The eyes: two dots pressed flat on the front of the head, which close for a moment every few seconds.
@@ -469,6 +520,8 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     bodies.instanceMatrix.needsUpdate = true;
     heads.instanceMatrix.needsUpdate = true;
     eyes.instanceMatrix.needsUpdate = true;
+    shadows.instanceMatrix.needsUpdate = true;
+    sunlit.needsUpdate = true;
     if (ducked) present.needsUpdate = true;
   }
 
@@ -487,6 +540,12 @@ export function createGateScene(options: GateSceneOptions): GateScene {
         sunlit.setX(i, sunlightAt(collision, centre.set(x, feet[i] + 0.7 * person.size, z), options.toLight, 1, ceiling));
       });
       sunlit.needsUpdate = true;
+      // And along the visitors' round, for them to take as they pass.
+      const along = visitors.sunPoints().map((point) => {
+        const [x, z] = toWorld(point.x, point.z);
+        return sunlightAt(collision, centre.set(x, point.y, z), options.toLight, 1, ceiling);
+      });
+      visitors.light(Float32Array.from(along));
       life.shade(collision, ceiling);
       falls.shade(collision);
     },
