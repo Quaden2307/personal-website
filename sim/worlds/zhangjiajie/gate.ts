@@ -107,6 +107,12 @@ export const PLAZA = { y: FLOOR.y - 2 * FLIGHT_RISE, north: FLOOR.south + STAIRS
 
 /** How far in from an edge of the plaza or the floor its balustrade stands, so the walker keeps clear of it, metres. */
 export const RAIL_INSET = 0.7;
+/** A balustrade's rail: how high its top stands over what the balustrade stands on, and how far in from the edge the balustrade stands, metres. */
+export const BALUSTRADE = { railTop: 0.8, inset: 0.3 } as const;
+/** The walls beside the stairs: half their thickness, and how far their tops stand above the line of the steps' edges, metres. */
+export const STAIR_WALL = { half: 0.25, top: 0.3 } as const;
+/** The square piers where the balustrades end or turn onto the stairs: half their width, and how far over the wall beside them they stand, metres. */
+export const PIER = { half: 0.3, top: 0.95 } as const;
 /** How far the walker stays from the paved floor's far edge, which has no balustrade, metres. */
 const OPEN_EDGE = 0.5;
 
@@ -648,6 +654,53 @@ function stoneSolid(): SolidBox {
   return { x, y: 0, z, heading: HEADING + STONE.facing, min: [-half[0], PLAZA.y, -half[1]], max: [half[0], PLAZA.y + STONE.height, half[1]] };
 }
 
+/** The top of the wall beside the stairs at z in the gate's frame, under its balustrade: a little above the line of the steps' edges, and level beside the landing. */
+function stairWallTop(z: number): number {
+  const pitch = STAIRS.rise / STAIRS.run;
+  const d = Math.min(PLAZA.north - z, STAIRS_RUN);
+  if (d <= FLIGHT_RUN) return PLAZA.y + STAIRS.rise + d * pitch + STAIR_WALL.top;
+  if (d <= FLIGHT_RUN + STAIRS.landing) return PLAZA.y + FLIGHT_RISE + STAIRS.rise + STAIR_WALL.top;
+  return PLAZA.y + FLIGHT_RISE + STAIRS.rise + (d - FLIGHT_RUN - STAIRS.landing) * pitch + STAIR_WALL.top;
+}
+
+/** The piers beside the stairs (either side of the way, at x ±(STAIRS.halfWidth + STAIR_WALL.half)): where each stands along it, and the height of its top. */
+const PIERS: readonly { z: number; top: number }[] = [
+  { z: PLAZA.north + BALUSTRADE.inset, top: PLAZA.y + STAIRS.rise + STAIR_WALL.top + PIER.top },
+  { z: PLAZA.north - FLIGHT_RUN - 0.3, top: PLAZA.y + FLIGHT_RISE + STAIRS.rise + STAIR_WALL.top + PIER.top },
+  { z: PLAZA.north - FLIGHT_RUN - STAIRS.landing + 0.3, top: PLAZA.y + FLIGHT_RISE + STAIRS.rise + STAIR_WALL.top + PIER.top },
+  { z: FLOOR.south - BALUSTRADE.inset, top: FLOOR.y + STAIR_WALL.top + PIER.top },
+];
+
+/**
+ * The top of a balustrade, a wall beside the stairs or a pier at (x, z) in the gate's frame, or null where none
+ * stands (see WalkToPlane.walls): what a thrown paper plane strikes below its top and flies over above it. Each
+ * balustrade is taken as the strip from where the walker's floor stops short of it out to the edge it stands on,
+ * the stairs' walls from where the steps' walking width ends to the walls' outer faces.
+ */
+export function wallTopAt(x: number, z: number): number | null {
+  const off = Math.abs(x);
+  // Where the walker goes between the stairs' walls (as in groundAt).
+  const stairs = off <= STAIRS.halfWidth - 0.35;
+  let top: number | null = null;
+  const reach = (height: number) => {
+    if (top === null || height > top) top = height;
+  };
+  const wallX = STAIRS.halfWidth + STAIR_WALL.half;
+  if (Math.abs(off - wallX) <= PIER.half) for (const pier of PIERS) if (Math.abs(z - pier.z) <= PIER.half) reach(pier.top);
+  if (z > FLOOR.south && z < PLAZA.north && !stairs && off <= wallX + STAIR_WALL.half) reach(stairWallTop(z) + BALUSTRADE.railTop);
+  // Round the plaza, but where the stairs leave it.
+  if (z >= PLAZA.north && z <= PLAZA.south && off <= PLAZA.halfWidth) {
+    const open = off <= PLAZA.halfWidth - RAIL_INSET && z <= PLAZA.south - RAIL_INSET && (z >= PLAZA.north + RAIL_INSET || stairs);
+    if (!open) reach(PLAZA.y + BALUSTRADE.railTop);
+  }
+  // Along the floor's sides and its front either side of the stairs; its far end is open, for the plane.
+  if (z >= FLOOR.north + BALUSTRADE.inset && z <= FLOOR.south && off <= FLOOR.halfWidth) {
+    const open = off <= FLOOR.halfWidth - RAIL_INSET && (z <= FLOOR.south - RAIL_INSET || stairs);
+    if (!open) reach(FLOOR.y + BALUSTRADE.railTop);
+  }
+  return top;
+}
+
 /** The walk from the plaza to the plane (see WalkToPlane). */
 export function createWalk(): WalkToPlane {
   return {
@@ -676,6 +729,11 @@ export function createWalk(): WalkToPlane {
     headroom(x, z) {
       const [lx, lz] = toLocal(x, z);
       return headroomAt(lx, lz);
+    },
+    // The balustrades round the plaza and along the floor, and the walls beside the stairs, for what the walker throws.
+    walls(x, z) {
+      const [lx, lz] = toLocal(x, z);
+      return wallTopAt(lx, lz);
     },
     // Whoever has something to say says it in a bubble over their head as the walker comes near.
     voices: PEOPLE.flatMap((person) =>

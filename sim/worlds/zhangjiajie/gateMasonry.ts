@@ -1,5 +1,6 @@
 import * as THREE from "three/webgpu";
 import {
+  BALUSTRADE,
   BOOTH,
   BOOTH_HEIGHT,
   BOOTH_ROOF,
@@ -17,11 +18,13 @@ import {
   PAVILION_FRAME,
   PAVILION_HEIGHT,
   PAVILION_ROOFS,
+  PIER,
   PLAZA,
   ROCK_UNDER,
   ROOF_CURL,
   ROOF_DEPTH,
   STAIRS,
+  STAIR_WALL,
   TABLE_HEIGHT,
   TABLE_RADIUS,
   roofHeight,
@@ -95,11 +98,11 @@ export interface GateLight {
 }
 
 /** The balustrades: half-widths and heights above what they stand on, metres. */
-const RAIL = { post: 0.08, postTop: 0.92, kerbHalf: 0.1, kerb: 0.1, panelHalf: 0.035, panelTop: 0.68, railHalf: 0.07, railTop: 0.8, bay: 1.5, inset: 0.3 } as const;
+const RAIL = { post: 0.08, postTop: 0.92, kerbHalf: 0.1, kerb: 0.1, panelHalf: 0.035, panelTop: 0.68, railHalf: 0.07, railTop: BALUSTRADE.railTop, bay: 1.5, inset: BALUSTRADE.inset } as const;
 /** How tall a balustrade's carved panel is, metres. */
 export const PANEL_HEIGHT = RAIL.panelTop - RAIL.kerb;
-/** The walls beside the stairs: half their thickness, how far their tops stand above the line of the steps' edges, how far down they reach. */
-const STAIR_WALL = { half: 0.25, top: 0.3, depth: ROCK_UNDER + 1.7 } as const;
+/** How far down below the line of the steps' edges the walls beside the stairs reach (STAIR_WALL in gate.ts gives the rest of them). */
+const STAIR_WALL_DEPTH = ROCK_UNDER + 1.7;
 /** Half the width of the soft edge of a wall's shadow, metres. */
 const SOFT = 0.09;
 /** The stone lip that stands out round the top of the plaza and the floor, metres, and its depth. */
@@ -509,7 +512,7 @@ function ball(walls: Builder, x: number, y: number, z: number, radius: number, t
 
 /** A square pier where a balustrade ends or turns onto the stairs: coursed stone with a cap and a ball. */
 function pier(walls: Builder, x: number, z: number, foot: number, top: number): void {
-  const half = 0.3;
+  const half = PIER.half;
   walls.box(x - half, foot, z - half, x + half, top, z + half, GRANITE_PALE, { skin: coursed, top: false });
   walls.box(x - half - 0.06, top, z - half - 0.06, x + half + 0.06, top + 0.09, z + half + 0.06, MARBLE, { bottom: true });
   ball(walls, x, top + 0.11, z, 0.17, MARBLE);
@@ -637,7 +640,7 @@ function buildStairs(parts: GateParts, light: GateLight, posts: RailPost[]): voi
       const x = sign * wallX;
       const a: Point = [x, lineAtFoot, foot];
       const b: Point = [x, lineAtTop, top];
-      parts.walls.beam(a, b, STAIR_WALL.half, -STAIR_WALL.depth, STAIR_WALL.top, GRANITE, { skin: coursed, caps: false });
+      parts.walls.beam(a, b, STAIR_WALL.half, -STAIR_WALL_DEPTH, STAIR_WALL.top, GRANITE, { skin: coursed, caps: false });
       // Between the piers at the wall's two ends.
       const inset = 0.6 / FLIGHT_RUN;
       const from: Point = [x, lerp(lineAtFoot, lineAtTop, flight === 0 ? 0 : inset) + STAIR_WALL.top, lerp(foot, top, flight === 0 ? 0 : inset)];
@@ -655,7 +658,7 @@ function buildStairs(parts: GateParts, light: GateLight, posts: RailPost[]): voi
   parts.paving.sheet([-half, half, landingEdge - SOFT, landingEdge + SOFT], [landingNorth, landingSouth], landingY, PAVING, (x) => lit(x, landingEdge));
   for (const sign of [-1, 1]) {
     const x = sign * wallX;
-    parts.walls.beam([x, landingY, landingNorth], [x, landingY, landingSouth], STAIR_WALL.half, -STAIR_WALL.depth, landingWall, GRANITE, { skin: coursed, caps: false });
+    parts.walls.beam([x, landingY, landingNorth], [x, landingY, landingSouth], STAIR_WALL.half, -STAIR_WALL_DEPTH, landingWall, GRANITE, { skin: coursed, caps: false });
     balustrade(
       parts.rails,
       [
@@ -666,11 +669,10 @@ function buildStairs(parts: GateParts, light: GateLight, posts: RailPost[]): voi
       posts,
     );
     // Piers: at the foot of the stairs, either end of the landing, and the top.
-    const pierTop = 0.95;
-    pier(parts.walls, x, PLAZA.north + RAIL.inset, PLAZA.y - 5, PLAZA.y + landingWall + pierTop);
-    pier(parts.walls, x, landingSouth - 0.3, landingY - STAIR_WALL.depth, landingY + landingWall + pierTop);
-    pier(parts.walls, x, landingNorth + 0.3, landingY - STAIR_WALL.depth, landingY + landingWall + pierTop);
-    pier(parts.walls, x, FLOOR.south - RAIL.inset, FLOOR.y - STAIR_WALL.depth, FLOOR.y + STAIR_WALL.top + pierTop);
+    pier(parts.walls, x, PLAZA.north + RAIL.inset, PLAZA.y - 5, PLAZA.y + landingWall + PIER.top);
+    pier(parts.walls, x, landingSouth - 0.3, landingY - STAIR_WALL_DEPTH, landingY + landingWall + PIER.top);
+    pier(parts.walls, x, landingNorth + 0.3, landingY - STAIR_WALL_DEPTH, landingY + landingWall + PIER.top);
+    pier(parts.walls, x, FLOOR.south - RAIL.inset, FLOOR.y - STAIR_WALL_DEPTH, FLOOR.y + STAIR_WALL.top + PIER.top);
   }
 }
 
