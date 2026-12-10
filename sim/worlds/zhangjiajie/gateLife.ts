@@ -2,7 +2,7 @@ import * as THREE from "three/webgpu";
 import { Fn, attribute, cameraViewMatrix, cos, cross, dFdx, dFdy, diffuseColor, dot, float, length, max, mix, normalize, positionLocal, positionView, sin, smoothstep, step, uniform, uv, vec2, vec3 } from "three/tsl";
 import type { CollisionField } from "../../core/types";
 import { sunlightAt } from "../../flight/lighting";
-import { BOOTH_ROOF, CART, CART_ALONG, CART_FRONT, CENSER, FLOOR, PAVILION_ROOFS, PLAZA, STONE, WIND, floorAt, stairHeight, toWorld } from "./gate";
+import { BOOTH_ROOF, CART, CART_ALONG, CART_FRONT, CENSER, FLOOR, PAVILION_ROOFS, PLAZA, SIGNPOST, STONE, WIND, floorAt, stairHeight, toWorld } from "./gate";
 import type { RailPost } from "./gateMasonry";
 import { lightPassage, offerStudy } from "./gateMaterials";
 
@@ -709,9 +709,9 @@ const HEAD_FLYING = [0, 0.168, 0.112] as const;
 const PIGEON_TONES = [0x8f96a6, 0x8f96a6, 0x8f96a6, 0x7c8392, 0xa9afba, 0xe9e7e2, 0x8c6c5c, 0x4b4e58] as const;
 
 /**
- * What the booth, the pavilions, the inscribed stone and the censer are to a pigeon in the air: their roofs' outlines
- * (and a square round the stone, which stands turned, and round the censer's bronze) with room to spare, and how high
- * to stay over them (world metres).
+ * What the booth, the pavilions, the inscribed stone, the censer, the seller's cart and the signpost are to a pigeon in
+ * the air: their roofs' outlines (and a square round the stone, which stands turned, round the censer's bronze, the
+ * cart and the signpost's boards) with room to spare, and how high to stay over them (world metres).
  */
 const OBSTACLES = [
   ...[BOOTH_ROOF, ...PAVILION_ROOFS].map((roof) => ({ x: roof.x, z: roof.z, halfX: roof.halfX + 0.6, halfZ: roof.halfZ + 0.6, top: roof.eave + roof.rise + 0.9 })),
@@ -724,6 +724,8 @@ const OBSTACLES = [
     const reach = (k: number) => half * Math.abs(CART_ALONG[k]) + CART.half * Math.abs(CART_FRONT[k]) + 0.6;
     return { x: CART.x + CART_ALONG[0] * middle, z: CART.z + CART_ALONG[1] * middle, halfX: reach(0), halfZ: reach(1), top: PLAZA.y + CART.top + 0.9 };
   })(),
+  // The signpost, as the square its boards reach to, whichever way they point.
+  { x: SIGNPOST.x, z: SIGNPOST.z, halfX: SIGNPOST.half + SIGNPOST.length + 0.6, halfZ: SIGNPOST.half + SIGNPOST.length + 0.6, top: PLAZA.y + SIGNPOST.top + 0.9 },
 ];
 const inObstacle = (x: number, y: number, z: number) => OBSTACLES.some((o) => Math.abs(x - o.x) < o.halfX && Math.abs(z - o.z) < o.halfZ && y < o.top);
 const nearObstacle = (x: number, z: number, margin: number) => OBSTACLES.some((o) => Math.abs(x - o.x) < o.halfX + margin && Math.abs(z - o.z) < o.halfZ + margin);

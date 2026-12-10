@@ -232,6 +232,27 @@ export const CART = { x: 17.2, z: 99.5, facing: (3 * Math.PI) / 4, back: 0.8, ha
 /** Along the cart toward its handles, and toward its front: unit directions in the gate's frame. */
 export const CART_ALONG: readonly [number, number] = [-Math.cos(CART.facing), Math.sin(CART.facing)];
 export const CART_FRONT: readonly [number, number] = [-Math.sin(CART.facing), -Math.cos(CART.facing)];
+/**
+ * A signpost near the foot of the stairs, left of the way up, as Chinese scenic areas have them: boards painted brown and
+ * lettered in white, in Chinese and in English, each pointing the way to somewhere (gateSignpost.ts). Where its post
+ * stands, half its width and the height of its top over the plaza; how long each board reaches out from the post, how
+ * tall it is and how thick.
+ */
+export const SIGNPOST = { x: -6.6, z: 97.5, half: 0.045, top: 3.05, length: 0.95, tall: 0.28, thick: 0.03 } as const;
+/** The signpost's boards from the top down: what each says, the point in the gate's frame it points toward, and the height of its underside over the plaza. */
+export const SIGN_BOARDS: readonly { chinese: string; english: string; toward: readonly [number, number]; under: number }[] = [
+  { chinese: "天门洞", english: "Tianmen Cave", toward: [0, PLAZA.north - 10], under: 2.62 },
+  { chinese: "售票处", english: "Ticket Office", toward: [BOOTH.x - BOOTH.halfWidth, BOOTH.z], under: 2.24 },
+  { chinese: "出口", english: "Exit", toward: [SIGNPOST.x - 2, PLAZA.south], under: 1.86 },
+];
+/** The way a sign board points along the ground from the post: a unit direction in the gate's frame. */
+export function boardWay(board: (typeof SIGN_BOARDS)[number]): [number, number] {
+  const dx = board.toward[0] - SIGNPOST.x;
+  const dz = board.toward[1] - SIGNPOST.z;
+  const length = Math.hypot(dx, dz);
+  return [dx / length, dz / length];
+}
+
 /** A point `along` the cart toward its handles and `front` toward its front from its middle, in the gate's frame. */
 export const onCartFrame = (along: number, front: number): { x: number; z: number } => ({
   x: CART.x + CART_ALONG[0] * along + CART_FRONT[0] * front,
@@ -773,11 +794,16 @@ function roofUnderside(roof: Roof, x: number, z: number): number | null {
   return tiles - ROOF_DEPTH - (fromEave < 0.03 ? EAVE_BOARD : 0);
 }
 
+/** Half the width of the stone foot the signpost's post stands in, metres. */
+export const SIGNPOST_FOOT = 0.13;
+/** How much wider than a sign board the place under it is taken to be, either side and past its ends, metres: most of the head's radius. */
+const SIGN_MARGIN = 0.2;
+
 /**
  * The clear height over the plaza or a pavilion's base at (x, z) in the gate's frame, or over the top of what
  * stands there (`topAt`), where something built hangs over it: the booth's eaves, the paper lanterns under them
- * and the pavilions', a pavilion's eaves, its beams and the rafters inside them. Null under the open sky (see
- * WalkToPlane.headroom). The arch is far too high to count.
+ * and the pavilions', the signpost's boards, a pavilion's eaves, its beams and the rafters inside them. Null under
+ * the open sky (see WalkToPlane.headroom). The arch is far too high to count.
  */
 export function headroomAt(x: number, z: number): number | null {
   let lowest = Infinity;
@@ -788,6 +814,14 @@ export function headroomAt(x: number, z: number): number | null {
   // Under a paper lantern, wherever the wind has it.
   for (const lantern of HUNG_LANTERNS) {
     if (Math.hypot(x - lantern.x, z - lantern.z) < PAPER_LANTERN.radius + PAPER_LANTERN.swing) under(lantern.y - PAPER_LANTERN.drop);
+  }
+  // Under the signpost's boards, and a little to either side of them, for the head is round and only a few places
+  // round it are asked about (sim/walk/motion.ts).
+  for (const board of SIGN_BOARDS) {
+    const [wx, wz] = boardWay(board);
+    const along = (x - SIGNPOST.x) * wx + (z - SIGNPOST.z) * wz;
+    const across = (x - SIGNPOST.x) * wz - (z - SIGNPOST.z) * wx;
+    if (along > -SIGN_MARGIN && along < SIGNPOST.half + SIGNPOST.length + SIGN_MARGIN && Math.abs(across) < SIGNPOST.thick / 2 + SIGN_MARGIN) under(PLAZA.y + board.under);
   }
   PAVILIONS.forEach((p, i) => {
     under(roofUnderside(PAVILION_ROOFS[i], x, z));
@@ -825,7 +859,7 @@ function onBoard(x: number, z: number): boolean {
 
 /**
  * What stands at (x, z) in the gate's frame, where the walker may not stand on the floor: null for nothing,
- * Infinity for something too tall to get on top of (the booth, the stone, the censer, the cart, a pavilion's column), or else the height of the
+ * Infinity for something too tall to get on top of (the booth, the stone, the censer, the cart, the signpost, a pavilion's column), or else the height of the
  * top of what stands there, the highest where two meet: a pavilion's table, the chess board on one, a stone lantern, a person's head.
  * Each is taken out of the floor a little wider than it is (the walker's own half-width is the walking code's
  * affair), and its top is taken to be level across all of that: the walker, half a metre across at the feet,
@@ -836,6 +870,7 @@ function standing(x: number, z: number): number | null {
   if (onStone(x, z, 0.35)) return Infinity;
   if (onCenser(x, z, 0.12)) return Infinity;
   if (onCart(x, z, 0.12)) return Infinity;
+  if (Math.hypot(x - SIGNPOST.x, z - SIGNPOST.z) < SIGNPOST_FOOT + 0.12) return Infinity;
   let top: number | null = null;
   const reach = (height: number) => {
     if (top === null || height > top) top = height;

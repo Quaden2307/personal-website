@@ -6,7 +6,7 @@ import { sunlightAt } from "../../flight/lighting";
 import { stillPose, type EmoteTrack } from "../../walk/emotes";
 import { FIGURE } from "../../walk/figure";
 import type { PaperPlane } from "../../walk/paperPlane";
-import { BOOTH, CART, CENTRE, feetOf, FLOOR, gust, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, STAIRS, stairHeight, STOOL, toLocal, toWorld, WIND } from "./gate";
+import { BOOTH, CART, CENTRE, feetOf, FLOOR, gust, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, SIGNPOST, STAIRS, stairHeight, STOOL, toLocal, toWorld, WIND } from "./gate";
 import { createGateBells } from "./gateBells";
 import { butterfliesSeen, createButterflies } from "./gateButterflies";
 import { buildCart, createCartSigns } from "./gateCart";
@@ -17,6 +17,7 @@ import { createGateLanterns } from "./gateLanterns";
 import { createGateLeaves } from "./gateLeaves";
 import { createGateLife, joined as joinedGeometry, painted } from "./gateLife";
 import { createGateMonkeys, type GatePlane } from "./gateMonkeys";
+import { createGateSignpost } from "./gateSignpost";
 import { createGateStone } from "./gateStone";
 import { createGateUndergrowth } from "./gateUndergrowth";
 import { createTreeSway, type TreeSway } from "./gateBreeze";
@@ -35,8 +36,9 @@ import type { SceneLight } from "./materials";
  * banks beside the stairs (gateUndergrowth.ts), the butterflies over them (gateButterflies.ts), and the
  * bronze incense burner on the plaza and its smoke (gateCenser.ts; its plinth is part of the masonry), the
  * monkeys on the balustrades (gateMonkeys.ts), the paper lanterns that swing under the eaves (gateLanterns.ts), the
- * fallen leaves the breeze blows about the plaza and down the stairs (gateLeaves.ts), and the sweeper who sweeps them
- * up on the plaza (gateSweeper.ts).
+ * fallen leaves the breeze blows about the plaza and down the stairs (gateLeaves.ts), the sweeper who sweeps them
+ * up on the plaza (gateSweeper.ts), the game of chess in the right pavilion (gateChess.ts), the street seller's
+ * handcart (gateCart.ts), and the signpost at the foot of the stairs that points the way (gateSignpost.ts).
  * The mountain, its arch and the forested slope are baked with the rest of the scenery
  * (tools/worldgen/lib/gate.mjs).
  *
@@ -71,8 +73,9 @@ const CONTACT = 0.42;
 
 /** Past this distance from the gate the people are too small to see and are not drawn, metres. */
 const PEOPLE_SEEN = 700;
-/** Past this distance from the seller's cart, metres, it is too small to see and is not drawn. */
+/** Past this distance from the seller's cart, metres, it is too small to see and is not drawn; the signpost likewise. */
 const CART_SEEN = 400;
+const SIGNPOST_SEEN = 400;
 /**
  * The camera draws nothing nearer than its near plane, so someone it passes closer to than that would show cut
  * open. They shrink away to nothing instead. The plane's corners are the farthest of it from the camera: someone
@@ -256,6 +259,19 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   cart.add(cartBody, cartShadow, cartSigns.signs);
   group.add(cart);
   owned.push(cartBuilt.timber, cartBuilt.shadows, cartSigns);
+
+  // The signpost at the foot of the stairs, its boards pointing the way through the arch, to the ticket office and
+  // out (gateSignpost.ts). Its shadow is drawn on the paving too.
+  const signpostBuilt = createGateSignpost(light);
+  const signpost = new THREE.Group();
+  signpost.name = "gate-signpost-group";
+  const signpostShadow = new THREE.Mesh(signpostBuilt.shadow, drawnMaterial);
+  signpostShadow.name = "gate-signpost-shadow";
+  signpostShadow.renderOrder = 1;
+  signpostShadow.visible = options.castShadow;
+  signpost.add(signpostBuilt.mesh, signpostShadow);
+  group.add(signpost);
+  owned.push(signpostBuilt);
 
   // The sign over the booth's window, leaning out a little as such boards do.
   const sign = createSign();
@@ -648,6 +664,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     undergrowth?.update(camera);
     people.visible = Math.hypot(cameraX, cameraZ - 60) < PEOPLE_SEEN;
     cart.visible = Math.hypot(cameraX - CART.x, cameraZ - CART.z) < CART_SEEN;
+    signpost.visible = Math.hypot(cameraX - SIGNPOST.x, cameraZ - SIGNPOST.z) < SIGNPOST_SEEN;
     if (!people.visible) {
       life.update(time, cameraX, cameraZ, null);
       monkeys.update(time, cameraX, cameraZ, null);
