@@ -7,6 +7,7 @@ import { stillPose, type EmoteTrack } from "../../walk/emotes";
 import { FIGURE } from "../../walk/figure";
 import type { PaperPlane } from "../../walk/paperPlane";
 import { BOOTH, CENTRE, feetOf, FLOOR, gust, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, STAIRS, stairHeight, toLocal, toWorld, WIND } from "./gate";
+import { createGateBells } from "./gateBells";
 import { butterfliesSeen, createButterflies } from "./gateButterflies";
 import { createGateCenser } from "./gateCenser";
 import { createGateFalls } from "./gateFalls";
@@ -210,6 +211,10 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   const lanterns = createGateLanterns(materials.timber);
   group.add(lanterns.mesh);
   owned.push(lanterns);
+  // The bronze wind bells at the tips of the same roofs' upturned corners, which ring in the breeze.
+  const bells = createGateBells();
+  group.add(bells.group);
+  owned.push(bells);
 
   // The shadows of the lantern posts and the pavilions' columns, drawn on the paving (see gateMasonry.ts).
   const shadeTint = uniform(new THREE.Color(0.42, 0.46, 0.56));
@@ -614,6 +619,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
       life.update(time, cameraX, cameraZ, null);
       monkeys.update(time, cameraX, cameraZ, null);
       leaves.update(time, { x: cameraX, z: cameraZ }, null);
+      bells.update(time, { head: null, planes: [] });
       flutter(time, cameraX, cameraZ, null);
       return;
     }
@@ -682,6 +688,9 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     monkeys.update(time, cameraX, cameraZ, visitorFeet, around);
     // The fallen leaves, which the walker running through scatters and the sweeper's broom pushes along.
     leaves.update(time, { x: cameraX, z: cameraZ }, visitorFeet, sweeper.broom);
+    // The wind bells, which the walker's head knocks jumping under one, and a paper plane flying into one.
+    const head = visitorFeet ? { x: visitorFeet.x, y: visitorFeet.y + FIGURE.headHeight, z: visitorFeet.z, radius: FIGURE.headRadius } : null;
+    bells.update(time, { head, planes: around.planes });
 
     for (let i = 0; i < count; i++) {
       // Which visitor this is, from 0: less than 0 for those who stand about. The visitors and the sweeper move about,

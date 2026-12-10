@@ -253,6 +253,28 @@ export const HUNG_LANTERNS: readonly { x: number; y: number; z: number }[] = [
 ];
 
 /**
+ * A bronze wind bell hangs from the tip of each upturned corner of the booth's roof and the pavilions', as on a
+ * temple's eaves (gateBells.ts): from under the horn its corner's ridge ends in (see roof in gateMasonry.ts), `out`
+ * metres out along it past the roof's corner and `up` metres over the corner's tip, where the horn's underside has
+ * risen to. It hangs `drop` metres from there to the foot of the plate under it that catches the wind.
+ */
+export const BELL = { out: 0.19, up: 0.12, drop: 0.35 } as const;
+/** Where each wind bell hangs from, in the gate's frame with heights in world metres. */
+export const EAVE_BELLS: readonly { x: number; y: number; z: number }[] = [BOOTH_ROOF, ...PAVILION_ROOFS].flatMap((roof) =>
+  [
+    [-1, -1],
+    [1, -1],
+    [1, 1],
+    [-1, 1],
+  ].map(([sx, sz]) => {
+    const away = Math.hypot(roof.halfX, roof.halfZ);
+    // The corner's tip, measured a millimetre in from it so that it is sure to be over the roof.
+    const tip = roofHeight(roof, roof.x + sx * (roof.halfX - 0.001), roof.z + sz * (roof.halfZ - 0.001)) ?? roof.eave;
+    return { x: roof.x + sx * roof.halfX * (1 + BELL.out / away), y: tip + BELL.up, z: roof.z + sz * roof.halfZ * (1 + BELL.out / away) };
+  }),
+);
+
+/**
  * Stone lanterns, each on a post about as tall as a person: pairs along the way across the plaza to the
  * foot of the stairs, a pair at their top, and a pair where the plane leaves the paved floor. Their
  * middles, and half their width.
