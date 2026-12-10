@@ -99,7 +99,7 @@ export interface GateLight {
 }
 
 /** The balustrades: half-widths and heights above what they stand on, metres. */
-const RAIL = { post: 0.08, postTop: 0.92, kerbHalf: 0.1, kerb: 0.1, panelHalf: 0.035, panelTop: 0.68, railHalf: 0.07, railTop: BALUSTRADE.railTop, bay: 1.5, inset: BALUSTRADE.inset } as const;
+export const RAIL = { post: 0.08, postTop: 0.92, kerbHalf: 0.1, kerb: 0.1, panelHalf: 0.035, panelTop: 0.68, railHalf: 0.07, railTop: BALUSTRADE.railTop, bay: 1.5, inset: BALUSTRADE.inset } as const;
 /** How tall a balustrade's carved panel is, metres. */
 export const PANEL_HEIGHT = RAIL.panelTop - RAIL.kerb;
 /** How far down below the line of the steps' edges the walls beside the stairs reach (STAIR_WALL in gate.ts gives the rest of them). */

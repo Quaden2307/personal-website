@@ -710,7 +710,7 @@ const onPlaza = (x: number, z: number) => {
 };
 
 /** A geometry with every corner coloured by `paint`, from where the corner is. */
-function painted(geometry: THREE.BufferGeometry, paint: (x: number, y: number, z: number) => readonly [number, number, number]): THREE.BufferGeometry {
+export function painted(geometry: THREE.BufferGeometry, paint: (x: number, y: number, z: number) => readonly [number, number, number]): THREE.BufferGeometry {
   const position = geometry.getAttribute("position");
   const colours = new Float32Array(position.count * 3);
   for (let i = 0; i < position.count; i++) colours.set(paint(position.getX(i), position.getY(i), position.getZ(i)), i * 3);
@@ -719,7 +719,7 @@ function painted(geometry: THREE.BufferGeometry, paint: (x: number, y: number, z
 }
 
 /** Geometries joined into one: each must have an index, positions, normals and colours. The parts are freed. */
-function joined(parts: readonly THREE.BufferGeometry[]): THREE.BufferGeometry {
+export function joined(parts: readonly THREE.BufferGeometry[]): THREE.BufferGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
   const colours: number[] = [];
@@ -799,7 +799,7 @@ function pigeonWing(): THREE.BufferGeometry {
  * The soft dark patch under a pigeon, darker the nearer the pigeon is to the ground: the sun's shadows are far too
  * coarse for a bird (as for the people, see gateScene.ts). The ground under it is multiplied by its colour.
  */
-function createPatchMaterial(shadeTint: THREE.Node<"color">): THREE.MeshBasicNodeMaterial {
+export function createPatchMaterial(shadeTint: THREE.Node<"color">): THREE.MeshBasicNodeMaterial {
   const material = new THREE.MeshBasicNodeMaterial({ depthWrite: false, transparent: true });
   material.blending = THREE.CustomBlending;
   material.blendSrc = THREE.ZeroFactor;
