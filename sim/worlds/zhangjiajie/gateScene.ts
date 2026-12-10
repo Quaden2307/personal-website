@@ -24,6 +24,7 @@ import { createGateStone } from "./gateStone";
 import { createGateUndergrowth } from "./gateUndergrowth";
 import { createTreeSway, type TreeSway } from "./gateBreeze";
 import { GateSweeper, SWEEPER_HAND, SweeperBroom, sweeperHatGeometry, sweptTo } from "./gateSweeper";
+import { GateChaser } from "./gateChaser";
 import { GateVisitors } from "./gateVisitors";
 import { buildGate } from "./gateMasonry";
 import { createFigureMaterial, createGrain, createMultiplyMaterial, createPavingMaterial, createRoofMaterial, createStepsMaterial, createTimberMaterial, createWallMaterial, offerStudy } from "./gateMaterials";
@@ -49,7 +50,8 @@ import type { SceneLight } from "./materials";
  *
  * The people are the walker's kind (sim/walk/figure.ts): a cone, a ball and two black dots, each drawn
  * once for all of them: those who stand about the gate (gate.ts, PEOPLE), and the visitors who walk its
- * round, up the stairs and down again (gateVisitors.ts), and the sweeper (gateSweeper.ts). They breathe, sway, blink and look about, the small ones bounce, and whoever
+ * round, up the stairs and down again (gateVisitors.ts), the sweeper (gateSweeper.ts), and the family's youngest, who runs
+ * at the pigeons now and then while their mother watches (gateChaser.ts). They breathe, sway, blink and look about, the small ones bounce, and whoever
  * the camera's view passes close to turns their head to look. Near the walker they join in when the
  * walker waves, cheers or dances (Roblox's chat emotes, sim/walk/emotes.ts). Their shadows are drawn the way the
  * walker's is (sim/walk/walker.ts): the scenery's sun draws shadows too coarsely for someone a metre
@@ -294,6 +296,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   // The visitors who walk the round are drawn with the people (below); the pigeons keep off their way.
   const visitors = new GateVisitors();
   const sweeper = new GateSweeper();
+  const chaser = new GateChaser((x, z, margin) => visitors.offRound(x, z, margin));
   const life = createGateLife({ posts: built.posts, toLight: options.toLight, sun: options.sun, random: options.random, shadeTint, offRound: (x, z) => visitors.offRound(x, z, 2.5) });
   group.add(life.group);
   owned.push(life);
@@ -340,10 +343,11 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   };
 
   // --- The people ------------------------------------------------------------------------------
-  // Those who stand about, then the visitors who walk the round, then the sweeper.
+  // Those who stand about, then the visitors who walk the round, then the sweeper, then the child who chases the pigeons.
   const standing = PEOPLE.length;
   const sweeping = standing + visitors.count;
-  const count = sweeping + sweeper.count;
+  const chasing = sweeping + sweeper.count;
+  const count = chasing + chaser.count;
   const people = new THREE.Group();
   people.name = "gate-people";
   group.add(people);
@@ -361,7 +365,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   const eyeMaterial = new THREE.MeshBasicNodeMaterial({ color: EYES });
   const eyes = new THREE.InstancedMesh(eyeGeometry, eyeMaterial, count * 2);
   for (let i = 0; i < count; i++) {
-    const body = i < standing ? PEOPLE[i].colour : i < sweeping ? visitors.colour[i - standing] : sweeper.colour[i - sweeping];
+    const body = i < standing ? PEOPLE[i].colour : i < sweeping ? visitors.colour[i - standing] : i < chasing ? sweeper.colour[i - sweeping] : chaser.colour[i - chasing];
     bodies.setColorAt(i, colour.setRGB(body[0], body[1], body[2]));
     heads.setColorAt(i, colour.setHex(HEADS[(i * 3) % HEADS.length]));
   }
@@ -385,6 +389,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   });
   sizes.set(visitors.size, standing);
   sizes.set(sweeper.size, sweeping);
+  sizes.set(chaser.size, chasing);
 
   // Their shadows: a sheet for each on the ground at their feet, pointing away from the light.
   const high = Math.max(light.y, 0.12);
@@ -731,10 +736,19 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     feet[sweeping] = sweeper.y[0];
     sunlit.setX(sweeping, sweeper.sunlit[0]);
     placeShadow(sweeping);
-    // The ribbons, the birds and the pigeons, which the walker, the visitors walking past, the walker's cat and the
-    // paper planes put up; and the monkeys on the balustrades, which bound off from the walker and the planes and
-    // watch the cat.
-    const around = { cat: catNow(onFoot), planes: planesNow(onFoot) };
+    // The family's youngest waits by their mother and runs at the pigeons now and then, as the last frame left the
+    // pigeons; they too stop for an emote they join in with.
+    chaser.update(time, feetAt ? { x: feetAt[0], z: feetAt[1] } : null, life.pigeons, { x: sweeper.x[0], z: sweeper.z[0] }, joined[chasing] > 0.5);
+    placeX[chasing] = chaser.x[0];
+    placeZ[chasing] = chaser.z[0];
+    facing[chasing] = chaser.facing[0];
+    feet[chasing] = chaser.y[0];
+    sunlit.setX(chasing, chaser.sunlit[0]);
+    placeShadow(chasing);
+    // The ribbons, the birds and the pigeons, which the walker, the visitors walking past, the walker's cat, the paper
+    // planes and the child who chases them put up; and the monkeys on the balustrades, which bound off from the walker
+    // and the planes and watch the cat.
+    const around = { cat: catNow(onFoot), planes: planesNow(onFoot), child: chaser.passing() };
     const passers = visitors.passers();
     const passing = sweeper.passing();
     if (passing) passers.push(passing);
@@ -747,11 +761,11 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     bells.update(time, { head, planes: around.planes });
 
     for (let i = 0; i < count; i++) {
-      // Which visitor this is, from 0: less than 0 for those who stand about. The visitors and the sweeper move about,
-      // and say how they hold themselves; those who stand about do not.
+      // Which visitor this is, from 0: less than 0 for those who stand about. The visitors, the sweeper and the child
+      // who chases the pigeons move about, and say how they hold themselves; those who stand about do not.
       const j = i - standing;
-      const crowd = j < 0 ? null : i < sweeping ? visitors : sweeper;
-      const m = i < sweeping ? j : i - sweeping;
+      const crowd = j < 0 ? null : i < sweeping ? visitors : i < chasing ? sweeper : chaser;
+      const m = i < sweeping ? j : i < chasing ? i - sweeping : i - chasing;
       const x = placeX[i];
       const z = placeZ[i];
       const own = sizes[i];
@@ -759,8 +773,14 @@ export function createGateScene(options: GateSceneOptions): GateScene {
       const small = own < 0.8;
       // How far into their walk a visitor is: walking, their body keeps to the way they go.
       const walking = crowd ? crowd.walking[m] : 0;
-      // Looking about: slowly from side to side. Whoever the view passes near looks at it instead.
-      const idle = crowd ? crowd.look[m] : 0.5 * Math.sin(time * 0.45 + phase * 2.3) + 0.18 * Math.sin(time * 1.3 + phase);
+      // Looking about: slowly from side to side; the mother of the child who chases the pigeons at the child, while
+      // they are off. Whoever the view passes near looks at it instead.
+      const watching = i === chaser.parent && chaser.away();
+      const idle = crowd
+        ? crowd.look[m]
+        : watching
+          ? clamp(wrap(Math.atan2(-(chaser.x[0] - x), -(chaser.z[0] - z)) - facing[i]), -MOST_TURN, MOST_TURN)
+          : 0.5 * Math.sin(time * 0.45 + phase * 2.3) + 0.18 * Math.sin(time * 1.3 + phase);
       const dx = lookX - x;
       const dz = lookZ - z;
       const off = Math.hypot(dx, dz);
@@ -892,6 +912,12 @@ export function createGateScene(options: GateSceneOptions): GateScene {
         return sunlightAt(collision, centre.set(x, point.y, z), options.toLight, 1, ceiling);
       });
       sweeper.light(Float32Array.from(swept));
+      // And over where the child runs after the pigeons.
+      const chased = chaser.sunPoints().map((point) => {
+        const [x, z] = toWorld(point.x, point.z);
+        return sunlightAt(collision, centre.set(x, point.y, z), options.toLight, 1, ceiling);
+      });
+      chaser.light(Float32Array.from(chased));
       life.shade(collision, ceiling);
       falls.shade(collision);
     },
