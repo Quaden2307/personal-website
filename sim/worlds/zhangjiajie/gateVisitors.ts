@@ -1,4 +1,4 @@
-import { CENSER, censerPlinth, FLIGHT_RUN, FLOOR, PASSAGE, PLAZA, STAIRS, STONE } from "./gate";
+import { CENSER, censerOut, censerPlinth, FLIGHT_RUN, FLOOR, PASSAGE, PEOPLE, PERSON_RADIUS, PLAZA, STAIRS, STONE } from "./gate";
 
 /**
  * Visitors who walk the gate's round while the walker is about, as visitors at Tianmen climb its stairway and come
@@ -6,7 +6,10 @@ import { CENSER, censerPlinth, FLIGHT_RUN, FLOOR, PASSAGE, PLAZA, STAIRS, STONE 
  * the other side, across the plaza to read the inscribed stone (gateStone.ts), and to the censer (gateCenser.ts) to
  * bow three times toward the arch before they climb again. They go in small parties (a couple, a parent and child,
  * friends, a family, someone on their own), side by side on the level and one behind the other on the stairs, and a
- * party makes only some of the stops. Some rest on the landing, turned to look back over the plaza.
+ * party makes only some of the stops. Some rest on the landing, turned to look back over the plaza. A tour group goes
+ * round too, as tour groups do at every sight in China: its guide in front with a little flag held up for the group
+ * to follow, the group in matching yellow caps in a knot behind, two by two up the stairs; where they stop the guide
+ * turns to talk to them.
  *
  * Each party keeps its place on the round as the sim's clock goes, so where everyone is depends on the clock alone
  * and a still at a set time shows them in the same places. Only the walker moves them off it: someone with the walker
@@ -42,6 +45,10 @@ interface Member {
   readonly beside: readonly [number, number];
   /** The same on the stairs, where a party goes in single file. */
   readonly file: readonly [number, number];
+  /** A tour group's guide, who holds up its flag (gateScene.ts), stands where GUIDE_STAND says at a stop turned to the group, and does not bow. */
+  readonly guide?: boolean;
+  /** Wears the tour group's cap. */
+  readonly cap?: boolean;
 }
 
 interface Party {
@@ -91,6 +98,14 @@ const FILE_MARGIN = 1;
 const FILE_EASE = 2.5;
 /** The longest single file, metres from its middle to the last in it: the party stays in file until that one is off the stairs. */
 const FILE_LENGTH = 2.2;
+/**
+ * The room people keep between their bodies' edges, metres: from the others of their party (whom their places on the
+ * round would otherwise bring through one another as a big party turns, waits or falls into file) and from those
+ * standing about. Each frame they are eased apart over a few passes.
+ */
+const SPACE = 0.08;
+const SPACE_FROM_STANDING = 0.2;
+const SPACING_PASSES = 4;
 /** A step on the level, metres (the walker's at this pace, sim/walk/walker.ts); the bob, the rock from foot to foot, and the squash as a foot lands. */
 const STEP = 0.59;
 const BOB = 0.045;
@@ -98,6 +113,12 @@ const WADDLE = 0.075;
 const SQUASH = 0.035;
 /** How far someone leans walking on the level, climbing and going down, radians. */
 const LEAN = { level: 0.03, up: 0.11, down: -0.04 } as const;
+/**
+ * Where a tour group's guide stands where the group stops, as `beside` gives it (to the right of the group's middle and
+ * behind it, metres): before the group under the arch, to talk to them with the arch behind; to the side at the stone,
+ * and well to the side at the censer, clear of its steps. Elsewhere, where `beside` puts them.
+ */
+const GUIDE_STAND: Partial<Record<Act, readonly [number, number]>> = { look: [-0.6, -1.6], read: [-1.7, -0.5], bow: [-1.9, 0.3] };
 /** Three bows at the censer: when each begins after the party stops, and how long each takes, seconds. */
 const BOWS = [1.0, 2.5, 4.0] as const;
 const BOW_TIME = 1.3;
@@ -142,7 +163,16 @@ const WAY: readonly Waypoint[] = [
   { x: UP_LANE, z: PLAZA.north + 11.76, round: 4 },
 ];
 
-const member = (size: number, colour: readonly [number, number, number], beside: readonly [number, number], file: readonly [number, number]): Member => ({ size, colour, beside, file });
+const member = (
+  size: number,
+  colour: readonly [number, number, number],
+  beside: readonly [number, number],
+  file: readonly [number, number],
+  extra: { guide?: boolean; cap?: boolean } = {},
+): Member => ({ size, colour, beside, file, ...extra });
+/** One of a tour group, in its cap. */
+const tourist = (size: number, colour: readonly [number, number, number], beside: readonly [number, number], file: readonly [number, number]): Member =>
+  member(size, colour, beside, file, { cap: true });
 
 /** The parties, in the order they come round. A child walks a little ahead of the grown-ups on the level, and leads up the stairs. */
 const PARTIES: readonly Party[] = [
@@ -162,6 +192,22 @@ const PARTIES: readonly Party[] = [
   {
     members: [member(1.03, [0.22, 0.42, 0.6], [-0.7, 0], [0, 0.9]), member(0.98, [0.9, 0.7, 0.3], [0.7, 0.05], [0.05, 1.75]), member(0.6, [0.4, 0.8, 0.85], [0, -0.35], [-0.05, 0])],
     stops: { bow: 6, rest: 6, look: 11 },
+  },
+  // A tour group: the guide in front with the flag, eight behind in a knot, three, three and two, and two by two up
+  // and down the stairs, keeping the lane's line on their right and the other of each pair toward the middle.
+  {
+    members: [
+      member(1.02, [0.1, 0.24, 0.72], [-0.5, -1.45], [-0.14, -1.8], { guide: true }),
+      tourist(0.98, [0.62, 0.66, 0.7], [-0.78, -0.4], [-0.5, -0.95]),
+      tourist(1.03, [0.28, 0.5, 0.34], [0, -0.45], [0.22, -0.9]),
+      tourist(0.95, [0.85, 0.75, 0.62], [0.78, -0.38], [-0.5, -0.1]),
+      tourist(1.0, [0.42, 0.3, 0.55], [-0.8, 0.42], [0.22, -0.05]),
+      tourist(0.93, [0.8, 0.52, 0.6], [0, 0.4], [-0.5, 0.75]),
+      tourist(1.04, [0.24, 0.32, 0.45], [0.8, 0.45], [0.22, 0.8]),
+      tourist(0.97, [0.55, 0.62, 0.38], [-0.4, 1.25], [-0.5, 1.6]),
+      tourist(0.94, [0.9, 0.62, 0.38], [0.4, 1.28], [0.22, 1.65]),
+    ],
+    stops: { look: 14, read: 9, bow: 7, rest: 6 },
   },
   // Someone on their own.
   { members: [member(1.0, [0.7, 0.48, 0.28], [0, 0], [0, 0])], stops: { bow: 6, look: 10 } },
@@ -470,6 +516,8 @@ export class GateVisitors {
   readonly facing: Float32Array;
   /** How far into their walk they are, 0 standing to 1 walking at their pace. */
   readonly walking: Float32Array;
+  /** How fast they go along the way just now, metres a second: 0 while they stand or wait for the rest of their party. */
+  readonly speed: Float32Array;
   /** Up off their feet as they step (m), rocked over to their right, leaned forward (radians), and squashed as a foot lands (a share of their height). */
   readonly bob: Float32Array;
   readonly roll: Float32Array;
@@ -485,6 +533,9 @@ export class GateVisitors {
   readonly breath: Float32Array;
   /** How much of the sun reaches them, 0 to 1, once the sunlight along the round is known (`light`). */
   readonly sunlit: Float32Array;
+  /** Which of them is the tour group's guide, who holds up its flag (-1 for none), and which wear its caps. */
+  readonly guide: number;
+  readonly capped: readonly number[];
 
   private readonly route: Trace;
   private readonly schedules: Schedule[];
@@ -514,6 +565,7 @@ export class GateVisitors {
     this.z = new Float32Array(n);
     this.facing = new Float32Array(n);
     this.walking = new Float32Array(n);
+    this.speed = new Float32Array(n);
     this.bob = new Float32Array(n);
     this.roll = new Float32Array(n);
     this.lean = new Float32Array(n);
@@ -524,6 +576,8 @@ export class GateVisitors {
     this.bounce = new Float32Array(n);
     this.breath = new Float32Array(n).fill(1);
     this.sunlit = new Float32Array(n).fill(1);
+    this.guide = this.member.findIndex((one) => one.guide === true);
+    this.capped = this.member.flatMap((one, i) => (one.cap ? [i] : []));
     this.delay = new Float64Array(PARTIES.length);
     this.at = new Float64Array(PARTIES.length);
     this.dodge = new Float64Array(n);
@@ -648,11 +702,16 @@ export class GateVisitors {
       // Where they stop, side by side facing what they stopped for, turning to it as they come up and away as they leave.
       if (stop && weight > 0) {
         const [hereRightX, hereRightZ] = rightOf(stop.facing);
-        const stopX = this.xAt(stop.at) + stop.round * (hereRightX * stop.before * who.beside[0] + Math.sin(stop.facing) * who.beside[1]);
-        const stopZ = this.zAt(stop.at) + stop.round * (hereRightZ * stop.before * who.beside[0] + Math.cos(stop.facing) * who.beside[1]);
+        const stand = (who.guide ? GUIDE_STAND[stop.act] : undefined) ?? who.beside;
+        const middleX = this.xAt(stop.at);
+        const middleZ = this.zAt(stop.at);
+        const stopX = middleX + stop.round * (hereRightX * stop.before * stand[0] + Math.sin(stop.facing) * stand[1]);
+        const stopZ = middleZ + stop.round * (hereRightZ * stop.before * stand[0] + Math.cos(stop.facing) * stand[1]);
         baseX += (stopX - baseX) * weight;
         baseZ += (stopZ - baseZ) * weight;
-        facing = way + wrap(stop.facing - way) * weight;
+        // The guide turns to the group, to talk to them.
+        const toFace = who.guide ? toward(stopX, stopZ, middleX, middleZ) : stop.facing;
+        facing = way + wrap(toFace - way) * weight;
       }
       const [rightX, rightZ] = rightOf(facing);
 
@@ -691,6 +750,7 @@ export class GateVisitors {
       const phase = (Math.PI * s) / STEP + i * 1.3 + p * 0.7;
       const lift = Math.abs(Math.sin(phase));
       this.walking[i] = walking;
+      this.speed[i] = waiting ? 0 : speeds[p];
       this.bob[i] = BOB * lift * walking * (1 - flight);
       this.squash[i] = SQUASH * (1 - lift) ** 3 * walking * (1 - flight);
       this.roll[i] = WADDLE * walking * (Math.sin(phase) * (1 - flight) + treadRock(z) * flight);
@@ -703,7 +763,12 @@ export class GateVisitors {
       let breath = 1;
       let lookAbout = 0.3 + 0.7 * (1 - walking);
       let heed = 1 - 0.5 * walking;
-      if (stop && weight > 0) {
+      if (stop && weight > 0 && who.guide) {
+        // Talking to the group: nodding as they speak, looking from one to another.
+        nod += (0.05 * Math.sin(time * 2.6 + i) + 0.03 * Math.sin(time * 4.1)) * weight;
+        lookAbout *= 1 + 0.6 * weight;
+        heed *= 1 - 0.5 * weight;
+      } else if (stop && weight > 0) {
         const t = into[p];
         if (stop.act === "bow") {
           if (grown) {
@@ -751,11 +816,62 @@ export class GateVisitors {
       }
     }
 
+    this.space();
+
     // Held up, a party falls behind its place on the round; let go, it makes the time up.
     for (let p = 0; p < parties; p++) {
       if (free[p] < 1) this.delay[p] += (1 - free[p]) * dt;
       else this.delay[p] = Math.max(0, this.delay[p] - CATCH_UP * dt);
     }
+  }
+
+  /**
+   * Eases apart anyone this frame's places bring too near another of their party, or someone standing about, and
+   * sets their feet on what they now stand on. On the stairs nobody is moved off them.
+   */
+  private space(): void {
+    const { x, z, size } = this;
+    for (let pass = 0; pass < SPACING_PASSES; pass++) {
+      for (let i = 0; i < this.count; i++) {
+        for (let j = i + 1; j < this.count && this.party[j] === this.party[i]; j++) {
+          let dx = x[j] - x[i];
+          let dz = z[j] - z[i];
+          let d = Math.hypot(dx, dz);
+          const least = PERSON_RADIUS * (size[i] + size[j]) + SPACE;
+          if (d >= least) continue;
+          if (d < 1e-4) {
+            // Exactly on top of one another: apart across the way, the first to the left.
+            dx = Math.cos(this.facing[i]);
+            dz = -Math.sin(this.facing[i]);
+            d = 1;
+          }
+          const push = (least - Math.max(d, 1e-4)) / 2 / d;
+          x[i] -= dx * push;
+          z[i] -= dz * push;
+          x[j] += dx * push;
+          z[j] += dz * push;
+        }
+        for (const person of PEOPLE) {
+          const dx = x[i] - person.x;
+          const dz = z[i] - person.z;
+          const least = PERSON_RADIUS * (size[i] + person.size) + SPACE_FROM_STANDING;
+          if (Math.abs(dx) > least || Math.abs(dz) > least) continue;
+          const d = Math.hypot(dx, dz);
+          if (d >= least || d < 1e-4) continue;
+          x[i] += (dx / d) * (least - d);
+          z[i] += (dz / d) * (least - d);
+        }
+        // Off the censer's steps: out from its middle until clear of its octagon.
+        const clear = CENSER.steps[0].apothem + PERSON_RADIUS * size[i] + SPACE;
+        const out = censerOut(x[i], z[i]);
+        if (out < clear && out > 1e-4) {
+          x[i] = CENSER.x + ((x[i] - CENSER.x) * clear) / out;
+          z[i] = CENSER.z + ((z[i] - CENSER.z) * clear) / out;
+        }
+        if (onFlight(z[i]) > 0 || inFile(z[i]) > 0.5) x[i] = clamp(x[i], -STAIRS_REACH, STAIRS_REACH);
+      }
+    }
+    for (let i = 0; i < this.count; i++) this.y[i] = climbAt(z[i]) + censerPlinth(x[i], z[i]);
   }
 
   private index(s: number): [number, number, number] {

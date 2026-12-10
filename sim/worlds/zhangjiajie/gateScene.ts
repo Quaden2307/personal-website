@@ -6,11 +6,11 @@ import { sunlightAt } from "../../flight/lighting";
 import { stillPose, type EmoteTrack } from "../../walk/emotes";
 import { FIGURE } from "../../walk/figure";
 import type { PaperPlane } from "../../walk/paperPlane";
-import { BOOTH, CENTRE, feetOf, FLOOR, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, STAIRS, stairHeight, toLocal, toWorld } from "./gate";
+import { BOOTH, CENTRE, feetOf, FLOOR, gust, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, STAIRS, stairHeight, toLocal, toWorld, WIND } from "./gate";
 import { butterfliesSeen, createButterflies } from "./gateButterflies";
 import { createGateCenser } from "./gateCenser";
 import { createGateFalls } from "./gateFalls";
-import { createGateLife } from "./gateLife";
+import { createGateLife, joined as joinedGeometry, painted } from "./gateLife";
 import { createGateMonkeys, type GatePlane } from "./gateMonkeys";
 import { createGateStone } from "./gateStone";
 import { createGateUndergrowth } from "./gateUndergrowth";
@@ -93,6 +93,16 @@ const WALKER = "walker";
 const PET = "pet cat";
 const PET_FEET = "cat";
 const PAPER_PLANES = "paper planes";
+/** The tour group's caps, and the guide's flag: its pole's colour, the pennant's, and where the pole stands at the guide's side, from where to where up it (their own frame, metres at full size); the pennant's length along the wind and depth down the pole, and the pieces it is drawn in. */
+const CAP_COLOUR = 0xf2c21b;
+const FLAG_POLE = 0xb8bcc2;
+const FLAG_COLOUR = 0xd2321e;
+const FLAG = { x: 0.2, z: -0.05, bottom: 0.28, top: 2.05, length: 0.5, hoist: 0.32, pieces: 8 } as const;
+/**
+ * The air at the flag, metres a second: the breeze in a lull and in a gust; and the speed of the air past it over
+ * which the pennant lifts from hanging down the pole toward streaming out level (it is most of the way at twice this).
+ */
+const FLAG_AIR = { lull: 0.9, gusting: 3.2, lift: 1.3 } as const;
 /** In the air, someone the middle of the view rests on, within the first of these of them (metres), looks back at the camera; from the second off, at what it follows. */
 const MEETS_EYES = 0.6;
 const LOOKS_PAST = 1.6;
@@ -363,6 +373,122 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     owned.push(mesh.geometry, mesh.material as THREE.Material);
   }
 
+  // The tour group's gear (gateVisitors.ts): the group's yellow caps, a dome over the crown with a peak in front and a
+  // button on top, each placed as its wearer's head is; and the guide's flag, a light pole held up at their side with
+  // a red pennant flying from its top.
+  const gearMaterial = createFigureMaterial(0.68);
+  gearMaterial.vertexColors = true;
+  gearMaterial.side = THREE.DoubleSide;
+  const capOf = new Int32Array(visitors.count).fill(-1);
+  visitors.capped.forEach((j, k) => (capOf[j] = k));
+  const capGeometry = (() => {
+    const radius = FIGURE.headRadius + 0.012;
+    const down = 0.39 * Math.PI;
+    const edge = radius * Math.cos(down);
+    const front = radius * Math.sin(down);
+    const yellow = new THREE.Color(CAP_COLOUR);
+    const deeper = yellow.clone().multiplyScalar(0.78);
+    const tone = (c: THREE.Color) => () => [c.r, c.g, c.b] as [number, number, number];
+    const dome = painted(new THREE.SphereGeometry(radius, 32, 12, 0, Math.PI * 2, 0, down), tone(yellow));
+    // The peak, a flat sector round the head, hinged where it meets the front of the dome's edge and tipped down a
+    // little from there: it comes out of the cap itself, with the eyes below it. It stands out a hand's breadth, so
+    // that the eyes still show under it from a little above.
+    const peak = painted(
+      new THREE.CylinderGeometry(0.35, 0.35, 0.014, 32, 1, false, Math.PI - 0.9, 1.8).translate(0, 0, front).rotateX(-0.1).translate(0, edge - 0.003, -front),
+      tone(deeper),
+    );
+    const button = painted(new THREE.SphereGeometry(0.022, 10, 6).translate(0, radius, 0), tone(yellow));
+    for (const part of [dome, peak, button]) part.deleteAttribute("uv");
+    return joinedGeometry([dome, peak, button]);
+  })();
+  const caps = new THREE.InstancedMesh(capGeometry, gearMaterial, Math.max(1, visitors.capped.length));
+  caps.name = "gate-tour-caps";
+  caps.count = visitors.capped.length;
+  caps.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  // The pole is an instanced mesh of one, as the people are, so that the passage's light (lightPassage) measures where
+  // it stands in the gate's frame and not along the pole's own.
+  const flagPole = new THREE.InstancedMesh(
+    painted(new THREE.CylinderGeometry(0.011, 0.013, FLAG.top - FLAG.bottom, 8).translate(FLAG.x, (FLAG.top + FLAG.bottom) / 2, FLAG.z), () => {
+      const c = new THREE.Color(FLAG_POLE);
+      return [c.r, c.g, c.b];
+    }),
+    gearMaterial,
+    1,
+  );
+  flagPole.name = "gate-tour-flag-pole";
+  flagPole.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  // The pennant: a strip from the hoist at the pole to its point, its corners worked out in the gate's frame each frame.
+  const pennantGeometry = new THREE.BufferGeometry();
+  const pennantCorners = new Float32Array((FLAG.pieces + 1) * 2 * 3);
+  const pennantPosition = new THREE.BufferAttribute(pennantCorners, 3);
+  pennantPosition.setUsage(THREE.DynamicDrawUsage);
+  pennantGeometry.setAttribute("position", pennantPosition);
+  const pennantTone = new THREE.Color(FLAG_COLOUR);
+  pennantGeometry.setAttribute("color", new THREE.BufferAttribute(new Float32Array((FLAG.pieces + 1) * 2 * 3).map((_, k) => [pennantTone.r, pennantTone.g, pennantTone.b][k % 3]), 3));
+  const pennantIndex: number[] = [];
+  for (let k = 0; k < FLAG.pieces; k++) pennantIndex.push(2 * k, 2 * k + 1, 2 * k + 2, 2 * k + 1, 2 * k + 3, 2 * k + 2);
+  pennantGeometry.setIndex(pennantIndex);
+  const pennant = new THREE.Mesh(pennantGeometry, gearMaterial);
+  pennant.name = "gate-tour-flag";
+  for (const mesh of [caps, flagPole, pennant]) {
+    mesh.frustumCulled = false;
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    people.add(mesh);
+  }
+  flagPole.visible = pennant.visible = visitors.guide >= 0;
+  owned.push(capGeometry, flagPole.geometry, pennantGeometry, gearMaterial);
+  const poleTop = new THREE.Vector3();
+  const poleUp = new THREE.Vector3();
+  const flagTurn = new THREE.Quaternion();
+  const flagWave = new THREE.Quaternion();
+  const flagAxis = new THREE.Vector3(0, 0, 1);
+  /**
+   * Lays the pennant out from the top of the pole (`poleTop`, the pole's way up `poleUp`, the flag's size `size`) in
+   * the air going past it: the breeze, less the guide's own going (`goX`, `goZ`, metres a second in the gate's frame).
+   * Walking into the wind, or in a gust, it streams out and flutters; walking with the wind in a lull, it hangs.
+   */
+  const flyPennant = (time: number, size: number, goX: number, goZ: number) => {
+    const blow = gust(poleTop.x, poleTop.z, time);
+    const breeze = FLAG_AIR.lull + (FLAG_AIR.gusting - FLAG_AIR.lull) * blow;
+    let airX = WIND[0] * breeze - goX;
+    let airZ = WIND[1] * breeze - goZ;
+    const air = Math.hypot(airX, airZ);
+    airX = air > 1e-3 ? airX / air : WIND[0];
+    airZ = air > 1e-3 ? airZ / air : WIND[1];
+    // How far the air lifts it, 0 hanging to 1 level. It never hangs all the way down the pole, where it would be seen
+    // edge on: it stays most of a right angle from it, as a hanging pennant's loose corner swings out.
+    const lifted = 1 - Math.exp(-air / FLAG_AIR.lift);
+    const droop = 0.12 + 0.98 * (1 - lifted);
+    const outX = airX * Math.cos(droop);
+    const outY = -Math.sin(droop);
+    const outZ = airZ * Math.cos(droop);
+    // Across the pennant, the way it ripples: level and square to the air, faster and wider the harder it blows.
+    const sideX = -airZ;
+    const sideZ = airX;
+    const wave = 0.03 + 0.08 * lifted;
+    const speed = 5 + 10 * lifted;
+    for (let k = 0; k <= FLAG.pieces; k++) {
+      const u = k / FLAG.pieces;
+      const along = FLAG.length * size * u;
+      const ripple = wave * size * u * Math.sin(time * speed - u * 7);
+      const half = (FLAG.hoist * size * (1 - u)) / 2;
+      // The middle of the strip here, then its two edges up and down the pole's way.
+      const mx = poleTop.x - poleUp.x * (FLAG.hoist * size) / 2 + outX * along + sideX * ripple;
+      const my = poleTop.y - poleUp.y * (FLAG.hoist * size) / 2 + outY * along;
+      const mz = poleTop.z - poleUp.z * (FLAG.hoist * size) / 2 + outZ * along + sideZ * ripple;
+      const at = 6 * k;
+      pennantCorners[at] = mx + poleUp.x * half;
+      pennantCorners[at + 1] = my + poleUp.y * half;
+      pennantCorners[at + 2] = mz + poleUp.z * half;
+      pennantCorners[at + 3] = mx - poleUp.x * half;
+      pennantCorners[at + 4] = my - poleUp.y * half;
+      pennantCorners[at + 5] = mz - poleUp.z * half;
+    }
+    pennantPosition.needsUpdate = true;
+    pennantGeometry.computeVertexNormals();
+  };
+
   // How each one's head is turned from the way they face just now, how still they hold for a walker standing on
   // their head (0 to 1), and the clock at the last frame.
   const turned = new Float32Array(count);
@@ -562,6 +688,17 @@ export function createGateScene(options: GateSceneOptions): GateScene {
       const stretch = join.stretch * joined[i];
       matrix.compose(position.set(x, y, z), quaternion, scale.set(size * (wide - stretch / 2), size * (tall + stretch), size * (wide - stretch / 2)));
       bodies.setMatrixAt(i, matrix);
+      if (j >= 0 && j === visitors.guide) {
+        // The guide's flag: held up at their side, waved a little as they talk to the group.
+        flagTurn.copy(quaternion).multiply(flagWave.setFromAxisAngle(flagAxis, -0.1 * (1 - walking) * Math.sin(time * 1.7)));
+        flagPole.setMatrixAt(0, matrix.compose(position.set(x, y, z), flagTurn, scale.setScalar(size)));
+        flagPole.instanceMatrix.needsUpdate = true;
+        poleUp.set(0, 1, 0).applyQuaternion(flagTurn);
+        poleTop.set(FLAG.x, FLAG.top, FLAG.z).applyQuaternion(flagTurn).multiplyScalar(size).add(position);
+        // The guide's own going, which the pennant streams back from.
+        const going = visitors.speed[j];
+        flyPennant(time, size, -Math.sin(facing[i]) * going, -Math.cos(facing[i]) * going);
+      }
       // The head rides on the body as it sways.
       // A visitor's head tips with their body as they lean, by half as much again, and rocks with it a little less, as
       // the walker's does (sim/walk/walker.ts).
@@ -572,6 +709,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
       headTurn.setFromEuler(headEuler.set(-nod - lean * 0.5 - join.headNod * joined[i], facing[i] + turned[i] + join.yaw * joined[i], roll * 0.6 - join.headRoll * joined[i]));
       matrix.compose(position.set(headX, headY, headZ), headTurn, scale.setScalar(size));
       heads.setMatrixAt(i, matrix);
+      if (j >= 0 && capOf[j] >= 0) caps.setMatrixAt(capOf[j], matrix);
       // The eyes: two dots pressed flat on the front of the head, which close for a moment every few seconds.
       const every = 3.1 + 2.6 * ((i * 0.618) % 1);
       const since = (time + phase * 1.9) % every;
@@ -589,6 +727,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     bodies.instanceMatrix.needsUpdate = true;
     heads.instanceMatrix.needsUpdate = true;
     eyes.instanceMatrix.needsUpdate = true;
+    caps.instanceMatrix.needsUpdate = true;
     shadows.instanceMatrix.needsUpdate = true;
     sunlit.needsUpdate = true;
     if (ducked) present.needsUpdate = true;
