@@ -11,6 +11,7 @@ import { butterfliesSeen, createButterflies } from "./gateButterflies";
 import { createGateCenser } from "./gateCenser";
 import { createGateFalls } from "./gateFalls";
 import { createGateLanterns } from "./gateLanterns";
+import { createGateLeaves } from "./gateLeaves";
 import { createGateLife, joined as joinedGeometry, painted } from "./gateLife";
 import { createGateMonkeys, type GatePlane } from "./gateMonkeys";
 import { createGateStone } from "./gateStone";
@@ -29,7 +30,8 @@ import type { SceneLight } from "./materials";
  * the plaza (gateLife.ts), the waterfall on the cliff left of the stairs (gateFalls.ts), the shrubs on the
  * banks beside the stairs (gateUndergrowth.ts), the butterflies over them (gateButterflies.ts), and the
  * bronze incense burner on the plaza and its smoke (gateCenser.ts; its plinth is part of the masonry), the
- * monkeys on the balustrades (gateMonkeys.ts), and the paper lanterns that swing under the eaves (gateLanterns.ts).
+ * monkeys on the balustrades (gateMonkeys.ts), the paper lanterns that swing under the eaves (gateLanterns.ts), and the
+ * fallen leaves the breeze blows about the plaza and down the stairs (gateLeaves.ts).
  * The mountain, its arch and the forested slope are baked with the rest of the scenery
  * (tools/worldgen/lib/gate.mjs).
  *
@@ -270,6 +272,11 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   const monkeys = createGateMonkeys({ posts: built.posts, random: options.random, shadeTint });
   group.add(monkeys.group);
   owned.push(monkeys);
+  // --- Fallen leaves blown about the plaza and the stairs (they take no random numbers of the scene's) ---
+  const leaves = createGateLeaves();
+  group.add(leaves.mesh);
+  owned.push(leaves);
+  offerStudy("gate life", "hidden", [leaves.material]);
   const flutter = (time: number, cameraX: number, cameraZ: number, feet: { x: number; y: number; z: number } | null) => {
     butterflies.mesh.visible = butterfliesSeen(cameraX, cameraZ);
     if (butterflies.mesh.visible) butterflies.update(time, feet);
@@ -584,6 +591,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     if (!people.visible) {
       life.update(time, cameraX, cameraZ, null);
       monkeys.update(time, cameraX, cameraZ, null);
+      leaves.update(time, { x: cameraX, z: cameraZ }, null);
       flutter(time, cameraX, cameraZ, null);
       return;
     }
@@ -639,6 +647,8 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     const around = { cat: catNow(onFoot), planes: planesNow(onFoot) };
     life.update(time, cameraX, cameraZ, visitorFeet, visitors.passers(), around);
     monkeys.update(time, cameraX, cameraZ, visitorFeet, around);
+    // The fallen leaves, which the walker running through scatters.
+    leaves.update(time, { x: cameraX, z: cameraZ }, visitorFeet);
 
     for (let i = 0; i < count; i++) {
       // Which visitor this is, from 0: less than 0 for those who stand about.
