@@ -104,15 +104,22 @@ const FIRING_FULL = 88;
 const BODY_IDLE = 320;
 const BODY_FULL = 520;
 const BRIGHT_IDLE = 700;
-const BRIGHT_FULL = 2600;
+const BRIGHT_FULL = 2000;
+/**
+ * How loud the engine is idling, and how much louder at full power, as a share of that. It is heard all through a
+ * flight, so it sits well under the sounds of what happens: at cruise about 10 dB under a footstep, and the idling
+ * plane waiting at the gate is a murmur beside it (Caden found it too loud at three times this, 12-10).
+ */
+const ENGINE_LEVEL = 0.045;
+const ENGINE_POWERED = 0.65;
 /**
  * The wind: the airspeed (m/s) at which it is at full strength, how loud that is, and how fast it grows with the
  * airspeed below that (its power): gently enough that the carpet's and the dragon's slower flights, which have no
- * engine, are not near silence.
+ * engine, are not near silence. Like the engine it is heard all through a flight, so it stays under the one-off sounds.
  */
 const WIND_FULL = 70;
-const WIND_LEVEL = 0.3;
-const WIND_GROWTH = 1.4;
+const WIND_LEVEL = 0.14;
+const WIND_GROWTH = 1.3;
 /** The breeze on foot: how loud it is. */
 const BREEZE_LEVEL = 0.045;
 
@@ -825,7 +832,7 @@ function softClip(): Float32Array<ArrayBuffer> {
 function levels(scene: Readonly<SoundScene>): { engine: number; wind: number; breeze: number } {
   const wind = clamp(scene.airspeed / WIND_FULL, 0, 1.3);
   return {
-    engine: clamp(scene.engine, 0, 1) * (0.16 + 0.1 * clamp(scene.power, 0, 1)),
+    engine: clamp(scene.engine, 0, 1) * ENGINE_LEVEL * (1 + ENGINE_POWERED * clamp(scene.power, 0, 1)),
     wind: WIND_LEVEL * wind ** WIND_GROWTH,
     breeze: BREEZE_LEVEL * clamp(scene.breeze, 0, 1),
   };
