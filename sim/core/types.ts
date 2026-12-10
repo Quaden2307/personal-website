@@ -264,6 +264,23 @@ export interface WalkToPlane {
    * no burner to offer at.
    */
   incense?: { prompt: Vec3Tuple; light(): void };
+  /**
+   * Spots about the walk where something is hidden for the visitor to find, as in Roblox's "Find the..." games: the
+   * walk hangs a red envelope at each, turning slowly, and the walker takes it by touching it. Left out, nothing is
+   * hidden.
+   */
+  hidingSpots?: readonly WalkHidingSpot[];
+}
+
+/** A spot about the walk where something is hidden for the visitor to find (WalkToPlane.hidingSpots). */
+export interface WalkHidingSpot {
+  /**
+   * The middle of what hangs there (m, world space): about 0.7 m above the floor or the top of what stands under
+   * it, clear of anything solid, and within a touch of somewhere the walker can stand or jump onto.
+   */
+  position: Vec3Tuple;
+  /** Where it is, in a few words, as it is named when found: "On a stone lantern", "Behind the ticket booth". */
+  name: string;
 }
 
 /** Someone about the walk with something to say to a walker who comes near (WalkToPlane.voices). */
