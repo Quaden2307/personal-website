@@ -50,6 +50,7 @@ export type ControlAction =
   | "freed"
   | "mute"
   | "emotes"
+  | "shift-lock"
   | MenuAction;
 /** A slot of the hotbar picked by its number key: "slot-0" is the first (key 1) and "slot-9" the tenth (key 0). */
 export type SlotAction = `slot-${0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`;
@@ -62,6 +63,11 @@ export interface ControlOptions {
   invertPitch: boolean;
   /** On foot: how fast the mouse or a finger turns the view, as a multiple of Roblox's own speed. */
   lookSpeed: number;
+  /**
+   * On foot, Roblox's "Shift Lock Switch" setting: Shift switches Shift Lock on and off (action "shift-lock"), as it
+   * does in Roblox, rather than running. In the air Shift is the throttle either way.
+   */
+  shiftLockSwitch: boolean;
 }
 
 /** The slowest and the fastest the view may be set to turn on foot, as multiples of Roblox's own speed. */
@@ -523,7 +529,8 @@ export class Controls {
     // The left and right arrows turn the view (`viewKeys`), as they do in Roblox: only A and D step sideways.
     let right = down("KeyD") - down("KeyA");
     let forward = Math.min(1, down("KeyW") + down("ArrowUp")) - Math.min(1, down("KeyS") + down("ArrowDown"));
-    let run = held.has("ShiftLeft") || held.has("ShiftRight");
+    // With Roblox's Shift Lock Switch on, Shift is Shift Lock's on foot, and the keys do not run.
+    let run = !this.options.shiftLockSwitch && (held.has("ShiftLeft") || held.has("ShiftRight"));
     if (right === 0 && forward === 0 && this.touchId !== null) {
       right = shaped(this.stickX);
       forward = shaped(this.stickY);
@@ -705,6 +712,12 @@ export class Controls {
       return;
     }
     if (!HELD_KEYS.has(event.code)) return;
+    // On foot with Roblox's Shift Lock Switch on, Shift switches Shift Lock on or off, as Roblox's MouseLockController does.
+    if (this.onFoot && this.options.shiftLockSwitch && (event.code === "ShiftLeft" || event.code === "ShiftRight")) {
+      event.preventDefault();
+      if (!event.repeat) this.onAction("shift-lock");
+      return;
+    }
     // Space and the arrows would otherwise scroll or press whatever has the focus.
     event.preventDefault();
     if (event.repeat) return;

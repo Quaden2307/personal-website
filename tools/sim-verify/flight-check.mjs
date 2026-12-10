@@ -931,7 +931,7 @@ check("On foot the keys move the walker against the view, as in Roblox: W into t
   // Shift runs.
   for (let i = 0; i < 1 / STEP; i++) stepWalk(state, walkInput({ forward: 1, run: true }), floor, STEP);
   expect(Math.abs(state.speed - WALK.run) < 1e-6, `with Shift held the walker goes ${fmt(state.speed, 2)} m/s, not ${fmt(WALK.run, 2)}`);
-  // Through their own eyes they face the way the view looks, and step sideways and back without turning.
+  // Through their own eyes, and in Shift Lock, they face the way the view looks, and step sideways and back without turning.
   const eyes = createWalkState({ position: [0, 0, 0], heading: 2 });
   for (const held of [{ right: 1 }, { forward: -1 }, { right: -1, forward: 1 }]) {
     for (let i = 0; i < 0.5 / STEP; i++) {
@@ -1575,7 +1575,7 @@ check("Played with a finger the camera follows the walker round, as Roblox's doe
   return `with a mouse never; with a finger after 2 s still, ${fmt(-swung * DEG)}° in a second after a walker crossing the view, along the line from the camera's last spot; walking 3 s at a slant, right ${slants.join(", ")}; through the eyes never`;
 });
 
-check("On foot at Zhangjiajie's gate the camera never goes under the floor, into rock, or into or behind the booth and the roofs, whichever way it is turned", () => {
+check("On foot at Zhangjiajie's gate the camera never goes under the floor, into rock, or into or behind the booth and the roofs, whichever way it is turned, from behind the walker or over their shoulder in Shift Lock", () => {
   const route = createWalk();
   const { PLAZA, FLOOR, STAIRS, FLIGHT_RUN, BOOTH, PAVILIONS, PLANE, RAIL_INSET } = gate;
   // Where the walker stands, in the gate's frame: in the open, hard by everything built, on the stairs, and at the plane.
@@ -1583,6 +1583,7 @@ check("On foot at Zhangjiajie's gate the camera never goes under the floor, into
     ["where the walk starts", gate.START.x, gate.START.z],
     ["at the booth's window", BOOTH.x - BOOTH.halfWidth - 1.1, BOOTH.z],
     ["behind the booth", BOOTH.x + BOOTH.halfWidth + 1.2, BOOTH.z + 1],
+    ["against the booth's back", BOOTH.x + BOOTH.halfWidth + 0.45, BOOTH.z - 0.5],
     ["at the booth's corner", BOOTH.x - BOOTH.halfWidth - 0.8, BOOTH.z - BOOTH.halfDepth - 0.8],
     ...PAVILIONS.map((p, i) => [`in pavilion ${i + 1}`, p.x + 1.1, p.z + 0.4]),
     ["by the plaza's balustrade", PLAZA.halfWidth - RAIL_INSET - 0.4, PLAZA.north + 30],
@@ -1601,12 +1602,19 @@ check("On foot at Zhangjiajie's gate the camera never goes under the floor, into
   ];
   const distances = [12.5 * STUD, 15];
   const tilts = [-80, -50, -25, -8, 0, 15, 35, 60, 80];
+  // Shift Lock's focus over the right shoulder (MouseLockController's 1.75 studs), with the keys and the mouse: in a wide window.
+  const SHIFT_LOCK = 1.75 * STUD;
   let views = 0;
   let closest = Infinity;
   let closestAt = "";
   let deepest = 0;
+  let shouldered = 0;
+  let pulledIn = 0;
+  let leastSide = Infinity;
   for (const [aspectName, aspect] of WINDOWS) {
     const { eye, camera } = walkCamera(route, zhangjiajie.collision, aspect);
+    for (const shoulder of aspectName === WINDOWS[0][0] ? [0, SHIFT_LOCK] : [0]) {
+    camera.setShoulder(shoulder);
     for (const [name, gx, gz] of places) {
       const [x, z] = gate.toWorld(gx, gz);
       const y = route.floor(x, z) ?? route.top(x, z);
@@ -1622,10 +1630,19 @@ check("On foot at Zhangjiajie's gate the camera never goes under the floor, into
             camera.arrive();
             camera.update(walker, 0);
             views++;
-            const where = `${name}, turned ${turn}°, tilted ${tilt}° down, asked ${fmt(asked)} m out, in ${aspectName}`;
+            const where = `${name}, turned ${turn}°, tilted ${tilt}° down, asked ${fmt(asked)} m out, in ${aspectName}${shoulder > 0 ? ", in Shift Lock" : ""}`;
             const { x: ex, y: ey, z: ez } = eye.position;
             expect([ex, ey, ez].every(Number.isFinite), `${where}: the camera is nowhere`);
-            const out = Math.hypot(ex - head[0], ey - head[1], ez - head[2]);
+            // The arm goes out from the focus: the head, or in Shift Lock a point over the right shoulder, along the view's right.
+            const side = camera.shoulderOffset;
+            expect(side >= 0 && side <= shoulder + 1e-9, `${where}: the focus is ${fmt(side, 2)} m to the right of the head`);
+            if (shoulder > 0) {
+              shouldered++;
+              if (side < shoulder - 1e-6) pulledIn++;
+              leastSide = Math.min(leastSide, side);
+            }
+            const focus = [head[0] + Math.cos(turn / DEG) * side, head[1], head[2] - Math.sin(turn / DEG) * side];
+            const out = Math.hypot(ex - focus[0], ey - focus[1], ez - focus[2]);
             expect(out <= asked + 1e-6 && Math.abs(out - camera.arm) < 1e-6, `${where}: the camera is ${fmt(out, 2)} m from the head`);
             if (out < closest) {
               closest = out;
@@ -1643,22 +1660,27 @@ check("On foot at Zhangjiajie's gate the camera never goes under the floor, into
               const rock = zhangjiajie.collision.distance(ex, ey, ez);
               expect(rock > 0.3, `${where}: the camera is ${fmt(rock, 2)} m from rock`);
             }
-            // Not in or right against anything built, and nothing built between it and the head.
+            // Not in or right against anything built, and nothing built between it and the head, by way of the focus.
             for (const box of route.solids) {
               expect(!insideBox(box, ex, ey, ez, 0.2), `${where}: the camera is in or against something built`);
-              for (let along = 0; along < out; along += 0.1) {
-                const t = along / Math.max(out, 1e-9);
-                expect(!insideBox(box, head[0] + (ex - head[0]) * t, head[1] + (ey - head[1]) * t, head[2] + (ez - head[2]) * t), `${where}: something built stands between the camera and the walker's head`);
+              for (const [from, to, length] of [[head, focus, side], [focus, [ex, ey, ez], out]]) {
+                for (let along = 0; along < length; along += 0.1) {
+                  const t = along / Math.max(length, 1e-9);
+                  expect(!insideBox(box, from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t, from[2] + (to[2] - from[2]) * t), `${where}: something built stands between the camera and the walker's head`);
+                }
               }
             }
+            if (side > 0) expect(zhangjiajie.collision.distance(...focus) > 0.1 || route.floor(focus[0], focus[2]) !== null, `${where}: Shift Lock's focus is in the rock`);
             deepest = Math.max(deepest, floorCut(eye, route.floor));
             expect(deepest < 0.01, `${where}: the bottom of the view dips ${fmt(deepest, 2)} m under the floor before the near plane: what lies under it would show`);
           }
         }
       }
     }
+    }
   }
-  return `${views} views from ${places.length} places in two windows, turned every 15° and tilted from 80° up to 80° down, at 3.5 and 15 m: above the floor, out of the rock and of everything built every time; nearest the head ${fmt(closest, 2)} m (${closestAt.split(",")[0]})`;
+  expect(shouldered > 0 && pulledIn < shouldered, "in Shift Lock the focus never stood over the walker's shoulder");
+  return `${views} views from ${places.length} places in two windows, turned every 15° and tilted from 80° up to 80° down, at 3.5 and 15 m, and in Shift Lock: above the floor, out of the rock and of everything built every time; nearest the head ${fmt(closest, 2)} m (${closestAt.split(",")[0]}); in Shift Lock the focus came in toward the head in ${pulledIn} of ${shouldered} views, to ${fmt(leastSide, 2)} m at the least`;
 });
 
 /**

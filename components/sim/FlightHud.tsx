@@ -559,8 +559,31 @@ function ControlsList({ hovers, paused = false }: { hovers: boolean; paused?: bo
   );
 }
 
-/** The controls on foot, which are Roblox's, for keys and for a finger as in ControlsList. */
-function WalkControlsList({ paused = false }: { paused?: boolean }) {
+/**
+ * The cursor Roblox's Shift Lock puts in the middle of the view (its MouseLockedCursor, 32 pixels across): a white
+ * ring with four short ticks pointing out from it, edged in black so that it shows on sky and stone alike.
+ */
+function ShiftLockCursor() {
+  const ticks = "M16 1.5v4.2M16 26.3v4.2M1.5 16h4.2M26.3 16h4.2";
+  return (
+    <svg viewBox="0 0 32 32" width="32" height="32">
+      <g fill="none" stroke="rgba(0, 0, 0, 0.55)" strokeWidth="4.4" strokeLinecap="round">
+        <circle cx="16" cy="16" r="9.6" />
+        <path d={ticks} />
+      </g>
+      <g fill="none" stroke="#fff" strokeWidth="2.2" strokeLinecap="round">
+        <circle cx="16" cy="16" r="9.6" />
+        <path d={ticks} />
+      </g>
+    </svg>
+  );
+}
+
+/**
+ * The controls on foot, which are Roblox's, for keys and for a finger as in ControlsList. `shiftLock`: Roblox's Shift
+ * Lock Switch is on, so Shift is Shift Lock's rather than a run's.
+ */
+function WalkControlsList({ paused = false, shiftLock = false }: { paused?: boolean; shiftLock?: boolean }) {
   return (
     <>
       <dl className={`${styles.controls} ${styles.pointerOnly}`}>
@@ -578,10 +601,21 @@ function WalkControlsList({ paused = false }: { paused?: boolean }) {
         <dd>
           <Key>Space</Key>
         </dd>
-        <dt>Run</dt>
-        <dd>
-          <Key>Shift</Key>
-        </dd>
+        {shiftLock ? (
+          <>
+            <dt>Shift Lock</dt>
+            <dd>
+              <Key>Shift</Key>: you face the way the view looks, which is over your shoulder
+            </dd>
+          </>
+        ) : (
+          <>
+            <dt>Run</dt>
+            <dd>
+              <Key>Shift</Key>
+            </dd>
+          </>
+        )}
         <dt>Use</dt>
         <dd>
           <Key>E</Key>, at the ticket booth and at the plane, or a click with nothing in hand
@@ -929,6 +963,7 @@ export default function FlightHud({
   const [toolNote, setToolNote] = useState<{ id: ToolId; at: number } | null>(null);
   const heldRef = useRef<ToolId | null>(null);
   const aimRef = useRef<HTMLDivElement>(null);
+  const lockRef = useRef<HTMLDivElement>(null);
   const talkRef = useRef<TalkView | null>(null);
   const talkPickedRef = useRef<number | null>(null);
   /** What the held mouse and a controller point into while the walker's choices are up, kept for when the emote wheel closes over them. */
@@ -1224,6 +1259,8 @@ export default function FlightHud({
         } else if (action === "emotes") {
           if (wheelOpenRef.current) closeWheel();
           else openWheel();
+        } else if (action === "shift-lock") {
+          if (phaseRef.current === "running") walk?.toggleShiftLock();
         } else if (action === "use") {
           if (phaseRef.current === "running") walk?.use();
         } else if (action === "activate") {
@@ -1646,6 +1683,7 @@ export default function FlightHud({
       hold: 0,
       holdPhase: "idle",
       fallen: false,
+      shiftLock: false,
     };
     const shown = {
       speed: "",
@@ -1671,6 +1709,7 @@ export default function FlightHud({
       soundLocked: false,
       aim: false,
       aimAt: "",
+      shiftLock: false,
     };
     let handle = 0;
     const tick = () => {
@@ -1790,9 +1829,16 @@ export default function FlightHud({
         phaseRef.current === "running" &&
         walking.stage === "walking" &&
         heldRef.current === "paperPlane" &&
+        !walking.shiftLock &&
         (flight.controls.mouseCaptured || flight.controls.usingPad) &&
         !wheelOpenRef.current &&
         !talkRef.current?.choices;
+      // Roblox's Shift Lock marks the middle of the view with its own cursor, where a click throws too.
+      const shiftLocked = phaseRef.current === "running" && walking.shiftLock && flight.controls.mouseCaptured && !wheelOpenRef.current && !talkRef.current?.choices;
+      if (shiftLocked !== shown.shiftLock && lockRef.current) {
+        lockRef.current.dataset.on = String(shiftLocked);
+        shown.shiftLock = shiftLocked;
+      }
       if (aim !== shown.aim && aimRef.current) {
         aimRef.current.dataset.on = String(aim);
         shown.aim = aim;
@@ -1875,6 +1921,9 @@ export default function FlightHud({
       <div ref={bubblesRef} className={styles.bubbles} aria-hidden="true" />
       <div ref={flashRef} className={styles.flash} aria-hidden="true" />
       <div ref={aimRef} className={styles.aim} data-on="false" data-sim-aim aria-hidden="true" />
+      <div ref={lockRef} className={styles.shiftLock} data-on="false" data-sim-shift-lock aria-hidden="true">
+        <ShiftLockCursor />
+      </div>
 
       <div ref={stickRef} className={styles.stick} data-state="off" data-sim-stick aria-hidden="true">
         <div className={styles.ring} />
@@ -2258,7 +2307,7 @@ export default function FlightHud({
             <Key>Space</Key> jump
           </span>
           <span className={styles.pointerOnly}>
-            <Key>Shift</Key> run
+            <Key>Shift</Key> {options.shiftLockSwitch ? "shift lock" : "run"}
           </span>
           <span className={styles.pointerOnly}>
             <Key>1</Key> paper plane
@@ -2291,7 +2340,13 @@ export default function FlightHud({
                   ? "This is a prototype for tuning how flying feels. The scenery is a plain test valley; the real one comes later."
                   : `This is a prototype of flying through ${sim.world.name}. The scenery and the flying are both still being worked on.`}
             </p>
-            {usingPad ? <PadControlsList walking={walk !== null} hovers={hovers} /> : walk ? <WalkControlsList /> : <ControlsList hovers={hovers} />}
+            {usingPad ? (
+              <PadControlsList walking={walk !== null} hovers={hovers} />
+            ) : walk ? (
+              <WalkControlsList shiftLock={options.shiftLockSwitch} />
+            ) : (
+              <ControlsList hovers={hovers} />
+            )}
             <div className={styles.actions}>
               <button type="button" className={`${styles.button} ${styles.primary}`} autoFocus onClick={() => go("running")}>
                 {walk ? "Start walking" : "Start flying"}
@@ -2393,6 +2448,20 @@ export default function FlightHud({
               <input type="checkbox" checked={options.sound} onChange={(event) => change({ sound: event.target.checked })} />
               Sound
             </label>
+            {walk && (
+              <div className={styles.pointerOnly}>
+                <label className={styles.check} data-sim-shift-lock-switch>
+                  <input
+                    type="checkbox"
+                    checked={options.shiftLockSwitch}
+                    onChange={(event) => change({ shiftLockSwitch: event.target.checked })}
+                  />
+                  <span>
+                    Shift Lock Switch <span className={styles.checkNote}>Shift turns Shift Lock on and off instead of running</span>
+                  </span>
+                </label>
+              </div>
+            )}
             {walk && hunt !== null && hunt.total > 0 && (
               <div className={styles.huntRow} data-sim-hunt-row>
                 <EnvelopeIcon className={styles.huntRowIcon} />
@@ -2417,7 +2486,7 @@ export default function FlightHud({
             )}
             {walk && <BadgeList badges={walk.badgeList()} />}
 
-            {usingPad ? <PadControlsList walking hovers={false} /> : <WalkControlsList paused />}
+            {usingPad ? <PadControlsList walking hovers={false} /> : <WalkControlsList paused shiftLock={options.shiftLockSwitch} />}
 
             <div className={styles.links}>
               <a className={styles.link} href="/">

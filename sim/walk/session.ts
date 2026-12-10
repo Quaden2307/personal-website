@@ -107,6 +107,8 @@ export interface WalkReadout {
   holdPhase: HoldPhase;
   /** The walker is in pieces, reset, until they come back at the start (WalkSession.respawn). */
   fallen: boolean;
+  /** Roblox's Shift Lock is on and in force (WalkSession.toggleShiftLock): the page marks the middle of the view with its cursor. */
+  shiftLock: boolean;
 }
 
 /**
@@ -235,6 +237,8 @@ export interface WalkDebugHandle {
   envelopes(): EnvelopeListing[];
   /** Hides every red envelope again, as the pause menu does (WalkSession.hideEnvelopes). */
   hideEnvelopes(): void;
+  /** Switches Roblox's Shift Lock on or off, as Shift does with the Shift Lock Switch on (WalkSession.toggleShiftLock). False if it is not to be had. */
+  shiftLock(on: boolean): boolean;
   /** The hotbar as the page draws it: the tools in their slots, and which is held (WalkSession.backpackView). */
   backpack(): SlotView[];
   /** What the number key of slot `slot` does (0 is the first): its tool comes out, or goes away if held (WalkSession.selectSlot). */
@@ -357,7 +361,8 @@ const AIM_FAR = 80;
  * From behind the walker a click throws through a point this far to the right of their head across the view (m),
  * not through the middle of the view, which is their head: there the plane would go behind it, at the floor just
  * past them. Roblox's Shift Lock, which also turns the camera with the mouse held, moves the camera as far to the
- * right (MouseLockController's CAMERA_OFFSET_DEFAULT, 1.75 studs) and aims through the middle of the view.
+ * right (MouseLockController's CAMERA_OFFSET_DEFAULT, 1.75 studs) and aims through the middle of the view; so does
+ * the walk's, when it is on (`toggleShiftLock`).
  */
 const AIM_SHOULDER = 1.75 * STUD;
 /** Where the prompts to take the ticket and to board are drawn when the world does not say (WalkToPlane's `prompt`): this far above the ticket window's spot and the plane's wheels (m). */
@@ -495,6 +500,10 @@ export class WalkSession implements Pilot {
   private huntClock = 0;
   /** Someone near is to remark on the envelope just found: when (on the hunt's clock), and where the walker found it; or null. */
   private findRemark: { at: number; x: number; z: number; line: string } | null = null;
+  /** Roblox's Shift Lock was switched on (`toggleShiftLock`); `shiftLocked` says whether it is in force. */
+  private shiftLock = false;
+  /** How far over the walker's shoulder the camera was last asked to look from (m): Shift Lock's offset, or 0. */
+  private shoulderAsked = 0;
   private readonly planeEvents: PlaneEvent[] = [];
   private readonly planeRandom: () => number;
   /** Planes thrown out through the arch already, for "Paper Pilot". */
@@ -750,7 +759,8 @@ export class WalkSession implements Pilot {
       // The keys are read against the way the view looks; through the walker's own eyes they face that way too.
       input = this.flight.controls.readWalk(this.input);
       input.view = this.camera.heading;
-      input.faceView = this.camera.firstPerson;
+      // In Shift Lock, as through their own eyes, they face the way the view looks (Roblox's CameraRelative rotation).
+      input.faceView = this.camera.firstPerson || this.shiftLocked();
       // Moving or jumping stops an emote, as in Roblox.
       if (input.forward !== 0 || input.right !== 0 || input.jump) this.walker.emote(null);
     }
@@ -927,7 +937,37 @@ export class WalkSession implements Pilot {
     out.hold = this.incenseHold.ring;
     out.holdPhase = this.incenseHold.phase;
     out.fallen = this.wreck !== null;
+    out.shiftLock = this.shiftLocked();
     return out;
+  }
+
+  /**
+   * Shift with Roblox's Shift Lock Switch on (ControlOptions.shiftLockSwitch): switches Shift Lock on or off, as
+   * Roblox's MouseLockController does. While it is on, the walker faces the way the view looks and steps sideways
+   * and back without turning, and the camera looks from over their right shoulder (WalkCamera.setShoulder). As in
+   * Roblox, it is for the keys and the mouse only. Returns whether it is on now.
+   */
+  toggleShiftLock(): boolean {
+    const controls = this.flight.controls;
+    if (this.stage !== "walking" || !this.flight.options.shiftLockSwitch || controls.byFinger || controls.usingPad) return false;
+    this.shiftLock = !this.shiftLock;
+    this.sim.requestFrame();
+    return this.shiftLock;
+  }
+
+  /**
+   * Shift Lock is on and in force: on foot and walking, played with the keys and the mouse with its switch on, and
+   * not in the avatar editor or in pieces. A finger or a controller, or the switch turned off, turns it off, as
+   * Roblox's does when it stops being had.
+   */
+  private shiftLocked(): boolean {
+    if (!this.shiftLock) return false;
+    const controls = this.flight.controls;
+    if (!this.flight.options.shiftLockSwitch || controls.byFinger || controls.usingPad) {
+      this.shiftLock = false;
+      return false;
+    }
+    return this.stage === "walking" && this.dressing === null && this.wreck === null;
   }
 
   /**
@@ -1289,7 +1329,8 @@ export class WalkSession implements Pilot {
   aimPoint(out: { x: number; y: number }): { x: number; y: number } {
     out.x = 0;
     out.y = 0;
-    if (this.camera.firstPerson || this.stage !== "walking") return out;
+    // Through the walker's eyes, and in Shift Lock, whose camera stands that far right already, the middle of the view.
+    if (this.camera.firstPerson || this.shiftLocked() || this.stage !== "walking") return out;
     const camera = this.sim.camera;
     camera.updateMatrixWorld();
     const right = this.aimRight.setFromMatrixColumn(camera.matrixWorld, 0).normalize();
@@ -1765,11 +1806,16 @@ export class WalkSession implements Pilot {
     const wheel = controls.takeZoom();
     const presses = controls.takePadZoom();
     const keys = controls.viewKeys(this.viewKeys);
+    // In Shift Lock the camera looks from over the walker's right shoulder, as Roblox's does.
+    const shoulder = this.shiftLocked() ? AIM_SHOULDER : 0;
+    const shifted = shoulder !== this.shoulderAsked;
+    this.shoulderAsked = shoulder;
+    this.camera.setShoulder(shoulder);
     // Nothing turns the view while the walker is on their way aboard.
-    if (this.stage !== "walking") return false;
+    if (this.stage !== "walking") return shifted;
     const yaw = look.yaw + keys.turn * KEY_TURN * frameSeconds;
     const clicks = wheel + keys.zoom * KEY_ZOOM * frameSeconds;
-    if (yaw === 0 && look.pitch === 0 && look.fingerPitch === 0 && clicks === 0 && presses === 0) return false;
+    if (yaw === 0 && look.pitch === 0 && look.fingerPitch === 0 && clicks === 0 && presses === 0) return shifted;
     this.camera.turn(yaw, look.pitch);
     this.camera.tiltByFinger(look.fingerPitch);
     this.camera.zoomBy(clicks);
@@ -1822,6 +1868,8 @@ export class WalkSession implements Pilot {
           fallen: this.wreck !== null,
           respawnIn: this.wreck ? Math.max(0, RESPAWN.wait - this.wreck.time) : null,
           forceField: this.forceField,
+          shiftLock: this.shiftLocked(),
+          shoulder: this.camera.shoulderOffset,
         };
       },
       setInput: (input) => this.flight.controls.setScriptedWalk(input),
@@ -1884,6 +1932,10 @@ export class WalkSession implements Pilot {
       badges: () => this.badges.list(),
       envelopes: () => this.hunt.list(),
       hideEnvelopes: () => this.hideEnvelopes(),
+      shiftLock: (on) => {
+        if (on !== this.shiftLock) this.toggleShiftLock();
+        return this.shiftLocked();
+      },
       talkTo: (voice) => this.talkTo(voice),
       pick: (n) => this.pick(n),
       backpack: () => this.backpackView(),

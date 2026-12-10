@@ -681,6 +681,25 @@
   opacity: 1;
 }
 
+/* Roblox's Shift Lock cursor, in the middle of the view while Shift Lock is on. */
+.shiftLock {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  inline-size: 32px;
+  block-size: 32px;
+  margin: -16px 0 0 -16px;
+  opacity: 0;
+}
+
+.shiftLock svg {
+  display: block;
+}
+
+.shiftLock[data-on="true"] {
+  opacity: 1;
+}
+
 .readout {
   position: absolute;
   left: 1rem;
@@ -1843,6 +1862,13 @@
   inline-size: 1rem;
   block-size: 1rem;
   accent-color: var(--cream);
+}
+
+/* What a setting does, after its name, in a quieter voice. */
+.checkNote {
+  display: block;
+  color: var(--soft);
+  font-size: 0.8em;
 }
 
 .card[data-sim-pause] .controls {

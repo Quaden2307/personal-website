@@ -122,6 +122,11 @@ const SUBJECT_EASE = 0.18;
 const FOLLOW_AFTER = 2;
 /** ... and only for a swing larger than this (radians) a second: a walker going almost straight into or out of the picture does not turn it. */
 const FOLLOW_LEAST = 0.4;
+/**
+ * Roblox's Shift Lock (`setShoulder`): how quickly the camera's focus eases back out over the walker's shoulder once
+ * whatever kept it in is out of the way (s). It comes in at once.
+ */
+const SHOULDER_EASE = 0.06;
 
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 
@@ -205,6 +210,14 @@ export class WalkCamera {
   private subjectWanted = { x: 0, y: 0, raise: 0 };
   /** The nearest and furthest the camera may be asked to stand (studs), or null for Roblox's own. */
   private zoomRange: readonly [number, number] | null = null;
+  /**
+   * Roblox's Shift Lock (`setShoulder`): how far to the right of the head the camera's focus is asked to stand (m),
+   * how far it stands now (less where something is in the way), and whether it was just asked for, when it goes
+   * there at once.
+   */
+  private shoulder = 0;
+  private side = 0;
+  private shoulderAsked = false;
 
   private readonly camera: THREE.PerspectiveCamera;
   private readonly field: CollisionField | undefined;
@@ -308,6 +321,25 @@ export class WalkCamera {
    */
   setSubject(x: number, y: number, raise = 0): void {
     this.subjectWanted = { x: clamp(x, -0.9, 0.9), y: clamp(y, -0.9, 0.9), raise };
+  }
+
+  /**
+   * Roblox's Shift Lock: the camera's focus stands `metres` to the right of the walker's head, along the view's
+   * right, and the arm goes out from there rather than from the head, so the view looks past the head from over
+   * the right shoulder, the way it looked before. As in Roblox, not through the walker's own eyes. Unlike Roblox's,
+   * which lets the focus go into a wall beside the walker and see through it, the focus comes in toward the head as
+   * far as anything in the way asks. 0 puts it back on the head.
+   */
+  setShoulder(metres: number): void {
+    const asked = Math.max(0, metres);
+    if (asked === this.shoulder) return;
+    this.shoulder = asked;
+    this.shoulderAsked = true;
+  }
+
+  /** How far to the right of the head the camera's focus stands now (m): what `setShoulder` asked, or less where something is in the way. */
+  get shoulderOffset(): number {
+    return this.side;
   }
 
   /** Keeps the camera between `nearest` and `furthest` metres from the head, or with null lets it go where Roblox's would. */
@@ -427,14 +459,14 @@ export class WalkCamera {
   /** Puts the camera where it belongs this frame, for a walker whose feet are at `walker`. */
   update(walker: Readonly<WalkerView>, dt: number): void {
     const camera = this.camera;
-    const pivotX = walker.x;
-    const pivotY = walker.y + this.headHeight;
-    const pivotZ = walker.z;
+    const headX = walker.x;
+    const headY = walker.y + this.headHeight;
+    const headZ = walker.z;
     this.standingOn = walker.ground ?? null;
     if (dt > 0) this.sinceTurned += dt;
     // A long gap between frames (the tab was hidden, the page busy) starts Follow afresh, as in Roblox.
     if (dt > 1) this.followFrom = false;
-    if (this.follow && this.followFrom && !this.firstPerson && this.sinceTurned >= FOLLOW_AFTER) this.followWalker(pivotX, pivotZ, dt);
+    if (this.follow && this.followFrom && !this.firstPerson && this.sinceTurned >= FOLLOW_AFTER) this.followWalker(headX, headZ, dt);
     const swing = this.swing;
     if (swing) {
       swing.time += Math.max(0, dt);
@@ -449,7 +481,22 @@ export class WalkCamera {
     this.subjectX += (wanted.x - this.subjectX) * ease;
     this.subjectY += (wanted.y - this.subjectY) * ease;
     this.subjectRaise += (wanted.raise - this.subjectRaise) * ease;
-    // From the head out along the arm to the camera: behind the way the view looks, and above it by the tilt.
+    // Shift Lock's focus, over the walker's right shoulder (`setShoulder`): out along the view's right, as far as is
+    // clear of anything in the way, at once when that is nearer and easing back out when it is further.
+    let side = 0;
+    if (this.shoulder > 0 && !this.firstPerson) {
+      const rightX = Math.cos(this.yaw);
+      const rightZ = -Math.sin(this.yaw);
+      const clear = Math.min(this.shoulder, this.clearAlong(headX, headY, headZ, rightX, 0, rightZ, this.shoulder));
+      if (this.fresh || dt <= 0 || this.shoulderAsked || clear <= this.side) side = clear;
+      else side = this.side + (clear - this.side) * (1 - Math.exp(-dt / SHOULDER_EASE));
+    }
+    this.shoulderAsked = false;
+    this.side = side;
+    const pivotX = headX + Math.cos(this.yaw) * side;
+    const pivotY = headY;
+    const pivotZ = headZ - Math.sin(this.yaw) * side;
+    // From the focus out along the arm to the camera: behind the way the view looks, and above it by the tilt.
     const level = Math.cos(this.tilt);
     const outX = Math.sin(this.yaw) * level;
     const outY = Math.sin(this.tilt);
@@ -503,8 +550,8 @@ export class WalkCamera {
     // Where Roblox would have had the camera: at the distance asked for, whatever came in the way (FIRST_PERSON
     // studs out through the walker's eyes).
     const nominal = this.zoom * STUD;
-    this.lastX = pivotX + outX * nominal;
-    this.lastZ = pivotZ + outZ * nominal;
+    this.lastX = headX + outX * nominal;
+    this.lastZ = headZ + outZ * nominal;
     this.followFrom = true;
     camera.up.set(0, 1, 0);
     // The same way from anywhere along the arm, the eyes included: back down the arm.
