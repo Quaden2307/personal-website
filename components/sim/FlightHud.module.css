@@ -1101,6 +1101,193 @@
   line-height: 1.25;
 }
 
+/* The hunt for red envelopes (sim/walk/envelopes.ts): how many are found, at the left of the view, the envelope
+   popping as one is found; rimmed in gold once all are. */
+.hunt {
+  position: absolute;
+  top: 50%;
+  left: max(0.8rem, env(safe-area-inset-left));
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0.35rem 0.75rem 0.35rem 0.5rem;
+  border-radius: 9px;
+  background-color: var(--glass);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  font-size: 0.95rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.hunt[data-done] {
+  box-shadow: inset 0 0 0 1.5px #f4c24c;
+}
+
+.huntIcon {
+  inline-size: 1.05rem;
+  block-size: 1.4rem;
+  animation: hunt-pop 450ms ease-out;
+}
+
+.huntOf {
+  color: var(--soft);
+  font-weight: 500;
+}
+
+@keyframes hunt-pop {
+  0% {
+    transform: scale(1);
+  }
+
+  35% {
+    transform: scale(1.4) rotate(-10deg);
+  }
+
+  100% {
+    transform: none;
+  }
+}
+
+/* The envelope just found, opened: a card printed as a red envelope is, red rimmed in gold, with the blessing in it
+   in gold, its pinyin and what it means, and where it was; it drops in under the buttons at the top and goes after a
+   few seconds, held still while paused. */
+.found {
+  position: absolute;
+  top: clamp(3.6rem, 11vh, 6.5rem);
+  left: 50%;
+  display: grid;
+  justify-items: center;
+  gap: 0.12rem;
+  box-sizing: border-box;
+  min-inline-size: min(16rem, calc(100% - 2rem));
+  max-inline-size: calc(100% - 2rem);
+  padding: 0.7rem 1.4rem 0.8rem;
+  border: 2px solid #f4c24c;
+  border-radius: 12px;
+  background: radial-gradient(circle at 50% 38%, #d5152f, #a00b22 80%);
+  box-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.38),
+    inset 0 0 0 5px #a00b22,
+    inset 0 0 0 6.5px rgba(244, 194, 76, 0.65);
+  color: #fff3d6;
+  text-align: center;
+  pointer-events: none;
+  /* Over a prompt that happens to be up behind it, as a Roblox game's notice is. */
+  z-index: 1;
+  animation: found 4.6s ease-out both;
+}
+
+.found[data-paused] {
+  visibility: hidden;
+  animation-play-state: paused;
+}
+
+.foundCount {
+  color: #ffd98a;
+  font-size: 0.72rem;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.foundHanzi {
+  margin-block: 0.05rem;
+  color: #f4c24c;
+  font-family: "Kaiti SC", STKaiti, KaiTi, "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", serif;
+  font-size: 2.2rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  line-height: 1.2;
+  text-shadow: 0 1.5px 0 #6e0716;
+}
+
+.foundPinyin {
+  color: #ffe6b0;
+  font-size: 0.85rem;
+  font-style: italic;
+}
+
+.foundMeaning {
+  font-size: 0.98rem;
+  font-weight: 600;
+}
+
+.foundWhere {
+  margin-top: 0.2rem;
+  color: #ffcfc0;
+  font-size: 0.75rem;
+}
+
+@keyframes found {
+  0% {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-0.7rem) scale(0.9);
+  }
+
+  6% {
+    opacity: 1;
+    transform: translateX(-50%) scale(1.04);
+  }
+
+  11% {
+    transform: translateX(-50%) scale(1);
+  }
+
+  88% {
+    opacity: 1;
+    transform: translateX(-50%);
+  }
+
+  100% {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-0.5rem);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .huntIcon {
+    animation: none;
+  }
+
+  .found {
+    animation-name: found-still;
+  }
+
+  @keyframes found-still {
+    0%,
+    100% {
+      opacity: 0;
+      transform: translateX(-50%);
+    }
+
+    4%,
+    90% {
+      opacity: 1;
+      transform: translateX(-50%);
+    }
+  }
+}
+
+/* On the pause menu: how many red envelopes are found, and a way to hide them all again for another hunt. */
+.huntRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.2rem 0 0;
+  font-weight: 600;
+}
+
+.huntRowIcon {
+  inline-size: 0.95rem;
+  block-size: 1.25rem;
+  flex: none;
+}
+
 /* The badges on the pause menu: one line counting those won, opened to list each with its medal and what wins it. */
 .badges {
   margin: 0.2rem 0 0;

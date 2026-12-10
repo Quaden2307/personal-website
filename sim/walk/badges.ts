@@ -18,6 +18,7 @@ export const BADGES = [
   { id: "paperpilot", name: "Paper Pilot", description: "Jump and throw a paper plane out of Heaven's Gate, over the valley." },
   { id: "incense", name: "Incense Offering", description: "Offer incense at the bronze burner on the plaza." },
   { id: "petcat", name: "Purrfect Friends", description: "Pet your cat when it sits down beside you." },
+  { id: "fortune", name: "Good Fortune", description: "Find every red envelope hidden round the gate." },
   { id: "aboard", name: "Cleared for Takeoff", description: "Board the plane at the top of the stairs." },
   { id: "speedrun", name: "Speedrunner", description: "Board the plane within 20 seconds of setting off." },
   { id: "dragon", name: "Dragon Rider", description: "Fly the dragon." },

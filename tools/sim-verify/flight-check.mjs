@@ -45,6 +45,7 @@ const { HATS, FACES, SKIN_TONES, SHIRT_COLOURS, CHARACTERS, PETS, DEFAULT_AVATAR
 const { Pet, PET, CHASE, PETTING, CAT_REACTIONS, clearLine, jumpShape } = await load("sim/walk/pet.ts");
 const { FACE_BOX, FACE_PARTS } = await load("sim/walk/faces.ts");
 const { Wreck, WRECK, RESPAWN, BODY_DOWN, WRECK_REACTIONS, turnVector } = await load("sim/walk/wreck.ts");
+const { EnvelopeHunt, ENVELOPE, BLESSINGS, FIND_REACTIONS } = await load("sim/walk/envelopes.ts");
 const gate = await load("sim/worlds/zhangjiajie/gate.ts");
 const { createWalk } = gate;
 
@@ -3297,6 +3298,190 @@ check("At Zhangjiajie's gate the walker can fall apart anywhere along the visit,
   }
   expect(worst < 0.02 && problems.length === 0, [worst < 0.02 ? "" : `a piece went ${fmt(worst * 100, 1)} cm into the floor: ${worstAt}`, problems.length === 0 ? "" : `${problems.length} of ${falls} falls went wrong; ${problems.slice(0, 4).join("; ")}`].filter(Boolean).join(". "));
   return `${falls} falls along the visit, walked and run: all lay still within ${fmt(slowest, 2)} s`;
+});
+
+check("Red envelopes are found as in Roblox's \"Find the...\" games: by touching one, the nearest first and each once; what is found is kept for the next visit, with junk and failing storage shrugged off, and hiding them again starts over; one taken flies up over the head and pops; each holds a blessing of its own", () => {
+  const spots = [
+    { name: "By the booth", position: [0, 0.7, 0] },
+    { name: "By the booth", position: [0.5, 0.7, 0] },
+    { name: "Halfway up the stairs", position: [10, 3.7, 0] },
+    { name: "In the arch", position: [20, 0.7, 0] },
+  ];
+  let kept = null;
+  const store = {
+    load: () => kept,
+    save: (text) => {
+      kept = text;
+    },
+  };
+  const hunt = new EnvelopeHunt(spots, store);
+  const { radius, height } = WALK;
+  const reach = radius + ENVELOPE.reach;
+  expect(hunt.total === 4 && hunt.count === 0, `a new hunt counts ${hunt.count} of ${hunt.total} found`);
+  // A touch is the walker's body meeting it: within reach of an upright cylinder from their feet to the top of their head.
+  expect(hunt.touch(-reach - 0.01, 0, 0, 0, radius, height) === null, "an envelope was taken from beyond the walker's reach");
+  expect(hunt.touch(0, 0.7 + ENVELOPE.reach + 0.01, 0, 0, radius, height) === null, "an envelope under the walker's feet was taken");
+  expect(hunt.touch(0, 0.7 - height - ENVELOPE.reach - 0.01, 0, 0, radius, height) === null, "an envelope over the walker's head was taken");
+  // Two in reach: the nearer first, then the other, and neither again. Both have one name, and are told apart.
+  const first = hunt.touch(0.2, 0, 0, 1, radius, height);
+  expect(first?.index === 0 && first.count === 1 && first.total === 4 && first.name === "By the booth", `standing nearer the first envelope, the walker took ${first ? `envelope ${first.index}` : "none"}`);
+  expect(!hunt.isFound(1), "finding one envelope found another of the same name");
+  const second = hunt.touch(0.2, 0, 0, 1.1, radius, height);
+  expect(second?.index === 1 && second.count === 2, "the second envelope in reach was not taken next");
+  expect(hunt.touch(0.2, 0, 0, 1.2, radius, height) === null, "an envelope was found twice");
+  // Just in reach across, its middle just under the top of the reach above the head.
+  const third = hunt.touch(10 - reach + 0.01, 3.7 - height - ENVELOPE.reach + 0.01, 0, 2, radius, height);
+  expect(third?.index === 2 && third.count === 3, "an envelope just within reach was not taken");
+  // Kept for the next visit, where those found are not drawn at all.
+  const out = { x: 0, y: 0, z: 0, turn: 0, size: 0 };
+  const next = new EnvelopeHunt(spots, store);
+  expect(next.count === 3 && [0, 1, 2].every((i) => next.isFound(i)) && !next.isFound(3), `on the next visit ${next.count} were found`);
+  expect(next.pose(0, 3, out) === null && next.pose(3, 3, out) !== null, "on the next visit one found before is drawn, or one not found is not");
+  expect(next.list().map((envelope) => envelope.found).join() === "true,true,true,false", "the list does not say which are found");
+  // Junk kept is shrugged off; keys no spot has any more are left alone; storage that fails still lets envelopes be found.
+  for (const junk of ["{", "null", "[]", '{"found":5}', '{"found":[1,null,{}]}', '{"found":["Nowhere"]}']) {
+    kept = junk;
+    expect(new EnvelopeHunt(spots, store).count === 0, `kept as ${junk}, an envelope counted as found`);
+  }
+  kept = '{"found":["In the arch","Gone now"]}';
+  const moved = new EnvelopeHunt(spots, store);
+  expect(moved.count === 1 && moved.isFound(3), "an envelope kept as found was lost beside a key no spot has");
+  const fail = () => {
+    throw new Error("no storage");
+  };
+  const unkept = new EnvelopeHunt(spots, { load: fail, save: fail });
+  expect(unkept.touch(20, 0, 0, 0, radius, height)?.count === 1 && unkept.count === 1, "with storage that fails, no envelope could be found");
+  // Hidden again: none found, nothing kept, and all drawn.
+  hunt.reset();
+  expect(hunt.count === 0 && new EnvelopeHunt(spots, store).count === 0 && hunt.pose(0, 9, out)?.size === 1, "hidden again, an envelope still counted as found or was not drawn");
+  // Hanging, each bobs at its spot; taken, it flies up the rise over the head, slowing, grows, then pops and is gone.
+  const still = new EnvelopeHunt(spots, null);
+  const flying = new EnvelopeHunt(spots, null);
+  const at = { x: 0, y: 0, z: 0, turn: 0, size: 0 };
+  for (let t = 0; t < 5; t += 0.05) {
+    const pose = still.pose(3, t, at);
+    expect(pose.x === 20 && pose.z === 0 && Math.abs(pose.y - 0.7) <= ENVELOPE.bob + 1e-9 && pose.size === 1, `hanging, the envelope moved off its spot at ${fmt(t, 2)} s`);
+  }
+  const takenAt = 5;
+  expect(flying.touch(20, 0, 0, takenAt, radius, height)?.index === 3, "the envelope in the arch was not taken");
+  let last = -Infinity;
+  let slowing = true;
+  let lastRise = 0;
+  for (let t = takenAt; t <= takenAt + ENVELOPE.rising + 1e-9; t += ENVELOPE.rising / 30) {
+    const rise = flying.pose(3, t, out).y - still.pose(3, t, at).y;
+    if (rise < last - 1e-9) slowing = false;
+    if (t > takenAt + ENVELOPE.rising / 2 && rise - last > lastRise + 1e-9) slowing = false;
+    lastRise = rise - last;
+    last = rise;
+  }
+  const top = flying.pose(3, takenAt + ENVELOPE.rising, out);
+  expect(slowing && Math.abs(top.y - still.pose(3, takenAt + ENVELOPE.rising, at).y - ENVELOPE.rise) < 1e-9 && Math.abs(top.size - ENVELOPE.grow) < 1e-9, "taken, the envelope did not fly up its rise, slowing, and grow");
+  const popping = flying.pose(3, takenAt + ENVELOPE.rising + ENVELOPE.popping / 2, out);
+  expect(popping !== null && popping.size > 0 && popping.size < ENVELOPE.grow, "the envelope did not shrink as it popped");
+  expect(flying.pose(3, takenAt + ENVELOPE.rising + ENVELOPE.popping + 0.01, out) === null && flying.takenFor(3, takenAt + 1) === 1, "the envelope was still drawn after it popped, or its age is wrong");
+  // Blessings: each spot its own, those that fit a place going there; four characters each, read out in four syllables.
+  const blessed = hunt.list().map((envelope) => envelope.blessing.hanzi);
+  expect(new Set(blessed).size === blessed.length && blessed[2] === "步步高升" && blessed[3] === "一路平安", `the blessings went ${blessed.join(", ")}`);
+  expect(new Set(BLESSINGS.map((blessing) => blessing.hanzi)).size === BLESSINGS.length, "two blessings are the same");
+  for (const blessing of BLESSINGS) {
+    expect([...blessing.hanzi].length === 4 && blessing.pinyin.split(" ").length === 4, `${blessing.hanzi} is not four characters read in four syllables`);
+    expect(/^[A-Z][^.]*$/.test(blessing.meaning) && blessing.meaning.length <= 48, `"${blessing.meaning}" does not fit the card`);
+  }
+  const many = new EnvelopeHunt(Array.from({ length: BLESSINGS.length + 3 }, (_, i) => ({ name: `Spot ${i}`, position: [i, 0.7, 0] })), null).list();
+  expect(many.every((envelope) => envelope.blessing?.hanzi) && new Set(many.slice(0, BLESSINGS.length).map((envelope) => envelope.blessing.hanzi)).size === BLESSINGS.length, "with more spots than blessings, a spot went without one, or one was given twice before all were given");
+  expect(FIND_REACTIONS.lines.length >= 3 && FIND_REACTIONS.lines.every((line) => line.length > 0 && line.length <= 40), "what people say of a find is missing or too long for a bubble");
+  const fortune = BADGES.find((badge) => badge.id === "fortune");
+  expect(fortune !== undefined, "there is no badge for finding every envelope");
+  return `touched within ${fmt(reach, 2)} m of the walker's middle, the nearer first, each once; kept, junk shrugged off, hidden again; taken, up ${fmt(ENVELOPE.rise, 1)} m in ${fmt(ENVELOPE.rising, 2)} s and popped; ${BLESSINGS.length} blessings`;
+});
+
+/**
+ * Goes from where the walk starts to the envelope hung at `spot` and takes it, as a visitor would: across the floor
+ * to near it and then straight at it, or, where it hangs over something standing on the floor, to a few steps off
+ * and then a jump toward it with W held, let go over it. Every step, as the walk does, the walker touches what they
+ * meet. Returns where they were when they took it and how, or null with why not.
+ */
+function goFind(route, spot) {
+  const ground = walkingGround(route);
+  const hunt = new EnvelopeHunt([spot], null);
+  const [sx, sy, sz] = spot.position;
+  const onTop = route.floor(sx, sz) === null;
+  const { findWay } = wayFinder(route.floor, WALK.maxStep);
+  const places = [route.start.position, route.ticket.position, route.plane.position];
+  const state = createWalkState(route.start);
+  const eyes = { view: route.start.heading };
+  let time = 0;
+  let found = null;
+  const touch = () => {
+    found ??= hunt.touch(state.x, state.y, state.z, time, WALK.radius, WALK.height);
+    if (found && !found.at) found.at = { x: state.x, y: state.y, z: state.z };
+    return found !== null;
+  };
+  // Near enough to walk straight at it, or a few steps off what it hangs over, with level floor round about to jump from.
+  const near = onTop
+    ? (x, y, z) => {
+        const off = Math.hypot(x - sx, z - sz);
+        return off >= 1 && off <= 1.8 && sy - y < 2.6;
+      }
+    : (x, y, z) => Math.hypot(x - sx, z - sz) <= 1.5 && sy >= y && sy <= y + WALK.height + ENVELOPE.reach;
+  const way = findWay(places, [state.x, state.z], near);
+  if (!way) return { why: "there is no way across the floor to near it" };
+  const [px, pz] = way[way.length - 1];
+  const went = walkAlong(state, route, onTop ? way : [...way, [sx, sz]], onTop ? () => touch() || Math.hypot(state.x - px, state.z - pz) < 0.25 : touch, eyes, {
+    each: () => {
+      time += STEP;
+    },
+  });
+  if (found) return onTop ? { why: `it was taken from the floor at ${fmt(found.at.x, 2)}, ${fmt(found.at.z, 2)}, without a jump` } : { ...found.at, how: "walking" };
+  if (went === null) return { why: `walking there, the walker stopped at ${fmt(state.x, 2)}, ${fmt(state.y, 2)}, ${fmt(state.z, 2)}` };
+  // The jump: facing it, W held and Space pressed, W let go over it.
+  const heading = Math.atan2(-(sx - state.x), -(sz - state.z));
+  let held = true;
+  for (let i = 0; i < 2 / STEP && !found; i++) {
+    if (Math.hypot(state.x - sx, state.z - sz) < 0.12) held = false;
+    stepWalk(state, walkInput({ forward: held ? 1 : 0, view: heading, jump: i === 0 }), ground, STEP, route.headroom);
+    time += STEP;
+    touch();
+  }
+  return found ? { ...found.at, how: "jumping" } : { why: `a jump at it from ${fmt(px, 2)}, ${fmt(pz, 2)} did not reach it: ended at ${fmt(state.x, 2)}, ${fmt(state.y, 2)}, ${fmt(state.z, 2)}` };
+}
+
+check("At Zhangjiajie's gate every red envelope can be found: each hangs clear of anything built, the rock and any roof, high enough to fly up over the head of whoever takes it, and walking to it takes it, or, for those on a table or a lantern, a jump", () => {
+  const route = createWalk();
+  const spots = route.hidingSpots ?? [];
+  expect(spots.length >= 5, `the gate hides only ${spots.length} envelopes`);
+  expect(new Set(spots.map((spot) => spot.name)).size === spots.length && spots.every((spot) => spot.name.length > 0 && spot.name.length <= 32), "two hiding spots share a name, or a name does not fit the card");
+  const ground = walkingGround(route);
+  const solids = route.solids ?? [];
+  const half = ENVELOPE.height / 2 + ENVELOPE.bob;
+  const across = ENVELOPE.width / 2 + 0.05;
+  const how = { walking: 0, jumping: 0 };
+  const full = new EnvelopeHunt(spots, null);
+  for (const [index, spot] of spots.entries()) {
+    const [x, y, z] = spot.position;
+    const under = ground(x, z);
+    expect(under !== null, `"${spot.name}" hangs over neither floor nor anything standing on it`);
+    // Clear of what is built, low walls, the rock and whatever roof is over it.
+    for (const dy of [-half, 0, half]) expect(!solids.some((box) => insideBox(box, x, y + dy, z, across)), `"${spot.name}" hangs inside something built`);
+    for (let k = 0; k <= 8; k++) {
+      const wall = route.walls?.(x + (k < 8 ? Math.cos((k * Math.PI) / 4) * across : 0), z + (k < 8 ? Math.sin((k * Math.PI) / 4) * across : 0)) ?? null;
+      expect(wall === null || wall < y - half - 0.05, `"${spot.name}" hangs in a wall ${fmt(wall ?? 0, 2)} m high`);
+    }
+    expect(zhangjiajie.collision.distance(x, y, z) > 0.3, `"${spot.name}" hangs in the rock`);
+    const roof = route.headroom?.(x, z) ?? null;
+    expect(roof === null || y + half * ENVELOPE.grow + ENVELOPE.rise < under + roof - 0.05, `taken, "${spot.name}" would fly up into the roof over it`);
+    // Taken, it rises clear of the head of whoever stands under it to take it.
+    expect(y + ENVELOPE.rise - (ENVELOPE.height / 2) * ENVELOPE.grow - ENVELOPE.bob > under + WALK.height, `taken, "${spot.name}" would fly up into the walker's head`);
+    // Found by walking or by a jump, as it should be, from the start of the walk.
+    const got = goFind(route, spot);
+    expect(!got.why, `"${spot.name}" could not be found: ${got.why}`);
+    expect(got.how === (route.floor(x, z) === null ? "jumping" : "walking"), `"${spot.name}" was found ${got.how}`);
+    how[got.how]++;
+    const taken = full.touch(got.x, got.y, got.z, index, WALK.radius, WALK.height);
+    expect(taken?.index === index, `where "${spot.name}" was found, ${taken ? `"${spots[taken.index].name}"` : "nothing"} was taken instead`);
+  }
+  expect(full.count === full.total, `${full.count} of ${full.total} found`);
+  return `${spots.length} envelopes, each clear of everything round it: ${how.walking} found by walking to them from the start and ${how.jumping} by a jump`;
 });
 
 check("The same keys give exactly the same walk", () => {

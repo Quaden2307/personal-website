@@ -36,6 +36,8 @@ import { Vector3 } from "three/webgpu";
 import { Backpack, type SlotView } from "./backpack";
 import { insideBox, PaperPlanes, PLANE_REACTIONS, type PaperPlaneWorld, type PlaneEvent, type PlaneFlight, type PlaneVector } from "./paperPlane";
 import { PaperPlaneView } from "./paperPlaneView";
+import { EnvelopeHunt, FIND_REACTIONS, type EnvelopeFind, type EnvelopeView as EnvelopeListing } from "./envelopes";
+import { EnvelopeView } from "./envelopeView";
 import { createFloorPreview, type FloorPreview } from "./floor-preview";
 import { createWalkState, HEAD_MIDDLE, placeWalker, STUD, stepWalk, WALK, walkingGround, within, wrapHeading, type WalkInput, type WalkState } from "./motion";
 import { Badges, SPEEDRUN_TIME, type Badge, type BadgeStore, type BadgeView } from "./badges";
@@ -71,6 +73,8 @@ export interface WalkListener {
   onEvent?(event: WalkEvent): void;
   /** A badge has just been won (sim/walk/badges.ts), for the page to announce as Roblox does. */
   onBadge?(badge: Badge): void;
+  /** A red envelope has just been found (sim/walk/envelopes.ts), for the page to show its blessing and the count. */
+  onFind?(find: EnvelopeFind): void;
 }
 
 /** What the page shows about the walk. */
@@ -227,6 +231,10 @@ export interface WalkDebugHandle {
   pick(n: number): boolean;
   /** Every badge, won or not, and when (sim/walk/badges.ts). */
   badges(): BadgeView[];
+  /** The red envelopes hidden about the walk (sim/walk/envelopes.ts): where each hangs, what the place is called, its blessing, and whether it is found. */
+  envelopes(): EnvelopeListing[];
+  /** Hides every red envelope again, as the pause menu does (WalkSession.hideEnvelopes). */
+  hideEnvelopes(): void;
   /** The hotbar as the page draws it: the tools in their slots, and which is held (WalkSession.backpackView). */
   backpack(): SlotView[];
   /** What the number key of slot `slot` does (0 is the first): its tool comes out, or goes away if held (WalkSession.selectSlot). */
@@ -274,6 +282,7 @@ const DEG = 180 / Math.PI;
 
 /** Where the badges won are kept in the browser, and what the walker wears. */
 const BADGES_KEY = "fly:badges";
+const ENVELOPES_KEY = "fly:envelopes";
 const AVATAR_KEY = "fly:avatar";
 /**
  * The avatar editor's view of the walker (WalkSession.dress): looking at their front, tilted down this far
@@ -480,6 +489,12 @@ export class WalkSession implements Pilot {
   private readonly paperPlanes = new PaperPlanes();
   private readonly planeWorld: PaperPlaneWorld;
   private readonly planeView: PaperPlaneView;
+  /** The red envelopes hidden about the walk (envelopes.ts) and how they are drawn, on a clock of their own that runs while the walk is drawn. */
+  private readonly hunt: EnvelopeHunt;
+  private readonly envelopeView: EnvelopeView;
+  private huntClock = 0;
+  /** Someone near is to remark on the envelope just found: when (on the hunt's clock), and where the walker found it; or null. */
+  private findRemark: { at: number; x: number; z: number; line: string } | null = null;
   private readonly planeEvents: PlaneEvent[] = [];
   private readonly planeRandom: () => number;
   /** Planes thrown out through the arch already, for "Paper Pilot". */
@@ -515,6 +530,8 @@ export class WalkSession implements Pilot {
     this.planeRandom = sim.ctx.rng("paper planes");
     this.planeWorld = this.createPlaneWorld();
     this.planeView = new PaperPlaneView(sim.scene, route);
+    this.hunt = new EnvelopeHunt(route.hidingSpots ?? [], browserStore(ENVELOPES_KEY));
+    this.envelopeView = new EnvelopeView(sim.scene, route, this.hunt);
     this.camera = new WalkCamera(sim.camera, world.collision, route, HEAD_MIDDLE);
     flight.park(route.plane);
     this.camera.avoid(flight.parkedPlane);
@@ -589,6 +606,18 @@ export class WalkSession implements Pilot {
   /** The conversation going on, as the page shows it: with whom, and the walker's choices while they may pick. Null with none. */
   talkView(): TalkView | null {
     return this.talk.view();
+  }
+
+  /** How many red envelopes are found, of how many are hidden about the walk (envelopes.ts). */
+  envelopeCount(): { found: number; total: number } {
+    return { found: this.hunt.count, total: this.hunt.total };
+  }
+
+  /** Hides every red envelope again, found or not, for the hunt to start over (the pause menu's "Hide them again"). */
+  hideEnvelopes(): void {
+    this.hunt.reset();
+    this.findRemark = null;
+    this.sim.requestFrame();
   }
 
   /** Every badge there is (sim/walk/badges.ts), won or not, as the pause menu lists them. */
@@ -749,6 +778,7 @@ export class WalkSession implements Pilot {
       this.climbing -= rise;
     }
     this.hearJumps(rising, dt);
+    if (this.stage === "walking" && !this.dressing) this.findEnvelope();
     if (this.cat.visible) this.stepPet(dt);
   }
 
@@ -806,6 +836,7 @@ export class WalkSession implements Pilot {
     // The sticks are planted once the bows are done, or as soon as they stop (the walker moving or jumping, say).
     if (this.offering && this.walker.emoteNow !== "bow") this.plantIncense(true);
     this.flyPlanes(frameSeconds);
+    this.drawEnvelopes(frameSeconds);
     if (this.cat.visible) this.drawPet(blend, frameSeconds);
 
     // A step heard as each drawn foot comes down, unless it came down with a landing just now, which was heard.
@@ -845,6 +876,7 @@ export class WalkSession implements Pilot {
     if (!moved && !this.camera.settling && !this.walker.fading) return changed;
     this.camera.update(this.wreck ? this.headView : this.pose, frameSeconds);
     this.walker.fade(this.camera.walkerShown, frameSeconds);
+    this.envelopeView.update(this.huntClock, this.sim.camera);
     this.passBubbles();
     return true;
   }
@@ -873,6 +905,7 @@ export class WalkSession implements Pilot {
     this.walker.dispose();
     this.cat.dispose();
     this.planeView.dispose();
+    this.envelopeView.dispose();
     this.flight.controls.setOnFoot(false);
     this.camera.release();
     this.flight.dispose();
@@ -979,6 +1012,8 @@ export class WalkSession implements Pilot {
     this.paperPlanes.clear();
     this.planesOut.clear();
     this.planeView.object.visible = true;
+    this.envelopeView.object.visible = true;
+    this.findRemark = null;
     this.pet.forgetPlanes();
     this.petTurn = null;
     this.catRemarks.clear();
@@ -1074,12 +1109,54 @@ export class WalkSession implements Pilot {
     this.backpack.tick(performance.now() / 1000);
     if (this.backpack.turn !== this.backpackSeen) this.backpackChanged();
     this.flyPlanes(frameSeconds);
+    this.drawEnvelopes(frameSeconds);
     if (this.cat.visible) this.drawPet(blend, frameSeconds);
     this.flight.sound.setScene(this.walkingSound);
     if (this.stage === "walking") {
       this.voices.update(this.state.x, this.state.z, this.ticket, frameSeconds);
       this.remarkOnWreck();
     }
+    this.passBubbles();
+  }
+
+  /**
+   * The walker touches a red envelope still hidden (envelopes.ts): it is found, with its chime, the page is told so
+   * that it shows the blessing in it and the count, the last of them wins "Good Fortune", and a moment later whoever
+   * is near says something.
+   */
+  private findEnvelope(): void {
+    const s = this.state;
+    const find = this.hunt.touch(s.x, s.y, s.z, this.huntClock, WALK.radius, WALK.height);
+    if (!find) return;
+    this.flight.sound.play("find");
+    this.listener.onFind?.(find);
+    if (find.count >= find.total) this.badges.award("fortune");
+    const lines = FIND_REACTIONS.lines;
+    this.findRemark = { at: this.huntClock + FIND_REACTIONS.after, x: s.x, z: s.z, line: lines[(find.count - 1) % lines.length] };
+    this.sim.requestFrame();
+  }
+
+  /** Moves the hunt's clock on and draws the envelopes; and says the remark on one just found when its moment comes. */
+  private drawEnvelopes(frameSeconds: number): void {
+    this.huntClock += frameSeconds;
+    this.envelopeView.update(this.huntClock, this.sim.camera);
+    const remark = this.findRemark;
+    if (!remark || this.huntClock < remark.at) return;
+    this.findRemark = null;
+    if (this.stage !== "walking") return;
+    const voices = this.route.voices ?? [];
+    let nearest = -1;
+    let best: number = FIND_REACTIONS.near;
+    for (let i = 0; i < voices.length; i++) {
+      const head = voices[i].head;
+      const away = Math.hypot(head[0] - remark.x, head[2] - remark.z);
+      if (away < best) {
+        best = away;
+        nearest = i;
+      }
+    }
+    if (nearest < 0) return;
+    this.voices.speak(nearest, remark.line);
     this.passBubbles();
   }
 
@@ -1585,6 +1662,7 @@ export class WalkSession implements Pilot {
     this.talk.stop();
     this.walker.visible = false;
     this.planeView.object.visible = false;
+    this.envelopeView.object.visible = false;
     this.cat.visible = false;
     this.stage = "flying";
     this.flight.controls.setOnFoot(false);
@@ -1804,6 +1882,8 @@ export class WalkSession implements Pilot {
       say: (text) => this.say(text),
       talk: () => this.talk.view(),
       badges: () => this.badges.list(),
+      envelopes: () => this.hunt.list(),
+      hideEnvelopes: () => this.hideEnvelopes(),
       talkTo: (voice) => this.talkTo(voice),
       pick: (n) => this.pick(n),
       backpack: () => this.backpackView(),

@@ -17,7 +17,8 @@
  * walker's cat meows now and then, and purrs when it is petted. Reset, the
  * walker falls apart with an "oof" (a grunt of our own, not Roblox's
  * recording), their head knocking on the stone as it bounces and their body
- * thumping down.
+ * thumping down. A red envelope found rings a quick run of bells going up,
+ * over the rustle of its paper.
  * In the air the plane's engine follows the throttle and the
  * speed, every vehicle has the wind, rising with the airspeed, and rock
  * scrapes or crashes.
@@ -47,10 +48,10 @@ interface Voice {
  * speed (m/s); for "paper", a paper plane coming down or striking something, "meow", and "bonk" and "thump", the
  * walker's head and body striking the floor as they fall apart, how loud, 0 to 1. The others take none.
  */
-export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper" | "light" | "bowl" | "meow" | "purr" | "oof" | "bonk" | "thump";
+export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper" | "light" | "bowl" | "meow" | "purr" | "oof" | "bonk" | "thump" | "find";
 
 /** The one-off sounds, for a script to go through. */
-export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper", "light", "bowl", "meow", "purr", "oof", "bonk", "thump"];
+export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper", "light", "bowl", "meow", "purr", "oof", "bonk", "thump", "find"];
 
 /** What the steady sounds should be doing, as the walk and the flight say each frame. */
 export interface SoundScene {
@@ -223,6 +224,22 @@ function playChime(voice: Voice): void {
     // A bell's first overtone, which dies sooner.
     tone(note, envelope(note, voice.out, 0.035, 0.002, 0.25), "sine", pitch * 2.76, pitch * 2.76, 0, 0.4);
   });
+}
+
+/**
+ * A red envelope found: a quick run of bells going up a major chord to the octave, the last left ringing, over a
+ * brush of high noise for the rustle of the paper as it is taken.
+ */
+function playFind(voice: Voice): void {
+  const notes = [784, 1046.5, 1318.5, 1568, 2093];
+  notes.forEach((pitch, i) => {
+    const last = i === notes.length - 1;
+    const note: Voice = { ...voice, at: voice.at + i * 0.055 };
+    tone(note, envelope(note, voice.out, last ? 0.12 : 0.085, 0.003, last ? 0.8 : 0.22), "sine", pitch, pitch, 0, last ? 1.2 : 0.4);
+    // A bell's first overtone, which dies sooner.
+    tone(note, envelope(note, voice.out, last ? 0.035 : 0.025, 0.002, 0.07), "sine", pitch * 2.76, pitch * 2.76, 0, 0.2);
+  });
+  noiseBand(voice, voice.out, 3800, 1.1, 0.16, 0.01, 0.09, 0.14);
 }
 
 /** The view fading out for boarding: air rushing past, rising and falling away. */
@@ -473,6 +490,7 @@ function play(name: SoundName, voice: Voice, value: number): boolean {
   else if (name === "oof") playOof(voice);
   else if (name === "bonk") playBonk(voice, value);
   else if (name === "thump") playThump(voice, value);
+  else if (name === "find") playFind(voice);
   else playCrash(voice, value);
   return true;
 }

@@ -8,6 +8,7 @@ import type { FlightOptions, FlightReadout, FlightSession, FlightSettings } from
 import { LOOK_SPEEDS, type Controls, type MenuAction, type PointingMenu } from "@/sim/input/controls";
 import type { BubbleView, MarkView, WalkPrompt, WalkReadout, WalkSession, WalkStage } from "@/sim/walk/session";
 import { awardText, type Badge, type BadgeView } from "@/sim/walk/badges";
+import type { EnvelopeFind } from "@/sim/walk/envelopes";
 import { PHONE_HOTBAR_SLOTS, type SlotView, type ToolId } from "@/sim/walk/backpack";
 import { EMOTE_NAMES, EMOTES, WHEEL, wheelSlot as slotPointedAt } from "@/sim/walk/emotes";
 import type { TalkView } from "@/sim/walk/talk";
@@ -55,6 +56,33 @@ function Medal({ won, className }: { won: boolean; className?: string }) {
       />
     </svg>
   );
+}
+
+/** A red envelope, as hidden about the walk (sim/walk/envelopes.ts): red, its flap rimmed in gold and sealed. */
+function EnvelopeIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 32" aria-hidden="true">
+      <rect x="1.5" y="1.5" width="21" height="29" rx="2.5" fill="#c8102e" stroke="#f4c24c" strokeWidth="1.6" />
+      <path d="M2.5 2.5 L12 13.5 L21.5 2.5 Z" fill="#a00b22" stroke="#f4c24c" strokeWidth="1.4" strokeLinejoin="round" />
+      <circle cx="12" cy="13.5" r="3.4" fill="#f4c24c" />
+    </svg>
+  );
+}
+
+/** Small counts in words, for a sentence. */
+const COUNT_WORDS = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+
+function countWord(count: number): string {
+  return COUNT_WORDS[count] ?? String(count);
+}
+
+/** What the start card says of the red envelopes hidden about the walk, found or not: a sentence, or nothing without any. */
+function huntLine(hunt: { found: number; total: number } | null): string {
+  if (!hunt || hunt.total === 0) return "";
+  const total = countWord(hunt.total);
+  if (hunt.found === 0) return ` ${total[0].toUpperCase()}${total.slice(1)} red envelopes are hidden round the gate for you to find.`;
+  if (hunt.found >= hunt.total) return ` You have found all ${total} red envelopes hidden round the gate.`;
+  return ` You have found ${countWord(hunt.found)} of the ${total} red envelopes hidden round the gate.`;
 }
 
 /** The most badge notifications up at once, as Roblox has it: a fourth pushes the oldest off. */
@@ -884,6 +912,10 @@ export default function FlightHud({
   // Badges just won, each announced at the bottom right for a while as Roblox does (MOST_TOASTS at once).
   const [toasts, setToasts] = useState<{ key: number; badge: Badge }[]>([]);
   const nextToast = useRef(0);
+  // The hunt for red envelopes on foot (sim/walk/envelopes.ts): how many are found of how many are hidden, and the
+  // card with the blessing in the one just found, up for a few seconds.
+  const [hunt, setHunt] = useState(() => walk?.envelopeCount() ?? null);
+  const [foundCard, setFoundCard] = useState<{ key: number; find: EnvelopeFind } | null>(null);
   const [talkPicked, setTalkPicked] = useState<number | null>(null);
   const [promptWith, setPromptWith] = useState<string | null>(null);
   // The last prompt drawn in the world (Roblox's ProximityPrompt), kept while it fades out; the frame places and shows it.
@@ -1248,6 +1280,10 @@ export default function FlightHud({
     walk.listen({
       onBadge(badge) {
         setToasts((up) => [...up.slice(-(MOST_TOASTS - 1)), { key: nextToast.current++, badge }]);
+      },
+      onFind(find) {
+        setHunt({ found: find.count, total: find.total });
+        setFoundCard({ key: nextToast.current++, find });
       },
       onEvent(event) {
         if (event === "ticket") setTicket(true);
@@ -1944,6 +1980,50 @@ export default function FlightHud({
         </div>
       )}
 
+      {/* The red envelopes found so far, at the left, as a Roblox "Find the..." game counts its finds. */}
+      {phase !== "start" && phase !== "dressing" && stage === "walking" && hunt !== null && hunt.total > 0 && (
+        <p
+          className={styles.hunt}
+          data-sim-hunt
+          data-done={hunt.found >= hunt.total ? "" : undefined}
+          aria-label={`Red envelopes found: ${hunt.found} of ${hunt.total}`}
+        >
+          <EnvelopeIcon key={hunt.found} className={styles.huntIcon} />
+          <span className={styles.huntCount} aria-hidden="true">
+            {hunt.found}
+            <span className={styles.huntOf}>/{hunt.total}</span>
+          </span>
+        </p>
+      )}
+
+      {/* The envelope just found, opened: the blessing in it, where it was, and the count; held still and out of sight while paused. */}
+      {foundCard !== null && stage === "walking" && (
+        <div
+          key={foundCard.key}
+          className={styles.found}
+          role="status"
+          data-sim-found
+          data-paused={phase !== "running" ? "" : undefined}
+          onAnimationEnd={(event) => {
+            if (event.target === event.currentTarget) setFoundCard(null);
+          }}
+        >
+          <span className={styles.foundCount}>
+            {foundCard.find.count >= foundCard.find.total
+              ? `All ${foundCard.find.total} red envelopes found!`
+              : `Red envelope ${foundCard.find.count} of ${foundCard.find.total}`}
+          </span>
+          <span className={styles.foundHanzi} lang="zh-Hans">
+            {foundCard.find.blessing.hanzi}
+          </span>
+          <span className={styles.foundPinyin} lang="zh-Latn-pinyin">
+            {foundCard.find.blessing.pinyin}
+          </span>
+          <span className={styles.foundMeaning}>{foundCard.find.blessing.meaning}</span>
+          <span className={styles.foundWhere}>{foundCard.find.name}</span>
+        </div>
+      )}
+
       {phase === "running" && stage === "walking" && talkNote !== null && (
         <p key={talkNote.at} className={styles.talkNote} role="status" data-sim-talk-note>
           {talkNote.text}
@@ -2206,7 +2286,7 @@ export default function FlightHud({
             </h1>
             <p className={styles.lead}>
               {walk
-                ? `Take a ticket at the booth${sim.world.walk ? ` ${boothSide(sim.world.walk)}` : ""}, climb the stairs to the gate and board the plane waiting there, then fly out over ${sim.world.name}. This is a prototype: the scenery and the flying are both still being worked on.`
+                ? `Take a ticket at the booth${sim.world.walk ? ` ${boothSide(sim.world.walk)}` : ""}, climb the stairs to the gate and board the plane waiting there, then fly out over ${sim.world.name}.${huntLine(hunt)} This is a prototype: the scenery and the flying are both still being worked on.`
                 : sim.world.id === "greybox"
                   ? "This is a prototype for tuning how flying feels. The scenery is a plain test valley; the real one comes later."
                   : `This is a prototype of flying through ${sim.world.name}. The scenery and the flying are both still being worked on.`}
@@ -2313,6 +2393,28 @@ export default function FlightHud({
               <input type="checkbox" checked={options.sound} onChange={(event) => change({ sound: event.target.checked })} />
               Sound
             </label>
+            {walk && hunt !== null && hunt.total > 0 && (
+              <div className={styles.huntRow} data-sim-hunt-row>
+                <EnvelopeIcon className={styles.huntRowIcon} />
+                <span>
+                  Red envelopes <span className={styles.badgesCount}>{`${hunt.found} of ${hunt.total} found`}</span>
+                </span>
+                {hunt.found > 0 && (
+                  <button
+                    type="button"
+                    className={styles.link}
+                    data-sim-hide-envelopes
+                    onClick={() => {
+                      walk.hideEnvelopes();
+                      setHunt(walk.envelopeCount());
+                      setFoundCard(null);
+                    }}
+                  >
+                    Hide them again
+                  </button>
+                )}
+              </div>
+            )}
             {walk && <BadgeList badges={walk.badgeList()} />}
 
             {usingPad ? <PadControlsList walking hovers={false} /> : <WalkControlsList paused />}
