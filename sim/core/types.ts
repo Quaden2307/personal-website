@@ -288,6 +288,29 @@ export interface WalkToPlane {
    * the walker flies tugs as they lift. Left out, the walk flies things in a steady breeze of its own.
    */
   breeze?(x: number, y: number, z: number, time: number, out: WalkBreeze): WalkBreeze;
+  /**
+   * Seats about the walk, as Roblox's Seat parts are: a walker who touches one, walking into it or coming down on it
+   * in a jump, sits on it, facing the way it faces, until a jump gets them up again, and then it lets them be for a
+   * few seconds. Each holds one sitter. The world keeps the walker out of what a seat stands on and in, by `floor`,
+   * as it does anything else standing on the floor, and may give a seat's top as a `top`, so that a walker who jumps
+   * up out of it lands back on it standing. Left out, there is nowhere to sit.
+   */
+  seats?: readonly WalkSeat[];
+}
+
+/** Somewhere about the walk to sit (WalkToPlane.seats). */
+export interface WalkSeat {
+  /** The middle of the seat's top, where the sitter rests (m, world space): their feet are put here. */
+  position: Vec3Tuple;
+  /** Which way someone sitting there faces (radians, as SpawnPoint's heading). */
+  heading: number;
+  /**
+   * Half the seat's size across and from front to back (m), about `position` and turned with `heading`: the
+   * walker touches the seat, and sits, where their body comes within a few centimetres of that rectangle, no higher
+   * than its top.
+   */
+  halfWidth: number;
+  halfDepth: number;
 }
 
 /** The air's velocity at a spot on the walk (WalkToPlane.breeze), metres a second, world space. */
