@@ -57,8 +57,12 @@ export type Point = readonly [number, number, number];
 /** Which pattern, then three numbers that say where on it (each list below says what they are). */
 export type Finish = readonly [number, number, number, number];
 
-/** Stone walls and balustrades. `coursed`: metres along the wall, height, depth below the wall's top. `panel`: metres along and up the panel, its length. */
-export const WALL = { plain: 0, coursed: 1, panel: 2 } as const;
+/**
+ * Stone walls and balustrades. `coursed`: metres along the wall, height, depth below the wall's top. `panel`: metres
+ * along and up the panel, its length. `rail`, a balustrade's posts, kerbs and rails, plain dressed stone: metres
+ * along, height above the line the balustrade stands on (for how it weathers, see createWallMaterial), 0.
+ */
+export const WALL = { plain: 0, coursed: 1, panel: 2, rail: 3 } as const;
 /** Steps. Both: x, how far across the face (a tread from its front edge to its back, a riser from its foot to its top, 0 to 1), the step's number. */
 export const STEP = { tread: 0, riser: 1 } as const;
 /**
@@ -201,7 +205,7 @@ export class Builder {
    * A bar along the line from a to b, which may slope: `half` wide either side of it, from `low` to `high`
    * above it. `skin` finishes its two sides.
    */
-  beam(a: Point, b: Point, half: number, low: number, high: number, tone: Colour, options: { skin?: Skin; top?: boolean; bottom?: boolean; caps?: boolean } = {}): void {
+  beam(a: Point, b: Point, half: number, low: number, high: number, tone: Colour, options: { skin?: Skin; top?: boolean; topFinish?: Finish; bottom?: boolean; caps?: boolean } = {}): void {
     const dx = b[0] - a[0];
     const dz = b[2] - a[2];
     const length = Math.hypot(dx, dz) || 1;
@@ -211,7 +215,7 @@ export class Builder {
     this.wall(a[0] + nx, a[2] + nz, b[0] + nx, b[2] + nz, a[1] + low, a[1] + high, b[1] + low, b[1] + high, tone, skin);
     this.wall(b[0] - nx, b[2] - nz, a[0] - nx, a[2] - nz, b[1] + low, b[1] + high, a[1] + low, a[1] + high, tone, skin);
     const corner = (p: Point, side: number, y: number): Point => [p[0] + side * nx, p[1] + y, p[2] + side * nz];
-    if (options.top !== false) this.quad(corner(a, 1, high), corner(b, 1, high), corner(b, -1, high), corner(a, -1, high), tone);
+    if (options.top !== false) this.quad(corner(a, 1, high), corner(b, 1, high), corner(b, -1, high), corner(a, -1, high), tone, options.topFinish);
     if (options.bottom) this.quad(corner(a, -1, low), corner(b, -1, low), corner(b, 1, low), corner(a, 1, low), tone);
     if (options.caps !== false) {
       this.quad(corner(a, -1, low), corner(a, 1, low), corner(a, 1, high), corner(a, -1, high), tone);
@@ -461,8 +465,10 @@ function balustrade(rails: Builder, line: readonly Point[], ends: { first?: bool
     const h = RAIL.post;
     // A post in a straight run is noted, for what is tied to it (gateLife.ts); one at a corner is not.
     if (posts && run) posts.push({ x, y: y + RAIL.postTop, z, half: h, neck: RAIL.postTop - RAIL.railTop, ...run });
-    rails.box(x - h, y - 0.06, z - h, x + h, y + RAIL.postTop, z + h, MARBLE, { top: false });
-    rails.box(x - h - 0.025, y + RAIL.postTop, z - h - 0.025, x + h + 0.025, y + RAIL.postTop + 0.05, z + h + 0.025, MARBLE);
+    // Its sides carry their height above its foot, for how they weather.
+    const skin: Skin = (u, height) => [WALL.rail, u, height - y, 0];
+    rails.box(x - h, y - 0.06, z - h, x + h, y + RAIL.postTop, z + h, MARBLE, { top: false, skin });
+    rails.box(x - h - 0.025, y + RAIL.postTop, z - h - 0.025, x + h + 0.025, y + RAIL.postTop + 0.05, z + h + 0.025, MARBLE, { skin });
     rails.taper(x, z, y + RAIL.postTop + 0.05, 0.07, y + RAIL.postTop + 0.1, 0.085, MARBLE);
     rails.taper(x, z, y + RAIL.postTop + 0.1, 0.085, y + RAIL.postTop + 0.2, 0, MARBLE);
   };
@@ -480,14 +486,16 @@ function balustrade(rails: Builder, line: readonly Point[], ends: { first?: bool
       const from = along(k / bays + inset);
       const to = along((k + 1) / bays - inset);
       const span = Math.hypot(to[0] - from[0], to[2] - from[2]);
-      rails.beam(from, to, RAIL.kerbHalf, -0.02, RAIL.kerb, MARBLE, { caps: false });
+      // The kerb's and the rail's sides carry their height above the line, which slopes on the stairs.
+      const skin: Skin = (u, y) => [WALL.rail, u, y - lerp(from[1], to[1], u / span), 0];
+      rails.beam(from, to, RAIL.kerbHalf, -0.02, RAIL.kerb, MARBLE, { caps: false, skin, topFinish: [WALL.rail, 0, RAIL.kerb, 0] });
       rails.beam(from, to, RAIL.panelHalf, RAIL.kerb, RAIL.panelTop, MARBLE, {
         caps: false,
         top: false,
         // Measured from the panel's own foot, which slopes with the line.
         skin: (u, y) => [WALL.panel, u, y - (lerp(from[1], to[1], u / span) + RAIL.kerb), span],
       });
-      rails.beam(from, to, RAIL.railHalf, RAIL.panelTop, RAIL.railTop, MARBLE, { caps: false, bottom: true });
+      rails.beam(from, to, RAIL.railHalf, RAIL.panelTop, RAIL.railTop, MARBLE, { caps: false, bottom: true, skin });
     }
   }
   if (ends.last !== false) {
@@ -1247,7 +1255,9 @@ export function buildGate(light: GateLight): Record<keyof GateParts, THREE.Buffe
     paving: new Builder(),
     steps: new Builder(),
     walls: new Builder(),
-    rails: new Builder(),
+    // What of a balustrade is given no finish of its own (the tops of its rails, the caps' tops, the buds) is a
+    // metre above its foot, clear of the damp there.
+    rails: new Builder([WALL.rail, 0, 1, 0]),
     timber: new Builder(plainTimber(ROUGH.lacquer)),
     roofs: new Builder(),
   };

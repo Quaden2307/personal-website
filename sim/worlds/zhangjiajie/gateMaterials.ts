@@ -4,7 +4,7 @@ import { noise3 } from "../../atmosphere/noise";
 import type { Sky } from "../../atmosphere/sky";
 import type { StudyVariants } from "../../core/types";
 import { BALUSTRADE, FLOOR, FOOT, HEADING, MOUNTAIN, PASSAGE, PASSAGE_LIGHT, PLAZA, STAIRS } from "./gate";
-import { PANEL_HEIGHT, TIMBER } from "./gateMasonry";
+import { PANEL_HEIGHT, RAIL, TIMBER } from "./gateMasonry";
 import { bumpNormal } from "./materials";
 
 /**
@@ -36,6 +36,31 @@ const GRIME = 0.045;
  */
 const DAMP = { reach: 0.9, dark: 0.18, tint: vec3(0.9, 0.96, 0.86), edge: 0.6, anywhere: 0.12 } as const;
 const MOSS = vec3(0.06, 0.085, 0.03);
+/**
+ * How the balustrades weather in the mountain's wet air, as old white stone does:
+ * - a dark green film of algae up the foot of the kerb and the posts, where splashed rain and the damp paving (see
+ *   DAMP) keep the stone wet: `film` metres up, ragged by up to `ragged` along its top and creeping up to `creep`
+ *   higher in the streaks rain leaves, darkening the stone toward `filmTint` by `filmShare`, and by `splash` more
+ *   in the last few centimetres where the rain splashes up grit;
+ * - grey streaks down the panels under the rail and down the posts under their caps, where rain runs off them: over
+ *   the last `runoff` metres under each, darkening it by up to `runoffDark`;
+ * - pale grey-green spots of lichen two or three centimetres across, in patches, more on what faces the sky: toward
+ *   `lichenTint` by `lichenShare`, and where the spots are too fine for the pixels, the share they cover on average
+ *   (`lichenAverage`).
+ */
+const WEATHER = {
+  film: 0.15,
+  ragged: 0.06,
+  creep: 0.12,
+  filmTint: vec3(0.42, 0.47, 0.35),
+  filmShare: 0.7,
+  splash: 0.2,
+  runoff: 0.45,
+  runoffDark: 0.3,
+  lichenTint: vec3(0.86, 0.9, 0.8),
+  lichenShare: 0.5,
+  lichenAverage: 0.1,
+} as const;
 /** How deep the stone's grain stands, a pit is sunk, and a joint lies below the stones' faces, metres: what the low sun picks out. */
 const RELIEF = { grain: 0.0007, pit: 0.0011, joint: 0.004 } as const;
 
@@ -410,7 +435,8 @@ export function createStepsMaterial(sky: Sky, grain: THREE.Texture): THREE.MeshS
 
 /**
  * Walls, piers and balustrades. A coursed wall is laid in blocks, stained under its top and damp toward
- * its foot; a balustrade's panel has a sunk field inside a groove; the rest is plain dressed stone.
+ * its foot; a balustrade's panel has a sunk field inside a groove; the rest is plain dressed stone. A balustrade
+ * weathers (see WEATHER): green at its foot, streaked under its rail and caps, spotted with lichen.
  */
 export function createWallMaterial(grain: THREE.Texture): THREE.MeshStandardNodeMaterial {
   const material = new THREE.MeshStandardNodeMaterial({ metalness: 0, roughness: 0.86 });
@@ -447,11 +473,36 @@ export function createWallMaterial(grain: THREE.Texture): THREE.MeshStandardNode
   const grained = speckle.mul(0.2).add(clouds.mul(0.14)).add(1).mul(pits.mul(-0.22).add(1)).mul(streaks.mul(-0.15).add(1));
 
   const stone = mix(mix(tone, blocks, isCoursed), panel, isPanel);
-  const colour = stone.mul(mottle(span(positionLocal.x).max(span(positionLocal.y))).add(1)).mul(grained);
+  const pixel = span(positionLocal.x).max(span(positionLocal.y));
+  const dressed = stone.mul(mottle(pixel).add(1)).mul(grained);
+
+  // How a balustrade weathers (see WEATHER): its parts carry their height above the line it stands on, its panels
+  // their height above their own foot, which is the kerb's top.
+  const isRail = float(1).sub(abs(kind.sub(3)).min(1));
+  const onBalustrade = isRail.add(isPanel);
+  const height = up.add(isPanel.mul(RAIL.kerb));
+  const p = positionLocal;
+  const ragged = noise3(vec3(p.x.mul(2.7), p.y.mul(0.4).add(7.3), p.z.mul(2.7))).mul(WEATHER.ragged);
+  const reach = ragged.add(streaks.mul(WEATHER.creep)).add(WEATHER.film);
+  const film = float(1).sub(smoothstep(reach.sub(0.05), reach, height)).mul(onBalustrade);
+  const splash = float(1).sub(smoothstep(0.0, 0.06, height)).mul(WEATHER.splash);
+  // The run-off, in streaks finer than the rain's on a wall: under the rail on a panel, under the cap on a post's sides.
+  const drips = smoothstep(0.4, 0.8, texture(grain, vec2(face.x.div(1.3), face.y.div(19))).b);
+  const underRail = smoothstep(PANEL_HEIGHT - WEATHER.runoff, PANEL_HEIGHT, up).mul(isPanel);
+  const underCap = smoothstep(RAIL.postTop - WEATHER.runoff, RAIL.postTop, height).mul(step(height, RAIL.postTop)).mul(isRail).mul(upright);
+  const runoff = max(underRail, underCap).mul(drips).mul(WEATHER.runoffDark);
+  // Lichen in spots, gathered in patches, more on top.
+  const spots = noise3(vec3(p.x.mul(15.3), p.y.mul(15.3).add(13.7), p.z.mul(15.3)));
+  const patches = noise3(vec3(p.x.mul(0.9), p.y.mul(0.9).add(2.3), p.z.mul(0.9)));
+  const skyward = smoothstep(0.5, 0.95, normalGeometry.y);
+  const spotted = smoothstep(0.32, 0.36, spots.add(patches.mul(0.35)).add(skyward.mul(0.12)));
+  const lichen = mix(spotted, float(WEATHER.lichenAverage), smoothstep(0.008, 0.03, pixel)).mul(onBalustrade).mul(WEATHER.lichenShare);
+  const weathered = dressed.mul(float(1).sub(runoff)).mul(mix(vec3(1, 1, 1), WEATHER.lichenTint, lichen));
+  const colour = mix(weathered, weathered.mul(WEATHER.filmTint), film.mul(splash.add(WEATHER.filmShare))).mul(float(1).sub(splash.mul(onBalustrade).mul(0.5)));
   material.colorNode = colour;
-  // What stands in or out: the grain, the pits, a coursed wall's joints, a panel's groove and its sunk field.
+  // What stands in or out: the grain, the pits, a coursed wall's joints, a panel's groove and its sunk field, the lichen.
   const carved = joint.mul(isCoursed).mul(RELIEF.joint).add(groove.mul(0.004).add(sunk.mul(0.003)).mul(isPanel));
-  material.normalNode = bumpNormal(speckle.mul(RELIEF.grain).sub(pits.mul(RELIEF.pit)).sub(carved));
+  material.normalNode = bumpNormal(speckle.mul(RELIEF.grain).sub(pits.mul(RELIEF.pit)).sub(carved).add(spotted.mul(lichen).mul(0.0004)));
   lightPassage(material, colour);
   return material;
 }
