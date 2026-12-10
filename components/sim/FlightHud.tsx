@@ -1200,6 +1200,13 @@ export default function FlightHud({
     [sim, flight, walk],
   );
 
+  // The start card's button has the keys from the first, as autoFocus would give it, but without scrolling a card
+  // taller than the window (on a phone) down to it: the card opens at its top, with its title and what the visit is.
+  const startRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (phase === "start") startRef.current?.focus({ preventScroll: true });
+  }, [phase]);
+
   // The avatar editor: what the walker wears, the card it was opened from (to go back to), and the panel itself,
   // whose room the walker is kept out of.
   const [avatar, setAvatar] = useState<Avatar | null>(() => (walk ? { ...walk.avatar } : null));
@@ -2244,6 +2251,7 @@ export default function FlightHud({
       data-stage={stage}
       data-pad={usingPad ? "" : undefined}
       data-wheel={wheelOpen ? "" : undefined}
+      data-choices={talk?.choices ? "" : undefined}
       data-hotbar={hotbarShown ? "" : undefined}
       onPointerUp={releaseFocus}
     >
@@ -2730,7 +2738,7 @@ export default function FlightHud({
               <ControlsList hovers={hovers} />
             )}
             <div className={styles.actions}>
-              <button type="button" className={`${styles.button} ${styles.primary}`} autoFocus onClick={() => go("running")}>
+              <button type="button" ref={startRef} className={`${styles.button} ${styles.primary}`} onClick={() => go("running")}>
                 {walk ? "Start walking" : "Start flying"}
               </button>
               <span className={`${styles.aside} ${usingPad ? "" : styles.pointerOnly}`}>{usingPad ? "or press A" : "or press any key"}</span>

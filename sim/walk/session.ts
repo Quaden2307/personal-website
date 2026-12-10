@@ -358,6 +358,14 @@ const DRESS_FILL = 0.72;
 const DRESS_NEAREST = 1.2;
 const DRESS_FURTHEST = 6;
 const DRESS_MIDDLE = 0.2;
+/**
+ * Where there is no room to see the walker's front from there (DRESS_ROOM of the distance clear, with floor all the
+ * way out under the camera from DRESS_CLEAR_FROM metres off, nothing standing between), they turn to face the
+ * nearest way round that has it, looked for in steps of DRESS_TURN either side.
+ */
+const DRESS_ROOM = 0.95;
+const DRESS_CLEAR_FROM = 0.5;
+const DRESS_TURN = (15 * Math.PI) / 180;
 /** How fast the walker must go for the clock of "Speedrunner" to start (m/s): their first move. */
 const SETTING_OFF = 0.1;
 
@@ -544,6 +552,8 @@ export class WalkSession implements Pilot {
   /** While the avatar editor is open (`dress`): the view as it was before, to go back to, and where the walker stands on it. */
   private dressing: { heading: number; tilt: number; distance: number } | null = null;
   private dressFrame: AvatarFrame | null = null;
+  /** The camera's arm for a way the walker might face in the avatar editor (`dressHeading`), for each metre out. */
+  private readonly dressArm = { x: 0, y: 0, z: 0 };
   /** The key of the prompt to offer incense held down (hold.ts), and the offering under way: which way the walker turns to face the burner, or null. */
   private readonly incenseHold = new PromptHold(INCENSE_HOLD);
   private offering: { heading: number } | null = null;
@@ -853,21 +863,26 @@ export class WalkSession implements Pilot {
       if (this.stage !== "walking") return;
       // A walker in pieces is put back together at the start at once, to be dressed.
       if (this.wreck) this.comeBack();
-      if (!this.dressing) {
+      const opening = !this.dressing;
+      if (opening) {
         this.dressing = { heading: camera.heading, tilt: camera.tiltDown, distance: camera.wanted };
         this.walker.emote(null);
         this.stopWay();
         this.talk.stop();
         this.passBubbles();
-        camera.swingTo(this.state.heading + Math.PI, DRESS_TILT);
       }
       this.dressFrame = { ...frame };
       // From as far as has the walker, hat and all, fill DRESS_FILL of the space beside the editor.
       const tanUp = Math.tan((this.sim.camera.fov * Math.PI) / 360);
-      const distance = DRESS_TALL / (DRESS_FILL * Math.max(0.2, frame.tall) * 2 * tanUp);
+      const distance = Math.min(DRESS_FURTHEST, Math.max(DRESS_NEAREST, DRESS_TALL / (DRESS_FILL * Math.max(0.2, frame.tall) * 2 * tanUp)));
       camera.setZoomRange([DRESS_NEAREST, DRESS_FURTHEST]);
-      camera.setDistance(Math.min(DRESS_FURTHEST, Math.max(DRESS_NEAREST, distance)));
+      camera.setDistance(distance);
       camera.setSubject(frame.x, frame.y, DRESS_MIDDLE);
+      if (opening) {
+        // A walker on a seat keeps facing its way; one standing turns, if need be, to where they can be seen from.
+        if (this.seats.seated === null) this.state.heading = this.dressHeading(distance);
+        camera.swingTo(this.state.heading + Math.PI, DRESS_TILT);
+      }
     } else if (this.dressing) {
       const was = this.dressing;
       this.dressing = null;
@@ -878,6 +893,39 @@ export class WalkSession implements Pilot {
       camera.setSubject(0, 0, 0);
     }
     this.sim.requestFrame();
+  }
+
+  /**
+   * Which way the walker should face for the avatar editor to see their front from `distance` (as the camera counts
+   * it): the way they face, if the camera has room there (DRESS_ROOM of it, nothing built in the way) with floor all
+   * the way out under it, so that nobody and nothing stands between; or else the nearest way round that has, looked
+   * for DRESS_TURN at a time either side; or, if none has, the way with the most room.
+   */
+  private dressHeading(distance: number): number {
+    const s = this.state;
+    const arm = this.dressArm;
+    let best = s.heading;
+    let most = -1;
+    for (let i = 0; i <= Math.round(Math.PI / DRESS_TURN) * 2; i++) {
+      const heading = s.heading + (i % 2 === 1 ? 1 : -1) * Math.ceil(i / 2) * DRESS_TURN;
+      let room = this.camera.roomFor(s.x, s.y + HEAD_MIDDLE, s.z, heading + Math.PI, DRESS_TILT, distance, arm);
+      // Out across the floor under the camera: where there is none, something stands between (or the floor ends).
+      const across = Math.hypot(arm.x, arm.z);
+      if (across > 1e-6) {
+        for (let along = DRESS_CLEAR_FROM; along < room * across; along += 0.1) {
+          if (this.route.floor(s.x + (arm.x / across) * along, s.z + (arm.z / across) * along) === null) {
+            room = along / across;
+            break;
+          }
+        }
+      }
+      if (room >= DRESS_ROOM * distance) return heading;
+      if (room > most) {
+        most = room;
+        best = heading;
+      }
+    }
+    return best;
   }
 
   /** The hotbar: the tools in the walker's backpack, in their slots, and which is held (sim/walk/backpack.ts). */

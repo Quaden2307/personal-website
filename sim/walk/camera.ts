@@ -208,6 +208,8 @@ export class WalkCamera {
   private subjectY = 0;
   private subjectRaise = 0;
   private subjectWanted = { x: 0, y: 0, raise: 0 };
+  /** The arm out to the camera this frame, for each metre out (`armFor`). */
+  private readonly armNow = { x: 0, y: 0, z: 0 };
   /** The nearest and furthest the camera may be asked to stand (studs), or null for Roblox's own. */
   private zoomRange: readonly [number, number] | null = null;
   /**
@@ -501,17 +503,7 @@ export class WalkCamera {
     const outX = Math.sin(this.yaw) * level;
     const outY = Math.sin(this.tilt);
     const outZ = Math.cos(this.yaw) * level;
-    // With the walker off the middle of the view (`setSubject`), the camera stands off to the side and above or below
-    // by as much, for each metre out, as puts their head where it is asked to be, looking the same way: along the
-    // view's right (across the ground) and up (square to the right and the way it looks).
-    const tanUp = Math.tan((this.fieldOfView() * Math.PI) / 360);
-    const tanAcross = tanUp * this.camera.aspect;
-    const raiseShare = this.distance > 0.05 ? this.subjectRaise / this.distance : 0;
-    const across = -this.subjectX * tanAcross;
-    const up = -(this.subjectY * tanUp + raiseShare);
-    const armX = outX + Math.cos(this.yaw) * across - Math.sin(this.yaw) * Math.sin(this.tilt) * up;
-    const armY = outY + Math.cos(this.tilt) * up;
-    const armZ = outZ - Math.sin(this.yaw) * across - Math.cos(this.yaw) * Math.sin(this.tilt) * up;
+    const { x: armX, y: armY, z: armZ } = this.armFor(this.yaw, this.tilt, this.subjectX, this.subjectY, this.subjectRaise, this.distance, this.armNow);
     const armLength = Math.hypot(armX, armY, armZ);
 
     // The spring carries the distance toward what is asked for, and whatever is in the way stops it short at once.
@@ -562,6 +554,40 @@ export class WalkCamera {
       camera.near = NEAR;
       camera.updateProjectionMatrix();
     }
+  }
+
+  /**
+   * The arm out from the focus to the camera, for each metre the camera stands out (`setDistance`), looking the way
+   * `yaw` says tilted down `tilt`, written into `out`: behind the way the view looks and above it by the tilt. With
+   * the walker off the middle of the view (`setSubject`: `subjectX`, `subjectY`, and `raise` metres below the head
+   * at `distance` out), the camera stands off to the side and above or below by as much, for each metre out, as
+   * puts their head where it is asked to be, looking the same way: along the view's right (across the ground) and
+   * up (square to the right and the way it looks).
+   */
+  private armFor(yaw: number, tilt: number, subjectX: number, subjectY: number, raise: number, distance: number, out: { x: number; y: number; z: number }): { x: number; y: number; z: number } {
+    const level = Math.cos(tilt);
+    const tanUp = Math.tan((this.fieldOfView() * Math.PI) / 360);
+    const tanAcross = tanUp * this.camera.aspect;
+    const raiseShare = distance > 0.05 ? raise / distance : 0;
+    const across = -subjectX * tanAcross;
+    const up = -(subjectY * tanUp + raiseShare);
+    out.x = Math.sin(yaw) * level + Math.cos(yaw) * across - Math.sin(yaw) * Math.sin(tilt) * up;
+    out.y = Math.sin(tilt) + Math.cos(tilt) * up;
+    out.z = Math.cos(yaw) * level - Math.sin(yaw) * across - Math.cos(yaw) * Math.sin(tilt) * up;
+    return out;
+  }
+
+  /**
+   * How far out the camera could stand (as `setDistance` counts, up to `reach`) from the walker's head at (x, y, z),
+   * looking the way `yaw` says tilted down `tilt`, with the walker where `setSubject` last asked to have them on the
+   * view: as far as the first thing in the way. The arm out to it, for each of those metres, is written into `arm`.
+   * No Shift Lock: the arm goes out from the head.
+   */
+  roomFor(x: number, y: number, z: number, yaw: number, tilt: number, reach: number, arm: { x: number; y: number; z: number }): number {
+    const wanted = this.subjectWanted;
+    this.armFor(yaw, tilt, wanted.x, wanted.y, wanted.raise, reach, arm);
+    const length = Math.hypot(arm.x, arm.y, arm.z);
+    return this.clearAlong(x, y, z, arm.x / length, arm.y / length, arm.z / length, reach * length) / length;
   }
 
   /**

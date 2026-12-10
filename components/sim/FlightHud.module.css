@@ -1702,12 +1702,14 @@
 
 /* The cards sit in the upper part of the window, so the vehicle stays in sight below them. */
 .centre {
+  /* The room under a card scrolled to its end, which the start card's buttons keep to the very bottom over (below). */
+  --centre-end: 1rem;
   position: absolute;
   inset: 0;
   display: grid;
   justify-items: center;
   align-items: start;
-  padding: clamp(1rem, 8vh, 6rem) 1rem 1rem;
+  padding: clamp(1rem, 8vh, 6rem) 1rem var(--centre-end);
   overflow-y: auto;
   background-color: rgba(8, 12, 16, 0.3);
 }
@@ -1722,8 +1724,10 @@
 }
 
 .card {
+  /* Its padding across, which the start card's buttons reach out over when they keep to the bottom of a short window. */
+  --card-pad: 1.7rem;
   inline-size: min(31rem, 100%);
-  padding: 1.6rem 1.7rem 1.5rem;
+  padding: 1.6rem var(--card-pad) 1.5rem;
   border: 1px solid var(--line);
   border-radius: 16px;
   background-color: var(--glass);
@@ -2066,7 +2070,8 @@
 
 @media (max-width: 30rem) {
   .card {
-    padding: 1.2rem 1.15rem 1.1rem;
+    --card-pad: 1.15rem;
+    padding: 1.2rem var(--card-pad) 1.1rem;
   }
 
   /* So that the three vehicles' names fit on one line. */
@@ -2082,11 +2087,13 @@
  */
 @media (max-height: 30rem) {
   .centre {
-    padding-block: 0.6rem;
+    --centre-end: 0.6rem;
+    padding-block: 0.6rem var(--centre-end);
   }
 
   .card {
-    padding: 0.9rem 1.25rem;
+    --card-pad: 1.25rem;
+    padding: 0.9rem var(--card-pad);
   }
 
   .card[data-sim-start] {
@@ -2114,6 +2121,38 @@
   .card[data-sim-pause] .controls {
     margin-block-start: 0.6rem;
     padding-block-start: 0.6rem;
+  }
+}
+
+/* In a short window, such as a phone held sideways, a conversation's choices come up where the envelope count is: it steps out of their way meanwhile. */
+@media (max-height: 30rem) {
+  .hud[data-choices] .hunt {
+    visibility: hidden;
+  }
+}
+
+/*
+ * In a window too short for the start card, such as a phone's, the card opens at its top and scrolls, and its
+ * buttons keep to the bottom of the window meanwhile, on a strip of the card's own glass, so that starting is never
+ * a scroll away.
+ */
+@media (max-height: 44rem) {
+  .card[data-sim-start] {
+    padding-block-end: 0;
+  }
+
+  .card[data-sim-start] > .actions {
+    position: sticky;
+    /* Down over the room under the card, to the window's own bottom, so that nothing scrolls by beneath it. */
+    bottom: calc(-1 * var(--centre-end));
+    margin-inline: calc(-1 * var(--card-pad));
+    padding: 0.7rem var(--card-pad) 0.85rem;
+    border-block-start: 1px solid var(--line);
+    border-radius: 0 0 16px 16px;
+    /* The card's own glass, near opaque, as what scrolls under it would show through the card's. */
+    background-color: rgba(13, 18, 23, 0.93);
+    -webkit-backdrop-filter: blur(16px) saturate(1.2);
+    backdrop-filter: blur(16px) saturate(1.2);
   }
 }
 
