@@ -60,7 +60,7 @@ export interface WalkReadout {
   ticket: boolean;
   /** 0 to 1: how far the view should be faded out, around boarding and starting again. */
   fade: number;
-  /** With the prompt to talk: what it calls whom it would talk to ("the ticket seller"), or null for just "Talk". */
+  /** With the prompt to talk: what the dialog calls whom it would talk to ("the ticket seller", WalkDialog.name), or null. */
   with: string | null;
   /** Goes up whenever a conversation starts, moves on or ends: the page then asks for it again (WalkSession.talkView). */
   talkTurn: number;
@@ -68,6 +68,11 @@ export interface WalkReadout {
   firstPerson: boolean;
   /** Where on the view a click throws a paper plane (WalkSession.aimPoint): x and y from -1 to 1 across and up it. */
   aim: { x: number; y: number };
+  /**
+   * With the prompt to take the ticket or to board: where on the view it is drawn (x and y from -1 to 1 across and up
+   * it), and whether that is in front of the camera and near enough the view to draw (WalkSession.promptPoint).
+   */
+  promptAt: { x: number; y: number; shown: boolean };
 }
 
 /**
@@ -257,6 +262,8 @@ const AIM_FAR = 80;
  * right (MouseLockController's CAMERA_OFFSET_DEFAULT, 1.75 studs) and aims through the middle of the view.
  */
 const AIM_SHOULDER = 1.75 * STUD;
+/** Where the prompts to take the ticket and to board are drawn when the world does not say (WalkToPlane's `prompt`): this far above the ticket window's spot and the plane's wheels (m). */
+const PROMPT_RAISE = { ticket: 1.8, board: 1.6 } as const;
 /** A paper plane coming down further from the camera than PAPER_NEAR (m) is heard more faintly, by half again every PAPER_FADE metres. */
 const PAPER_NEAR = 3;
 const PAPER_FADE = 5;
@@ -337,6 +344,7 @@ export class WalkSession implements Pilot {
   private readonly aimTo = new Vector3();
   private readonly aimRight = new Vector3();
   private readonly aimHead = new Vector3();
+  private readonly promptSpot = new Vector3();
   private readonly aimScreen = { x: 0, y: 0 };
   private readonly bumped: PlaneVector = { x: 0, y: 0, z: 0 };
 
@@ -634,6 +642,7 @@ export class WalkSession implements Pilot {
     out.talkTurn = this.talk.turn;
     out.firstPerson = this.camera.firstPerson;
     this.aimPoint(out.aim);
+    this.promptPoint(out.prompt, out.promptAt);
     return out;
   }
 
@@ -817,6 +826,29 @@ export class WalkSession implements Pilot {
     if (point.z < 1) {
       out.x = point.x;
       out.y = point.y;
+    }
+    return out;
+  }
+
+  /**
+   * Where on the view the prompt to take the ticket or to board is drawn, as Roblox draws a ProximityPrompt: on its
+   * spot in the world (WalkToPlane's `prompt`, or above the window's spot or the plane), whatever is in front of it.
+   * Not `shown` for any other prompt, or with the spot behind the camera or well off the view. Writes into `out`.
+   */
+  promptPoint(prompt: WalkPrompt | null, out: { x: number; y: number; shown: boolean }): { x: number; y: number; shown: boolean } {
+    out.shown = false;
+    if (prompt !== "ticket" && prompt !== "board") return out;
+    const spot = prompt === "ticket" ? this.route.ticket : this.route.plane;
+    const at = spot.prompt
+      ? this.promptSpot.set(spot.prompt[0], spot.prompt[1], spot.prompt[2])
+      : this.promptSpot.set(spot.position[0], spot.position[1] + PROMPT_RAISE[prompt], spot.position[2]);
+    const camera = this.sim.camera;
+    camera.updateMatrixWorld();
+    at.project(camera);
+    if (at.z < 1 && Math.abs(at.x) < 1.5 && Math.abs(at.y) < 1.5) {
+      out.x = at.x;
+      out.y = at.y;
+      out.shown = true;
     }
     return out;
   }

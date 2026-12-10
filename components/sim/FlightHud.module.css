@@ -247,7 +247,7 @@
   font-size: 0.72rem;
 }
 
-/* What the walker can do where they stand: a button to press or tap, or a line that says what is missing. */
+/* At the plane without a ticket: a line that says what is missing. Taking the ticket and boarding are prompts drawn in the world (.proximity). */
 .prompt {
   position: absolute;
   left: 50%;
@@ -256,7 +256,6 @@
   animation: prompt-in 220ms ease-out;
 }
 
-.promptButton,
 .promptNote {
   margin: 0;
   padding: 0.6rem 1.15rem;
@@ -265,32 +264,10 @@
   background-color: var(--glass);
   -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
-  color: inherit;
-  font: inherit;
-  font-size: 1rem;
-  white-space: nowrap;
-}
-
-.promptButton {
-  appearance: none;
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition:
-    background-color 140ms ease-out,
-    border-color 140ms ease-out;
-}
-
-.promptButton:hover {
-  border-color: rgba(232, 238, 242, 0.5);
-  background-color: rgba(13, 18, 23, 0.88);
-}
-
-.promptNote {
   color: var(--soft);
+  font: inherit;
   font-size: 0.9rem;
+  white-space: nowrap;
 }
 
 @keyframes prompt-in {
@@ -312,6 +289,125 @@
 @media (prefers-reduced-motion: reduce) {
   .prompt {
     animation: none;
+  }
+}
+
+/* ----- Roblox's ProximityPrompt over the ticket window and the plane ------------------------ */
+
+/*
+ * As Roblox's default prompt (CoreScripts' ProximityPrompt.lua): a box 72 pixels tall, its middle on the spot it is
+ * drawn at, over everything; rgb(18, 18, 18) at 80%, with UICorner's 8-pixel corners. At its left a 72-pixel
+ * square holding a 48-pixel circle of the same dark at 50% and the key in it: E in Roblox's picture of a key, 28 by
+ * 30, X on a controller in a 24-pixel button, and on a touch screen Roblox's tap picture, 25 by 31. The words start
+ * a quarter of the square (18 pixels) back into it: what it acts on, 14 pixels, in 70% white, its middle 26
+ * pixels down; what it does, 19 pixels, in white, its middle 45 pixels down; 15 pixels of room after them. It fades
+ * in and out over 0.2 s, eased as Roblox's Quad Out.
+ */
+.proximity {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  display: flex;
+  align-items: flex-start;
+  block-size: 72px;
+  margin: 0;
+  padding: 0 15px 0 0;
+  border: 0;
+  border-radius: 8px;
+  background-color: rgba(18, 18, 18, 0.8);
+  color: #fff;
+  font: inherit;
+  font-weight: 500;
+  white-space: nowrap;
+  transform: translate(-50%, -50%);
+  opacity: 0;
+  pointer-events: none;
+  cursor: pointer;
+  transition: opacity 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}
+
+.proximity[data-on="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.proximityInput {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: 72px;
+  block-size: 72px;
+  margin-inline-end: -18px;
+}
+
+.proximityRound {
+  position: absolute;
+  inset: 12px;
+  border-radius: 50%;
+  background-color: rgba(18, 18, 18, 0.5);
+}
+
+.proximityKey {
+  position: relative;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  inline-size: 28px;
+  block-size: 30px;
+  padding-block-end: 1px;
+  border: 2px solid rgba(255, 255, 255, 0.92);
+  border-block-end-width: 4px;
+  border-radius: 6px;
+  font-size: 14px;
+  line-height: 1;
+}
+
+/* A controller's X, as Roblox draws it from the controller's own pictures: a round button. */
+.proximityKey[data-pad] {
+  inline-size: 24px;
+  block-size: 24px;
+  padding: 0;
+  border: 2px solid rgba(255, 255, 255, 0.92);
+  border-radius: 50%;
+  font-size: 12px;
+}
+
+.proximityTouch {
+  position: relative;
+  inline-size: 25px;
+  block-size: 31px;
+}
+
+.proximityTap {
+  display: block;
+  inline-size: 25px;
+  block-size: 31px;
+}
+
+.proximityText {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding-block-start: 16px;
+}
+
+.proximityObject {
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.proximityAction {
+  margin-block-start: -3px;
+  font-size: 19px;
+  line-height: 24px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .proximity {
+    transition: none;
   }
 }
 

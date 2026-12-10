@@ -693,13 +693,75 @@ function boothSide(walk: WalkToPlane): string {
   return angle > 0 ? "on your right" : "on your left";
 }
 
-/** What the prompt at the bottom of the view says for each thing the walker can do. Talking names whom to, where the world says. */
-const promptText: Record<WalkPrompt, string> = {
-  ticket: "Take a ticket",
-  board: "Board the plane",
-  talk: "Talk",
-  needTicket: "You need a ticket to board. The booth is down on the plaza.",
+/** What the note at the bottom of the view says at the plane without a ticket. */
+const NEED_TICKET = "You need a ticket to board. The booth is down on the plaza.";
+
+/** What a screen reader says there is to do where the walker stands, the talk prompt naming whom to, where the world says. */
+function saidPrompt(prompt: "ticket" | "board" | "talk", name: string | null): string {
+  if (prompt === "ticket") return "Take a ticket";
+  if (prompt === "board") return "Board the plane";
+  return name ? `Talk to ${name}` : "Talk";
+}
+
+/** The prompts drawn in the world, as Roblox's ProximityPrompt: what each does (its ActionText) and to what (its ObjectText). */
+type WorldPrompt = "ticket" | "board";
+const PROXIMITY: Record<WorldPrompt, { action: string; object: string }> = {
+  ticket: { action: "Take", object: "Ticket" },
+  board: { action: "Board", object: "Plane" },
 };
+
+/** Roblox's picture for a tap on a ProximityPrompt (its TouchTapIcon): a finger pressing down, with a ring where it touches. */
+function TapIcon() {
+  return (
+    <svg className={styles.proximityTap} viewBox="0 0 25 31" aria-hidden="true">
+      <circle cx="10" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth="1.6" opacity="0.7" />
+      <path
+        d="M8.2 8.6a1.8 1.8 0 0 1 3.6 0v6.6l5.6 1.2c1.5.3 2.4 1.7 2.1 3.2l-1.3 6.3a3 3 0 0 1-3 2.4h-4.6a3 3 0 0 1-2.4-1.2l-4.1-5.5a1.7 1.7 0 0 1 2.6-2.2l1.5 1.6z"
+        fill="currentColor"
+      />
+    </svg>
+  );
+}
+
+/**
+ * The prompt to take the ticket or to board, as Roblox's ProximityPrompt draws one by default (CoreScripts'
+ * ProximityPrompt.lua): drawn over the world where the thing is and over everything in front of it, a dark box 72
+ * pixels tall with rounded corners, its key at the left in a dark circle (E in a key's outline, X on a controller,
+ * Roblox's tap picture on a touch screen), and to its right what it acts on in small grey letters over what it does.
+ * It is tapped or clicked as well. The page's frame places it and shows it (`data-on`, and `inert` while it is not
+ * shown), fading as Roblox's does.
+ */
+function ProximityPrompt({ kind, usingPad, onUse, promptRef }: { kind: WorldPrompt; usingPad: boolean; onUse: () => void; promptRef: RefObject<HTMLButtonElement | null> }) {
+  const words = PROXIMITY[kind];
+  return (
+    <button
+      ref={promptRef}
+      type="button"
+      className={styles.proximity}
+      data-sim-ui
+      data-sim-proximity={kind}
+      data-on="false"
+      inert
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={onUse}
+      aria-label={`${words.action} ${words.object}`}
+    >
+      <span className={styles.proximityInput} aria-hidden="true">
+        <span className={styles.proximityRound} />
+        <span className={`${styles.proximityKey} ${styles.pointerOnly}`} data-pad={usingPad ? "" : undefined}>
+          {usingPad ? "X" : "E"}
+        </span>
+        <span className={`${styles.proximityTouch} ${styles.touchOnly}`}>
+          <TapIcon />
+        </span>
+      </span>
+      <span className={styles.proximityText} aria-hidden="true">
+        <span className={styles.proximityObject}>{words.object}</span>
+        <span className={styles.proximityAction}>{words.action}</span>
+      </span>
+    </button>
+  );
+}
 
 /**
  * Everything drawn over the view: the start card, the walk's prompts and
@@ -755,6 +817,9 @@ export default function FlightHud({
   const nextToast = useRef(0);
   const [talkPicked, setTalkPicked] = useState<number | null>(null);
   const [promptWith, setPromptWith] = useState<string | null>(null);
+  // The last prompt drawn in the world (Roblox's ProximityPrompt), kept while it fades out; the frame places and shows it.
+  const [worldPrompt, setWorldPrompt] = useState<WorldPrompt | null>(null);
+  const proximityRef = useRef<HTMLButtonElement>(null);
   const [talkNote, setTalkNote] = useState<{ text: string; at: number } | null>(null);
   // The backpack's hotbar on foot, as Roblox's: the tools carried and which is held; for a moment after one is taken
   // out, a line that says what doing something with it takes; and while the paper plane is held with the mouse
@@ -1375,7 +1440,7 @@ export default function FlightHud({
   // Speed, height, the fades, the walk's prompt, the pointer and a finger's stick, once per frame and only when they change.
   useEffect(() => {
     const readout: FlightReadout = { speed: 0, altitude: 0, heading: 0, throttle: 0, fade: 0, edge: 0 };
-    const walking: WalkReadout = { stage: "flying", prompt: null, ticket: false, fade: 0, with: null, talkTurn: 0, firstPerson: false, aim: { x: 0, y: 0 } };
+    const walking: WalkReadout = { stage: "flying", prompt: null, ticket: false, fade: 0, with: null, talkTurn: 0, firstPerson: false, aim: { x: 0, y: 0 }, promptAt: { x: 0, y: 0, shown: false } };
     const shown = {
       speed: "",
       altitude: "",
@@ -1388,6 +1453,10 @@ export default function FlightHud({
       look: "",
       prompt: null as WalkPrompt | null,
       with: null as string | null,
+      worldPrompt: null as WorldPrompt | null,
+      proximity: null as HTMLButtonElement | null,
+      proximityOn: false,
+      proximityAt: "",
       talkTurn: -1,
       mouseWanted: false,
       soundLocked: false,
@@ -1432,6 +1501,42 @@ export default function FlightHud({
       if (walking.with !== shown.with) {
         shown.with = walking.with;
         setPromptWith(walking.with);
+      }
+      if ((walking.prompt === "ticket" || walking.prompt === "board") && walking.prompt !== shown.worldPrompt) {
+        shown.worldPrompt = walking.prompt;
+        setWorldPrompt(walking.prompt);
+      }
+      // Roblox's ProximityPrompt, over the ticket window or the plane wherever they are on the view.
+      const proximity = proximityRef.current;
+      if (proximity !== shown.proximity) {
+        // Drawn anew (after a flight, say): it starts hidden, wherever it was last put.
+        shown.proximity = proximity;
+        shown.proximityOn = false;
+        shown.proximityAt = "";
+      }
+      if (proximity) {
+        const on =
+          phaseRef.current === "running" &&
+          walking.stage === "walking" &&
+          (walking.prompt === "ticket" || walking.prompt === "board") &&
+          walking.promptAt.shown &&
+          !talkRef.current?.choices &&
+          !wheelOpenRef.current;
+        if (on !== shown.proximityOn) {
+          shown.proximityOn = on;
+          proximity.dataset.on = String(on);
+          // Out of reach of the Tab key and of a screen reader while it is not drawn.
+          proximity.inert = !on;
+        }
+        if (on) {
+          const at = `${(50 + walking.promptAt.x * 50).toFixed(2)}% ${(50 - walking.promptAt.y * 50).toFixed(2)}%`;
+          if (at !== shown.proximityAt) {
+            shown.proximityAt = at;
+            const [left, top] = at.split(" ");
+            proximity.style.left = left;
+            proximity.style.top = top;
+          }
+        }
       }
       if (walk && walking.talkTurn !== shown.talkTurn) {
         shown.talkTurn = walking.talkTurn;
@@ -1753,20 +1858,27 @@ export default function FlightHud({
         </div>
       )}
 
+      {/* Talking has the key beside the question mark over whom E would talk to, as Roblox's dialog has X. */}
+      {phase === "running" && stage === "walking" && worldPrompt !== null && (
+        <ProximityPrompt kind={worldPrompt} usingPad={usingPad} onUse={() => walk?.use()} promptRef={proximityRef} />
+      )}
+
+      {/* What there is to do where the walker stands, said by a screen reader as it changes: the prompts are drawn in the world. */}
+      {phase === "running" && stage === "walking" && (
+        <p className={styles.visuallyHidden} data-sim-said-prompt aria-live="polite">
+          {prompt === "ticket" || prompt === "board" || prompt === "talk" ? (
+            <>
+              {saidPrompt(prompt, promptWith)}
+              <span className={styles.pointerOnly}>, {usingPad ? "X" : "E"}</span>
+            </>
+          ) : null}
+        </p>
+      )}
+
       {/* Not while the walker's choices are up, which on a phone or in a narrow window would cover it. */}
-      {phase === "running" && stage === "walking" && prompt !== null && !talk?.choices && (
+      {phase === "running" && stage === "walking" && prompt === "needTicket" && !talk?.choices && (
         <div className={styles.prompt} data-sim-prompt={prompt} aria-live="polite">
-          {prompt === "needTicket" ? (
-            <p className={styles.promptNote}>{promptText[prompt]}</p>
-          ) : (
-            <button type="button" className={styles.promptButton} data-sim-ui onClick={() => walk?.use()}>
-              {/* The key is no use where a finger is the pointer: there the button itself is tapped. */}
-              <span className={styles.pointerOnly}>
-                <Key>{usingPad ? "X" : "E"}</Key>
-              </span>
-              {prompt === "talk" && promptWith ? `Talk to ${promptWith}` : promptText[prompt]}
-            </button>
-          )}
+          <p className={styles.promptNote}>{NEED_TICKET}</p>
         </div>
       )}
 
@@ -1777,7 +1889,7 @@ export default function FlightHud({
           key={toolNote.at}
           className={styles.toolNote}
           data-sim-tool-note={toolNote.id}
-          data-over-prompt={prompt !== null ? "" : undefined}
+          data-over-prompt={prompt === "needTicket" ? "" : undefined}
           aria-live="polite"
         >
           {usingPad ? (

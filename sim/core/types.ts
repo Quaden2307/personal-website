@@ -206,10 +206,17 @@ export interface WalkToPlane {
    * walk off and drop. The walk's camera and the plane's run from the gate go by `floor` alone.
    */
   top?(x: number, z: number): number | null;
-  /** The ticket booth's window: where it is, and how near the walker must come to be served. */
-  ticket: { position: Vec3Tuple; reach: number };
-  /** Where the plane waits, wheels on the ground, which way it faces, and how near the walker must come to board it. */
-  plane: { position: Vec3Tuple; heading: number; reach: number };
+  /**
+   * The ticket booth's window: where it is, and how near the walker must come to be served. `prompt` is where the
+   * prompt to take a ticket is drawn, as Roblox draws a ProximityPrompt over the part it is on; left out, 1.8 m above
+   * `position`.
+   */
+  ticket: { position: Vec3Tuple; reach: number; prompt?: Vec3Tuple };
+  /**
+   * Where the plane waits, wheels on the ground, which way it faces, and how near the walker must come to board it.
+   * `prompt` is where the prompt to board is drawn; left out, 1.6 m above `position`.
+   */
+  plane: { position: Vec3Tuple; heading: number; reach: number; prompt?: Vec3Tuple };
   /** Where the flight starts once the walker is aboard: the plane leaves the gate along this. */
   takeoff: SpawnPoint;
   /**
@@ -276,7 +283,7 @@ export interface WalkVoice {
  * leads nowhere further, or the walker walks away.
  */
 export interface WalkDialog {
-  /** Who they are, as the prompt to talk to them says it: "Talk to the ticket seller". Left out, the prompt says "Talk". */
+  /** Who they are, as the page tells a screen reader there is someone to talk to: "Talk to the ticket seller". Left out, it says "Talk". */
   name?: string;
   /** What they open with (Roblox's InitialPrompt). Short, so a bubble holds it on a line or two. */
   prompt: string;
