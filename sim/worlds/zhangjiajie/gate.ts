@@ -1,4 +1,4 @@
-import type { SolidBox, WalkDialogChoice, WalkToPlane, WalkVoice } from "../../core/types";
+import type { SolidBox, WalkDialogChoice, WalkHidingSpot, WalkToPlane, WalkVoice } from "../../core/types";
 
 /**
  * The gate where the visit starts: Heaven's Gate, a great arch through a mountain of rock on the
@@ -823,6 +823,39 @@ export function wallTopAt(x: number, z: number): number | null {
   return top;
 }
 
+/** How high a hidden envelope's middle hangs over the floor, or the top, under it, metres (see WalkHidingSpot). */
+const HIDDEN_LIFT = 0.7;
+
+/**
+ * Where the walk hides its red envelopes for the visitor to find (WalkToPlane.hidingSpots), in the gate's frame, spread
+ * over the whole visit: behind three things the way across the plaza passes (the booth, from the side away from the
+ * way; the stone, behind its inscribed face; the censer, on the side toward the stairs), in the plaza's corner behind
+ * where the walker starts, on the stairs' landing away from the family resting there, by the wall in the arch past the
+ * plane, and two that take a jump: on the left pavilion's table, and on the cap of a stone lantern at the far end of
+ * the arch. Each hangs over somewhere the walker can stand, or with `top` land, and clear of anything solid.
+ */
+const HIDDEN: readonly { name: string; x: number; z: number; top?: boolean }[] = [
+  { name: "Behind the ticket booth", x: BOOTH.x + BOOTH.halfWidth + 2, z: BOOTH.z },
+  // 1.4 m out from the stone's middle the other way from its face: 0.6 m clear of its back.
+  { name: "Behind the 天门 stone", x: STONE.x + 1.4 * Math.sin(STONE.facing), z: STONE.z + 1.4 * Math.cos(STONE.facing) },
+  // Just past the foot of the censer's plinth.
+  { name: "Behind the censer", x: CENSER.x, z: CENSER.z - CENSER.steps[0].apothem - 0.25 },
+  { name: "In a corner of the plaza", x: -(PLAZA.halfWidth - 2.2), z: PLAZA.south - 2.24 },
+  { name: "Halfway up the stairs", x: STAIRS.halfWidth - 0.8, z: FLOOR.south + FLIGHT_RUN + STAIRS.landing / 2 },
+  { name: "By the wall in the arch", x: -(FLOOR.halfWidth - 1.4), z: 2 },
+  { name: "On the pavilion's table", x: PAVILIONS[0].x, z: PAVILIONS[0].z, top: true },
+  { name: "On a lantern in the arch", x: FLOOR.halfWidth - 1.3, z: FLOOR.north + 1.3, top: true },
+];
+
+/** The hidden envelopes' places in the world (see HIDDEN). */
+function hidingSpots(): WalkHidingSpot[] {
+  return HIDDEN.map(({ name, x, z, top }) => {
+    const under = top ? topAt(x, z) : floorAt(x, z);
+    if (under === null) throw new Error(`Nothing to hang "${name}" over at (${x}, ${z}) in the gate's frame.`);
+    return { name, position: worldPoint(x, under + HIDDEN_LIFT, z) };
+  });
+}
+
 /**
  * The walk from the plaza to the plane (see WalkToPlane), for the simulator. `offer` plants three lit sticks in the censer's ash when the
  * walker offers incense there (the censer is drawn by gateCenser.ts, which this file cannot reach); left out, an
@@ -874,6 +907,8 @@ export function createWalk(offer: () => void = () => {}): WalkToPlane {
         offer();
       },
     },
+    // Red envelopes hidden about the gate for the visitor to find.
+    hidingSpots: hidingSpots(),
     // In the passage the walker, the plane and whatever flies through take its gold light as the people there do:
     // between its walls and under its roof, beyond which (in the air beside or above the mountain) is the open sky.
     light(x, y, z, out) {
