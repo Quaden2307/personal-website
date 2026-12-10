@@ -269,6 +269,21 @@ export function createFigureMaterial(roughness: number): THREE.MeshStandardNodeM
   return material;
 }
 
+/** A material that darkens what is already drawn under it by its colour: white leaves the ground as it is. For shadows laid on the ground. */
+export function createMultiplyMaterial(): THREE.MeshBasicNodeMaterial {
+  const material = new THREE.MeshBasicNodeMaterial({ depthWrite: false, transparent: true });
+  material.blending = THREE.CustomBlending;
+  material.blendSrc = THREE.ZeroFactor;
+  material.blendDst = THREE.SrcColorFactor;
+  material.blendSrcAlpha = THREE.ZeroFactor;
+  material.blendDstAlpha = THREE.OneFactor;
+  material.polygonOffset = true;
+  material.polygonOffsetFactor = -2;
+  material.polygonOffsetUnits = -2;
+  material.opacityNode = float(1);
+  return material;
+}
+
 /** The sun's shadow on a material, and the shadows worked out for it where the mesh was built (`lit`), together. */
 function withBuiltShadows(material: THREE.MeshStandardNodeMaterial): void {
   // three.js hands the material the shadow it would draw and takes back the one to draw (not in its typings).

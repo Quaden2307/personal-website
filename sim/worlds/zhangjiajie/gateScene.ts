@@ -9,18 +9,19 @@ import { BOOTH, CENTRE, feetOf, FLOOR, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS
 import { butterfliesSeen, createButterflies } from "./gateButterflies";
 import { createGateFalls } from "./gateFalls";
 import { createGateLife } from "./gateLife";
+import { createGateStone } from "./gateStone";
 import { createGateUndergrowth } from "./gateUndergrowth";
 import { buildGate } from "./gateMasonry";
-import { createFigureMaterial, createGrain, createPavingMaterial, createRoofMaterial, createStepsMaterial, createTimberMaterial, createWallMaterial, offerStudy } from "./gateMaterials";
+import { createFigureMaterial, createGrain, createMultiplyMaterial, createPavingMaterial, createRoofMaterial, createStepsMaterial, createTimberMaterial, createWallMaterial, offerStudy } from "./gateMaterials";
 import type { SceneLight } from "./materials";
 
 /**
  * What is built at the gate, put in the world: the plaza, the stairway, the paved floor through the
  * arch, the ticket booth, the pavilions and the lanterns (their shapes are in gateMasonry.ts, what they
- * are drawn with in gateMaterials.ts), the sign over the booth's window, the people, and the ribbons on
- * the balustrades, the birds in the air and the pigeons on the plaza (gateLife.ts), the waterfall on the
- * cliff left of the stairs (gateFalls.ts), the shrubs on the banks beside the stairs (gateUndergrowth.ts), and the
- * butterflies over them (gateButterflies.ts).
+ * are drawn with in gateMaterials.ts), the sign over the booth's window, the inscribed stone on the plaza
+ * (gateStone.ts), the people, and the ribbons on the balustrades, the birds in the air and the pigeons on
+ * the plaza (gateLife.ts), the waterfall on the cliff left of the stairs (gateFalls.ts), the shrubs on the
+ * banks beside the stairs (gateUndergrowth.ts), and the butterflies over them (gateButterflies.ts).
  * The mountain, its arch and the forested slope are baked with the rest of the scenery
  * (tools/worldgen/lib/gate.mjs).
  *
@@ -190,6 +191,12 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     group.add(sign.mesh);
     owned.push(sign);
   }
+
+  // --- The inscribed stone on the plaza ---------------------------------------------------------
+  const inscribed = createGateStone(options.castShadow);
+  group.add(inscribed.group);
+  owned.push(inscribed);
+  offerStudy("gate stonework", "flat", [inscribed.material]);
 
   // --- The ribbons, the birds and the pigeons --------------------------------------------------
   const life = createGateLife({ posts: built.posts, toLight: options.toLight, sun: options.sun, random: options.random, shadeTint });
@@ -510,21 +517,6 @@ function createShadowMaterial(along: number, reach: number, shadeTint: THREE.Nod
   // Where little light gets in, right under them.
   const contact = float(1).sub(smoothstep(0.0, 0.48, length(point))).pow(1.6).mul(CONTACT).mul(present);
   material.colorNode = mix(vec3(1, 1, 1), shadeTint, cast).mul(mix(float(1), float(0.55), contact));
-  return material;
-}
-
-/** A material that darkens what is already drawn under it by its colour: white leaves the ground as it is. For shadows laid on the ground. */
-function createMultiplyMaterial(): THREE.MeshBasicNodeMaterial {
-  const material = new THREE.MeshBasicNodeMaterial({ depthWrite: false, transparent: true });
-  material.blending = THREE.CustomBlending;
-  material.blendSrc = THREE.ZeroFactor;
-  material.blendDst = THREE.SrcColorFactor;
-  material.blendSrcAlpha = THREE.ZeroFactor;
-  material.blendDstAlpha = THREE.OneFactor;
-  material.polygonOffset = true;
-  material.polygonOffsetFactor = -2;
-  material.polygonOffsetUnits = -2;
-  material.opacityNode = float(1);
   return material;
 }
 

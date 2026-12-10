@@ -216,6 +216,28 @@ const LANDMARK_HEIGHT = 38;
 export const START = { x: 0, z: PLAZA.south - 9 } as const;
 
 /**
+ * A boulder on the plaza, left of the way across it, with 天门 ("Heaven's Gate") cut into its face and gilded, as
+ * the wall at the foot of the real stairway has its name in gold (gateStone.ts draws it). Its middle at (x, z) in
+ * the gate's frame; `facing` the way its inscribed face looks, as a person's (0 out through the arch): back toward
+ * where the walker starts, a little toward the way. Its foot is `halfWidth` either side of its middle across that
+ * face and `halfDepth` front and back, rounded off at the corners (`round`, the power of the curve |x|^p + |z|^p = 1
+ * that it fills), and it stands `height` tall.
+ */
+export const STONE = { x: -14, z: PLAZA.north + 32, facing: -2.55, halfWidth: 1.25, halfDepth: 0.8, round: 4, height: 3.1 } as const;
+
+/** Whether (x, z) in the gate's frame lies within the stone's foot widened by `margin` all round, metres. */
+export function onStone(x: number, z: number, margin: number): boolean {
+  const dx = x - STONE.x;
+  const dz = z - STONE.z;
+  // Into the stone's own frame: across its face (to the right of someone facing the way it does), and out from it.
+  const across = dx * Math.cos(STONE.facing) - dz * Math.sin(STONE.facing);
+  const out = -dx * Math.sin(STONE.facing) - dz * Math.cos(STONE.facing);
+  const u = Math.abs(across) / (STONE.halfWidth + margin);
+  const v = Math.abs(out) / (STONE.halfDepth + margin);
+  return u ** STONE.round + v ** STONE.round < 1;
+}
+
+/**
  * The people about the gate: where each stands in the gate's frame, which way they face (radians, as a
  * heading, in the gate's frame: 0 faces out through the arch), their size (1 = the walker's own, see
  * sim/walk/figure.ts: a figure 1.25 m tall) and the colour of their body, in linear RGB. The ticket
@@ -525,7 +547,7 @@ function onPlane(x: number, z: number): boolean {
 
 /**
  * What stands at (x, z) in the gate's frame, where the walker may not stand on the floor: null for nothing,
- * Infinity for something too tall to get on top of (the booth, a pavilion's column), or else the height of the
+ * Infinity for something too tall to get on top of (the booth, the stone, a pavilion's column), or else the height of the
  * top of what stands there, the highest where two meet: a pavilion's table, a stone lantern, a person's head.
  * Each is taken out of the floor a little wider than it is (the walker's own half-width is the walking code's
  * affair), and its top is taken to be level across all of that: the walker, half a metre across at the feet,
@@ -533,6 +555,7 @@ function onPlane(x: number, z: number): boolean {
  */
 function standing(x: number, z: number): number | null {
   if (Math.abs(x - BOOTH.x) < BOOTH.halfWidth + 0.35 && Math.abs(z - BOOTH.z) < BOOTH.halfDepth + 0.35) return Infinity;
+  if (onStone(x, z, 0.35)) return Infinity;
   let top: number | null = null;
   const reach = (height: number) => {
     if (top === null || height > top) top = height;
@@ -611,6 +634,14 @@ function roofSolids(roof: Roof): SolidBox[] {
   });
 }
 
+/** The stone as a box for the walk's camera: its own, turned as the stone is, a little inside its rounded corners. */
+function stoneSolid(): SolidBox {
+  const [x, z] = toWorld(STONE.x, STONE.z);
+  // A box's -Z is the way it faces; the stone's facing is a heading in the gate's frame.
+  const half = [STONE.halfWidth * 0.94, STONE.halfDepth * 0.94] as const;
+  return { x, y: 0, z, heading: HEADING + STONE.facing, min: [-half[0], PLAZA.y, -half[1]], max: [half[0], PLAZA.y + STONE.height, half[1]] };
+}
+
 /** The walk from the plaza to the plane (see WalkToPlane). */
 export function createWalk(): WalkToPlane {
   return {
@@ -624,12 +655,13 @@ export function createWalk(): WalkToPlane {
     takeoff: { position: worldPoint(0, FLOOR.y + TAKEOFF.height, TAKEOFF.z), heading: HEADING, speed: 45 },
     // High in the opening, so that from the plaza the camera turns up as far as it will and the arch's crown is in the view.
     landmark: worldPoint(0, FLOOR.y + LANDMARK_HEIGHT, 0),
-    // The booth's walls and its roof, and the pavilions' roofs: what the view could be shut inside, or see through.
-    // Columns, stone lanterns and balustrades are too slight to matter, and the mountain is in the collision field.
+    // The booth's walls and its roof, the pavilions' roofs and the stone: what the view could be shut inside, or see
+    // through. Columns, stone lanterns and balustrades are too slight to matter, and the mountain is in the collision field.
     solids: [
       solid(BOOTH.x - BOOTH.halfWidth, PLAZA.y, BOOTH.z - BOOTH.halfDepth, BOOTH.x + BOOTH.halfWidth, PLAZA.y + BOOTH_HEIGHT, BOOTH.z + BOOTH.halfDepth),
       ...roofSolids(BOOTH_ROOF),
       ...PAVILION_ROOFS.flatMap(roofSolids),
+      stoneSolid(),
     ],
     top(x, z) {
       const [lx, lz] = toLocal(x, z);
