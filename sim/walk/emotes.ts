@@ -4,8 +4,8 @@
  * without arms: a wave is a waggle of the head, a point a lean toward where the walker faces, a cheer two jumps,
  * a laugh a shake with the head thrown back; the first dance sways from side to side, the second twirls, the third
  * bounces. As in Roblox the dances go on until the walker moves or jumps, and the others play once. Besides those,
- * the figure plays one emote of the walk's own that the chat does not: the three bows of an offering of incense at a
- * burner (WalkSession's offering).
+ * the figure plays two emotes of the walk's own that the chat does not: the three bows of an offering of incense at a
+ * burner (WalkSession's offering), and bending down to stroke the walker's cat as it purrs.
  *
  * Plain arithmetic, so the checks run it without a browser (tools/sim-verify/flight-check.mjs): it imports nothing.
  * The walker plays emotes on their figure through an EmoteTrack (sim/walk/walker.ts), which keeps what was played
@@ -15,8 +15,8 @@
 /** Roblox's chat emotes, which the chat and the emote wheel play. */
 export const EMOTES = ["wave", "point", "cheer", "laugh", "dance", "dance2", "dance3"] as const;
 export type ChatEmote = (typeof EMOTES)[number];
-/** Every emote the figure plays: Roblox's chat emotes, and the bow of an offering of incense. */
-export const FIGURE_EMOTES = [...EMOTES, "bow"] as const;
+/** Every emote the figure plays: Roblox's chat emotes, the bow of an offering of incense, and petting the cat. */
+export const FIGURE_EMOTES = [...EMOTES, "bow", "pet"] as const;
 export type Emote = (typeof FIGURE_EMOTES)[number];
 
 /** What each emote is called where a person reads it, as on Roblox's emote wheel. */
@@ -29,6 +29,7 @@ export const EMOTE_NAMES: Readonly<Record<Emote, string>> = {
   dance2: "Dance 2",
   dance3: "Dance 3",
   bow: "Bow",
+  pet: "Pet",
 };
 
 /**
@@ -60,6 +61,14 @@ export const CATCHING: readonly ChatEmote[] = ["wave", "cheer", "dance", "dance2
  */
 export const BOW = { start: 0.3, count: 3, each: 0.9, lean: 0.3, nod: 0.38, bowed: 0.1, down: 0.4, up: 0.45 } as const;
 
+/**
+ * Petting the cat: a moment to turn to it first (s), then the figure bends to it over `bend` seconds, leaning `lean`
+ * forward with its head nodded `nod` further down and the body squashed by `squash` of its height as if crouching,
+ * the head tilted fondly to one side by `tilt` (radians), and strokes it, rocking forward and back by `stroke` `strokes`
+ * times a second. It lasts as long as the cat purrs (PETTING.time in sim/walk/pet.ts).
+ */
+export const STROKE = { start: 0.3, bend: 0.45, length: 3.2, lean: 0.42, nod: 0.32, squash: 0.12, tilt: 0.16, strokes: 0.85, stroke: 0.08 } as const;
+
 /** How long each emote plays (s): the dances go on until stopped. */
 export const EMOTE_LENGTH: Readonly<Record<Emote, number>> = {
   wave: 2.4,
@@ -70,6 +79,7 @@ export const EMOTE_LENGTH: Readonly<Record<Emote, number>> = {
   dance2: Infinity,
   dance3: Infinity,
   bow: BOW.start + BOW.count * BOW.each + 0.1,
+  pet: STROKE.length,
 };
 
 /** How long an emote takes to come in at its start, and to go at its end or when stopped or replaced (s). */
@@ -203,6 +213,16 @@ export function emotePose(emote: Emote, t: number, out: EmotePose): EmotePose {
       out.lean = BOW.lean * dip * amount;
       out.headNod = (BOW.bowed + BOW.nod * dip) * amount;
       out.stretch = -0.03 * dip * amount;
+      break;
+    }
+    case "pet": {
+      // Bent down to the cat once turned to it, stroking it with a rock forward and back, the head tilted fondly.
+      const bent = ease((t - STROKE.start) / STROKE.bend) * amount;
+      const stroke = Math.sin(TAU * STROKE.strokes * Math.max(0, t - STROKE.start - STROKE.bend));
+      out.lean = (STROKE.lean + STROKE.stroke * stroke) * bent;
+      out.headNod = STROKE.nod * bent;
+      out.headRoll = STROKE.tilt * bent;
+      out.stretch = -STROKE.squash * bent;
       break;
     }
   }

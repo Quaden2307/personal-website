@@ -11,11 +11,11 @@
  * so that a hat drawn over the head on its own tile sits on the head of the whole character too.
  */
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
-import { CHARACTERS, colourOf, FACES, HATS, sameAvatar, SHIRT_COLOURS, SKIN_TONES, type Avatar, type AvatarColour, type FaceId, type HatId } from "@/sim/walk/avatar";
+import { CHARACTERS, colourOf, FACES, HATS, PETS, sameLook, SHIRT_COLOURS, SKIN_TONES, type Avatar, type AvatarColour, type FaceId, type HatId, type Look, type PetId } from "@/sim/walk/avatar";
 import { FACE_PARTS, type FacePart } from "@/sim/walk/faces";
 import styles from "./AvatarEditor.module.css";
 
-type Tab = "characters" | "hats" | "faces" | "skin" | "shirt";
+type Tab = "characters" | "hats" | "faces" | "skin" | "shirt" | "pets";
 
 const TABS: readonly { id: Tab; name: string }[] = [
   { id: "characters", name: "Characters" },
@@ -23,6 +23,7 @@ const TABS: readonly { id: Tab; name: string }[] = [
   { id: "faces", name: "Faces" },
   { id: "skin", name: "Skin" },
   { id: "shirt", name: "Shirt" },
+  { id: "pets", name: "Pet" },
 ];
 
 const hex = (colour: number) => `#${colour.toString(16).padStart(6, "0")}`;
@@ -146,12 +147,51 @@ function Head({ skin, face }: { skin: string; face: FaceId }) {
 }
 
 /** The whole walker as `avatar` dresses them: the cone, the head and its face, the hat. */
-function Character({ avatar }: { avatar: Readonly<Avatar> }) {
+function Character({ avatar }: { avatar: Readonly<Look> }) {
   return (
     <svg viewBox="-20 -29 40 71" aria-hidden="true">
       <path d="M -12 40 L 0 5.6 L 12 40 Q 0 42.5 -12 40 Z" fill={hex(colourOf(SHIRT_COLOURS, avatar.shirt))} />
       <Head skin={hex(colourOf(SKIN_TONES, avatar.skin))} face={avatar.face} />
       <HatMarks hat={avatar.hat} />
+    </svg>
+  );
+}
+
+/**
+ * A pet's face: Caden's ragdoll as the home page draws it (components/Cat.tsx), dark ears, a brown mask with the
+ * white upside-down V, blue eyes, a pink nose and whiskers; or, for none, an empty ring struck through.
+ */
+function PetPicture({ pet }: { pet: PetId }) {
+  if (pet === "none") {
+    return (
+      <svg viewBox="-20 -20 40 40" aria-hidden="true">
+        <circle cx="0" cy="0" r="12" fill="none" stroke="rgba(232, 238, 242, 0.5)" strokeWidth="1.6" strokeDasharray="3.4 2.6" />
+        <path d="M -7.5 7.5 L 7.5 -7.5" stroke="rgba(232, 238, 242, 0.5)" strokeWidth="1.6" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="-2 16 64 66" aria-hidden="true">
+      <path d="M7,52 C6,42 7,32 11,25 C12,23 14,23 16,24 C22,29 26,34 29,38 Z" fill="#3d2e21" />
+      <path d="M31,38 C34,34 38,29 44,24 C46,23 48,23 49,25 C53,32 54,42 53,52 Z" fill="#3d2e21" />
+      <path d="M11,42 C11,36 12,31 14,28 C18,31 21,34 23,37 Z" fill="#7a5c43" />
+      <path d="M37,37 C39,34 42,31 46,28 C48,31 49,36 49,42 Z" fill="#7a5c43" />
+      <ellipse cx="30" cy="56" rx="25" ry="21" fill="#fffdf6" />
+      <path d="M5.72,61 A25,21 0 1 1 54.28,61 C50,63.5 44,64.5 37,63 L30,44 L23,63 C16,64.5 10,63.5 5.72,61 Z" fill="#7a5c43" />
+      <ellipse cx="19.5" cy="54" rx="4.6" ry="4.4" fill="#7fa3c8" />
+      <ellipse cx="40.5" cy="54" rx="4.6" ry="4.4" fill="#7fa3c8" />
+      <circle cx="19.9" cy="52.6" r="2.4" fill="#3d2e21" />
+      <circle cx="40.9" cy="52.6" r="2.4" fill="#3d2e21" />
+      <circle cx="18.4" cy="51.6" r="0.9" fill="#fffdf6" />
+      <circle cx="39.4" cy="51.6" r="0.9" fill="#fffdf6" />
+      <path d="M26.8,60.4 Q30,59.6 33.2,60.4 Q31.4,63.4 30,63.8 Q28.6,63.4 26.8,60.4 Z" fill="#df9f95" />
+      <path
+        d="M30,63.8 V65.6 M30,65.6 Q28,67.6 25.8,66.4 M30,65.6 Q32,67.6 34.2,66.4 M20,63.5 L4,60.5 M20,65.5 L3,66 M20,67.5 L5.5,71.5 M40,63.5 L56,60.5 M40,65.5 L57,66 M40,67.5 L54.5,71.5"
+        fill="none"
+        stroke="#3a3530"
+        strokeWidth="1"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }
@@ -256,7 +296,7 @@ export default function AvatarEditor({
       <div ref={gridRef} id="fly-avatar-grid" className={styles.grid} role="tabpanel" aria-label={TABS.find((each) => each.id === tab)?.name}>
         {tab === "characters" &&
           CHARACTERS.map((character) => (
-            <Tile key={character.id} id={`characters:${character.id}`} name={character.name} worn={sameAvatar(avatar, character.avatar)} onPick={() => onChange({ ...character.avatar })}>
+            <Tile key={character.id} id={`characters:${character.id}`} name={character.name} worn={sameLook(avatar, character.avatar)} onPick={() => wear({ ...character.avatar })}>
               <Character avatar={character.avatar} />
             </Tile>
           ))}
@@ -280,6 +320,12 @@ export default function AvatarEditor({
           ))}
         {tab === "skin" && <Swatches colours={SKIN_TONES} worn={avatar.skin} tab="skin" onPick={(id) => wear({ skin: id })} />}
         {tab === "shirt" && <Swatches colours={SHIRT_COLOURS} worn={avatar.shirt} tab="shirt" onPick={(id) => wear({ shirt: id })} />}
+        {tab === "pets" &&
+          PETS.map((pet) => (
+            <Tile key={pet.id} id={`pets:${pet.id}`} name={pet.name} worn={avatar.pet === pet.id} onPick={() => wear({ pet: pet.id })}>
+              <PetPicture pet={pet.id} />
+            </Tile>
+          ))}
       </div>
       <p className={styles.hint}>
         {usingPad ? (

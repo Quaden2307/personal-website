@@ -1,7 +1,7 @@
 /**
  * How the walker looks, chosen as a Roblox player chooses their avatar: a hat, a face, a skin tone and the colour of
  * their shirt (the figure's cone), or one of a few whole characters at once, as Roblox's avatar editor offers
- * bundles. The colours are named and coloured as in Roblox's own avatar palette (the body colours its avatar
+ * bundles; and the pet that follows them about, as pets do in Roblox games (sim/walk/pet.ts), or none. The colours are named and coloured as in Roblox's own avatar palette (the body colours its avatar
  * editor offers, from avatar.roblox.com/v1/avatar-rules), besides the gate's own two, which the walker wears to
  * begin with. The choice is kept between visits, as Roblox keeps an avatar on the player's account.
  *
@@ -32,8 +32,15 @@ export const FACES = [
   { id: "surprised", name: "Surprised" },
 ] as const;
 
+/** Every pet there is, in the order the avatar editor shows them: none, or Caden's ragdoll cat, which every walker has to begin with. */
+export const PETS = [
+  { id: "none", name: "No Pet" },
+  { id: "ragdoll", name: "Ragdoll Cat" },
+] as const;
+
 export type HatId = (typeof HATS)[number]["id"];
 export type FaceId = (typeof FACES)[number]["id"];
+export type PetId = (typeof PETS)[number]["id"];
 
 /** A colour the walker can wear: its id, its name (Roblox's BrickColor name where it is one of Roblox's) and its colour (sRGB). */
 export interface AvatarColour {
@@ -78,20 +85,25 @@ export const SHIRT_COLOURS: readonly AvatarColour[] = [
   { id: "black", name: "Black", colour: 0x1b2a35 },
 ];
 
-/** How the walker looks. The colours are ids from SKIN_TONES and SHIRT_COLOURS. */
-export interface Avatar {
+/** How the walker themself looks. The colours are ids from SKIN_TONES and SHIRT_COLOURS. */
+export interface Look {
   hat: HatId;
   face: FaceId;
   skin: string;
   shirt: string;
 }
 
-/** How the walker looks to begin with: as the gate's own people do. */
-export const DEFAULT_AVATAR: Readonly<Avatar> = { hat: "none", face: "dots", skin: "original", shirt: "original" };
+/** How the walker looks, and the pet that follows them. */
+export interface Avatar extends Look {
+  pet: PetId;
+}
 
-/** Whole characters to put on at once, as Roblox's avatar editor offers bundles. The first is how the walker begins. */
-export const CHARACTERS: readonly { readonly id: string; readonly name: string; readonly avatar: Readonly<Avatar> }[] = [
-  { id: "gate", name: "Gate Walker", avatar: DEFAULT_AVATAR },
+/** How the walker looks to begin with: as the gate's own people do, with the cat. */
+export const DEFAULT_AVATAR: Readonly<Avatar> = { hat: "none", face: "dots", skin: "original", shirt: "original", pet: "ragdoll" };
+
+/** Whole characters to put on at once, as Roblox's avatar editor offers bundles: a look, which leaves the pet as it is. The first is how the walker begins. */
+export const CHARACTERS: readonly { readonly id: string; readonly name: string; readonly avatar: Readonly<Look> }[] = [
+  { id: "gate", name: "Gate Walker", avatar: { hat: "none", face: "dots", skin: "original", shirt: "original" } },
   // Roblox's own default look of old: a bright yellow head over a bright blue body, and its smile.
   { id: "noob", name: "Noob", avatar: { hat: "none", face: "smile", skin: "brightYellow", shirt: "brightBlue" } },
   { id: "pilot", name: "Pilot", avatar: { hat: "pilot", face: "smile", skin: "lightOrange", shirt: "navyBlue" } },
@@ -105,11 +117,16 @@ export function colourOf(list: readonly AvatarColour[], id: string): number {
   return (list.find((entry) => entry.id === id) ?? list[0]).colour;
 }
 
-export function sameAvatar(a: Readonly<Avatar>, b: Readonly<Avatar>): boolean {
+/** True if `a` and `b` look the same, whatever their pets. */
+export function sameLook(a: Readonly<Look>, b: Readonly<Look>): boolean {
   return a.hat === b.hat && a.face === b.face && a.skin === b.skin && a.shirt === b.shirt;
 }
 
-/** The avatar `value` describes, with whatever in it is not a hat, face or colour there is replaced by the default's. */
+export function sameAvatar(a: Readonly<Avatar>, b: Readonly<Avatar>): boolean {
+  return sameLook(a, b) && a.pet === b.pet;
+}
+
+/** The avatar `value` describes, with whatever in it is not a hat, face, colour or pet there is replaced by the default's. */
 export function readAvatar(value: unknown): Avatar {
   const given = typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
   const pick = <T extends string>(ids: readonly T[], found: unknown, fallback: T): T => (ids.includes(found as T) ? (found as T) : fallback);
@@ -118,6 +135,7 @@ export function readAvatar(value: unknown): Avatar {
     face: pick(FACES.map((face) => face.id), given.face, DEFAULT_AVATAR.face),
     skin: pick(SKIN_TONES.map((tone) => tone.id), given.skin, DEFAULT_AVATAR.skin),
     shirt: pick(SHIRT_COLOURS.map((colour) => colour.id), given.shirt, DEFAULT_AVATAR.shirt),
+    pet: pick(PETS.map((pet) => pet.id), given.pet, DEFAULT_AVATAR.pet),
   };
 }
 
@@ -142,7 +160,7 @@ export function loadAvatar(store: AvatarStore | null): Avatar {
 export function saveAvatar(store: AvatarStore | null, avatar: Readonly<Avatar>): void {
   if (!store) return;
   try {
-    store.save(JSON.stringify({ hat: avatar.hat, face: avatar.face, skin: avatar.skin, shirt: avatar.shirt }));
+    store.save(JSON.stringify({ hat: avatar.hat, face: avatar.face, skin: avatar.skin, shirt: avatar.shirt, pet: avatar.pet }));
   } catch {
     // Nothing to do: the avatar is still worn on this visit.
   }

@@ -6,6 +6,10 @@
  *
  * All of them are drawn at once, as one instanced mesh for the planes and one for their shadows, so that a dozen
  * planes cost two draws and never a new shader.
+ *
+ * The planes drawn last are kept on the scene's object named "paper planes" as `userData.planes` (PaperPlane: where
+ * each is in the world and how fast it goes, whether it flies or lies still and for how long), for a world to read:
+ * the gate's pigeons and macaques take fright at a plane that comes near.
  */
 import * as THREE from "three/webgpu";
 import { float, instancedDynamicBufferAttribute, length, materialColor, mix, smoothstep, uniform, uv, vec3 } from "three/tsl";
@@ -97,6 +101,7 @@ export class PaperPlaneView {
    * takes on, both as the walker's own shadow has them (Walker.sunDirection, Walker.shadeColour).
    */
   update(planes: readonly PaperPlane[], toSun: Readonly<THREE.Vector3>, shade: Readonly<THREE.Color>): void {
+    this.object.userData.planes = planes;
     this.shadeTint.value.copy(shade);
     let count = Math.min(planes.length, PAPER_PLANE.most);
     let shadows = 0;

@@ -34,6 +34,8 @@ import { createFloorPreview, type FloorPreview } from "./floor-preview";
 import { createWalkState, HEAD_MIDDLE, placeWalker, STUD, stepWalk, WALK, walkingGround, within, wrapHeading, type WalkInput, type WalkState } from "./motion";
 import { Badges, SPEEDRUN_TIME, type Badge, type BadgeStore, type BadgeView } from "./badges";
 import { loadAvatar, readAvatar, saveAvatar, type Avatar } from "./avatar";
+import { Cat } from "./cat";
+import { CAT_REACTIONS, Pet, PETTING, type PetEvent, type PetMode, type PetPlane, type PetWalker } from "./pet";
 import { emoteCommand, EMOTES, type ChatEmote } from "./emotes";
 import { PROMPT_REACH, PromptHold, ROOT_HEIGHT, type HoldPhase } from "./hold";
 import { bubbleLook, Voices, WALKER } from "./voices";
@@ -47,7 +49,7 @@ export type WalkStage = "walking" | "boarding" | "flying";
  * What the walker can do where they stand: take a ticket, board, offer incense at a burner, talk to someone near, or
  * be told they need a ticket to board.
  */
-export type WalkPrompt = "ticket" | "board" | "incense" | "talk" | "needTicket";
+export type WalkPrompt = "ticket" | "board" | "incense" | "talk" | "pet" | "needTicket";
 
 /**
  * What happens on the walk that the page tells of. Besides the ticket, boarding and starting again: someone was
@@ -227,6 +229,13 @@ export interface WalkDebugHandle {
   setAvatar(avatar: Partial<Avatar>): void;
   /** Opens the avatar editor's view of the walker, or with null closes it (WalkSession.dress). */
   dress(frame: AvatarFrame | null): void;
+  /**
+   * The cat that follows the walker (sim/walk/pet.ts): where its feet are (m), which way it faces (degrees as a
+   * heading), how fast it goes (m/s), what it is up to (`mode`), how long it has stood still (s), whether it sits or
+   * lies still as it must to be petted, how long it will purr yet (s), how far through a jump it is (0 to 1, or
+   * null), and whether it is out at all (the avatar's pet, sim/walk/avatar.ts).
+   */
+  pet(): { x: number; y: number; z: number; heading: number; speed: number; mode: PetMode; idle: number; settled: boolean; petting: number; leap: number | null; shown: boolean };
 }
 
 /**
@@ -327,6 +336,18 @@ const AIM_FAR = 80;
 const AIM_SHOULDER = 1.75 * STUD;
 /** Where the prompts to take the ticket and to board are drawn when the world does not say (WalkToPlane's `prompt`): this far above the ticket window's spot and the plane's wheels (m). */
 const PROMPT_RAISE = { ticket: 1.8, board: 1.6 } as const;
+/** The prompt to pet the cat hangs this far over the middle of its head (m). */
+const PET_PROMPT_RAISE = 0.32;
+/**
+ * The prompt to pet the cat shows as soon as it sits beside or in front of the walker: no further round from the way
+ * they face than this (the cosine of 100°). Sitting behind them, as it does whenever they stop, it shows once the cat
+ * has sat PET_NOTICE seconds, so that it does not come up at every pause on the way.
+ */
+const PET_FACING = Math.cos((100 * Math.PI) / 180);
+const PET_NOTICE = 1.5;
+/** A meow is heard at full strength within this far of the camera, and half as loud for each this much further (m). */
+const MEOW_NEAR = 4;
+const MEOW_FADE = 8;
 /** A paper plane coming down further from the camera than PAPER_NEAR (m) is heard more faintly, by half again every PAPER_FADE metres. */
 const PAPER_NEAR = 3;
 const PAPER_FADE = 5;
@@ -379,6 +400,22 @@ export class WalkSession implements Pilot {
   /** The key of the prompt to offer incense held down (hold.ts), and the offering under way: which way the walker turns to face the burner, or null. */
   private readonly incenseHold = new PromptHold(INCENSE_HOLD);
   private offering: { heading: number } | null = null;
+  /**
+   * The walker's pet (sim/walk/pet.ts moves it, sim/walk/cat.ts draws it), with the walker and the paper planes as it
+   * sees them, and where it is drawn this frame. While it is petted the walker turns to it (`petTurn`, a heading).
+   */
+  private readonly pet = new Pet();
+  private readonly cat: Cat;
+  private readonly petWalker: PetWalker = { x: 0, z: 0, ground: 0, speed: 0, heading: 0 };
+  private readonly petPlanes: PetPlane[] = [];
+  private readonly petPlanePool: PetPlane[] = [];
+  private readonly petPose = { x: 0, y: 0, z: 0, heading: 0 };
+  private readonly petHead = new Vector3();
+  private petTurn: number | null = null;
+  /** Who has said something about the cat and when (on the walk's clock), when anyone last did, and how many times in all. */
+  private readonly catRemarks = new Map<number, number>();
+  private lastCatRemark = -Infinity;
+  private catRemarkCount = 0;
   /** Seconds walked since the visit began or began again, and when in them the walker first moved (null until then): the clock for "Speedrunner". */
   private walkClock = 0;
   private setOffAt: number | null = null;
@@ -429,6 +466,8 @@ export class WalkSession implements Pilot {
     this.ground = walkingGround(route);
     this.walker = new Walker(sim.scene, world.collision, world.bounds.ceiling + 100);
     this.walker.setAvatar(loadAvatar(this.avatarStore));
+    this.cat = new Cat(sim.scene);
+    this.cat.visible = this.walker.avatar.pet !== "none";
     this.voices = new Voices(route.voices ?? []);
     this.talk = new Talk(this.voices, route.voices ?? []);
     this.talkers = (route.voices ?? []).filter((voice) => voice.dialog && voice.dialog.prompt.trim().length > 0).length;
@@ -528,6 +567,11 @@ export class WalkSession implements Pilot {
     const worn = readAvatar(avatar);
     this.walker.setAvatar(worn);
     saveAvatar(this.avatarStore, worn);
+    // The pet comes or goes with it; one that comes appears beside the walker.
+    const pet = worn.pet !== "none" && this.stage !== "flying";
+    if (pet && !this.cat.visible) this.pet.reset(this.petSees(), this.ground);
+    this.cat.visible = pet;
+    if (pet) this.drawPet(1, 0);
     this.sim.requestFrame();
   }
 
@@ -643,9 +687,12 @@ export class WalkSession implements Pilot {
     const rising = s.vy;
     this.pushing = Math.hypot(input.right, input.forward) > STEPS_PUSHED;
     stepWalk(s, input, this.ground, dt, this.route.headroom);
-    // Offering, and standing still, the walker turns to face the burner (through their own eyes they face the view).
-    if (this.offering && input !== this.still && !input.faceView && input.forward === 0 && input.right === 0) {
-      const off = wrapHeading(this.offering.heading - s.heading);
+    // Offering, and standing still, the walker turns to face the burner (through their own eyes they face the view);
+    // petting the cat, to face the cat.
+    if (this.petTurn !== null && (this.pet.state.petting <= 0 || input.forward !== 0 || input.right !== 0)) this.petTurn = null;
+    const facing = this.offering?.heading ?? this.petTurn;
+    if (facing !== null && input !== this.still && !input.faceView && input.forward === 0 && input.right === 0) {
+      const off = wrapHeading(facing - s.heading);
       const most = OFFER_TURN_MOST * dt;
       s.heading = wrapHeading(s.heading + Math.min(most, Math.max(-most, off * (1 - Math.exp(-dt / OFFER_TURN_EASE)))));
     }
@@ -656,6 +703,7 @@ export class WalkSession implements Pilot {
       this.climbing -= rise;
     }
     this.hearJumps(rising, dt);
+    if (this.cat.visible) this.stepPet(dt);
   }
 
   frame(blend: number, frameSeconds: number): void {
@@ -671,6 +719,8 @@ export class WalkSession implements Pilot {
       this.walker.snap();
       this.climbing = 0;
       this.jumped = false;
+      // The walker was put somewhere: so is the cat, beside them.
+      this.pet.reset(this.petSees(), this.ground);
     }
     if (this.climbing !== 0) {
       this.climbing *= Math.exp(-frameSeconds / STEP_EASE);
@@ -702,6 +752,7 @@ export class WalkSession implements Pilot {
     // The sticks are planted once the bows are done, or as soon as they stop (the walker moving or jumping, say).
     if (this.offering && this.walker.emoteNow !== "bow") this.plantIncense(true);
     this.flyPlanes(frameSeconds);
+    if (this.cat.visible) this.drawPet(blend, frameSeconds);
 
     // A step heard as each drawn foot comes down, unless it came down with a landing just now, which was heard.
     const footfalls = this.walker.footfalls;
@@ -718,6 +769,7 @@ export class WalkSession implements Pilot {
       const ended = this.talk.update(this.headNow(), frameSeconds);
       if (ended === "walkedAway" || ended === "noReply") this.listener.onEvent?.(ended);
       this.awardWalking(frameSeconds);
+      this.remarkOnCat();
     }
     this.passBubbles();
   }
@@ -763,6 +815,7 @@ export class WalkSession implements Pilot {
     this.floorPreview?.dispose();
     this.floorPreview = null;
     this.walker.dispose();
+    this.cat.dispose();
     this.planeView.dispose();
     this.flight.controls.setOnFoot(false);
     this.camera.release();
@@ -802,6 +855,8 @@ export class WalkSession implements Pilot {
     } else if (prompt === "talk") {
       const voice = this.talk.nearest(this.headNow());
       if (voice !== null) this.talkTo(voice);
+    } else if (prompt === "pet") {
+      this.petCat();
     } else if (prompt === "ticket") {
       this.ticket = true;
       // The ticket goes into the backpack, as a tool given in a Roblox game goes into the lowest empty slot.
@@ -860,6 +915,10 @@ export class WalkSession implements Pilot {
     this.paperPlanes.clear();
     this.planesOut.clear();
     this.planeView.object.visible = true;
+    this.pet.forgetPlanes();
+    this.petTurn = null;
+    this.catRemarks.clear();
+    this.cat.visible = this.walker.avatar.pet !== "none";
     this.boarding = null;
     this.arriving = FADE_IN;
     this.walker.visible = true;
@@ -1001,6 +1060,9 @@ export class WalkSession implements Pilot {
     if (prompt === "incense" && this.route.incense) {
       const spot = this.route.incense.prompt;
       at = this.promptSpot.set(spot[0], spot[1], spot[2]);
+    } else if (prompt === "pet") {
+      at = this.cat.headPoint(this.promptSpot);
+      at.y += PET_PROMPT_RAISE;
     } else if (prompt === "ticket" || prompt === "board") {
       const spot = prompt === "ticket" ? this.route.ticket : this.route.plane;
       at = spot.prompt
@@ -1134,7 +1196,8 @@ export class WalkSession implements Pilot {
 
   /**
    * What the walker can do where they stand: the ticket and boarding come before offering incense, that before talking,
-   * and talking before being told they need a ticket.
+   * talking before being told they need a ticket, and that before petting the cat, so that a walker at the plane without
+   * a ticket is always told why they cannot board.
    */
   private prompt(): WalkPrompt | null {
     if (this.stage !== "walking") return null;
@@ -1144,7 +1207,114 @@ export class WalkSession implements Pilot {
     if (atPlane && this.ticket) return "board";
     if (this.atBurner()) return "incense";
     if (this.talk.nearest(this.headNow()) !== null) return "talk";
-    return atPlane ? "needTicket" : null;
+    if (atPlane) return "needTicket";
+    return this.nearPet() ? "pet" : null;
+  }
+
+  /** The walker as the cat sees them. */
+  private petSees(): PetWalker {
+    const s = this.state;
+    const seen = this.petWalker;
+    seen.x = s.x;
+    seen.z = s.z;
+    seen.ground = s.ground;
+    seen.speed = s.speed;
+    seen.heading = s.heading;
+    return seen;
+  }
+
+  /** Moves the cat on by `dt` seconds after the walker, with the paper planes about for it to go after. */
+  private stepPet(dt: number): void {
+    const planes = this.petPlanes;
+    planes.length = 0;
+    for (const plane of this.paperPlanes.planes) {
+      const seen = this.petPlanePool[planes.length] ?? (this.petPlanePool[planes.length] = { id: 0, x: 0, y: 0, z: 0, above: 0, resting: false, still: 0 });
+      seen.id = plane.id;
+      seen.x = plane.x;
+      seen.y = plane.y;
+      seen.z = plane.z;
+      seen.above = plane.above;
+      seen.resting = plane.flight === "resting";
+      seen.still = plane.still;
+      planes.push(seen);
+    }
+    this.pet.step(dt, this.petSees(), this.ground, planes, WALK.height);
+    for (const event of this.pet.events) this.petEvent(event);
+  }
+
+  /** Something the cat did, heard: a meow, fainter the further off; the paper of a plane it pounced on. */
+  private petEvent(event: PetEvent): void {
+    const s = this.pet.state;
+    const camera = this.sim.camera.position;
+    const away = Math.hypot(s.x - camera.x, s.y - camera.y, s.z - camera.z);
+    const near = 0.5 ** (Math.max(0, away - MEOW_NEAR) / MEOW_FADE);
+    if (event === "meow") this.flight.sound.play("meow", near);
+    else if (event === "caught") this.flight.sound.play("paper", 0.45 * near);
+  }
+
+  /** Draws the cat between its last two steps, lit as the spot it is on is lit. */
+  private drawPet(blend: number, frameSeconds: number): void {
+    if (!this.pet.ready) this.pet.reset(this.petSees(), this.ground);
+    const from = this.pet.previous;
+    const to = this.pet.state;
+    const pose = this.petPose;
+    pose.x = from.x + (to.x - from.x) * blend;
+    pose.y = from.y + (to.y - from.y) * blend;
+    pose.z = from.z + (to.z - from.z) * blend;
+    pose.heading = from.heading + wrapHeading(to.heading - from.heading) * blend;
+    this.cat.lightAt(this.route, pose.x, pose.y + 0.2, pose.z);
+    this.cat.update(pose, to, frameSeconds, this.ground, this.walker.sunDirection, this.walker.shadeColour, this.walker.sunlitNow);
+  }
+
+  /**
+   * Whether the prompt to pet the cat shows: it sits or lies still, not purring already, beside or in front of the
+   * walker (PET_FACING) or sat a while (PET_NOTICE), with the middle of the walker's body within PETTING.reach of the
+   * middle of its.
+   */
+  private nearPet(): boolean {
+    if (!this.cat.visible || !this.pet.settled || this.pet.state.petting > 0) return false;
+    const s = this.state;
+    const c = this.pet.state;
+    const dx = c.x - s.x;
+    const dz = c.z - s.z;
+    const across = Math.hypot(dx, dz);
+    // The walker faces (-sin, -cos) of their heading.
+    const behind = across > 0.05 && (-Math.sin(s.heading) * dx - Math.cos(s.heading) * dz) / across < PET_FACING;
+    if (behind && c.idle < PET_NOTICE) return false;
+    return Math.hypot(dx, s.y + ROOT_HEIGHT - (c.y + 0.2), dz) <= PETTING.reach;
+  }
+
+  /**
+   * The walker pets the cat: it purrs a while with its eyes shut and hearts rising over it, the walker turned to it and
+   * bent down to stroke it (the "pet" emote, sim/walk/emotes.ts), which wins "Purrfect Friends".
+   */
+  private petCat(): void {
+    if (!this.pet.pet()) return;
+    const s = this.state;
+    const c = this.pet.state;
+    this.petTurn = Math.atan2(-(c.x - s.x), -(c.z - s.z));
+    this.walker.emote("pet");
+    this.flight.sound.play("purr");
+    this.badges.award("petcat");
+    this.sim.requestFrame();
+  }
+
+  /** Someone the cat comes near says something about it, now and then, as people do to a cat. */
+  private remarkOnCat(): void {
+    if (!this.cat.visible || this.walkClock - this.lastCatRemark < CAT_REACTIONS.between) return;
+    const voices = this.route.voices ?? [];
+    const c = this.pet.state;
+    for (let i = 0; i < voices.length; i++) {
+      const head = voices[i].head;
+      if (this.talk.with === i || Math.hypot(head[0] - c.x, head[2] - c.z) > CAT_REACTIONS.near) continue;
+      const before = this.catRemarks.get(i);
+      if (before !== undefined && this.walkClock - before < CAT_REACTIONS.again) continue;
+      this.catRemarks.set(i, this.walkClock);
+      this.lastCatRemark = this.walkClock;
+      this.voices.speak(i, CAT_REACTIONS.lines[this.catRemarkCount++ % CAT_REACTIONS.lines.length]);
+      this.passBubbles();
+      return;
+    }
   }
 
   /** Whether the prompt to offer incense shows: the world has a burner, the middle of the walker's body is within PROMPT_REACH of the prompt, and no offering is under way. */
@@ -1225,6 +1395,7 @@ export class WalkSession implements Pilot {
     this.talk.stop();
     this.walker.visible = false;
     this.planeView.object.visible = false;
+    this.cat.visible = false;
     this.stage = "flying";
     this.flight.controls.setOnFoot(false);
     // The flight draws from as near as the world set the camera up to.
@@ -1451,6 +1622,10 @@ export class WalkSession implements Pilot {
       avatar: () => ({ ...this.walker.avatar }),
       setAvatar: (avatar) => this.setAvatar({ ...this.walker.avatar, ...avatar }),
       dress: (frame) => this.dress(frame),
+      pet: () => {
+        const { x, y, z, heading, speed, mode, idle, petting, leap } = this.pet.state;
+        return { x, y, z, heading: heading * DEG, speed, mode, idle, settled: this.pet.settled, petting, leap, shown: this.cat.visible };
+      },
     };
   }
 }

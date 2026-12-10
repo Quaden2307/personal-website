@@ -712,10 +712,11 @@ function boothSide(walk: WalkToPlane): string {
 const NEED_TICKET = "You need a ticket to board. The booth is down on the plaza.";
 
 /** What a screen reader says there is to do where the walker stands, the talk prompt naming whom to, where the world says. */
-function saidPrompt(prompt: "ticket" | "board" | "incense" | "talk", name: string | null): string {
+function saidPrompt(prompt: "ticket" | "board" | "incense" | "pet" | "talk", name: string | null): string {
   if (prompt === "ticket") return "Take a ticket";
   if (prompt === "board") return "Board the plane";
   if (prompt === "incense") return "Offer incense at the burner";
+  if (prompt === "pet") return "Pet the cat";
   return name ? `Talk to ${name}` : "Talk";
 }
 
@@ -724,11 +725,12 @@ function saidPrompt(prompt: "ticket" | "board" | "incense" | "talk", name: strin
  * ObjectText), what a screen reader calls its button, and whether its key is held down rather than pressed (its
  * HoldDuration, sim/walk/hold.ts).
  */
-type WorldPrompt = "ticket" | "board" | "incense";
+type WorldPrompt = "ticket" | "board" | "incense" | "pet";
 const PROXIMITY: Record<WorldPrompt, { action: string; object: string; label: string; held: boolean }> = {
   ticket: { action: "Take", object: "Ticket", label: "Take Ticket", held: false },
   board: { action: "Board", object: "Plane", label: "Board Plane", held: false },
   incense: { action: "Offer incense", object: "Incense burner", label: "Offer incense at the burner", held: true },
+  pet: { action: "Pet", object: "Cat", label: "Pet the cat", held: false },
 };
 const WORLD_PROMPTS: readonly string[] = Object.keys(PROXIMITY);
 const isWorldPrompt = (prompt: WalkPrompt | null): prompt is WorldPrompt => prompt !== null && WORLD_PROMPTS.includes(prompt);
@@ -747,7 +749,7 @@ function TapIcon() {
 }
 
 /**
- * The prompt to take the ticket, to board or to offer incense, as Roblox's ProximityPrompt draws one by default
+ * The prompt to take the ticket, to board, to offer incense or to pet the cat, as Roblox's ProximityPrompt draws one by default
  * (CoreScripts' ProximityPrompt.lua): drawn over the world where the thing is and over everything in front of it, a
  * dark box 72 pixels tall with rounded corners, its key at the left in a dark circle (E in a key's outline, X on a
  * controller, Roblox's tap picture on a touch screen), and to its right what it acts on in small grey letters over
@@ -1660,7 +1662,7 @@ export default function FlightHud({
         shown.worldPrompt = walking.prompt;
         setWorldPrompt(walking.prompt);
       }
-      // Roblox's ProximityPrompt, over the ticket window, the plane or the incense burner wherever they are on the view.
+      // Roblox's ProximityPrompt, over the ticket window, the plane, the incense burner or the cat wherever they are on the view.
       const proximity = proximityRef.current;
       if (proximity !== shown.proximity) {
         // Drawn anew (after a flight, say, or for another prompt): it starts hidden, wherever it was last put.
@@ -2043,7 +2045,7 @@ export default function FlightHud({
       {/* What there is to do where the walker stands, said by a screen reader as it changes: the prompts are drawn in the world. */}
       {phase === "running" && stage === "walking" && (
         <p className={styles.visuallyHidden} data-sim-said-prompt aria-live="polite">
-          {prompt === "ticket" || prompt === "board" || prompt === "incense" || prompt === "talk" ? (
+          {prompt === "ticket" || prompt === "board" || prompt === "incense" || prompt === "pet" || prompt === "talk" ? (
             <>
               {saidPrompt(prompt, promptWith)}
               <span className={styles.pointerOnly}>

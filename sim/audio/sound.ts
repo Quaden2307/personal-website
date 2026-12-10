@@ -13,7 +13,8 @@
  * the nearer the camera comes, which runs up to full power on its run from
  * the gate. A paper plane swishes from the hand and taps down on the stone.
  * Incense offered at the gate's burner catches with a breath of flame, and
- * as it is planted the burner rings like a bronze bowl struck softly.
+ * as it is planted the burner rings like a bronze bowl struck softly. The
+ * walker's cat meows now and then, and purrs when it is petted.
  * In the air the plane's engine follows the throttle and the
  * speed, every vehicle has the wind, rising with the airspeed, and rock
  * scrapes or crashes.
@@ -40,12 +41,13 @@ interface Voice {
 /**
  * The one-off sounds, by name, and what the number played with each means: for "step" how fast the walker goes,
  * 0 at a walk to 1 at a run; for "land" the speed they come down at (m/s); for "scrape" and "crash" the vehicle's
- * speed (m/s); for "paper", a paper plane coming down or striking something, how loud, 0 to 1. The others take none.
+ * speed (m/s); for "paper", a paper plane coming down or striking something, and "meow", how loud, 0 to 1. The others
+ * take none.
  */
-export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper" | "light" | "bowl";
+export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper" | "light" | "bowl" | "meow" | "purr";
 
 /** The one-off sounds, for a script to go through. */
-export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper", "light", "bowl"];
+export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper", "light", "bowl", "meow", "purr"];
 
 /** What the steady sounds should be doing, as the walk and the flight say each frame. */
 export interface SoundScene {
@@ -300,6 +302,85 @@ function playBowl(voice: Voice): void {
   }
 }
 
+/**
+ * A cat's meow, "mi-a-ow": a buzzing voice (a sawtooth wave) that rises in pitch and falls again, sung through two
+ * bands that move as a mouth does opening from "ee" to "ah" and closing to "oo", with a breath of noise as it starts.
+ * `strength` 0 to 1, by how far off it is. Each is a little higher or lower and longer or shorter than the last.
+ */
+const MEOW = { time: 0.6, level: 0.28, pitch: [560, 760, 470], low: [380, 950, 520], high: [2300, 1400, 950] } as const;
+
+function playMeow(voice: Voice, strength: number): void {
+  const loud = clamp(strength, 0, 1);
+  const { context, at } = voice;
+  const pitch = 0.9 + Math.random() * 0.2;
+  const time = MEOW.time * (0.85 + Math.random() * 0.3);
+  const mouth = context.createGain();
+  mouth.gain.setValueAtTime(0, at);
+  mouth.gain.linearRampToValueAtTime(MEOW.level * loud, at + 0.05);
+  mouth.gain.setValueAtTime(MEOW.level * loud, at + time * 0.55);
+  mouth.gain.linearRampToValueAtTime(0, at + time);
+  mouth.connect(voice.out);
+  const upper = context.createGain();
+  upper.gain.setValueAtTime(0.55, at);
+  upper.connect(mouth);
+  const low = filter(voice, mouth, "bandpass", MEOW.low[0], 5);
+  const high = filter(voice, upper, "bandpass", MEOW.high[0], 7);
+  for (const [band, at3] of [[low, MEOW.low], [high, MEOW.high]] as const) {
+    band.frequency.exponentialRampToValueAtTime(at3[1], at + time * 0.22);
+    band.frequency.exponentialRampToValueAtTime(at3[2], at + time);
+  }
+  const buzz = context.createOscillator();
+  buzz.type = "sawtooth";
+  buzz.frequency.setValueAtTime(MEOW.pitch[0] * pitch, at);
+  buzz.frequency.exponentialRampToValueAtTime(MEOW.pitch[1] * pitch, at + time * 0.25);
+  buzz.frequency.exponentialRampToValueAtTime(MEOW.pitch[2] * pitch, at + time);
+  buzz.connect(low);
+  buzz.connect(high);
+  buzz.start(at);
+  buzz.stop(at + time + 0.05);
+  noiseBand(voice, voice.out, 3200, 1, 0.05 * loud, 0.01, 0.12, 0.15);
+}
+
+/**
+ * A purr: a soft, rumbling buzz, two bands of the noise pulsed PURR.rate times a second as a cat's throat does,
+ * louder breathing in than out, three breaths in all. The bands lie round 260 and 520 Hz, high enough for a phone's
+ * speaker, which could not play the rumble's own rate.
+ */
+const PURR = { rate: 26, level: 0.7, breaths: [[0, 1.1, 1], [1.15, 0.85, 0.65], [2.05, 0.95, 0.9]] } as const;
+
+function playPurr(voice: Voice): void {
+  const { context, at } = voice;
+  const breath = context.createGain();
+  breath.gain.setValueAtTime(0, at);
+  let end = 0;
+  for (const [start, length, level] of PURR.breaths) {
+    breath.gain.setValueAtTime(0, at + start);
+    breath.gain.linearRampToValueAtTime(level * PURR.level, at + start + 0.18);
+    breath.gain.linearRampToValueAtTime(level * PURR.level * 0.8, at + start + length - 0.15);
+    breath.gain.linearRampToValueAtTime(0, at + start + length);
+    end = Math.max(end, start + length);
+  }
+  breath.connect(voice.out);
+  // Pulsed: a gain swinging between nothing and its full strength with a triangle wave.
+  const pulse = context.createGain();
+  pulse.gain.setValueAtTime(0.5, at);
+  const swing = context.createGain();
+  swing.gain.setValueAtTime(0.5, at);
+  swing.connect(pulse.gain);
+  const rate = context.createOscillator();
+  rate.type = "triangle";
+  rate.frequency.setValueAtTime(PURR.rate, at);
+  rate.connect(swing);
+  rate.start(at);
+  rate.stop(at + end + 0.05);
+  pulse.connect(breath);
+  const upper = context.createGain();
+  upper.gain.setValueAtTime(0.45, at);
+  upper.connect(pulse);
+  noiseBurst(voice, filter(voice, pulse, "bandpass", 260, 0.9), end);
+  noiseBurst(voice, filter(voice, upper, "bandpass", 520, 1.4), end);
+}
+
 /** Plays a one-off sound. Returns whether it made one: a soft landing makes none. */
 function play(name: SoundName, voice: Voice, value: number): boolean {
   if (name === "land") return playLand(voice, value);
@@ -312,6 +393,8 @@ function play(name: SoundName, voice: Voice, value: number): boolean {
   else if (name === "scrape") playScrape(voice, value);
   else if (name === "light") playLight(voice);
   else if (name === "bowl") playBowl(voice);
+  else if (name === "meow") playMeow(voice, value);
+  else if (name === "purr") playPurr(voice);
   else playCrash(voice, value);
   return true;
 }

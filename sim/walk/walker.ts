@@ -605,6 +605,11 @@ export class Walker {
     return this.toSun;
   }
 
+  /** How much of the sun reaches the walker, 0 to 1, as their shadow was last laid out: for the shadows of what is near them. */
+  get sunlitNow(): number {
+    return this.sunlit.value;
+  }
+
   /** The colour shade takes on under the sky, relative to ground in full sun, as the walker's own shadow is drawn. */
   get shadeColour(): Readonly<THREE.Color> {
     return this.shadeTint.value;

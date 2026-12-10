@@ -35,13 +35,14 @@ const { planTakeoff, takeoffAt, emptyMoment } = await load("sim/flight/takeoff.t
 const { createWalkState, placeWalker, stepWalk, walkingGround, within, WALK, HEAD_MIDDLE } = await load("sim/walk/motion.ts");
 const { WalkCamera, NEAR } = await load("sim/walk/camera.ts");
 const { Voices, VOICE_REACH, VOICE_LEAVE, VOICE_QUIET, BUBBLE_TIME, MOST_TALKING, MOST_EACH, WALKER, CHAT_LONGEST, ANSWER_AFTER, ANSWER_REACH } = await load("sim/walk/voices.ts");
-const { EMOTES, FIGURE_EMOTES, EMOTE_NAMES, CATCHING, EMOTE_LENGTH, EMOTE_EASE, EMOTE_KEPT, EMOTE_TURN_BACK, EmoteTrack, WHEEL, wheelSlot, emoteCommand, emoteDone, emotePose, stillPose, BOW, bowDip } = await load("sim/walk/emotes.ts");
+const { EMOTES, FIGURE_EMOTES, EMOTE_NAMES, CATCHING, EMOTE_LENGTH, EMOTE_EASE, EMOTE_KEPT, EMOTE_TURN_BACK, EmoteTrack, WHEEL, wheelSlot, emoteCommand, emoteDone, emotePose, stillPose, BOW, bowDip, STROKE } = await load("sim/walk/emotes.ts");
 const { PromptHold, HOLD_DRAIN, PROMPT_REACH, ROOT_HEIGHT } = await load("sim/walk/hold.ts");
 const { Talk, TALK_REACH, TALK_NEAR, MOST_CHOICES, GOODBYE, ANSWER_WAIT, REPLY_WAIT, TALK_AGAIN, readingTime, dialogProblems } = await load("sim/walk/talk.ts");
 const { Badges, BADGES, SPEEDRUN_TIME, CREATOR, awardText } = await load("sim/walk/badges.ts");
 const { Backpack, HOTBAR_SLOTS, BOTH_SHOULDERS, slotKey } = await load("sim/walk/backpack.ts");
 const { PaperPlanes, PAPER_PLANE, insideBox: insideSolid } = await load("sim/walk/paperPlane.ts");
-const { HATS, FACES, SKIN_TONES, SHIRT_COLOURS, CHARACTERS, DEFAULT_AVATAR, colourOf, sameAvatar, readAvatar, loadAvatar, saveAvatar } = await load("sim/walk/avatar.ts");
+const { HATS, FACES, SKIN_TONES, SHIRT_COLOURS, CHARACTERS, PETS, DEFAULT_AVATAR, colourOf, sameAvatar, sameLook, readAvatar, loadAvatar, saveAvatar } = await load("sim/walk/avatar.ts");
+const { Pet, PET, CHASE, PETTING, CAT_REACTIONS, clearLine, jumpShape } = await load("sim/walk/pet.ts");
 const { FACE_BOX, FACE_PARTS } = await load("sim/walk/faces.ts");
 const gate = await load("sim/worlds/zhangjiajie/gate.ts");
 const { createWalk } = gate;
@@ -2172,7 +2173,7 @@ check("Badges are won once each and kept for the next visit, as Roblox's are, an
 
 check("The avatar editor offers a sound wardrobe: ids of their own, names that fit a tile, characters made of what is offered, faces inside the patch they are painted on, and what is kept read back, with junk and failing storage shrugged off", () => {
   // The hats, faces and characters are named under their tiles; a colour's name is only its swatch's tip.
-  const lists = [["hats", HATS, 16], ["faces", FACES, 16], ["characters", CHARACTERS, 16], ["skin tones", SKIN_TONES, 24], ["shirt colours", SHIRT_COLOURS, 24]];
+  const lists = [["hats", HATS, 16], ["faces", FACES, 16], ["characters", CHARACTERS, 16], ["pets", PETS, 16], ["skin tones", SKIN_TONES, 24], ["shirt colours", SHIRT_COLOURS, 24]];
   for (const [what, list, longest] of lists) {
     expect(list.length > 1 && new Set(list.map((each) => each.id)).size === list.length, `two ${what} share an id`);
     for (const each of list) expect(each.name.length > 0 && each.name.length <= longest, `"${each.name}" is too long a name for one of the ${what}`);
@@ -2182,12 +2183,15 @@ check("The avatar editor offers a sound wardrobe: ids of their own, names that f
     expect(new Set(list.map((each) => each.colour)).size === list.length, `two ${what} are the same colour`);
   }
   expect(colourOf(SKIN_TONES, "no such tone") === SKIN_TONES[0].colour, "a colour that is not offered is not the gate's own");
-  // The first character is the gate's own walker, and each is made of what is offered and differs from the others.
-  expect(sameAvatar(CHARACTERS[0].avatar, DEFAULT_AVATAR), "the first character is not the gate's own walker");
-  for (const character of CHARACTERS) expect(sameAvatar(readAvatar(character.avatar), character.avatar), `${character.name} wears something not offered`);
+  // The first character is the gate's own walker, and each is made of what is offered and differs from the others;
+  // a character is a look, which leaves the pet alone. Every walker has the cat to begin with.
+  expect(sameLook(CHARACTERS[0].avatar, DEFAULT_AVATAR), "the first character is not the gate's own walker");
+  for (const character of CHARACTERS) expect(sameLook(readAvatar(character.avatar), character.avatar) && !("pet" in character.avatar), `${character.name} wears something not offered, or brings a pet`);
   for (let i = 0; i < CHARACTERS.length; i++) {
-    for (let j = i + 1; j < CHARACTERS.length; j++) expect(!sameAvatar(CHARACTERS[i].avatar, CHARACTERS[j].avatar), `${CHARACTERS[i].name} and ${CHARACTERS[j].name} are dressed alike`);
+    for (let j = i + 1; j < CHARACTERS.length; j++) expect(!sameLook(CHARACTERS[i].avatar, CHARACTERS[j].avatar), `${CHARACTERS[i].name} and ${CHARACTERS[j].name} are dressed alike`);
   }
+  expect(PETS[0].id === "none" && DEFAULT_AVATAR.pet === "ragdoll" && PETS.some((pet) => pet.id === "ragdoll"), "the pets do not begin with none, or the walker does not begin with the cat");
+  expect(!sameAvatar(DEFAULT_AVATAR, { ...DEFAULT_AVATAR, pet: "none" }) && sameLook(DEFAULT_AVATAR, { ...DEFAULT_AVATAR, pet: "none" }), "with the pet left behind the avatar is not told apart, or the look is");
   // Every face has something drawn, and all of it inside the patch of the head it is painted on.
   const right = FACE_BOX.left + FACE_BOX.width;
   const bottom = FACE_BOX.top + FACE_BOX.height;
@@ -2217,12 +2221,15 @@ check("The avatar editor offers a sound wardrobe: ids of their own, names that f
       kept = text;
     },
   };
-  const worn = { hat: "crown", face: "cool", skin: "nougat", shirt: "navyBlue" };
+  const worn = { hat: "crown", face: "cool", skin: "nougat", shirt: "navyBlue", pet: "none" };
   saveAvatar(store, worn);
   expect(sameAvatar(loadAvatar(store), worn), `kept as ${kept}, it came back as ${JSON.stringify(loadAvatar(store))}`);
-  kept = '{"hat":"sombrero","face":"wink","skin":7,"shirt":"pink"}';
+  kept = '{"hat":"sombrero","face":"wink","skin":7,"shirt":"pink","pet":"dog"}';
   const mixed = loadAvatar(store);
-  expect(sameAvatar(mixed, { hat: "none", face: "wink", skin: "original", shirt: "pink" }), `kept as ${kept}, it came back as ${JSON.stringify(mixed)}`);
+  expect(sameAvatar(mixed, { hat: "none", face: "wink", skin: "original", shirt: "pink", pet: "ragdoll" }), `kept as ${kept}, it came back as ${JSON.stringify(mixed)}`);
+  // Kept before there were pets: the cat comes along.
+  kept = '{"hat":"crown","face":"cool","skin":"nougat","shirt":"navyBlue"}';
+  expect(loadAvatar(store).pet === "ragdoll", `kept as ${kept}, it came back with the pet ${loadAvatar(store).pet}`);
   for (const junk of ["{", "null", "[]", "5", '"crown"', ""]) {
     kept = junk;
     expect(sameAvatar(loadAvatar(store), DEFAULT_AVATAR), `kept as ${JSON.stringify(junk)}, it came back as ${JSON.stringify(loadAvatar(store))}`);
@@ -2232,7 +2239,7 @@ check("The avatar editor offers a sound wardrobe: ids of their own, names that f
   };
   saveAvatar({ load: fail, save: fail }, worn);
   expect(sameAvatar(loadAvatar({ load: fail, save: fail }), DEFAULT_AVATAR) && sameAvatar(loadAvatar(null), DEFAULT_AVATAR), "storage that fails, or none, did not give the gate's own walker");
-  return `${HATS.length} hats, ${FACES.length} faces, ${SKIN_TONES.length} skin tones, ${SHIRT_COLOURS.length} shirt colours and ${CHARACTERS.length} characters; kept and read back, junk and failing storage shrugged off`;
+  return `${HATS.length} hats, ${FACES.length} faces, ${SKIN_TONES.length} skin tones, ${SHIRT_COLOURS.length} shirt colours, ${CHARACTERS.length} characters and ${PETS.length} pets (the cat to begin with); kept and read back, junk and failing storage shrugged off`;
 });
 
 check("The avatar editor's view swings smoothly round to the walker's front, stands them where the page asks on the view, keeps the camera between the distances asked, gives way to a hand on the view, and swings back", () => {
@@ -2576,7 +2583,7 @@ check("At Zhangjiajie's gate a paper plane thrown out of the arch from the end o
   return `from the end of the floor a plane comes down at most ${fmt(standing)} m on, and thrown a metre up at least ${fmt(jumping)} m on, past the takeoff point; ${throws} throws along the walk, ${onFloor} lying on its floor, none in it or in rock`;
 });
 
-check("Roblox's chat emotes and the bow of an offering: /e and a name plays one, the one-offs play once and end still, the dances go on, and none jolts the figure or sinks it into the floor", () => {
+check("Roblox's chat emotes, the bow of an offering and stroking the cat: /e and a name plays one, the one-offs play once and end still, the dances go on, and none jolts the figure or sinks it into the floor", () => {
   const asks = [
     ["/e dance", { emote: "dance" }],
     ["  /E Wave ", { emote: "wave" }],
@@ -2619,8 +2626,8 @@ check("Roblox's chat emotes and the bow of an offering: /e and a name plays one,
       if (Number.isFinite(length) ? t >= length : t > end - 1) lately = Math.max(lately, ...Object.values(pose).map(Math.abs));
       Object.assign(before, pose);
     }
-    // A bow nods the head further than anything else, down toward the burner.
-    expect(rise <= 0.4 && tilt <= (emote === "bow" ? 0.5 : 0.4) && stretch <= 0.15, `${emote} goes too far: up ${fmt(rise, 2)} m, tilted ${fmt(tilt, 2)}, stretched ${fmt(stretch, 2)}`);
+    // A bow nods the head further than anything else, down toward the burner, and so does bending to the cat.
+    expect(rise <= 0.4 && tilt <= (emote === "bow" || emote === "pet" ? 0.5 : 0.4) && stretch <= 0.15, `${emote} goes too far: up ${fmt(rise, 2)} m, tilted ${fmt(tilt, 2)}, stretched ${fmt(stretch, 2)}`);
     if (Number.isFinite(length)) {
       expect(emoteDone(emote, length) && !emoteDone(emote, length - 0.01), `${emote} is not over at its end, ${length} s`);
       emotePose(emote, length - 0.001, pose);
@@ -2846,6 +2853,238 @@ check("Incense is offered as Roblox's ProximityPrompt with a HoldDuration is hel
   expect(bottoms.length === BOW.count && lowest < 1e-6, `the bow reaches its bottom ${bottoms.length} times, standing up to ${fmt(1 - lowest, 3)} between`);
   expect(EMOTE_LENGTH.bow > BOW.start + BOW.count * BOW.each && !CATCHING.includes("bow") && !EMOTES.includes("bow"), "the bow is cut short, or the people or the chat play it");
   return `held 1 s it is offered once, at ${fmt(firedAt, 3)} s; let go at 0.6 s or out of reach nothing; the ring empties in ${HOLD_DRAIN} s; at the gate the prompt shows out to ${fmt(furthest, 2)} m from the burner; ${BOW.count} bows, bottoming out at ${bottoms.map((t) => fmt(t, 2)).join(", ")} s`;
+});
+
+/**
+ * Walks a walker for the cat to follow at `speed` along the points of `path` in turn over `ground`, STEP at a time,
+ * stepping `pet` after each step with `planes` about, then stands them still for `rest` seconds. `each(walker)` is
+ * called after every step. Checks every step that the cat stands on the floor where it is, at its height, unless it is
+ * in the air in a jump. Returns the cat's events, how far from the walker it got, and how near.
+ */
+function walkCat(pet, ground, path, speed, { rest = 0, planes = [], each = () => {} } = {}) {
+  const walker = { x: path[0][0], z: path[0][1], ground: ground(path[0][0], path[0][1]), speed: 0, heading: 0 };
+  if (!pet.ready) pet.reset(walker, ground);
+  const events = [];
+  let furthest = 0;
+  let nearest = Infinity;
+  const stepOnce = () => {
+    pet.step(STEP, walker, ground, planes, WALK.height);
+    events.push(...pet.events);
+    const s = pet.state;
+    if (s.leap === null) {
+      const under = ground(s.x, s.z);
+      expect(under !== null && Math.abs(under - s.y) < 1e-6, `the cat stood at ${fmt(s.x, 2)}, ${fmt(s.y, 2)}, ${fmt(s.z, 2)}, where the floor is ${under === null ? "missing" : `at ${fmt(under, 2)}`}`);
+    }
+    const away = Math.hypot(s.x - walker.x, s.z - walker.z);
+    furthest = Math.max(furthest, away);
+    nearest = Math.min(nearest, away);
+    each(walker);
+  };
+  for (let i = 1; i < path.length; i++) {
+    const [tx, tz] = path[i];
+    for (let guard = 0; guard < 100000; guard++) {
+      const dx = tx - walker.x;
+      const dz = tz - walker.z;
+      const far = Math.hypot(dx, dz);
+      if (far < 1e-6) break;
+      const go = Math.min(far, speed * STEP);
+      walker.x += (dx / far) * go;
+      walker.z += (dz / far) * go;
+      walker.heading = Math.atan2(-dx, -dz);
+      walker.speed = speed;
+      walker.ground = ground(walker.x, walker.z);
+      stepOnce();
+    }
+  }
+  walker.speed = 0;
+  for (let i = 0; i < rest / STEP; i++) stepOnce();
+  return { walker, events, furthest, nearest };
+}
+
+check("The walker's cat follows them as a Roblox pet does: along the way they went, round a corner and never through its wall, up a step with a jump, close behind at a walk and a run; it sits a little behind them when they stop and lies down in time, and turned back on, it comes straight back after them", () => {
+  // An L of corridor two metres wide, the second arm stepping up 0.3 m, more than a cat steps, halfway along.
+  const ground = (x, z) => {
+    if (Math.abs(x) <= 1 && z >= -10 && z <= 1) return 0;
+    if (x >= -1 && x <= 12 && z >= -10 && z <= -8) return x >= 6 ? 0.3 : 0;
+    return null;
+  };
+  const pet = new Pet();
+  let beforeStep = 0;
+  const walk = walkCat(pet, ground, [[0, 0], [0, -9], [10, -9]], WALK.walk, {
+    rest: 2.5,
+    each: (walker) => {
+      if (walker.x < 5.5) beforeStep = Math.max(beforeStep, Math.hypot(pet.state.x - walker.x, pet.state.z - walker.z));
+    },
+  });
+  const s = pet.state;
+  const jumps = walk.events.filter((event) => event === "jump").length;
+  const lands = walk.events.filter((event) => event === "land").length;
+  expect(jumps === 1 && lands === 1 && s.y === 0.3, `up the step the cat jumped ${jumps} times and landed ${lands}, and stands ${fmt(s.y, 2)} m up`);
+  expect(!walk.events.includes("snap"), "the cat was left so far behind it was put beside the walker again");
+  // It falls behind as the walker sets off, and while it jumps the step; it soon catches up again.
+  expect(beforeStep < PET.follow + 1 && walk.furthest < PET.follow + 2.6, `at a walk the cat fell ${fmt(beforeStep, 2)} m behind before the step and ${fmt(walk.furthest, 2)} m in all`);
+  // Stopped: sitting just behind them along the way, facing them.
+  const behind = Math.hypot(s.x - walk.walker.x, s.z - walk.walker.z);
+  const facing = Math.abs(wrapAngle(Math.atan2(-(walk.walker.x - s.x), -(walk.walker.z - s.z)) - s.heading));
+  expect(pet.settled && Math.abs(behind - PET.rest) < 0.2 && facing < 0.15, `two and a half seconds after the walker stopped, just past the step, the cat is ${pet.settled ? "" : "not "}sitting, ${fmt(behind, 2)} m behind them (not ${PET.rest}) and turned ${fmt(facing * DEG)}° from them`);
+  const sat = { ...s };
+  walkCat(pet, ground, [[walk.walker.x, walk.walker.z]], 0, { rest: PET.loafAfter });
+  expect(s.idle > PET.loafAfter && s.x === sat.x && s.z === sat.z, `left ${PET.loafAfter} s, the cat has stood still ${fmt(s.idle, 1)} s and moved ${fmt(Math.hypot(s.x - sat.x, s.z - sat.z), 3)} m`);
+  // Turned back past it, round the corner and down the corridor at a run: it steps aside, lets them by, and comes
+  // after them, back down the step, never further behind than a run covers in a second, and soon caught up.
+  let nearest = Infinity;
+  const back = walkCat(pet, ground, [[10, -9], [0, -9], [0, 0]], WALK.run, { rest: 2, each: (walker) => (nearest = Math.min(nearest, Math.hypot(s.x - walker.x, s.z - walker.z))) });
+  const downs = back.events.filter((event) => event === "jump").length;
+  expect(downs === 1 && s.y === 0 && back.furthest < WALK.run && pet.settled, `back at a run the cat jumped down ${downs} times, fell ${fmt(back.furthest, 2)} m behind and ends ${pet.settled ? "" : "not "}sitting ${fmt(s.y, 2)} m up`);
+  expect(nearest > PET.clear - 0.05, `running back past the cat the walker came within ${fmt(nearest, 2)} m of it`);
+  // Turned round just after starting off, it does not first run on to where the walker turned.
+  const turn = new Pet();
+  let ran = -Infinity;
+  walkCat(turn, ground, [[0, 0], [0, -6], [0, 0]], WALK.walk, { rest: 1, each: () => (ran = Math.max(ran, -turn.state.z)) });
+  expect(ran < 6 - PET.rest + 0.3, `the walker turned back at 6 m, and the cat ran on to ${fmt(ran, 2)} m first`);
+  // Gone further off than PET.snap in a moment, the walker has the cat put beside them, as a Roblox pet is.
+  const open = (x, z) => (Math.abs(x) < 100 && Math.abs(z) < 100 ? 0 : null);
+  const lost = new Pet();
+  walkCat(lost, open, [[0, 0]], 0, { rest: 1 });
+  const far = walkCat(lost, open, [[0, 0], [PET.snap + 15, 0]], 1e6, { rest: 0.2 });
+  const off = Math.hypot(lost.state.x - PET.snap - 15, lost.state.z);
+  expect(far.events.includes("snap") && off < PET.rest + 0.2, `the walker went ${PET.snap + 15} m in a moment and the cat ${far.events.includes("snap") ? "was put" : "was not put"} beside them, ${fmt(off, 2)} m off`);
+  // A jump goes higher and takes longer the higher it is.
+  const low = jumpShape(0.3, 0.3);
+  const high = jumpShape(0.3, 0.9);
+  expect(high.time > low.time && high.lift > low.lift && low.lift > 0, `a jump 0.3 m up takes ${fmt(low.time, 2)} s and rises ${fmt(low.lift, 2)} m; 0.9 m up, ${fmt(high.time, 2)} s and ${fmt(high.lift, 2)} m`);
+  return `round the corner and up the step (one jump), at most ${fmt(beforeStep, 2)} m behind at a walk before the step and ${fmt(walk.furthest, 2)} m jumping it; sat ${fmt(behind, 2)} m behind, lay down after ${PET.loafAfter} s; back at a run ${fmt(back.furthest, 2)} m behind at most; put beside the walker when left far behind`;
+});
+
+check("The cat goes after a paper plane that lands near it, as the home page's cat goes after its yarn: it runs up, crouches while the plane slides to a stop, pounces onto it and bats at it, and comes back; it lets be a plane out of its reach, an old one, or one beyond a wall; it is petted only sitting or lying, and purrs until the walker walks off", () => {
+  // Open floor, with a wall across one side.
+  const ground = (x, z) => (Math.abs(x) > 20 || Math.abs(z) > 20 ? null : x >= 4 && x <= 5 && Math.abs(z) <= 3 ? null : 0);
+  const pet = new Pet();
+  const stand = walkCat(pet, ground, [[0, 0]], 0, { rest: 1 });
+  const s = pet.state;
+  expect(pet.settled, "standing a second beside the walker, the cat is not sitting");
+  // Petting: only sitting or lying, and the purring lasts until it is over or the walker walks off.
+  expect(pet.pet() && s.petting === PETTING.time && !pet.pet(), `petted, the cat purrs for ${fmt(s.petting, 1)} s, or could be petted again at once`);
+  // The walker bends down to stroke it for as long as it purrs, once turned to it; nobody joins in, and the chat cannot ask for it.
+  expect(EMOTE_LENGTH.pet === PETTING.time && STROKE.start > 0 && emotePose("pet", STROKE.start * 0.9, stillPose()).lean === 0 && !CATCHING.includes("pet") && !EMOTES.includes("pet"), `the walker strokes the cat ${EMOTE_LENGTH.pet} s while it purrs ${PETTING.time} s, or bends before turning to it, or others play it`);
+  walkCat(pet, ground, [[0, 0]], 0, { rest: 1 });
+  expect(Math.abs(s.petting - (PETTING.time - 1)) < 0.02 && pet.settled, `a second into being petted it has ${fmt(s.petting, 2)} s of purring left, ${pet.settled ? "sitting" : "not sitting"}`);
+  const walkOff = walkCat(pet, ground, [[0, 0], [0, -3]], WALK.walk);
+  expect(s.petting === 0 && s.speed > 0 && !pet.pet(), `the walker walked off and the cat ${s.petting > 0 ? "purrs on" : "stopped purring"}, going ${fmt(s.speed, 2)} m/s, ${pet.pet() ? "and could be petted on the move" : ""}`);
+  walkCat(pet, ground, [walkOff.walker.x === 0 ? [0, -3] : [0, -3]], 0, { rest: 1.2 });
+  // A plane lands 3 m off: chase, crouch, pounce, bat, back.
+  const planes = [];
+  const lands = (plane) => planes.push({ above: 0.02, resting: true, still: 0, ...plane });
+  const modes = [s.mode];
+  let caughtAt = null;
+  const watch = (plane) => () => {
+    for (const each of planes) each.still += STEP;
+    if (modes.at(-1) !== s.mode) modes.push(s.mode);
+    if (s.mode === "play" && caughtAt === null) caughtAt = Math.hypot(plane.x - s.x, plane.z - s.z);
+  };
+  lands({ id: 1, x: -2.8, y: 0.02, z: -4 });
+  walkCat(pet, ground, [[0, -3]], 0, { rest: 8, planes, each: watch(planes[0]) });
+  const order = modes.join(" > ");
+  expect(order === "follow > chase > stalk > pounce > play > back > follow", `after a plane landed the cat went ${order}`);
+  expect(caughtAt !== null && Math.abs(caughtAt - CHASE.short) < 0.02, `the cat came down ${fmt(caughtAt, 3)} m from the plane, not ${CHASE.short}`);
+  // One still sliding as it goes after it: it pounces where the plane stops, not where it came down.
+  planes.length = 0;
+  modes.length = 0;
+  modes.push(s.mode);
+  caughtAt = null;
+  const slider = { id: 2, x: 2, y: 0.02, z: -1.5, above: 0.02, resting: true, still: 0 };
+  planes.push(slider);
+  let slide = 1.6;
+  const watchSlide = watch(slider);
+  walkCat(pet, ground, [[0, -3]], 0, {
+    rest: 8,
+    planes,
+    each: () => {
+      slide = Math.max(0, slide - 2.2 * STEP);
+      slider.z += slide * STEP;
+      watchSlide();
+    },
+  });
+  expect(modes.includes("pounce") && caughtAt !== null && Math.abs(caughtAt - CHASE.short) < 0.03 && slide === 0, `a plane sliding to a stop: the cat went ${modes.join(" > ")} and came down ${fmt(caughtAt, 3)} m from where it stopped`);
+  // Let be: one up on something out of reach, one long down, one beyond the wall, one too far, and one seen already.
+  const ignored = [
+    { id: 3, x: -2, y: 0.7, z: -2, above: 0.02 },
+    { id: 4, x: -2, y: 0.02, z: -4, still: CHASE.fresh + 1 },
+    { id: 5, x: 6.5, y: 0.02, z: -1 },
+    { id: 6, x: -CHASE.reach - 1, y: 0.02, z: -3 },
+    { id: 1, x: -2.8, y: 0.02, z: -4 },
+  ];
+  for (const plane of ignored) {
+    planes.length = 0;
+    lands(plane);
+    walkCat(pet, ground, [[0, -3]], 0, { rest: 2, planes, each: () => expect(s.mode === "follow", `the cat went after plane ${plane.id}, which it should let be`) });
+  }
+  // One taken away as the cat runs to it: back to the walker.
+  planes.length = 0;
+  modes.length = 0;
+  modes.push(s.mode);
+  lands({ id: 7, x: 3, y: 0.02, z: -3 });
+  walkCat(pet, ground, [[0, -3]], 0, {
+    rest: 4,
+    planes,
+    each: () => {
+      if (s.mode === "chase" && planes.length && s.doing > 0.2) planes.length = 0;
+      if (modes.at(-1) !== s.mode) modes.push(s.mode);
+    },
+  });
+  expect(modes.join(" > ") === "follow > chase > back > follow" && pet.settled, `a plane gone as the cat ran to it: it went ${modes.join(" > ")}`);
+  // What people near it say about it fits a bubble.
+  expect(CAT_REACTIONS.lines.length >= 3 && CAT_REACTIONS.lines.every((line) => line.length > 0 && line.length <= 40) && new Set(CAT_REACTIONS.lines).size === CAT_REACTIONS.lines.length, "what people say of the cat is missing, too long for a bubble, or said twice");
+  expect(clearLine(ground, 0, 0, 0, 3, 0) && !clearLine(ground, 0, 0, 0, 6, 0), "a straight line over the floor is not told from one through a wall");
+  return `petted only sitting, purring ${PETTING.time} s or until the walker walks off; a plane 3 m off: ${order}, coming down ${fmt(caughtAt, 3)} m from it; a sliding plane followed to where it stopped; five planes let be as they should`;
+});
+
+check("At Zhangjiajie's gate the cat follows the whole visit, walked and run: on the floor and on top of what it stands on all the way, never inside anything, never left far behind, and sitting by the walker at the booth and the plane", () => {
+  const route = createWalk();
+  const ground = walkingGround(route);
+  const results = [];
+  for (const run of [false, true]) {
+    const pet = new Pet();
+    const walker = { x: 0, z: 0, ground: 0, speed: 0, heading: 0 };
+    const seen = (state) => {
+      walker.x = state.x;
+      walker.z = state.z;
+      walker.ground = state.ground;
+      walker.speed = state.speed;
+      walker.heading = state.heading;
+      return walker;
+    };
+    let furthest = 0;
+    let jumps = 0;
+    let snaps = 0;
+    let sat = 0;
+    const stepPet = (state) => {
+      pet.step(STEP, seen(state), ground, [], WALK.height);
+      const s = pet.state;
+      for (const event of pet.events) {
+        if (event === "jump") jumps++;
+        if (event === "snap") snaps++;
+      }
+      if (s.leap === null) {
+        const under = ground(s.x, s.z);
+        expect(under !== null && Math.abs(under - s.y) < 1e-6, `${run ? "running" : "walking"}, the cat stood at ${fmt(s.x, 2)}, ${fmt(s.y, 2)}, ${fmt(s.z, 2)}, where the ground is ${under === null ? "missing" : `at ${fmt(under, 2)}`}`);
+      }
+      furthest = Math.max(furthest, Math.hypot(s.x - state.x, s.z - state.z));
+    };
+    walkTheVisit(route, run, 4, {
+      each: (state) => stepPet(state),
+      reached: (leg, state) => {
+        const still = { ...state, speed: 0 };
+        for (let i = 0; i < 1.5 / STEP; i++) stepPet(still);
+        if (pet.settled) sat++;
+      },
+    });
+    expect(snaps === 0, `${run ? "running" : "walking"} the visit, the cat was left so far behind it was put beside the walker ${snaps} times`);
+    expect(furthest < (run ? 6 : 4), `${run ? "running" : "walking"} the visit, the cat fell ${fmt(furthest, 2)} m behind`);
+    expect(sat === 2, `${run ? "running" : "walking"}, the cat sat by the walker at ${sat} of the booth and the plane`);
+    results.push(`${run ? "run" : "walked"}: at most ${fmt(furthest, 2)} m behind, ${jumps} jumps`);
+  }
+  return results.join("; ");
 });
 
 check("The same keys give exactly the same walk", () => {
