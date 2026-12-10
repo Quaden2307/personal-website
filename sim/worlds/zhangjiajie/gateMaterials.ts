@@ -368,7 +368,9 @@ export function createPavingMaterial(sky: Sky, grain: THREE.Texture): THREE.Mesh
 
 /**
  * The stairs: every step a row of long stones, its front edge worn pale and the back of its tread dark
- * where it meets the next riser; a riser is darker under the step's edge above it and at its foot.
+ * where it meets the next riser; a riser is darker under the step's edge above it and at its foot. Toward the walls
+ * either side, where few feet go, the stone is damp and moss grows in its joints and in the back of the treads, as on
+ * the paving (see DAMP).
  */
 export function createStepsMaterial(sky: Sky, grain: THREE.Texture): THREE.MeshStandardNodeMaterial {
   const material = new THREE.MeshStandardNodeMaterial({ metalness: 0, roughness: 0.84 });
@@ -395,7 +397,10 @@ export function createStepsMaterial(sky: Sky, grain: THREE.Texture): THREE.MeshS
   const tint = mix(vec3(1, 1, 1), PATH_TINT, path.mul(mix(float(1), float(0.5), riser)));
   const { speckle, pits, clouds } = grainAt(grain, onFace());
   const grained = speckle.mul(0.2).add(clouds.mul(0.14)).add(1).mul(pits.mul(-0.22).add(1));
-  const colour = tone.mul(tint).mul(each.mul(0.18).add(0.91).add(mottle(pixel))).mul(grained).mul(shade).mul(joint.mul(-0.45).add(1));
+  const laid = tone.mul(tint).mul(each.mul(0.18).add(0.91).add(mottle(pixel))).mul(grained).mul(shade).mul(joint.mul(-0.45).add(1));
+  const damp = float(1).sub(smoothstep(0.0, DAMP.reach, float(STAIRS.halfWidth).sub(abs(x))));
+  const mossy = max(joint, corner.mul(fine).mul(riser.oneMinus()).mul(0.7)).mul(damp.mul(DAMP.edge).add(DAMP.anywhere)).mul(path.oneMinus());
+  const colour = mix(laid.mul(damp.mul(-DAMP.dark).add(1)).mul(mix(vec3(1, 1, 1), DAMP.tint, damp)), MOSS, mossy);
   material.colorNode = colour;
   material.normalNode = bumpNormal(speckle.mul(RELIEF.grain).sub(pits.mul(RELIEF.pit)).sub(joint.mul(RELIEF.joint)));
   lightPassage(material, colour, skyShine(sky, mix(float(0.14), float(0.26), path).mul(joint.oneMinus())));
