@@ -309,6 +309,8 @@ const createWorld: WorldFactory = () => {
         castShadow: shadowSize > 0,
         random: ctx.rng("zhangjiajie/crowns"),
         noise: sceneryNoise,
+        // Near the gate the trees sway in its breeze.
+        sway: gate?.treeSway,
       });
       owned.push(crowns);
       scene.add(crowns.group);

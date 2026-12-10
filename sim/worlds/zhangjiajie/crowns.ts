@@ -337,6 +337,13 @@ class CellList {
   }
 }
 
+/**
+ * How far the wind has moved a point of a crown, in the world: `foot` is where the tree stands, `height` the crown's
+ * height, metres, and `share` how far up it the point is, from 0 at its foot to 1 at its top (see TreeSway in
+ * gateBreeze.ts, which moves the crowns near the gate).
+ */
+export type CrownSway = (foot: THREE.Node<"vec3">, height: FloatNode, share: FloatNode) => THREE.Node<"vec3">;
+
 export class CrownField {
   readonly group = new THREE.Group();
   /** The crown map (see CrownMap) as a texture: ground less MAP_BASE, growth, foot less MAP_BASE and spread in red, green, blue and alpha. */
@@ -368,6 +375,8 @@ export class CrownField {
   private readonly right = uniform(new THREE.Vector3(1, 0, 0));
   private readonly up = uniform(new THREE.Vector3(0, 1, 0));
   private leafTexture: THREE.DataTexture | null = null;
+  /** How the wind moves the crowns, if it does: the domes and the cards of leaves on them alike, so that the leaves stay on their crowns. */
+  private readonly sway: CrownSway | undefined;
   /** The painted crowns' table (see paintedCrownTable), made when the ground first asks for them. */
   private paintedTable: THREE.DataTexture | null = null;
 
@@ -377,15 +386,17 @@ export class CrownField {
    * @param light      The light on the scenery.
    * @param detail     false draws only the simple crowns, and only out to NEAR (for the lowest quality).
    * @param castShadow Whether the crowns within NEAR throw shadows (when the sun casts them at all).
+   * @param sway       How the wind moves the crowns, where it does (see CrownSway); without it they stand still.
    */
   constructor(
     map: CrownMap,
     sun: { direction: THREE.Vector3; color: THREE.Color },
     light: SceneLight,
     /** `noise` is the scenery's noise volumes, which the crowns' skin takes (see createCanopyMaterial). */
-    options: { detail: boolean; sprays: boolean; castShadow: boolean; random: () => number; noise: SceneryNoise },
+    options: { detail: boolean; sprays: boolean; castShadow: boolean; random: () => number; noise: SceneryNoise; sway?: CrownSway },
   ) {
     const { detail, castShadow } = options;
+    this.sway = options.sway;
     const texture = new THREE.DataTexture(map.data, MAP_SIZE, MAP_SIZE, THREE.RGBAFormat, THREE.HalfFloatType);
     texture.minFilter = THREE.LinearFilter;
     texture.magFilter = THREE.LinearFilter;
@@ -581,13 +592,15 @@ export class CrownField {
     const below = texture(this.map, flat.xz.add(MAP_HALF).div(2 * MAP_HALF)).level(float(0)).r.add(MAP_BASE - SINK - 0.5);
     const skirt = unit.y.lessThan(-0.2).and(keep.greaterThan(0));
     const drop = skirt.select(min(flat.y, below).sub(flat.y), float(0));
+    // In the wind the crown leans, its top furthest and its foot not at all (as the cards on it do, in sprayNodes).
+    const swayed = this.sway ? flat.add(this.sway(foot, stretch.y.mul(crown.grow), max(level, 0))) : flat;
     const position = Fn(() => {
       // Normals: the dome's take the inverse of the stretch; the cone's lean out by its slope.
       const domeNormal = normalGeometry.div(stretch);
       const coneNormal = vec3(out.x.mul(stretch.y), stretch.x, out.y.mul(stretch.y));
       const n = normalize(conifer.select(coneNormal, domeNormal));
       normalLocal.assign(vec3(n.x.mul(c).add(n.z.mul(s)), n.y, n.z.mul(c).sub(n.x.mul(s))));
-      return flat.add(vec3(0, drop, 0));
+      return swayed.add(vec3(0, drop, 0));
     })();
     // The skin is laid out on the skirt where it hangs, not where it would be without the drop,
     // or its clumps are drawn out into streaks down the skirt.
@@ -693,6 +706,8 @@ export class CrownField {
     const occlusion = hang.select(mix(float(0.3), float(0.12), drop), smoothstep(-0.15, 0.85, height).mul(0.75).add(0.1)).mul(clumpLight);
     const stand = forestShade(centre);
     const tone = clamp(crown.hue.mul(0.75).add(stand.mul(0.25)).add(clumpRandom(2).sub(0.5).mul(0.14)).add(random(3).sub(0.5).mul(0.1)).sub(0.05), 0, 1);
+    // In the wind each card goes with the crown under it (see crownNodes); those hanging on the skirt stay put.
+    if (this.sway) centre = centre.add(this.sway(foot, stretch.y.mul(crown.grow), hang.select(float(0), height)));
     return { centre, normal: worldNormal, width, spin: random(4).mul(Math.PI * 2), tone, occlusion, seed };
   }
 

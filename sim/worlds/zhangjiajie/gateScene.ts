@@ -14,6 +14,7 @@ import { createGateLife, joined as joinedGeometry, painted } from "./gateLife";
 import { createGateMonkeys, type GatePlane } from "./gateMonkeys";
 import { createGateStone } from "./gateStone";
 import { createGateUndergrowth } from "./gateUndergrowth";
+import { createTreeSway, type TreeSway } from "./gateBreeze";
 import { GateVisitors } from "./gateVisitors";
 import { buildGate } from "./gateMasonry";
 import { createFigureMaterial, createGrain, createMultiplyMaterial, createPavingMaterial, createRoofMaterial, createStepsMaterial, createTimberMaterial, createWallMaterial, offerStudy } from "./gateMaterials";
@@ -147,6 +148,8 @@ export interface GateScene {
   update(time: number, camera: THREE.PerspectiveCamera): void;
   /** The walker offers incense at the censer: three lit sticks go into its ash (WalkToPlane.incense). */
   lightIncense(): void;
+  /** How the breeze at the gate moves the trees round it, for the forest's crowns (CrownField in crowns.ts). */
+  readonly treeSway: TreeSway;
   dispose(): void;
 }
 
@@ -735,6 +738,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
 
   return {
     group,
+    treeSway: createTreeSway(life.clock),
     shade(collision, ceiling) {
       // The colour shade takes on under the sky, against ground in full sun (as the walker's shadow has it).
       const { sun, ambient } = options;
