@@ -861,8 +861,12 @@
   top: 3.3rem;
 }
 
-/* A narrow window has no room beside the buttons at the top right: the bar goes under them. */
+/*
+ * A narrow window, such as a phone held upright, has no room beside the buttons at the top right: the ticket goes
+ * under them, the bar under it, and the card of an envelope just found drops in below the ticket.
+ */
 @media (max-width: 40rem) {
+  .ticket,
   .chat,
   .chatNote {
     top: 3.3rem;
@@ -871,6 +875,10 @@
   .ticket[data-on="true"] ~ .chat,
   .ticket[data-on="true"] ~ .chatNote {
     top: 5.8rem;
+  }
+
+  .ticket[data-on="true"] ~ .found {
+    top: clamp(5.8rem, 11vh, 6.5rem);
   }
 }
 
