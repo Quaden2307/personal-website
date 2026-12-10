@@ -4,6 +4,8 @@ import {
   BENCH,
   BENCHES,
   BOOTH,
+  CHESS,
+  CHESS_ALONG,
   BOOTH_HEIGHT,
   BOOTH_ROOF,
   CENSER,
@@ -502,9 +504,10 @@ function hull(points: readonly (readonly [number, number])[]): [number, number][
  * close together, as one sheet, so that where two shadows overlap the ground is no darker. The shade is worked out
  * on a grid SHADOW_STEP apart from how far inside the shadow of each caster each point lies: the shadow of the
  * caster's outline at every height it stands through, cast away from the light. Its edge is soft, the softer the
- * higher the caster. `keep` (0 to 1) takes it out where something else already shades the ground.
+ * higher the caster. `keep` (0 to 1) takes it out where something else already shades the ground. The sheet lies
+ * `lift` over the ground: under small things, less than they stand tall.
  */
-function groundShadow(shadows: ShadowBuilder, light: GateLight, ground: number, casters: readonly Caster[], keep: (x: number, z: number) => number = () => 1): void {
+function groundShadow(shadows: ShadowBuilder, light: GateLight, ground: number, casters: readonly Caster[], keep: (x: number, z: number) => number = () => 1, lift = SHADOW_LIFT): void {
   const level = Math.hypot(light.x, light.z);
   if (level < 1e-4 || light.y < 0.05 || casters.length === 0) return;
   // Where on the ground the shadow of a point a metre up falls, from under it.
@@ -575,7 +578,7 @@ function groundShadow(shadows: ShadowBuilder, light: GateLight, ground: number, 
   const rows = Math.ceil((Math.max(...cast.map((each) => each.z1)) - z0) / SHADOW_STEP);
   const shade = new Float32Array((columns + 1) * (rows + 1));
   for (let j = 0; j <= rows; j++) for (let i = 0; i <= columns; i++) shade[j * (columns + 1) + i] = shadeAt(x0 + i * SHADOW_STEP, z0 + j * SHADOW_STEP);
-  shadows.grid(columns, rows, (i, j) => [x0 + i * SHADOW_STEP, ground + SHADOW_LIFT, z0 + j * SHADOW_STEP], shade);
+  shadows.grid(columns, rows, (i, j) => [x0 + i * SHADOW_STEP, ground + lift, z0 + j * SHADOW_STEP], shade);
 }
 
 const coursed: Skin = (along, y, top) => [WALL.coursed, along, y, top];
@@ -1486,19 +1489,24 @@ function buildPavilion(parts: GateParts, shadows: ShadowBuilder, light: GateLigh
     ],
     sunlit,
   );
-  // At the table where someone sits over tea, a tea set; its shadows on the table's top are kept out of the roof's
-  // there as on the base, looked for from the table's top.
-  const drinker = PEOPLE.find((person) => person.sits !== undefined && Math.abs(person.x - x) < half && Math.abs(person.z - z) < half);
-  if (drinker) {
-    const top = base + TABLE_HEIGHT;
-    const sunlitOnTable = (px: number, pz: number) => {
-      let shaded = 0;
-      for (const [oi, oj] of ROOF_SCAN.looks) if (roofShades(px + oi * ROOF_SCAN.lattice, pz + oj * ROOF_SCAN.lattice, top)) shaded++;
-      return 1 - shaded / ROOF_SCAN.looks.length;
-    };
-    teaSet(parts.timber, shadows, light, x, z, top, Math.atan2(drinker.z - z, drinker.x - x), sunlitOnTable);
+  // On the table, what stands on it casts its shadow kept out of the roof's there as on the base, looked for from the
+  // table's top: a tea set where someone sits over tea, and the board where a game of chess is under way
+  // (gateChess.ts).
+  const tableTop = base + TABLE_HEIGHT;
+  const sunlitOnTable = (px: number, pz: number) => {
+    let shaded = 0;
+    for (const [oi, oj] of ROOF_SCAN.looks) if (roofShades(px + oi * ROOF_SCAN.lattice, pz + oj * ROOF_SCAN.lattice, tableTop)) shaded++;
+    return 1 - shaded / ROOF_SCAN.looks.length;
+  };
+  const drinker = PEOPLE.find((person) => person.sits !== undefined && Math.abs(person.x - x) < half && Math.abs(person.z - z) < half && !isChessPlayer(person.sits));
+  if (drinker) teaSet(parts.timber, shadows, light, x, z, tableTop, Math.atan2(drinker.z - z, drinker.x - x), sunlitOnTable);
+  if (PAVILIONS[CHESS.pavilion].x === x && PAVILIONS[CHESS.pavilion].z === z) {
+    groundShadow(shadows, light, tableTop, [{ x, z, low: 0, high: CHESS.thick, along: CHESS_ALONG, half: CHESS.long, depth: CHESS.half }], sunlitOnTable, 0.004);
   }
 }
+
+/** Whether the stool `seat` (STOOLS) is one of the chess players' (CHESS). */
+const isChessPlayer = (seat: number) => seat === CHESS.red || seat === CHESS.black;
 
 /**
  * The tea set on a pavilion's table, as for gongfu tea, sizes in metres: a dark wooden tray (`tray`, half its length
@@ -1683,19 +1691,30 @@ function teaSet(timber: Builder, shadows: ShadowBuilder, light: GateLight, x: nu
   const fill = cupInside(TEA.poured.fill);
   timber.lathe(poured[0], top, poured[1], [[fill, TEA.poured.fill], [0, TEA.poured.fill]], 20, TEA_COLOUR, () => [TIMBER.plain, 0, 0, TEA_ROUGH.tea]);
 
-  // Their shadows on the table: the tray's, and the pot's and cups' on the tray as if on the table's top (they stand
-  // a little over it, too little to tell).
+  // Their shadows: the tray's and the poured cup's on the table, and the pot's and the other cups' on the tray, kept
+  // to the tray.
   groundShadow(
     shadows,
     light,
     top,
     [
       { x: trayX, z: trayZ, low: 0, high: height + 0.006, along: [ax, az], half, depth },
-      { x: px, z: pz, low: height, high: height + 0.07, radius: 0.058 },
-      { x: px, z: pz, low: height + 0.07, high: height + 0.09, radius: 0.012 },
-      ...cups.map(([cx, cz, cy]): Caster => ({ x: cx, z: cz, low: cy - top, high: cy - top + 0.034, radius: 0.022 })),
+      { x: poured[0], z: poured[1], low: 0, high: 0.034, radius: 0.022 },
     ],
     sunlit,
+  );
+  const onTray = (qx: number, qz: number) => Math.abs((qx - trayX) * ax + (qz - trayZ) * az) < half - 0.004 && Math.abs((qx - trayX) * ox + (qz - trayZ) * oz) < depth - 0.004;
+  groundShadow(
+    shadows,
+    light,
+    trayTop,
+    [
+      { x: px, z: pz, low: 0, high: 0.07, radius: 0.058 },
+      { x: px, z: pz, low: 0.07, high: 0.093, radius: 0.012 },
+      ...cups.slice(0, -1).map(([cx, cz]): Caster => ({ x: cx, z: cz, low: 0, high: 0.034, radius: 0.022 })),
+    ],
+    (qx, qz) => (onTray(qx, qz) ? sunlit(qx, qz) : 0),
+    0.002,
   );
 }
 

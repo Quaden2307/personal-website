@@ -10,6 +10,7 @@ import { BOOTH, CENTRE, feetOf, FLOOR, gust, HEADING, PAVILIONS, PEOPLE, PERSON_
 import { createGateBells } from "./gateBells";
 import { butterfliesSeen, createButterflies } from "./gateButterflies";
 import { createGateCenser } from "./gateCenser";
+import { createGateChess } from "./gateChess";
 import { createGateFalls } from "./gateFalls";
 import { createGateLanterns } from "./gateLanterns";
 import { createGateLeaves } from "./gateLeaves";
@@ -218,6 +219,10 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   const bells = createGateBells();
   group.add(bells.group);
   owned.push(bells);
+  // A game of Chinese chess on the table in the right pavilion, between the two playing it.
+  const chess = createGateChess();
+  group.add(chess.mesh);
+  owned.push(chess);
 
   // The shadows of the lantern posts and the pavilions' columns, drawn on the paving (see gateMasonry.ts).
   const shadeTint = uniform(new THREE.Color(0.42, 0.46, 0.56));

@@ -206,6 +206,21 @@ export const STOOLS: readonly { x: number; z: number; facing: number }[] = PAVIL
 export const BENCH = { halfLength: 0.85, halfDepth: 0.21, height: 0.38, back: 0.55 } as const;
 export const BENCHES: readonly { x: number; z: number; facing: number }[] = [-12, 12].map((x) => ({ x, z: PLAZA.south - 0.3 - 0.1 - BENCH.back - BENCH.halfDepth, facing: 0 }));
 
+/**
+ * A game of Chinese chess (xiangqi) under way on the stone table of PAVILIONS[`pavilion`] (gateChess.ts), between two
+ * players on its stools `red` and `black` (STOOLS), each with their pieces before them. The wooden board is `half`
+ * metres either side of the line between them and `long` metres either side of its middle along it, `thick` thick,
+ * its lines `square` metres apart; a piece is `piece` round and `tall` tall.
+ */
+export const CHESS = { pavilion: 1, red: 4, black: 6, half: 0.205, long: 0.225, thick: 0.016, square: 0.042, piece: 0.0185, tall: 0.012 } as const;
+/** Along the chess board, from the red player's stool toward the black's: a unit direction in the gate's frame. Across it, (-z, x) of this, is to red's right. */
+export const CHESS_ALONG: readonly [number, number] = (() => {
+  const red = STOOLS[CHESS.red];
+  const black = STOOLS[CHESS.black];
+  const length = Math.hypot(black.x - red.x, black.z - red.z);
+  return [(black.x - red.x) / length, (black.z - red.z) / length];
+})();
+
 /** How high the booth's walls stand above the plaza, and a pavilion's columns above its base, metres. */
 export const BOOTH_HEIGHT = 2.95;
 export const PAVILION_HEIGHT = 2.45;
@@ -451,6 +466,8 @@ const onStep = (flight: number, step: number) => PLAZA.north - (flight - 1) * (F
 const LANDING_Z = PLAZA.north - FLIGHT_RUN - STAIRS.landing / 2;
 /** The stool the tea-drinker at the left pavilion's table sits on (STOOLS): its outer corner on the plaza's side. */
 const TEA_STOOL = 1;
+/** How far from the middle of the chess players' table their onlooker stands, on the side away from the plaza's middle, metres: between two stools. */
+const ONLOOKER = 1.25;
 
 /**
  * Questions that may be asked in any order: each answer offers those not yet asked, and the last ends the
@@ -618,6 +635,34 @@ export const PEOPLE: readonly Person[] = [
       },
     },
   },
+  // Two old friends at a game of Chinese chess in the right pavilion (CHESS), and a neighbour standing by who cannot
+  // help telling them what to do.
+  {
+    x: STOOLS[CHESS.red].x,
+    z: STOOLS[CHESS.red].z,
+    facing: STOOLS[CHESS.red].facing,
+    sits: CHESS.red,
+    size: 0.96,
+    colour: [0.5, 0.36, 0.25],
+    says: { lines: ["Check!", "Your move, old friend."], reach: 4 },
+  },
+  {
+    x: STOOLS[CHESS.black].x,
+    z: STOOLS[CHESS.black].z,
+    facing: STOOLS[CHESS.black].facing,
+    sits: CHESS.black,
+    size: 0.94,
+    colour: [0.3, 0.37, 0.47],
+    says: { lines: ["Not so fast!", "Hmm... let me think."], reach: 4, after: 1.6 },
+  },
+  {
+    x: PAVILIONS[CHESS.pavilion].x + ONLOOKER,
+    z: PAVILIONS[CHESS.pavilion].z,
+    facing: Math.PI / 2,
+    size: 0.99,
+    colour: [0.3, 0.42, 0.32],
+    says: { lines: ["Move the horse!", "I'd push the cannon."], reach: 4, after: 3.2 },
+  },
 ];
 
 /** Height of a person's feet in the gate's frame: what they stand on, and in the booth its floor. */
@@ -726,10 +771,20 @@ function onPlane(x: number, z: number): boolean {
   return (Math.abs(x) < 5.7 && Math.abs(along + 0.1) < 1.2) || (Math.abs(x) < 1.05 && along > -4.2 && along < 5.2) || (Math.abs(x) < 2.05 && along > 3.8 && along < 5.2);
 }
 
+/** Whether (x, z) in the gate's frame is over the chess board on its table (CHESS). */
+function onBoard(x: number, z: number): boolean {
+  const pavilion = PAVILIONS[CHESS.pavilion];
+  const dx = x - pavilion.x;
+  const dz = z - pavilion.z;
+  const along = dx * CHESS_ALONG[0] + dz * CHESS_ALONG[1];
+  const across = dz * CHESS_ALONG[0] - dx * CHESS_ALONG[1];
+  return Math.abs(across) < CHESS.half && Math.abs(along) < CHESS.long;
+}
+
 /**
  * What stands at (x, z) in the gate's frame, where the walker may not stand on the floor: null for nothing,
  * Infinity for something too tall to get on top of (the booth, the stone, the censer, a pavilion's column), or else the height of the
- * top of what stands there, the highest where two meet: a pavilion's table, a stone lantern, a person's head.
+ * top of what stands there, the highest where two meet: a pavilion's table, the chess board on one, a stone lantern, a person's head.
  * Each is taken out of the floor a little wider than it is (the walker's own half-width is the walking code's
  * affair), and its top is taken to be level across all of that: the walker, half a metre across at the feet,
  * stands as high as the highest of what is under them, the tip of a lantern's cap or the top of a head.
@@ -746,6 +801,8 @@ function standing(x: number, z: number): number | null {
     for (const cx of [-1, 1]) for (const cz of [-1, 1]) if (Math.hypot(x - (p.x + cx * (p.half - 0.25)), z - (p.z + cz * (p.half - 0.25))) < 0.45) return Infinity;
     if (Math.hypot(x - p.x, z - p.z) < TABLE_RADIUS + 0.1) reach(PLAZA.y + PAVILION_BASE.height + TABLE_HEIGHT);
   }
+  // The chess board stands its thickness proud of its table; a walker up there stands on it, among the pieces.
+  if (onBoard(x, z)) reach(PLAZA.y + PAVILION_BASE.height + TABLE_HEIGHT + CHESS.thick);
   // A seat is taken out of the floor only a hair wider than it is, so that a walker coming up to it touches it and sits.
   for (const stool of STOOLS) {
     if (Math.hypot(x - stool.x, z - stool.z) < STOOL.bulge + SEAT_EDGE) reach(PLAZA.y + PAVILION_BASE.height + STOOL.height);
