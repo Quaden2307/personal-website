@@ -1,7 +1,8 @@
 /**
  * The tools in the walker's backpack as they are drawn (sim/walk/backpack.ts): a paper dart folded from a sheet of
  * white paper, and the ticket, a card with a red stub. The walker holds them (walker.ts), and paper planes thrown
- * fly as the same dart (paperPlaneView.ts).
+ * fly as the same dart (paperPlaneView.ts). Besides those, the three lit sticks of incense the walker holds up while
+ * offering them at a burner.
  *
  * Each faces -Z with +Y up, like the vehicles and the figures, its middle at its origin.
  */
@@ -69,5 +70,39 @@ export function createTicketModel(owned: { dispose(): void }[]): THREE.Group {
   const stub = new THREE.Mesh(keep(new THREE.BoxGeometry(0.035, 0.075, 0.0042)), keep(new THREE.MeshStandardNodeMaterial({ color: STUB_COLOUR, roughness: 0.75, metalness: 0 })));
   stub.position.x = -0.0575;
   group.add(card, stub);
+  return group;
+}
+
+/**
+ * Three sticks of incense, lit, as the walker holds them up to offer them: each a red stem and brown incense above
+ * it, coloured as the sticks burning in the gate's censer, with an ember at its tip that glows by itself (an unlit
+ * material, so it shows as bright in shade as in sun). The sticks stand side by side and fan out a little, their feet
+ * together at the origin, where the hand holds them, and their tips INCENSE_STICK.length above it. They are thicker
+ * than real ones, as everything the cone-and-ball figure holds is, so that they show from behind the walker.
+ */
+export const INCENSE_STICK = { length: 0.25, stem: 0.07, radius: 0.0045, ember: 0.0075, apart: 0.013, fan: 0.07 } as const;
+
+export function createIncenseModel(owned: { dispose(): void }[]): THREE.Group {
+  const keep = <T extends { dispose(): void }>(thing: T): T => {
+    owned.push(thing);
+    return thing;
+  };
+  const { length, stem, radius, ember, apart, fan } = INCENSE_STICK;
+  const linear = (r: number, g: number, b: number) => new THREE.Color().setRGB(r, g, b, THREE.LinearSRGBColorSpace);
+  const stemMaterial = keep(new THREE.MeshStandardNodeMaterial({ color: linear(0.36, 0.022, 0.016), roughness: 0.7, metalness: 0 }));
+  const incenseMaterial = keep(new THREE.MeshStandardNodeMaterial({ color: linear(0.16, 0.085, 0.04), roughness: 0.95, metalness: 0 }));
+  const emberMaterial = keep(new THREE.MeshBasicNodeMaterial({ color: linear(1, 0.32, 0.06) }));
+  const stemShape = keep(new THREE.CylinderGeometry(radius, radius, stem, 6).translate(0, stem / 2, 0));
+  const incenseShape = keep(new THREE.CylinderGeometry(radius * 1.1, radius * 1.1, length - stem, 6).translate(0, stem + (length - stem) / 2, 0));
+  const emberShape = keep(new THREE.SphereGeometry(ember, 10, 6).translate(0, length, 0));
+  const group = new THREE.Group();
+  group.name = "incense";
+  for (const side of [-1, 0, 1]) {
+    const stick = new THREE.Group();
+    stick.position.x = side * apart;
+    stick.rotation.z = -side * fan;
+    stick.add(new THREE.Mesh(stemShape, stemMaterial), new THREE.Mesh(incenseShape, incenseMaterial), new THREE.Mesh(emberShape, emberMaterial));
+    group.add(stick);
+  }
   return group;
 }

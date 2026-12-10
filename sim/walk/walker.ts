@@ -36,7 +36,8 @@ import { drawFace, FACE_BOX } from "./faces";
 import { createFigure, FIGURE, type FigureColours } from "./figure";
 import { createHat, type Hat } from "./hats";
 import { WALK } from "./motion";
-import { createPaperPlaneGeometry, createTicketModel, PAPER_COLOUR, PAPER_ROUGHNESS } from "./toolModels";
+import { IncenseSmoke } from "./incenseSmoke";
+import { createIncenseModel, createPaperPlaneGeometry, createTicketModel, INCENSE_STICK, PAPER_COLOUR, PAPER_ROUGHNESS } from "./toolModels";
 
 /** The walker's colours: a red body and a cream head, so they stand out among the people on the plaza. */
 export const WALKER_COLOURS: FigureColours = { body: 0xd4503a, head: 0xf5e6d0 };
@@ -132,6 +133,16 @@ const HOLD_EYES = { x: 0.26, y: 0.7, z: -0.8 } as const;
 const HAND_RADIUS = 0.055;
 /** Where the hand holds the ticket up to show it: in front of the face, a little to the right. */
 const SHOW_AT = { x: 0.12, y: 0.98, z: -0.36 } as const;
+/**
+ * Where the hand holds up the sticks of an offering of incense (`offer`): in the middle, in front of the face, the
+ * sticks standing up before the eyes, as incense is raised level with the brows to bow with it; their smoke then
+ * rises over the head, where it shows from behind. Through the walker's own eyes, low in the middle of the view.
+ * Raising them takes OFFER_RAISE and lowering the hand again once they are planted OFFER_LOWER (s).
+ */
+const OFFER_AT = { x: 0, y: 0.86, z: -0.34 } as const;
+const OFFER_EYES = { x: 0.04, y: 0.6, z: -0.62 } as const;
+const OFFER_RAISE = 0.3;
+const OFFER_LOWER = 0.25;
 /** Showing the ticket: how long it is held up, and how long raising it and lowering it again take (s). */
 const SHOW_TIME = 1.4;
 const SHOW_RAISE = 0.18;
@@ -234,13 +245,25 @@ export class Walker {
   private readonly tools = new THREE.Group();
   private readonly heldPlane: THREE.Mesh;
   private readonly heldTicket: THREE.Group;
+  private readonly heldIncense: THREE.Group;
   private readonly toolsOwned: { dispose(): void }[] = [];
   private holding: ToolId | null = null;
+  /** Seconds since sticks of incense were raised to offer (`offer`), or null with none in the hand; and seconds since the last were planted. */
+  private offering: number | null = null;
+  private sincePlanted = Infinity;
+  /** The smoke off the sticks' tips, and where the tips are: in the tools' own frame, and in the world this frame. */
+  private readonly smoke = new IncenseSmoke(3);
+  private readonly tipsHeld: THREE.Vector3[] = [];
+  private readonly tips = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  /** The tools are drawn this frame only to be made ready (`unready`). */
+  private warmingTools = false;
   /** Seconds since the last throw (the flick, then the next plane coming into the hand), and into showing the ticket, or null. */
   private sinceThrow = Infinity;
   private showing: number | null = null;
   private readonly handLocal = new THREE.Vector3();
   private readonly showAt = new THREE.Vector3(SHOW_AT.x, SHOW_AT.y, SHOW_AT.z);
+  private readonly offerAt = new THREE.Vector3(OFFER_AT.x, OFFER_AT.y, OFFER_AT.z);
+  private readonly offerEyes = new THREE.Vector3(OFFER_EYES.x, OFFER_EYES.y, OFFER_EYES.z);
   private readonly toolMatrix = new THREE.Matrix4();
   private readonly offsetMatrix = new THREE.Matrix4();
   private readonly unitScale = new THREE.Vector3(1, 1, 1);
@@ -290,10 +313,18 @@ export class Walker {
     this.heldPlane.rotation.x = PLANE_ON_HAND.tilt;
     this.heldTicket = createTicketModel(this.toolsOwned);
     this.heldTicket.position.set(0, HAND_RADIUS + 0.03, -0.01);
+    // The sticks' feet just below the middle of the hand, so that it closes round their stems.
+    this.heldIncense = createIncenseModel(this.toolsOwned);
+    this.heldIncense.position.set(0, -0.035, -0.012);
+    // Each stick's tip in the tools' frame: the sticks fan out from their feet (toolModels.ts).
+    const { length, apart, fan } = INCENSE_STICK;
+    for (const side of [-1, 0, 1]) {
+      this.tipsHeld.push(this.heldIncense.position.clone().add(new THREE.Vector3(side * apart + length * Math.sin(side * fan), length * Math.cos(fan * side), 0)));
+    }
     this.tools.name = "walker tools";
     this.tools.matrixAutoUpdate = false;
     this.tools.visible = false;
-    this.tools.add(this.heldPlane, this.heldTicket);
+    this.tools.add(this.heldPlane, this.heldTicket, this.heldIncense);
     this.tools.traverse((part) => {
       const lit = (part as THREE.Mesh).material as THREE.MeshStandardNodeMaterial | undefined;
       if (!lit?.isMeshStandardNodeMaterial) return;
@@ -302,7 +333,12 @@ export class Walker {
       (part as THREE.Mesh).receiveShadow = true;
     });
     this.object.add(this.tools);
-    for (const part of [this.hand, this.heldPlane, ...this.heldTicket.children]) {
+    const sticks: THREE.Object3D[] = [];
+    this.heldIncense.traverse((part) => {
+      if ((part as THREE.Mesh).isMesh) sticks.push(part);
+    });
+    this.object.add(this.smoke.mesh);
+    for (const part of [this.hand, this.heldPlane, ...this.heldTicket.children, ...sticks, this.smoke.mesh]) {
       this.unready.add(part);
       part.onAfterRender = () => {
         this.unready.delete(part);
@@ -521,14 +557,34 @@ export class Walker {
     this.sinceThrow = 0;
   }
 
-  /** True while the walker has a paper plane in their hand to throw. */
+  /** True while the walker has a paper plane in their hand to throw: not while they hold up incense instead. */
   get planeReady(): boolean {
-    return this.holding === "paperPlane" && this.sinceThrow >= RELOAD_TIME;
+    return this.holding === "paperPlane" && this.sinceThrow >= RELOAD_TIME && this.offering === null;
   }
 
   /** The walker holds the ticket up in front of their face for a moment, to show it. */
   showTicket(): void {
     if (this.holding === "ticket") this.showing = 0;
+  }
+
+  /**
+   * The walker raises three lit sticks of incense in their hand and holds them up before their face to offer them,
+   * in place of any tool they hold, until `plant`.
+   */
+  offer(): void {
+    this.offering ??= 0;
+  }
+
+  /** The sticks of incense leave the walker's hand, planted in the burner; the hand goes back to the tool held, if any. */
+  plant(): void {
+    if (this.offering === null) return;
+    this.offering = null;
+    this.sincePlanted = 0;
+  }
+
+  /** True while the walker holds up sticks of incense to offer. */
+  get offeringNow(): boolean {
+    return this.offering !== null;
   }
 
   /**
@@ -635,6 +691,9 @@ export class Walker {
       spinner.rotation.y = (spinner.rotation.y + spin * dt) % (Math.PI * 2);
     }
     this.placeTools();
+    // Smoke off the tips of the incense held up, from where they are now that the hand is placed.
+    if (this.offering !== null || this.warmingTools) for (let i = 0; i < 3; i++) this.tips[i].copy(this.tipsHeld[i]).applyMatrix4(this.tools.matrix);
+    this.smoke.update(this.tips, dt, this.offering !== null, this.sunlit.value, this.warmingTools);
 
     this.placeShadow(pose, base, floor, dt);
   }
@@ -645,12 +704,18 @@ export class Walker {
    */
   private moveTools(dt: number): number {
     const holding = this.holding;
+    if (this.offering !== null) this.offering += dt;
+    this.sincePlanted += dt;
+    const offering = this.offering !== null;
     // Not yet drawn once, and nothing held: drawn all the same, shrunk to nothing (`unready`).
-    const warming = holding === null && this.unready.size > 0;
-    this.hand.visible = holding !== null || warming;
-    this.tools.visible = holding !== null || warming;
+    const warming = holding === null && !offering && this.unready.size > 0;
+    this.warmingTools = warming;
+    const busy = holding !== null || offering;
+    this.hand.visible = busy || warming;
+    this.tools.visible = busy || warming;
     this.hand.scale.setScalar(warming ? 1e-4 : 1);
-    if (holding === null) {
+    this.heldIncense.visible = offering || warming;
+    if (!busy) {
       this.heldPlane.visible = warming;
       this.heldTicket.visible = warming;
       if (warming) this.hand.position.set(HOLD.x, HOLD.y, HOLD.z);
@@ -658,7 +723,8 @@ export class Walker {
     }
     this.sinceThrow += dt;
     // Through the walker's own eyes the tool is held where those eyes can see it.
-    const hold = this.shown > UNSEEN ? HOLD : HOLD_EYES;
+    const eyes = this.shown <= UNSEEN;
+    const hold = eyes ? HOLD_EYES : HOLD;
     const hand = this.handLocal.set(hold.x, hold.y, hold.z);
     let lean = 0;
     if (holding === "paperPlane" && this.sinceThrow < THROW_TIME) {
@@ -679,14 +745,18 @@ export class Walker {
         hand.lerp(this.showAt, up);
       }
     }
+    // Up with the sticks of an offering, from where the tool is held (or from there with nothing held), and back
+    // down to the tool once they are planted.
+    const raised = offering ? smoothstepJs(0, OFFER_RAISE, this.offering ?? 0) : 1 - smoothstepJs(0, OFFER_LOWER, this.sincePlanted);
+    if (raised > 0) hand.lerp(eyes ? this.offerEyes : this.offerAt, raised);
     this.hand.position.copy(hand);
     // The plane in the hand goes with the throw, and the next unfolds into it a moment later.
     const grown = holding === "paperPlane" ? smoothstepJs(RELOAD_TIME, RELOAD_TIME + RELOAD_GROW, this.sinceThrow) : 0;
-    this.heldPlane.visible = holding === "paperPlane" && grown > 0;
+    this.heldPlane.visible = !offering && holding === "paperPlane" && grown > 0;
     this.heldPlane.scale.setScalar(Math.max(0.001, grown));
     this.heldPlane.rotation.x = hold === HOLD ? PLANE_ON_HAND.tilt : PLANE_ON_HAND.tiltEyes;
     this.heldPlane.rotation.y = hold === HOLD ? 0 : PLANE_TURN_EYES;
-    this.heldTicket.visible = holding === "ticket";
+    this.heldTicket.visible = !offering && holding === "ticket";
     return lean;
   }
 
@@ -701,7 +771,7 @@ export class Walker {
     this.offsetMatrix.makeTranslation(at.x, at.y, at.z);
     this.tools.matrix.multiplyMatrices(this.toolMatrix, this.offsetMatrix);
     // Drawn only to be made ready (`unready`): shrunk to nothing.
-    if (this.holding === null) this.tools.matrix.scale(this.offsetScale.setScalar(1e-4));
+    if (this.holding === null && this.offering === null) this.tools.matrix.scale(this.offsetScale.setScalar(1e-4));
     this.tools.matrixWorldNeedsUpdate = true;
   }
 
@@ -742,6 +812,7 @@ export class Walker {
     this.hand.geometry.dispose();
     (this.hand.material as THREE.Material).dispose();
     for (const thing of this.toolsOwned) thing.dispose();
+    this.smoke.dispose();
     this.shadowGeometry.dispose();
     this.shadowMaterial.dispose();
   }

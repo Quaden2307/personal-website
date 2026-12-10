@@ -3,15 +3,21 @@
  * "/e dance3" ("/emote" works too), played by the cone-and-ball figure (sim/walk/figure.ts) as well as it can
  * without arms: a wave is a waggle of the head, a point a lean toward where the walker faces, a cheer two jumps,
  * a laugh a shake with the head thrown back; the first dance sways from side to side, the second twirls, the third
- * bounces. As in Roblox the dances go on until the walker moves or jumps, and the others play once.
+ * bounces. As in Roblox the dances go on until the walker moves or jumps, and the others play once. Besides those,
+ * the figure plays one emote of the walk's own that the chat does not: the three bows of an offering of incense at a
+ * burner (WalkSession's offering).
  *
  * Plain arithmetic, so the checks run it without a browser (tools/sim-verify/flight-check.mjs): it imports nothing.
  * The walker plays emotes on their figure through an EmoteTrack (sim/walk/walker.ts), which keeps what was played
  * over the last moments, and a world may have its people join in a beat behind from the same track.
  */
 
+/** Roblox's chat emotes, which the chat and the emote wheel play. */
 export const EMOTES = ["wave", "point", "cheer", "laugh", "dance", "dance2", "dance3"] as const;
-export type Emote = (typeof EMOTES)[number];
+export type ChatEmote = (typeof EMOTES)[number];
+/** Every emote the figure plays: Roblox's chat emotes, and the bow of an offering of incense. */
+export const FIGURE_EMOTES = [...EMOTES, "bow"] as const;
+export type Emote = (typeof FIGURE_EMOTES)[number];
 
 /** What each emote is called where a person reads it, as on Roblox's emote wheel. */
 export const EMOTE_NAMES: Readonly<Record<Emote, string>> = {
@@ -22,13 +28,14 @@ export const EMOTE_NAMES: Readonly<Record<Emote, string>> = {
   dance: "Dance",
   dance2: "Dance 2",
   dance3: "Dance 3",
+  bow: "Bow",
 };
 
 /**
- * Roblox's emote wheel: eight slots, the first at the top and the rest going round clockwise, holding the emotes
- * in order; the last is empty.
+ * Roblox's emote wheel: eight slots, the first at the top and the rest going round clockwise, holding the chat
+ * emotes in order; the last is empty.
  */
-export const WHEEL: readonly (Emote | null)[] = [...EMOTES, null];
+export const WHEEL: readonly (ChatEmote | null)[] = [...EMOTES, null];
 
 /**
  * The slot of the wheel that a pointer `x` across and `y` down from its middle points at (any units), or null
@@ -42,7 +49,16 @@ export function wheelSlot(x: number, y: number, dead: number): number | null {
 }
 
 /** The emotes that people near the walker join in with, where the world has people who do. */
-export const CATCHING: readonly Emote[] = ["wave", "cheer", "dance", "dance2", "dance3"];
+export const CATCHING: readonly ChatEmote[] = ["wave", "cheer", "dance", "dance2", "dance3"];
+
+/**
+ * The bow of an offering of incense, as visitors to a temple in China bow three times to its hall with their lit
+ * sticks raised before planting them in the burner: a moment to turn to the burner first (s), then `count` bows of
+ * `each` seconds, the figure leaning `lean` forward and nodding its head `nod` further at the bottom of each (radians),
+ * going down over the first `down` of a bow, holding there, and coming up over its last `up`. The head stays a little
+ * bowed (`bowed`) from first to last.
+ */
+export const BOW = { start: 0.3, count: 3, each: 0.9, lean: 0.3, nod: 0.38, bowed: 0.1, down: 0.4, up: 0.45 } as const;
 
 /** How long each emote plays (s): the dances go on until stopped. */
 export const EMOTE_LENGTH: Readonly<Record<Emote, number>> = {
@@ -53,6 +69,7 @@ export const EMOTE_LENGTH: Readonly<Record<Emote, number>> = {
   dance: Infinity,
   dance2: Infinity,
   dance3: Infinity,
+  bow: BOW.start + BOW.count * BOW.each + 0.1,
 };
 
 /** How long an emote takes to come in at its start, and to go at its end or when stopped or replaced (s). */
@@ -88,11 +105,11 @@ export function stillPose(out: EmotePose = { rise: 0, yaw: 0, roll: 0, lean: 0, 
  * What a line typed in the chat asks for: an emote ("/e dance"), an emote command naming none of Roblox's
  * (`unknown`, the name asked for, empty for none), or null for anything else, which is said as chat.
  */
-export function emoteCommand(text: string): { emote: Emote } | { unknown: string } | null {
+export function emoteCommand(text: string): { emote: ChatEmote } | { unknown: string } | null {
   const match = /^\s*\/(?:e|emote)(?:\s+(\S+))?\s*$/i.exec(text);
   if (!match) return null;
   const name = (match[1] ?? "").toLowerCase();
-  return (EMOTES as readonly string[]).includes(name) ? { emote: name as Emote } : { unknown: name };
+  return (EMOTES as readonly string[]).includes(name) ? { emote: name as ChatEmote } : { unknown: name };
 }
 
 /** True once a one-off emote has played to its end, `t` seconds in. */
@@ -179,8 +196,25 @@ export function emotePose(emote: Emote, t: number, out: EmotePose): EmotePose {
       out.headNod = 0.25 * beat * amount;
       break;
     }
+    case "bow": {
+      // Three bows, each down, a moment held, and up again more slowly, the body settling a little lower at the
+      // bottom of each as if bending at the waist; the head stays a little bowed between them.
+      const dip = bowDip(t);
+      out.lean = BOW.lean * dip * amount;
+      out.headNod = (BOW.bowed + BOW.nod * dip) * amount;
+      out.stretch = -0.03 * dip * amount;
+      break;
+    }
   }
   return out;
+}
+
+/** How far down the bow is `t` seconds into it, 0 standing to 1 at the bottom of a bow (BOW). */
+export function bowDip(t: number): number {
+  const into = t - BOW.start;
+  if (into <= 0 || into >= BOW.count * BOW.each) return 0;
+  const through = (into % BOW.each) / BOW.each;
+  return Math.min(ease(through / BOW.down), 1 - ease((through - (1 - BOW.up)) / BOW.up));
 }
 
 /** An angle brought within half a turn either way of none, so that easing it away turns the shorter way round. */
@@ -251,7 +285,7 @@ export class EmoteTrack {
     while (index >= 0 && this.changes[index].at > time) index--;
     if (index < 0) return stillPose(out);
     const change = this.changes[index];
-    const emote = change.emote !== null && (!joining || CATCHING.includes(change.emote)) ? change.emote : null;
+    const emote = change.emote !== null && (!joining || (CATCHING as readonly Emote[]).includes(change.emote)) ? change.emote : null;
     if (emote === null) stillPose(out);
     else emotePose(emote, time - change.at, out);
     const left = joining ? change.leftJoining : change.left;

@@ -13,6 +13,12 @@
  * fades in again the flight has taken over and this only passes the frame
  * loop on to it. The page talks to this for the walk (prompts, the ticket,
  * starting again) and to the flight for everything about flying.
+ *
+ * Where the world has an incense burner on the way (WalkToPlane.incense), the
+ * walker may offer incense there as visitors to a temple in China do: a
+ * prompt over the burner that is held down, as a Roblox ProximityPrompt with
+ * a HoldDuration is (hold.ts); then the walker raises three lit sticks,
+ * turns to the burner and bows three times, and the sticks are planted.
  */
 import type { SoundScene } from "../audio/sound";
 import type { Pilot, Sim } from "../core/sim";
@@ -28,7 +34,8 @@ import { createFloorPreview, type FloorPreview } from "./floor-preview";
 import { createWalkState, HEAD_MIDDLE, placeWalker, STUD, stepWalk, WALK, walkingGround, within, wrapHeading, type WalkInput, type WalkState } from "./motion";
 import { Badges, SPEEDRUN_TIME, type Badge, type BadgeStore, type BadgeView } from "./badges";
 import { loadAvatar, readAvatar, saveAvatar, type Avatar } from "./avatar";
-import { emoteCommand, EMOTES, type Emote } from "./emotes";
+import { emoteCommand, EMOTES, type ChatEmote } from "./emotes";
+import { PROMPT_REACH, PromptHold, ROOT_HEIGHT, type HoldPhase } from "./hold";
 import { bubbleLook, Voices, WALKER } from "./voices";
 import { Talk, type TalkView } from "./talk";
 import { Walker, type WalkerPose } from "./walker";
@@ -36,8 +43,11 @@ import { Walker, type WalkerPose } from "./walker";
 /** On foot; boarding, while the view fades out; in the air. */
 export type WalkStage = "walking" | "boarding" | "flying";
 
-/** What the walker can do where they stand: take a ticket, board, talk to someone near, or be told they need a ticket to board. */
-export type WalkPrompt = "ticket" | "board" | "talk" | "needTicket";
+/**
+ * What the walker can do where they stand: take a ticket, board, offer incense at a burner, talk to someone near, or
+ * be told they need a ticket to board.
+ */
+export type WalkPrompt = "ticket" | "board" | "incense" | "talk" | "needTicket";
 
 /**
  * What happens on the walk that the page tells of. Besides the ticket, boarding and starting again: someone was
@@ -70,10 +80,17 @@ export interface WalkReadout {
   /** Where on the view a click throws a paper plane (WalkSession.aimPoint): x and y from -1 to 1 across and up it. */
   aim: { x: number; y: number };
   /**
-   * With the prompt to take the ticket or to board: where on the view it is drawn (x and y from -1 to 1 across and up
-   * it), and whether that is in front of the camera and near enough the view to draw (WalkSession.promptPoint).
+   * With the prompt to take the ticket, to board or to offer incense: where on the view it is drawn (x and y from -1
+   * to 1 across and up it), and whether that is in front of the camera and near enough the view to draw
+   * (WalkSession.promptPoint).
    */
   promptAt: { x: number; y: number; shown: boolean };
+  /**
+   * The prompt to offer incense is held down (hold.ts): how full the ring round its key is, 0 to 1, and whether its
+   * key is up, held and filling the ring, or held on after the incense was offered.
+   */
+  hold: number;
+  holdPhase: HoldPhase;
 }
 
 /**
@@ -120,7 +137,7 @@ export interface MarkView {
  * What a line sent in the chat did (WalkSession.say): said in a bubble (`said`, as it went up), played one of
  * Roblox's emotes ("/e dance"), asked for an emote there is none of (`unknown`, the name asked for), or nothing.
  */
-export type ChatResult = { said: string } | { emote: Emote } | { unknown: string } | null;
+export type ChatResult = { said: string } | { emote: ChatEmote } | { unknown: string } | null;
 
 /** Scripted walking, for checks and for the browser console: window.__sim.walk. */
 export interface WalkDebugHandle {
@@ -141,8 +158,12 @@ export interface WalkDebugHandle {
    * positive left), with the view behind them as a visit starts with it. Throws where there is nothing to stand on.
    */
   place(x: number, z: number, heading: number): void;
-  /** What E does: takes the ticket at the booth, boards at the plane. */
-  use(): void;
+  /**
+   * What a press of E does: takes the ticket at the booth, boards at the plane, talks to whoever is near; at an incense
+   * burner it begins the hold that offers incense, which lasts as long as E (or what stands in for it) is held.
+   * `instant` offers the incense at once, as Enter on the prompt's button does.
+   */
+  use(instant?: boolean): void;
   /** Straight into the air from the gate, without the walk or the fade. */
   board(): void;
   /** Back to the plaza, on foot, without a ticket. */
@@ -162,10 +183,12 @@ export interface WalkDebugHandle {
    * The walk as the world lays it out (where it starts, the ticket, the plane, the takeoff, and the landmark or
    * null), with the walker's own measures (WALK): what a script needs to find its own way to the plane. And the
    * people about it with something to say: where each one's head is, their first line, whether they can be talked
-   * to (WalkVoice.dialog) and what the prompt to talk to them calls them.
+   * to (WalkVoice.dialog) and what the prompt to talk to them calls them. And where the prompt to offer incense
+   * hangs over the burner, or null without one.
    */
   route(): Pick<WalkToPlane, "start" | "ticket" | "plane" | "takeoff"> & {
     landmark: Vec3Tuple | null;
+    incense: Vec3Tuple | null;
     walker: typeof WALK;
     people: { head: Vec3Tuple; line: string | null; talks: boolean; name: string | null }[];
   };
@@ -239,6 +262,17 @@ const DRESS_FURTHEST = 6;
 const DRESS_MIDDLE = 0.2;
 /** How fast the walker must go for the clock of "Speedrunner" to start (m/s): their first move. */
 const SETTING_OFF = 0.1;
+
+/**
+ * Offering incense at a burner (WalkToPlane.incense). Its prompt shows within PROMPT_REACH of where it is drawn,
+ * measured from the middle of the walker's body (ROOT_HEIGHT above their feet), as Roblox measures a
+ * ProximityPrompt's MaxActivationDistance (hold.ts); and its key is held INCENSE_HOLD seconds (its HoldDuration).
+ * The walker then turns to the burner, the turn easing with a time scale of OFFER_TURN_EASE (s) and never faster
+ * than OFFER_TURN_MOST (rad/s).
+ */
+const INCENSE_HOLD = 1;
+const OFFER_TURN_EASE = 0.1;
+const OFFER_TURN_MOST = 9;
 
 /** How fast the left and right arrows turn the view (rad/s), and I and O zoom it (clicks of the wheel a second): Roblox's. */
 const KEY_TURN = (120 * Math.PI) / 180;
@@ -342,6 +376,9 @@ export class WalkSession implements Pilot {
   /** While the avatar editor is open (`dress`): the view as it was before, to go back to, and where the walker stands on it. */
   private dressing: { heading: number; tilt: number; distance: number } | null = null;
   private dressFrame: AvatarFrame | null = null;
+  /** The key of the prompt to offer incense held down (hold.ts), and the offering under way: which way the walker turns to face the burner, or null. */
+  private readonly incenseHold = new PromptHold(INCENSE_HOLD);
+  private offering: { heading: number } | null = null;
   /** Seconds walked since the visit began or began again, and when in them the walker first moved (null until then): the clock for "Speedrunner". */
   private walkClock = 0;
   private setOffAt: number | null = null;
@@ -418,7 +455,7 @@ export class WalkSession implements Pilot {
    * The walker plays one of Roblox's chat emotes (sim/walk/emotes.ts), as "/e" and its name in the chat or a pick
    * from the emote wheel does. Only on foot; false if it was not played.
    */
-  emote(emote: Emote): boolean {
+  emote(emote: ChatEmote): boolean {
     if (this.stage !== "walking") return false;
     this.walker.emote(emote);
     this.badges.played(emote, EMOTES.length);
@@ -559,10 +596,10 @@ export class WalkSession implements Pilot {
    * What a click of the held mouse, a tap on the view or R2 does, as with a Roblox tool: with the paper plane held
    * it is thrown, at whatever is in the middle of the view or where the finger tapped (`at`: x and y from -1 to 1
    * across and up the view); with the ticket held it is shown. With nothing held a click is what E does (`use`), and
-   * a tap nothing. Only on foot.
+   * a tap nothing. Only on foot, and not while the walker is offering incense, with the sticks in their hand.
    */
   activate(at: { x: number; y: number } | null = null): void {
-    if (this.stage !== "walking" || this.dressing) return;
+    if (this.stage !== "walking" || this.dressing || this.offering) return;
     const held = this.backpack.held;
     if (held === "paperPlane") this.throwPlane(at);
     else if (held === "ticket") this.showTicket();
@@ -598,11 +635,20 @@ export class WalkSession implements Pilot {
       // Moving or jumping stops an emote, as in Roblox.
       if (input.forward !== 0 || input.right !== 0 || input.jump) this.walker.emote(null);
     }
+    // The prompt to offer incense, held down: held long enough with the walker in reach, the incense is offered.
+    const atBurner = this.stage === "walking" && !this.dressing && this.prompt() === "incense";
+    if (this.incenseHold.step(dt, this.stage === "walking" && !this.dressing && this.flight.controls.useHeld, atBurner)) this.offerIncense();
     const s = this.state;
     const from = s.y;
     const rising = s.vy;
     this.pushing = Math.hypot(input.right, input.forward) > STEPS_PUSHED;
     stepWalk(s, input, this.ground, dt, this.route.headroom);
+    // Offering, and standing still, the walker turns to face the burner (through their own eyes they face the view).
+    if (this.offering && input !== this.still && !input.faceView && input.forward === 0 && input.right === 0) {
+      const off = wrapHeading(this.offering.heading - s.heading);
+      const most = OFFER_TURN_MOST * dt;
+      s.heading = wrapHeading(s.heading + Math.min(most, Math.max(-most, off * (1 - Math.exp(-dt / OFFER_TURN_EASE)))));
+    }
     const rise = s.y - from;
     if (s.grounded && rise > STEP_NOTICED) {
       // Up a step, or onto something in a jump: the feet are on it, and what is drawn starts from where they were.
@@ -653,6 +699,8 @@ export class WalkSession implements Pilot {
     this.backpack.tick(performance.now() / 1000);
     if (this.backpack.turn !== this.backpackSeen) this.backpackChanged();
     this.walker.update(pose, this.route.floor, frameSeconds);
+    // The sticks are planted once the bows are done, or as soon as they stop (the walker moving or jumping, say).
+    if (this.offering && this.walker.emoteNow !== "bow") this.plantIncense(true);
     this.flyPlanes(frameSeconds);
 
     // A step heard as each drawn foot comes down, unless it came down with a landing just now, which was heard.
@@ -734,14 +782,24 @@ export class WalkSession implements Pilot {
     out.firstPerson = this.camera.firstPerson;
     this.aimPoint(out.aim);
     this.promptPoint(out.prompt, out.promptAt);
+    out.hold = this.incenseHold.ring;
+    out.holdPhase = this.incenseHold.phase;
     return out;
   }
 
-  /** What E, Enter or a tap on the prompt does: takes the ticket at the booth, boards at the plane, talks to whoever is near. */
-  use(): void {
-    if (this.stage !== "walking" || this.dressing) return;
+  /**
+   * What E, Enter or a tap on the prompt does: takes the ticket at the booth, boards at the plane, talks to whoever is
+   * near. At an incense burner it begins the hold that offers incense, which goes on while what pressed it is held
+   * (Controls.useHeld); `instant` offers it at once, as Enter on the prompt's button does where there is no holding it.
+   * Nothing while an offering is under way: the walker is bowing, and none of this should cut in.
+   */
+  use(instant = false): void {
+    if (this.stage !== "walking" || this.dressing || this.offering) return;
     const prompt = this.prompt();
-    if (prompt === "talk") {
+    if (prompt === "incense") {
+      if (instant) this.offerIncense();
+      else this.incenseHold.begin();
+    } else if (prompt === "talk") {
       const voice = this.talk.nearest(this.headNow());
       if (voice !== null) this.talkTo(voice);
     } else if (prompt === "ticket") {
@@ -786,6 +844,9 @@ export class WalkSession implements Pilot {
     this.camera.avoid(this.flight.parkedPlane);
     placeWalker(this.state, this.route.start.position, this.route.start.heading);
     this.camera.reset(this.state, this.state.heading);
+    // An offering under way is dropped, sticks and all.
+    this.plantIncense(false);
+    this.incenseHold.clear();
     this.voices.reset();
     this.talk.reset();
     this.walkClock = 0;
@@ -929,17 +990,25 @@ export class WalkSession implements Pilot {
   }
 
   /**
-   * Where on the view the prompt to take the ticket or to board is drawn, as Roblox draws a ProximityPrompt: on its
-   * spot in the world (WalkToPlane's `prompt`, or above the window's spot or the plane), whatever is in front of it.
-   * Not `shown` for any other prompt, or with the spot behind the camera or well off the view. Writes into `out`.
+   * Where on the view the prompt to take the ticket, to board or to offer incense is drawn, as Roblox draws a
+   * ProximityPrompt: on its spot in the world (WalkToPlane's `prompt`, or above the window's spot or the plane; the
+   * burner's own), whatever is in front of it. Not `shown` for any other prompt, or with the spot behind the camera or
+   * well off the view. Writes into `out`.
    */
   promptPoint(prompt: WalkPrompt | null, out: { x: number; y: number; shown: boolean }): { x: number; y: number; shown: boolean } {
     out.shown = false;
-    if (prompt !== "ticket" && prompt !== "board") return out;
-    const spot = prompt === "ticket" ? this.route.ticket : this.route.plane;
-    const at = spot.prompt
-      ? this.promptSpot.set(spot.prompt[0], spot.prompt[1], spot.prompt[2])
-      : this.promptSpot.set(spot.position[0], spot.position[1] + PROMPT_RAISE[prompt], spot.position[2]);
+    let at: Vector3;
+    if (prompt === "incense" && this.route.incense) {
+      const spot = this.route.incense.prompt;
+      at = this.promptSpot.set(spot[0], spot[1], spot[2]);
+    } else if (prompt === "ticket" || prompt === "board") {
+      const spot = prompt === "ticket" ? this.route.ticket : this.route.plane;
+      at = spot.prompt
+        ? this.promptSpot.set(spot.prompt[0], spot.prompt[1], spot.prompt[2])
+        : this.promptSpot.set(spot.position[0], spot.position[1] + PROMPT_RAISE[prompt], spot.position[2]);
+    } else {
+      return out;
+    }
     const camera = this.sim.camera;
     camera.updateMatrixWorld();
     at.project(camera);
@@ -1063,15 +1132,60 @@ export class WalkSession implements Pilot {
     this.passBubbles();
   }
 
-  /** What the walker can do where they stand: the ticket and boarding come before talking, and talking before being told they need a ticket. */
+  /**
+   * What the walker can do where they stand: the ticket and boarding come before offering incense, that before talking,
+   * and talking before being told they need a ticket.
+   */
   private prompt(): WalkPrompt | null {
     if (this.stage !== "walking") return null;
     const { ticket, plane } = this.route;
     if (!this.ticket && within(this.state, ticket.position, ticket.reach)) return "ticket";
     const atPlane = within(this.state, plane.position, plane.reach);
     if (atPlane && this.ticket) return "board";
+    if (this.atBurner()) return "incense";
     if (this.talk.nearest(this.headNow()) !== null) return "talk";
     return atPlane ? "needTicket" : null;
+  }
+
+  /** Whether the prompt to offer incense shows: the world has a burner, the middle of the walker's body is within PROMPT_REACH of the prompt, and no offering is under way. */
+  private atBurner(): boolean {
+    const incense = this.route.incense;
+    if (!incense || this.offering) return false;
+    const s = this.state;
+    const [x, y, z] = incense.prompt;
+    return Math.hypot(s.x - x, s.y + ROOT_HEIGHT - y, s.z - z) <= PROMPT_REACH;
+  }
+
+  /**
+   * The walker offers incense at the burner, as its prompt held through asks: three lit sticks come into their hand
+   * as the flame catches, and they turn to the burner and bow three times (the "bow" emote, sim/walk/emotes.ts);
+   * once the bows are done, or as soon as they stop, the sticks are planted (`plantIncense`).
+   */
+  private offerIncense(): void {
+    const incense = this.route.incense;
+    if (!incense || this.offering || this.stage !== "walking") return;
+    const s = this.state;
+    const [x, , z] = incense.prompt;
+    this.offering = { heading: Math.atan2(-(x - s.x), -(z - s.z)) };
+    this.walker.offer();
+    this.walker.emote("bow");
+    this.flight.sound.play("light");
+    this.sim.requestFrame();
+  }
+
+  /**
+   * Ends the offering under way, if one is: the sticks leave the walker's hand and, with `planted`, stand burning in
+   * the burner (WalkToPlane.incense.light) as it rings, which wins "Incense Offering".
+   */
+  private plantIncense(planted: boolean): void {
+    if (!this.offering) return;
+    this.offering = null;
+    this.walker.plant();
+    if (!planted) return;
+    this.route.incense?.light();
+    this.flight.sound.play("bowl");
+    this.badges.award("incense");
+    this.sim.requestFrame();
   }
 
   /** Where the walker's head is now, as the conversations measure from it (not kept: the next call moves it). */
@@ -1260,6 +1374,9 @@ export class WalkSession implements Pilot {
           holding: this.backpack.held,
           planeReady: this.walker.planeReady,
           dressing: this.dressing !== null,
+          offering: this.offering !== null,
+          hold: this.incenseHold.ring,
+          holdPhase: this.incenseHold.phase,
         };
       },
       setInput: (input) => this.flight.controls.setScriptedWalk(input),
@@ -1272,7 +1389,7 @@ export class WalkSession implements Pilot {
         this.jumped = true;
         this.refresh();
       },
-      use: () => this.use(),
+      use: (instant) => this.use(instant ?? false),
       board: () => {
         if (this.stage === "flying") return;
         this.ticket = true;
@@ -1305,7 +1422,7 @@ export class WalkSession implements Pilot {
       route: () => {
         const { start, ticket, plane, takeoff, landmark, voices } = this.route;
         const people = (voices ?? []).map((voice) => ({ head: voice.head, line: voice.lines[0] ?? null, talks: voice.dialog !== undefined, name: voice.dialog?.name ?? null }));
-        return { start, ticket, plane, takeoff, landmark: landmark ?? null, walker: WALK, people };
+        return { start, ticket, plane, takeoff, landmark: landmark ?? null, incense: this.route.incense?.prompt ?? null, walker: WALK, people };
       },
       floorAt: (x, z) => this.route.floor(x, z),
       topAt: (x, z) => this.route.top?.(x, z) ?? null,

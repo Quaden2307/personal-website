@@ -323,7 +323,14 @@
   opacity: 0;
   pointer-events: none;
   cursor: pointer;
-  transition: opacity 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+  /* A finger held on it to hold the prompt must not bring up the browser's own menu or start selecting text. */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  transition:
+    opacity 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94),
+    background-color 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
 }
 
 .proximity[data-on="true"] {
@@ -339,6 +346,7 @@
   inline-size: 72px;
   block-size: 72px;
   margin-inline-end: -18px;
+  transition: transform 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
 }
 
 .proximityRound {
@@ -405,8 +413,79 @@
   line-height: 24px;
 }
 
+/*
+ * A prompt whose key is held (Roblox's HoldDuration) has a ring round its key, 58 pixels across, that fills
+ * clockwise from the top as the key is held (Roblox's CircularProgressBar, its RadialFill picture: a white band
+ * round the dark circle). The page's frame sets how much of it is drawn.
+ */
+.proximityRing {
+  position: absolute;
+  inset: 7px;
+  overflow: visible;
+}
+
+.proximityRing circle {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 5;
+}
+
+/*
+ * While the key is held (Roblox's PromptButtonHoldBegan) the box behind and the words fade out and the key in its
+ * circle grows to 1.33 times its size, 1.6 on a touch screen, over 0.2 s, eased as Roblox's Quad Out; let go
+ * (PromptButtonHoldEnded) they come back over the same.
+ */
+.proximity[data-hold="holding"],
+.proximity[data-hold="triggered"] {
+  background-color: rgba(18, 18, 18, 0);
+}
+
+.proximityText,
+.proximityRound,
+.proximityKey,
+.proximityTouch,
+.proximityRing {
+  transition: opacity 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}
+
+.proximity[data-hold="holding"] .proximityText,
+.proximity[data-hold="triggered"] .proximityText {
+  opacity: 0;
+}
+
+.proximity[data-hold="holding"] .proximityInput,
+.proximity[data-hold="triggered"] .proximityInput {
+  transform: scale(1.33);
+}
+
+/*
+ * Held to the end (Roblox's Triggered) the circle, the key and the ring go at once, in 0.06 s, and the prompt shows
+ * nothing until the key is let go (TriggerEnded), when it all fades back in.
+ */
+.proximity[data-hold="triggered"] .proximityRound,
+.proximity[data-hold="triggered"] .proximityKey,
+.proximity[data-hold="triggered"] .proximityTouch,
+.proximity[data-hold="triggered"] .proximityRing {
+  opacity: 0;
+  transition-duration: 60ms;
+  transition-timing-function: linear;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .proximity[data-hold="holding"] .proximityInput,
+  .proximity[data-hold="triggered"] .proximityInput {
+    transform: scale(1.6);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .proximity {
+  .proximity,
+  .proximityInput,
+  .proximityText,
+  .proximityRound,
+  .proximityKey,
+  .proximityTouch,
+  .proximityRing {
     transition: none;
   }
 }

@@ -12,6 +12,8 @@
  * breeze under everything, and the plane waiting at the gate idling, louder
  * the nearer the camera comes, which runs up to full power on its run from
  * the gate. A paper plane swishes from the hand and taps down on the stone.
+ * Incense offered at the gate's burner catches with a breath of flame, and
+ * as it is planted the burner rings like a bronze bowl struck softly.
  * In the air the plane's engine follows the throttle and the
  * speed, every vehicle has the wind, rising with the airspeed, and rock
  * scrapes or crashes.
@@ -40,10 +42,10 @@ interface Voice {
  * 0 at a walk to 1 at a run; for "land" the speed they come down at (m/s); for "scrape" and "crash" the vehicle's
  * speed (m/s); for "paper", a paper plane coming down or striking something, how loud, 0 to 1. The others take none.
  */
-export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper";
+export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper" | "light" | "bowl";
 
 /** The one-off sounds, for a script to go through. */
-export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper"];
+export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper", "light", "bowl"];
 
 /** What the steady sounds should be doing, as the walk and the flight say each frame. */
 export interface SoundScene {
@@ -267,6 +269,37 @@ function playPaper(voice: Voice, strength: number): void {
   noiseBand(voice, voice.out, 700, 1, 0.35 * loud, 0.002, 0.04, 0.06);
 }
 
+/** Sticks of incense catching at a flame: a soft breath of fire, and a few crackles as the tips take. */
+function playLight(voice: Voice): void {
+  const breath = noiseBand(voice, voice.out, 1600, 0.7, 0.2, 0.05, 0.45, 0.55);
+  breath.frequency.exponentialRampToValueAtTime(2600, voice.at + 0.12);
+  breath.frequency.exponentialRampToValueAtTime(1300, voice.at + 0.5);
+  for (let i = 0; i < 4; i++) {
+    const crackle: Voice = { ...voice, at: voice.at + 0.04 + i * 0.07 + Math.random() * 0.04 };
+    noiseBand(crackle, voice.out, 3500 + Math.random() * 1800, 2, 0.1 + Math.random() * 0.06, 0.001, 0.02, 0.03);
+  }
+}
+
+/**
+ * A bronze bowl struck softly, as the bowl-shaped bells of a temple in China ring: a soft knock, then a long hum
+ * of the bowl's partials, which are not harmonics of one note but lie further apart (as a bowl's do, near 1, 2.7,
+ * 5.2 and 8.4 times the lowest), the higher dying sooner. Each partial is two tones a few hertz apart, so that the
+ * hum swells and fades as a real bowl's does, which is never perfectly round. Its lowest note is E4, high enough
+ * for a phone's speaker.
+ */
+const BOWL = { pitch: 329.6, partials: [[1, 0.065, 6, 1.6], [2.71, 0.033, 3.6, 2.7], [5.17, 0.015, 1.8, 4.1], [8.43, 0.007, 0.9, 5.3]] } as const;
+
+function playBowl(voice: Voice): void {
+  noiseBand(voice, voice.out, 2900, 1.1, 0.08, 0.001, 0.05, 0.06);
+  noiseBand(voice, voice.out, 600, 1, 0.07, 0.002, 0.06, 0.08);
+  for (const [ratio, level, decay, beat] of BOWL.partials) {
+    const pitch = BOWL.pitch * ratio;
+    const hum = envelope(voice, voice.out, level, 0.004, decay);
+    tone(voice, hum, "sine", pitch, pitch, 0, decay + 0.1);
+    tone(voice, hum, "sine", pitch + beat, pitch + beat, 0, decay + 0.1);
+  }
+}
+
 /** Plays a one-off sound. Returns whether it made one: a soft landing makes none. */
 function play(name: SoundName, voice: Voice, value: number): boolean {
   if (name === "land") return playLand(voice, value);
@@ -277,6 +310,8 @@ function play(name: SoundName, voice: Voice, value: number): boolean {
   else if (name === "chime") playChime(voice);
   else if (name === "rush") playRush(voice);
   else if (name === "scrape") playScrape(voice, value);
+  else if (name === "light") playLight(voice);
+  else if (name === "bowl") playBowl(voice);
   else playCrash(voice, value);
   return true;
 }

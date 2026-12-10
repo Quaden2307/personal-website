@@ -16,6 +16,7 @@ export const BADGES = [
   { id: "showoff", name: "Show-Off", description: "Play all seven emotes." },
   { id: "highground", name: "High Ground", description: "Stand on top of a lantern, a table or someone's head." },
   { id: "paperpilot", name: "Paper Pilot", description: "Jump and throw a paper plane out of Heaven's Gate, over the valley." },
+  { id: "incense", name: "Incense Offering", description: "Offer incense at the bronze burner on the plaza." },
   { id: "aboard", name: "Cleared for Takeoff", description: "Board the plane at the top of the stairs." },
   { id: "speedrun", name: "Speedrunner", description: "Board the plane within 20 seconds of setting off." },
   { id: "dragon", name: "Dragon Rider", description: "Fly the dragon." },

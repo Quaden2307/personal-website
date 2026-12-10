@@ -25,7 +25,8 @@ import type { ControlInput } from "../flight/model";
 import type { WalkInput } from "../walk/motion";
 
 /**
- * One-off commands, as opposed to held controls. "use" is E or Enter: take the ticket, board the plane, talk.
+ * One-off commands, as opposed to held controls. "use" is E or Enter: take the ticket, board the plane, talk, or
+ * begin offering incense, which is held (`useHeld`).
  * "activate" uses the tool in the walker's hand, as Roblox's Tool.Activated: on foot a click while the page holds
  * the mouse, a tap on the view (where it tapped: `takeTap`), or R2 with a tool held; with no tool held the page
  * takes a click for "use". "slot-0" to "slot-9" are the number keys 1 to 9 and 0 on foot, which pick a slot of the
@@ -287,6 +288,9 @@ export class Controls {
   private zoomClicks = 0;
   /** The page's jump button is held (a touch screen has no Space). */
   private jumpButton = false;
+  /** The prompt drawn on the page is pressed by a finger or the mouse (`setPromptHeld`), and the mouse's left button is down while the page holds the mouse. */
+  private promptPressed = false;
+  private lockedPress = false;
   /** In the air, the page's faster and slower buttons are held (a touch screen has no Shift or Space). */
   private fasterButton = false;
   private slowerButton = false;
@@ -589,6 +593,20 @@ export class Controls {
     this.jumpButton = held && this.onFoot;
   }
 
+  /** The prompt drawn on the page is pressed (by a finger or the mouse) or let go: while pressed, "use" is held (`useHeld`). */
+  setPromptHeld(held: boolean): void {
+    this.promptPressed = held && this.onFoot;
+  }
+
+  /**
+   * Whatever pressed "use" is still held down, as a prompt that must be held asks (Roblox's HoldDuration): E or
+   * Enter, X on a controller, the mouse's left button while the page holds the mouse, or the prompt on the page.
+   */
+  get useHeld(): boolean {
+    const held = this.held;
+    return held.has(USE_KEY) || held.has("Enter") || held.has("NumpadEnter") || (this.padDown[PAD.x] ?? false) || this.lockedPress || this.promptPressed;
+  }
+
   /** The page's faster or slower button, for a touch screen in the air: held or let go. They do what Shift and Space do. */
   setSpeedButton(which: "faster" | "slower", held: boolean): void {
     const on = held && !this.onFoot;
@@ -632,6 +650,8 @@ export class Controls {
     this.endLook();
     this.endTouches();
     this.jumpButton = false;
+    this.promptPressed = false;
+    this.lockedPress = false;
     this.fasterButton = false;
     this.slowerButton = false;
   };
@@ -679,6 +699,8 @@ export class Controls {
       // Esc makes the browser give the mouse back, which is passed on as "freed". Where the browser also lets the
       // page see that press, it is the same press and must not count again.
       if (event.code === "Escape" && performance.now() - this.freedAt < SAME_ESCAPE) return;
+      // Enter is "use", which may be held (`useHeld`).
+      if (action === "use") this.held.add(event.code);
       if (!event.repeat) this.onAction(action);
       return;
     }
@@ -746,6 +768,7 @@ export class Controls {
     const held = document.pointerLockElement === this.host;
     if (held === this.mouseHeld) return;
     this.mouseHeld = held;
+    this.lockedPress = false;
     if (held) {
       // A drag that was looking around meanwhile is over: the mouse now looks around by itself.
       this.endLook();
@@ -921,6 +944,8 @@ export class Controls {
         if (this.menu) this.menu.pick();
         else {
           this.tap = null;
+          // Held on, it holds the prompt pressed (`useHeld`).
+          this.lockedPress = true;
           this.onAction("activate");
         }
       }
@@ -947,6 +972,7 @@ export class Controls {
   };
 
   private readonly onPointerUp = (event: PointerEvent): void => {
+    if (event.pointerType !== "touch" && (event.type !== "pointerup" || event.button === 0)) this.lockedPress = false;
     if (event.pointerType === "touch") {
       if (event.pointerId === this.touchId) {
         this.touchId = null;

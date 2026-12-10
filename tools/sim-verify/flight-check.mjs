@@ -35,7 +35,8 @@ const { planTakeoff, takeoffAt, emptyMoment } = await load("sim/flight/takeoff.t
 const { createWalkState, placeWalker, stepWalk, walkingGround, within, WALK, HEAD_MIDDLE } = await load("sim/walk/motion.ts");
 const { WalkCamera, NEAR } = await load("sim/walk/camera.ts");
 const { Voices, VOICE_REACH, VOICE_LEAVE, VOICE_QUIET, BUBBLE_TIME, MOST_TALKING, MOST_EACH, WALKER, CHAT_LONGEST, ANSWER_AFTER, ANSWER_REACH } = await load("sim/walk/voices.ts");
-const { EMOTES, EMOTE_NAMES, CATCHING, EMOTE_LENGTH, EMOTE_EASE, EMOTE_KEPT, EMOTE_TURN_BACK, EmoteTrack, WHEEL, wheelSlot, emoteCommand, emoteDone, emotePose, stillPose } = await load("sim/walk/emotes.ts");
+const { EMOTES, FIGURE_EMOTES, EMOTE_NAMES, CATCHING, EMOTE_LENGTH, EMOTE_EASE, EMOTE_KEPT, EMOTE_TURN_BACK, EmoteTrack, WHEEL, wheelSlot, emoteCommand, emoteDone, emotePose, stillPose, BOW, bowDip } = await load("sim/walk/emotes.ts");
+const { PromptHold, HOLD_DRAIN, PROMPT_REACH, ROOT_HEIGHT } = await load("sim/walk/hold.ts");
 const { Talk, TALK_REACH, TALK_NEAR, MOST_CHOICES, GOODBYE, ANSWER_WAIT, REPLY_WAIT, TALK_AGAIN, readingTime, dialogProblems } = await load("sim/walk/talk.ts");
 const { Badges, BADGES, SPEEDRUN_TIME, CREATOR, awardText } = await load("sim/walk/badges.ts");
 const { Backpack, HOTBAR_SLOTS, BOTH_SHOULDERS, slotKey } = await load("sim/walk/backpack.ts");
@@ -2575,7 +2576,7 @@ check("At Zhangjiajie's gate a paper plane thrown out of the arch from the end o
   return `from the end of the floor a plane comes down at most ${fmt(standing)} m on, and thrown a metre up at least ${fmt(jumping)} m on, past the takeoff point; ${throws} throws along the walk, ${onFloor} lying on its floor, none in it or in rock`;
 });
 
-check("Roblox's chat emotes: /e and a name plays one, the one-offs play once and end still, the dances go on, and none jolts the figure or sinks it into the floor", () => {
+check("Roblox's chat emotes and the bow of an offering: /e and a name plays one, the one-offs play once and end still, the dances go on, and none jolts the figure or sinks it into the floor", () => {
   const asks = [
     ["/e dance", { emote: "dance" }],
     ["  /E Wave ", { emote: "wave" }],
@@ -2589,11 +2590,12 @@ check("Roblox's chat emotes: /e and a name plays one, the one-offs play once and
   ];
   for (const [text, want] of asks) expect(JSON.stringify(emoteCommand(text)) === JSON.stringify(want), `"${text}" asked for ${JSON.stringify(emoteCommand(text))}, not ${JSON.stringify(want)}`);
   expect(CATCHING.every((emote) => EMOTES.includes(emote)), "an emote people join in with is not one of the emotes");
+  expect(emoteCommand("/e bow") !== null && "unknown" in emoteCommand("/e bow"), "the chat plays the bow, which is not one of Roblox's emotes");
   const pose = stillPose();
   const before = stillPose();
   const angles = ["yaw", "roll", "lean", "headRoll", "headNod"];
   const notes = [];
-  for (const emote of EMOTES) {
+  for (const emote of FIGURE_EMOTES) {
     const length = EMOTE_LENGTH[emote];
     const end = Number.isFinite(length) ? length + 0.5 : 30;
     emotePose(emote, 0, before);
@@ -2617,7 +2619,8 @@ check("Roblox's chat emotes: /e and a name plays one, the one-offs play once and
       if (Number.isFinite(length) ? t >= length : t > end - 1) lately = Math.max(lately, ...Object.values(pose).map(Math.abs));
       Object.assign(before, pose);
     }
-    expect(rise <= 0.4 && tilt <= 0.4 && stretch <= 0.15, `${emote} goes too far: up ${fmt(rise, 2)} m, tilted ${fmt(tilt, 2)}, stretched ${fmt(stretch, 2)}`);
+    // A bow nods the head further than anything else, down toward the burner.
+    expect(rise <= 0.4 && tilt <= (emote === "bow" ? 0.5 : 0.4) && stretch <= 0.15, `${emote} goes too far: up ${fmt(rise, 2)} m, tilted ${fmt(tilt, 2)}, stretched ${fmt(stretch, 2)}`);
     if (Number.isFinite(length)) {
       expect(emoteDone(emote, length) && !emoteDone(emote, length - 0.01), `${emote} is not over at its end, ${length} s`);
       emotePose(emote, length - 0.001, pose);
@@ -2695,9 +2698,9 @@ check("An emote stopped, or followed by another, eases out of what it was doing 
   };
   // Every emote stopped or followed by every other, part way through it: the twirl at a dozen angles.
   let pairs = 0;
-  for (const from of EMOTES) {
+  for (const from of FIGURE_EMOTES) {
     const at = from === "dance2" ? Array.from({ length: 12 }, (_, k) => 1 + k * 0.139) : [0.1, 0.9, 1.43];
-    for (const to of [...EMOTES, null]) {
+    for (const to of [...FIGURE_EMOTES, null]) {
       for (const when of at) {
         const track = fresh();
         track.play(from);
@@ -2742,14 +2745,107 @@ check("An emote stopped, or followed by another, eases out of what it was doing 
   let plays = 0;
   let most = 0;
   while (long.clock < 300) {
-    const pick = Math.floor(random() * (EMOTES.length + 2));
-    long.play(pick < EMOTES.length ? EMOTES[pick] : null);
+    const pick = Math.floor(random() * (FIGURE_EMOTES.length + 2));
+    long.play(pick < FIGURE_EMOTES.length ? FIGURE_EMOTES[pick] : null);
     plays++;
     run(long, long.clock + (random() < 0.3 ? 0.02 + 0.2 * random() : 0.3 + 3 * random()), "a random string of emotes");
     most = Math.max(most, long.changes.length);
   }
   expect(most <= Math.ceil(EMOTE_KEPT / 0.02) + 2, `the track kept ${most} changes`);
   return `${pairs} stops and changes from part way through each emote, and ${plays} at random over 300 s, behind ${LAGS.join(", ")} s: at most ${fmt(worst.rise, 3)} m, ${fmt(worst.stretch, 3)} stretch, ${fmt(worst.angle, 3)} rad tilted and ${fmt(worst.yaw, 3)} rad turned a frame`;
+});
+
+check("Incense is offered as Roblox's ProximityPrompt with a HoldDuration is held: the ring fills over the second held and the offering comes once at its end; let go early, or out of reach, nothing comes and the ring empties as Roblox's does; held on, nothing more until let go; then three bows", () => {
+  const near = (a, b, within = 1e-9) => Math.abs(a - b) <= within;
+  // Held through: the ring fills evenly, and the prompt is triggered once, a second in.
+  const hold = new PromptHold(1);
+  expect(hold.phase === "idle" && hold.ring === 0, "a new hold is under way");
+  expect(hold.begin() && !hold.begin(), "the hold did not begin, or began again while held");
+  let fired = 0;
+  let firedAt = null;
+  for (let i = 1; i * FRAME <= 2.5; i++) {
+    const t = i * FRAME;
+    if (hold.step(FRAME, true, true)) {
+      fired++;
+      firedAt = t;
+    }
+    if (t < 1 - FRAME / 2) expect(near(hold.ring, t, 1e-6) && hold.phase === "holding", `${fmt(t, 3)} s into the hold the ring is ${fmt(hold.ring, 3)} full and the hold ${hold.phase}`);
+  }
+  expect(fired === 1 && near(firedAt, 1, FRAME / 2 + 1e-9), `held 2.5 s the prompt was triggered ${fired} times, first at ${firedAt} s`);
+  expect(hold.phase === "triggered" && hold.ring === 1 && !hold.begin(), "held on after the trigger, the ring is not full, or a new hold began");
+  // Out of reach after the trigger, still held: it waits for the key to be let go.
+  hold.step(FRAME, true, false);
+  expect(hold.phase === "triggered", `held on out of reach after the trigger, the hold is ${hold.phase}`);
+  // Let go: the ring empties from full over half a second, quickly at first (Quad Out).
+  hold.step(FRAME, false, true);
+  expect(hold.phase === "idle" && near(hold.ring, 1), `let go, the hold is ${hold.phase} with the ring ${fmt(hold.ring, 3)} full`);
+  for (let i = 1; i * FRAME <= HOLD_DRAIN + 0.1; i++) {
+    hold.step(FRAME, false, true);
+    const t = i * FRAME;
+    const want = t >= HOLD_DRAIN ? 0 : (1 - t / HOLD_DRAIN) ** 2;
+    expect(near(hold.ring, want, 1e-6), `${fmt(t, 3)} s after letting go the ring is ${fmt(hold.ring, 3)} full, not ${fmt(want, 3)}`);
+  }
+  // Let go early: nothing, and the ring empties from where it had got to.
+  expect(hold.begin(), "a second hold did not begin");
+  let early = false;
+  for (let i = 1; i * FRAME <= 0.6 + 1e-9; i++) early = hold.step(FRAME, true, true) || early;
+  early = hold.step(FRAME, false, true) || early;
+  expect(!early && hold.phase === "idle" && near(hold.ring, 0.6, 1e-6), `let go at 0.6 s the prompt was ${early ? "" : "not "}triggered, the ring ${fmt(hold.ring, 3)} full`);
+  hold.step(HOLD_DRAIN / 2, false, true);
+  expect(near(hold.ring, 0.6 * 0.25, 1e-6), `a quarter of a second later the ring is ${fmt(hold.ring, 3)} full`);
+  // Walked out of reach while holding: the hold ends with nothing done.
+  hold.begin();
+  let away = false;
+  for (let i = 1; i * FRAME <= 0.5; i++) away = hold.step(FRAME, true, true) || away;
+  away = hold.step(FRAME, true, false) || away;
+  for (let i = 1; i * FRAME <= 1; i++) away = hold.step(FRAME, true, true) || away;
+  expect(!away && hold.phase === "idle", `out of reach part way through the hold the prompt was ${away ? "" : "not "}triggered, and the hold is ${hold.phase}`);
+  // A key still held from before is no new press: only begin() starts a hold.
+  expect(!hold.step(FRAME, true, true) && hold.phase === "idle", "a key held on started a hold by itself");
+  // Forgotten at once.
+  hold.clear();
+  expect(hold.ring === 0 && hold.phase === "idle", "cleared, the ring still shows");
+  // With no hold to speak of, the first step triggers it, as Roblox's HoldDuration 0 does on the press.
+  const quick = new PromptHold(0);
+  quick.begin();
+  expect(quick.step(FRAME, true, true), "a hold of no length was not triggered at once");
+
+  // The reach: from the middle of the walker's body, as Roblox measures from the HumanoidRootPart.
+  expect(near(PROMPT_REACH, 2.8) && ROOT_HEIGHT > 0.4 && ROOT_HEIGHT < WALK.height, `the prompt shows within ${PROMPT_REACH} m of the middle of the body, ${ROOT_HEIGHT} m up`);
+  // At Zhangjiajie's gate the burner's prompt shows from the floor round it, and only near it.
+  const route = createWalk();
+  const incense = route.incense;
+  expect(incense && Array.isArray(incense.prompt) && typeof incense.light === "function", "the gate has no incense burner to offer at");
+  const [px, py, pz] = incense.prompt;
+  let reachable = 0;
+  let furthest = 0;
+  for (let dx = -4; dx <= 4; dx += 0.1) {
+    for (let dz = -4; dz <= 4; dz += 0.1) {
+      const floor = route.floor(px + dx, pz + dz) ?? route.top?.(px + dx, pz + dz) ?? null;
+      if (floor === null) continue;
+      if (Math.hypot(dx, floor + ROOT_HEIGHT - py, dz) > PROMPT_REACH) continue;
+      reachable++;
+      furthest = Math.max(furthest, Math.hypot(dx, dz));
+    }
+  }
+  expect(reachable > 200 && furthest > 1.8 && furthest < PROMPT_REACH, `the burner's prompt shows from ${reachable} spots on the floor, out to ${fmt(furthest, 2)} m from it`);
+  incense.light();
+
+  // Three bows after a moment to turn, each down to the bottom, held there, and up again.
+  const bottoms = [];
+  let last = 0;
+  let lowest = 1;
+  for (let t = 0; t <= EMOTE_LENGTH.bow; t += 0.005) {
+    const dip = bowDip(t);
+    expect(dip >= 0 && dip <= 1, `the bow goes ${fmt(dip, 3)} of the way down at ${fmt(t, 3)} s`);
+    if (t < BOW.start) expect(dip === 0, `the bow starts before the turn to the burner, at ${fmt(t, 3)} s`);
+    if (dip === 1 && last < 1) bottoms.push(t);
+    if (bottoms.length > 0 && dip < 1) lowest = Math.min(lowest, dip);
+    last = dip;
+  }
+  expect(bottoms.length === BOW.count && lowest < 1e-6, `the bow reaches its bottom ${bottoms.length} times, standing up to ${fmt(1 - lowest, 3)} between`);
+  expect(EMOTE_LENGTH.bow > BOW.start + BOW.count * BOW.each && !CATCHING.includes("bow") && !EMOTES.includes("bow"), "the bow is cut short, or the people or the chat play it");
+  return `held 1 s it is offered once, at ${fmt(firedAt, 3)} s; let go at 0.6 s or out of reach nothing; the ring empties in ${HOLD_DRAIN} s; at the gate the prompt shows out to ${fmt(furthest, 2)} m from the burner; ${BOW.count} bows, bottoming out at ${bottoms.map((t) => fmt(t, 2)).join(", ")} s`;
 });
 
 check("The same keys give exactly the same walk", () => {

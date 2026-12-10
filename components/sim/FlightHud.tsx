@@ -712,18 +712,26 @@ function boothSide(walk: WalkToPlane): string {
 const NEED_TICKET = "You need a ticket to board. The booth is down on the plaza.";
 
 /** What a screen reader says there is to do where the walker stands, the talk prompt naming whom to, where the world says. */
-function saidPrompt(prompt: "ticket" | "board" | "talk", name: string | null): string {
+function saidPrompt(prompt: "ticket" | "board" | "incense" | "talk", name: string | null): string {
   if (prompt === "ticket") return "Take a ticket";
   if (prompt === "board") return "Board the plane";
+  if (prompt === "incense") return "Offer incense at the burner";
   return name ? `Talk to ${name}` : "Talk";
 }
 
-/** The prompts drawn in the world, as Roblox's ProximityPrompt: what each does (its ActionText) and to what (its ObjectText). */
-type WorldPrompt = "ticket" | "board";
-const PROXIMITY: Record<WorldPrompt, { action: string; object: string }> = {
-  ticket: { action: "Take", object: "Ticket" },
-  board: { action: "Board", object: "Plane" },
+/**
+ * The prompts drawn in the world, as Roblox's ProximityPrompt: what each does (its ActionText) and to what (its
+ * ObjectText), what a screen reader calls its button, and whether its key is held down rather than pressed (its
+ * HoldDuration, sim/walk/hold.ts).
+ */
+type WorldPrompt = "ticket" | "board" | "incense";
+const PROXIMITY: Record<WorldPrompt, { action: string; object: string; label: string; held: boolean }> = {
+  ticket: { action: "Take", object: "Ticket", label: "Take Ticket", held: false },
+  board: { action: "Board", object: "Plane", label: "Board Plane", held: false },
+  incense: { action: "Offer incense", object: "Incense burner", label: "Offer incense at the burner", held: true },
 };
+const WORLD_PROMPTS: readonly string[] = Object.keys(PROXIMITY);
+const isWorldPrompt = (prompt: WalkPrompt | null): prompt is WorldPrompt => prompt !== null && WORLD_PROMPTS.includes(prompt);
 
 /** Roblox's picture for a tap on a ProximityPrompt (its TouchTapIcon): a finger pressing down, with a ring where it touches. */
 function TapIcon() {
@@ -739,15 +747,32 @@ function TapIcon() {
 }
 
 /**
- * The prompt to take the ticket or to board, as Roblox's ProximityPrompt draws one by default (CoreScripts'
- * ProximityPrompt.lua): drawn over the world where the thing is and over everything in front of it, a dark box 72
- * pixels tall with rounded corners, its key at the left in a dark circle (E in a key's outline, X on a controller,
- * Roblox's tap picture on a touch screen), and to its right what it acts on in small grey letters over what it does.
- * It is tapped or clicked as well. The page's frame places it and shows it (`data-on`, and `inert` while it is not
- * shown), fading as Roblox's does.
+ * The prompt to take the ticket, to board or to offer incense, as Roblox's ProximityPrompt draws one by default
+ * (CoreScripts' ProximityPrompt.lua): drawn over the world where the thing is and over everything in front of it, a
+ * dark box 72 pixels tall with rounded corners, its key at the left in a dark circle (E in a key's outline, X on a
+ * controller, Roblox's tap picture on a touch screen), and to its right what it acts on in small grey letters over
+ * what it does. It is pressed with the mouse or a finger as well, which acts at once as Roblox's does, on the press;
+ * a prompt whose key is held (`held`) is held there too, and has the ring round its key that fills as it is held,
+ * which the page's frame draws (`data-sim-ring`). The frame places it and shows it (`data-on`, and `inert` while it
+ * is not shown), fading as Roblox's does, and says how far a hold has got (`data-hold`). Pressed from the keys (Enter
+ * or Space with the focus on it) or by a screen reader, where nothing is held down, it acts at once (`onUse` with
+ * `instant`).
  */
-function ProximityPrompt({ kind, usingPad, onUse, promptRef }: { kind: WorldPrompt; usingPad: boolean; onUse: () => void; promptRef: RefObject<HTMLButtonElement | null> }) {
+function ProximityPrompt({
+  kind,
+  usingPad,
+  onUse,
+  onHold,
+  promptRef,
+}: {
+  kind: WorldPrompt;
+  usingPad: boolean;
+  onUse: (instant: boolean) => void;
+  onHold: (held: boolean) => void;
+  promptRef: RefObject<HTMLButtonElement | null>;
+}) {
   const words = PROXIMITY[kind];
+  const letGo = () => onHold(false);
   return (
     <button
       ref={promptRef}
@@ -756,13 +781,36 @@ function ProximityPrompt({ kind, usingPad, onUse, promptRef }: { kind: WorldProm
       data-sim-ui
       data-sim-proximity={kind}
       data-on="false"
+      data-hold="idle"
       inert
       onMouseDown={(event) => event.preventDefault()}
-      onClick={onUse}
-      aria-label={`${words.action} ${words.object}`}
+      onPointerDown={(event) => {
+        if (event.button !== 0) return;
+        try {
+          // So that letting go is heard wherever the pointer has got to.
+          event.currentTarget.setPointerCapture(event.pointerId);
+        } catch {
+          // Not every pointer can be captured; letting go over the prompt is heard all the same.
+        }
+        onHold(true);
+        onUse(false);
+      }}
+      onPointerUp={letGo}
+      onPointerCancel={letGo}
+      onLostPointerCapture={letGo}
+      onClick={(event) => {
+        // A press with the mouse or a finger has acted already; one from the keys or a screen reader has not.
+        if (event.detail === 0) onUse(true);
+      }}
+      aria-label={words.label}
     >
       <span className={styles.proximityInput} aria-hidden="true">
         <span className={styles.proximityRound} />
+        {words.held && (
+          <svg className={styles.proximityRing} viewBox="0 0 58 58">
+            <circle cx="29" cy="29" r="26.5" pathLength={1} strokeDasharray="0 1" transform="rotate(-90 29 29)" data-sim-ring />
+          </svg>
+        )}
         <span className={`${styles.proximityKey} ${styles.pointerOnly}`} data-pad={usingPad ? "" : undefined}>
           {usingPad ? "X" : "E"}
         </span>
@@ -1531,7 +1579,19 @@ export default function FlightHud({
   // Speed, height, the fades, the walk's prompt, the pointer and a finger's stick, once per frame and only when they change.
   useEffect(() => {
     const readout: FlightReadout = { speed: 0, altitude: 0, heading: 0, throttle: 0, fade: 0, edge: 0 };
-    const walking: WalkReadout = { stage: "flying", prompt: null, ticket: false, fade: 0, with: null, talkTurn: 0, firstPerson: false, aim: { x: 0, y: 0 }, promptAt: { x: 0, y: 0, shown: false } };
+    const walking: WalkReadout = {
+      stage: "flying",
+      prompt: null,
+      ticket: false,
+      fade: 0,
+      with: null,
+      talkTurn: 0,
+      firstPerson: false,
+      aim: { x: 0, y: 0 },
+      promptAt: { x: 0, y: 0, shown: false },
+      hold: 0,
+      holdPhase: "idle",
+    };
     const shown = {
       speed: "",
       altitude: "",
@@ -1548,6 +1608,9 @@ export default function FlightHud({
       proximity: null as HTMLButtonElement | null,
       proximityOn: false,
       proximityAt: "",
+      holdRing: null as SVGCircleElement | null,
+      holdFill: "",
+      hold: "idle",
       talkTurn: -1,
       mouseWanted: false,
       soundLocked: false,
@@ -1593,26 +1656,41 @@ export default function FlightHud({
         shown.with = walking.with;
         setPromptWith(walking.with);
       }
-      if ((walking.prompt === "ticket" || walking.prompt === "board") && walking.prompt !== shown.worldPrompt) {
+      if (isWorldPrompt(walking.prompt) && walking.prompt !== shown.worldPrompt) {
         shown.worldPrompt = walking.prompt;
         setWorldPrompt(walking.prompt);
       }
-      // Roblox's ProximityPrompt, over the ticket window or the plane wherever they are on the view.
+      // Roblox's ProximityPrompt, over the ticket window, the plane or the incense burner wherever they are on the view.
       const proximity = proximityRef.current;
       if (proximity !== shown.proximity) {
-        // Drawn anew (after a flight, say): it starts hidden, wherever it was last put.
+        // Drawn anew (after a flight, say, or for another prompt): it starts hidden, wherever it was last put.
         shown.proximity = proximity;
         shown.proximityOn = false;
         shown.proximityAt = "";
+        shown.holdRing = proximity?.querySelector<SVGCircleElement>("[data-sim-ring]") ?? null;
+        shown.holdFill = "";
+        shown.hold = "idle";
       }
       if (proximity) {
         const on =
           phaseRef.current === "running" &&
           walking.stage === "walking" &&
-          (walking.prompt === "ticket" || walking.prompt === "board") &&
+          isWorldPrompt(walking.prompt) &&
           walking.promptAt.shown &&
           !talkRef.current?.choices &&
           !wheelOpenRef.current;
+        // How far a hold has got, as Roblox's prompt shows it: the ring round the key, and the prompt's look while held.
+        if (shown.holdRing) {
+          const fill = walking.hold.toFixed(3);
+          if (fill !== shown.holdFill) {
+            shown.holdFill = fill;
+            shown.holdRing.setAttribute("stroke-dasharray", `${fill} 1`);
+          }
+          if (walking.holdPhase !== shown.hold) {
+            shown.hold = walking.holdPhase;
+            proximity.dataset.hold = walking.holdPhase;
+          }
+        }
         if (on !== shown.proximityOn) {
           shown.proximityOn = on;
           proximity.dataset.on = String(on);
@@ -1952,16 +2030,26 @@ export default function FlightHud({
 
       {/* Talking has the key beside the question mark over whom E would talk to, as Roblox's dialog has X. */}
       {phase === "running" && stage === "walking" && worldPrompt !== null && (
-        <ProximityPrompt kind={worldPrompt} usingPad={usingPad} onUse={() => walk?.use()} promptRef={proximityRef} />
+        <ProximityPrompt
+          key={worldPrompt}
+          kind={worldPrompt}
+          usingPad={usingPad}
+          onUse={(instant) => walk?.use(instant)}
+          onHold={(held) => flight.controls.setPromptHeld(held)}
+          promptRef={proximityRef}
+        />
       )}
 
       {/* What there is to do where the walker stands, said by a screen reader as it changes: the prompts are drawn in the world. */}
       {phase === "running" && stage === "walking" && (
         <p className={styles.visuallyHidden} data-sim-said-prompt aria-live="polite">
-          {prompt === "ticket" || prompt === "board" || prompt === "talk" ? (
+          {prompt === "ticket" || prompt === "board" || prompt === "incense" || prompt === "talk" ? (
             <>
               {saidPrompt(prompt, promptWith)}
-              <span className={styles.pointerOnly}>, {usingPad ? "X" : "E"}</span>
+              <span className={styles.pointerOnly}>
+                , {prompt === "incense" ? "hold " : ""}
+                {usingPad ? "X" : "E"}
+              </span>
             </>
           ) : null}
         </p>
