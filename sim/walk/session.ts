@@ -1588,6 +1588,7 @@ export class WalkSession implements Pilot {
       top: route.top,
       walls: route.walls,
       headroom: route.headroom,
+      ground: route.ground,
       solid: (x, y, z, out) => {
         for (const box of solids) if (insideBox(box, x, y, z, 0.02, out)) return true;
         const plane = this.flight.parkedPlane;

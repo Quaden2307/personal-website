@@ -2475,7 +2475,7 @@ check("A paper plane glides as a paper dart does: a metre down for every six alo
   return `from 1.4 m a level throw lands ${fmt(near)} to ${fmt(far)} m off and at most ${fmt(side)} m to the side; from high up it glides ${fmt(Math.min(...glides), 2)} to ${fmt(Math.max(...glides), 2)} to 1 and wanders up to ${fmt(Math.max(...turns), 0)} degrees in 9 s`;
 });
 
-check("A paper plane strikes what stands in its way and flops down short of it (a wall, the side of something standing, a roof, a booth), comes down on top of what it drops onto from above, and slides no further than the floor goes", () => {
+check("A paper plane strikes what stands in its way and flops down short of it (a wall, the side of something standing, a roof, a booth), comes down on top of what it drops onto from above, and slides no further than the floor goes; it tips off a wall's top, comes down on the ground round the walk through the rock's coarse blocks, falls clear of a slope too steep to lie on down to its foot, lies where it came down on a roof, and falls off the edge of what it slid off", () => {
   const floorAll = (x, z) => (Math.abs(x) < 100 && Math.abs(z) < 100 ? 0 : null);
   const level = { x: 0, y: 0, z: -1 };
   const short = (label, world, from, aim, before, struck) => {
@@ -2524,13 +2524,91 @@ check("A paper plane strikes what stands in its way and flops down short of it (
   slider.vz = -9;
   sliding.step(4, ledge);
   expect(slider.flight === "resting" && slider.z > -3 && slider.z < -2.7 && Math.abs(slider.y - PAPER_PLANE.restHigh) < 1e-3, `sliding to the floor's edge it ended at z ${fmt(slider.z, 2)}, ${fmt(slider.y, 3)} m up, ${slider.flight}`);
+  // Dropped onto the top of a low wall, too narrow to lie on, it tips off it onto the floor on the walker's side, and
+  // onto either side of one with floor on both, the way it was going; it is heard once at most.
+  const dropOn = (world, from, velocity) => {
+    const planes = new PaperPlanes();
+    const plane = planes.throw(from, level, { x: 0, y: 0, z: 0 }, createRng(1, "paper plane check"));
+    plane.vx = velocity.x;
+    plane.vy = velocity.y;
+    plane.vz = velocity.z;
+    const events = [];
+    let lowest = Infinity;
+    let drop = 0;
+    let last = plane.y;
+    for (let t = 0; t < 6; t += 1 / 60) {
+      planes.step(1 / 60, world, events);
+      drop = Math.max(drop, last - plane.y);
+      last = plane.y;
+      lowest = Math.min(lowest, plane.y);
+    }
+    return { plane, events, drop };
+  };
+  const edgeWall = { floor: (x, z) => (z > -4 && Math.abs(z) < 100 ? 0 : null), walls: (x, z) => (z <= -4 && z >= -4.6 ? 1 : null) };
+  for (const vz of [0, -1.5, 1.5]) {
+    const { plane, events } = dropOn(edgeWall, { x: 0, y: 1.15, z: -4.3 }, { x: 0, y: -1.5, z: vz });
+    const struck = events.filter((event) => event.what === "struck");
+    expect(plane.flight === "resting" && plane.z > -4 && Math.abs(plane.y - PAPER_PLANE.restHigh) < 1e-3 && struck.length <= 1, `dropped on the top of a wall at the floor's edge going ${vz} m/s, it ended at z ${fmt(plane.z, 2)}, ${fmt(plane.y, 3)} m up, ${plane.flight}, after ${events.map((event) => `${event.what} on ${event.on}`).join(", ")}`);
+  }
+  const midWall = { floor: (x, z) => (z <= -4 && z >= -4.6 ? null : 0), walls: (x, z) => (z <= -4 && z >= -4.6 ? 1 : null) };
+  for (const vz of [-1, 1]) {
+    const { plane } = dropOn(midWall, { x: 0, y: 1.15, z: -4.3 }, { x: 0, y: -1.5, z: vz });
+    expect(plane.flight === "resting" && Math.sign(plane.z + 4.3) === Math.sign(vz) && Math.abs(plane.y - PAPER_PLANE.restHigh) < 1e-3, `dropped on a wall with floor both sides going ${vz} m/s along z, it ended at z ${fmt(plane.z, 2)}, ${fmt(plane.y, 3)} m up`);
+  }
+  // Thrown over a wall where the world gives the ground beyond it, it comes down on that ground, though the rock's coarse
+  // blocks stand 9 m over it (as the forest's do beside the gate's stairs); without it, it comes down on the blocks.
+  const blocks = (x, y, z, out) => {
+    if (z > -4.6 || y > 7) return false;
+    out.x = 0;
+    out.y = 1;
+    out.z = 0;
+    return true;
+  };
+  const slope = { ...edgeWall, ground: (x, z) => (z < -4.6 ? -2 : null), rock: blocks };
+  for (let seed = 1; seed <= 6; seed++) {
+    const { plane, events } = flyPaper(slope, { x: 0, y: 1.4, z: -3 }, { x: 0, y: 0.3, z: -1 }, seed, 20);
+    const down = events.findLast((event) => event.what === "landed");
+    expect(plane.flight === "resting" && down?.on === "solid" && plane.z < -4.6 && Math.abs(plane.y - PAPER_PLANE.restHigh + 2) < 1e-3, `thrown over a wall onto the ground beyond, throw ${seed}: ${events.map((event) => `${event.what} on ${event.on}`).join(", ")}, ending at z ${fmt(plane.z, 2)}, ${fmt(plane.y, 2)} m up`);
+  }
+  // Into a slope too steep to lie on, it falls clear of it bit by bit down to its foot and comes to rest there, heard at most twice.
+  const steep = 2.6;
+  const face = {
+    floor: (x, z) => (z > -3 && Math.abs(z) < 100 ? 0 : null),
+    rock: (x, y, z, out) => {
+      const bottom = -5;
+      const surface = z < -6 ? bottom + steep * (-6 - z) : bottom;
+      if (y > surface + 0.04) return false;
+      const length = Math.hypot(1, steep);
+      out.x = 0;
+      out.y = z < -6 ? 1 / length : 1;
+      out.z = z < -6 ? steep / length : 0;
+      return true;
+    },
+  };
+  for (let seed = 1; seed <= 6; seed++) {
+    const { plane, events } = flyPaper(face, { x: 0, y: 1.4, z: -2 }, { x: 0, y: 0, z: -1 }, seed, 20);
+    const struck = events.filter((event) => event.what === "struck");
+    expect(plane.flight === "resting" && Math.abs(plane.y - PAPER_PLANE.restHigh + 5) < 0.05 && struck.length <= 2, `into a steep slope, throw ${seed}: ${events.map((event) => `${event.what} on ${event.on}`).join(", ")}, ending ${fmt(plane.y, 2)} m up at z ${fmt(plane.z, 2)}`);
+  }
+  // Come down on a roof, it lies there rather than slide on over it, as the floor under the roof says nothing of it.
+  const slab = { x: 0, y: 0, z: 0, heading: 0, min: [-3, 2, -3], max: [3, 2.2, 3] };
+  const roofTop = { floor: floorAll, solid: (x, y, z, out) => insideSolid(slab, x, y, z, 0.02, out) };
+  {
+    const { plane, events, drop } = dropOn(roofTop, { x: 0, y: 2.6, z: 1 }, { x: 0, y: -1, z: -4 });
+    expect(plane.flight === "resting" && Math.abs(plane.y - 2.2 - PAPER_PLANE.restHigh) < 0.03 && drop < 0.1, `come down on a roof sliding, it ended ${fmt(plane.y, 2)} m up (dropping ${fmt(drop, 2)} m in a frame) after ${events.map((event) => `${event.what} on ${event.on}`).join(", ")}`);
+  }
+  // Sliding off the edge of something standing, it falls from there to the floor rather than drop straight onto it.
+  {
+    const { plane, events, drop } = dropOn(tableWorld, { x: 0, y: 2.7, z: -4.5 }, { x: 0, y: -1, z: 3 });
+    expect(plane.flight === "resting" && Math.abs(plane.y - PAPER_PLANE.restHigh) < 1e-3 && plane.z > -4 && drop < 0.1 && events.map((event) => event.on).join() === "top,floor", `slid off something standing it ended at z ${fmt(plane.z, 2)}, ${fmt(plane.y, 3)} m up, dropping at most ${fmt(drop, 2)} m in a frame, after ${events.map((event) => `${event.what} on ${event.on}`).join(", ")}`);
+  }
   // The way out of a box is through its nearest face, turned with it.
   const out = { x: 0, y: 0, z: 0 };
   const turned = { x: 10, y: 0, z: 10, heading: Math.PI / 2, min: [-1, 0, -2], max: [1, 2, 2] };
   const inside = insideSolid(turned, 10, 1, 10 - 0.9, 0, out);
   expect(inside && Math.abs(out.x) < 1e-9 && Math.abs(out.z + 1) < 1e-9, `the way out of a box turned a quarter, through its right side, is ${fmt(out.x, 2)}, ${fmt(out.y, 2)}, ${fmt(out.z, 2)}`);
   expect(!insideSolid(turned, 10, 1, 10 - 1.2, 0, out) && insideSolid(turned, 10, 1, 10 - 1.2, 0.25, out), "a box's margin does not count as in it");
-  return "struck a wall, the side of something standing, a booth and a roof and came down short of each; dropped onto something standing it lay there; it slid to a stop at the floor's edge";
+  return "struck a wall, the side of something standing, a booth and a roof and came down short of each; dropped onto something standing it lay there; it slid to a stop at the floor's edge; it tipped off a wall's top, came down on the ground the world gives through the rock's blocks, came down a steep slope to its foot, lay on a roof, and fell off the edge of a top";
 });
 
 check("At Zhangjiajie's gate a paper plane thrown out of the arch from the end of the floor comes down on the arch's rock short of its lip, and thrown in a jump it sails out past where the plane takes off (Paper Pilot); thrown anywhere along the walk it never goes into the floor or the rock", () => {
@@ -2543,6 +2621,7 @@ check("At Zhangjiajie's gate a paper plane thrown out of the arch from the end o
     top: route.top,
     walls: route.walls,
     headroom: route.headroom,
+    ground: route.ground,
     solid: (x, y, z, out) => (route.solids ?? []).some((box) => insideSolid(box, x, y, z, 0.02, out)),
     rock: (x, y, z, out) => {
       if (collision.distance(x, y, z) > 0.04) return false;
@@ -2606,6 +2685,87 @@ check("At Zhangjiajie's gate a paper plane thrown out of the arch from the end o
     }
   }
   return `from the end of the floor a plane comes down at most ${fmt(standing)} m on, and thrown a metre up at least ${fmt(jumping)} m on, past the takeoff point; ${throws} throws along the walk, ${onFloor} lying on its floor, none in it or in rock`;
+});
+
+check("At Zhangjiajie's gate a paper plane never sticks to what it strikes, nor lies in the air or under the paving: thrown down the stairs and over their walls, and at the booth, the stone, the censer and a pavilion's column from every side, standing and in a jump, each strikes at most four times and comes to rest on the floor, on top of something, on a roof or on the ground off the floor, or flies out beyond the floor", () => {
+  const route = createWalk();
+  const collision = zhangjiajie.collision;
+  const normal = { x: 0, y: 0, z: 0 };
+  // As the walk builds what paper planes fly through (WalkSession.createPlaneWorld), without the waiting plane.
+  const world = {
+    floor: route.floor,
+    top: route.top,
+    walls: route.walls,
+    headroom: route.headroom,
+    ground: route.ground,
+    solid: (x, y, z, out) => (route.solids ?? []).some((box) => insideSolid(box, x, y, z, 0.02, out)),
+    rock: (x, y, z, out) => {
+      if (collision.distance(x, y, z) > 0.04) return false;
+      collision.normal(x, y, z, normal);
+      out.x = normal.x;
+      out.y = normal.y;
+      out.z = normal.z;
+      return true;
+    },
+  };
+  // The floor at (x, z), or within the plane's reach of it round something standing: the paving's height there.
+  const paving = (x, z) => {
+    let found = route.floor(x, z);
+    for (let k = 0; k < 8 && found === null; k++) found = route.floor(x + Math.cos((k * Math.PI) / 4) * PAPER_PLANE.floorReach, z + Math.sin((k * Math.PI) / 4) * PAPER_PLANE.floorReach);
+    return found;
+  };
+  const throws = [];
+  // Down the stairs, from the top to the foot, straight down them, toward their walls and over them, low and from the hand.
+  for (let lz = 46; lz <= 84; lz += 2) for (const lx of [-3, 0, 3]) for (const turn of [-0.5, -0.25, 0, 0.25, 0.5]) for (const lift of [0.3, 1.4]) throws.push({ from: [lx, lz], toward: [lx + 10 * Math.sin(turn), lz + 10 * Math.cos(turn)], lift });
+  // At what stands on the plaza, from every side, standing and in a jump.
+  const pavilion = gate.PAVILIONS[0];
+  const column = [pavilion.x + pavilion.half - 0.25, pavilion.z + pavilion.half - 0.25];
+  for (const [tx, tz] of [[gate.BOOTH.x, gate.BOOTH.z], [gate.STONE.x, gate.STONE.z], [gate.CENSER.x, gate.CENSER.z], column]) {
+    for (let k = 0; k < 16; k++) {
+      const angle = (k / 16) * Math.PI * 2;
+      for (const lift of [0.7, 1.7]) throws.push({ from: [tx + 4.2 * Math.sin(angle), tz + 4.2 * Math.cos(angle)], toward: [tx, tz], lift });
+    }
+  }
+  // Long enough for the longest glide, down the stairs and across the plaza, to end or fade.
+  const seconds = PAPER_PLANE.longestFlight + PAPER_PLANE.fadeTime + 1;
+  const tally = { thrown: 0, floor: 0, top: 0, solid: 0, away: 0, strikes: 0 };
+  for (const [index, { from, toward, lift }] of throws.entries()) {
+    const [x, z] = gate.toWorld(from[0], from[1]);
+    const floor = route.floor(x, z);
+    if (floor === null) continue;
+    const [ax, az] = gate.toWorld(toward[0], toward[1]);
+    const length = Math.hypot(ax - x, az - z);
+    const { planes, plane, events } = flyPaper(world, { x, y: floor + lift, z }, { x: (ax - x) / length, y: 0.1, z: (az - z) / length }, index + 1, seconds);
+    tally.thrown++;
+    const where = `thrown from ${fmt(from[0])}, ${fmt(from[1])} in the gate's frame toward ${fmt(toward[0])}, ${fmt(toward[1])} from ${fmt(lift, 1)} m up`;
+    const struck = events.filter((event) => event.what === "struck");
+    tally.strikes = Math.max(tally.strikes, struck.length);
+    expect(struck.length <= 4, `a plane ${where} struck ${struck.length} times (${[...new Set(struck.map((event) => event.on))].join(", ")}), the first at ${fmt(struck[0]?.x ?? 0)}, ${fmt(struck[0]?.y ?? 0)}, ${fmt(struck[0]?.z ?? 0)}`);
+    const under = paving(plane.x, plane.z);
+    const at = `at ${fmt(plane.x)}, ${fmt(plane.y, 2)}, ${fmt(plane.z)}`;
+    if (plane.flight === "resting") {
+      const down = events.findLast((event) => event.what === "landed");
+      tally[down.on]++;
+      const lies = plane.y - PAPER_PLANE.restHigh;
+      const top = route.top?.(plane.x, plane.z) ?? null;
+      expect(under === null || lies > under - 0.01, `a plane ${where} lies ${fmt(under - lies, 2)} m under the paving ${at}`);
+      if (down.on !== "solid") {
+        // On the floor or on top of something: on it, not over it.
+        const on = (height) => height !== null && Math.abs(lies - height) < 0.05;
+        expect(on(under) || on(top), `a plane ${where} lies in the air ${at}, ${fmt(lies - (top ?? under), 2)} m over the ${top === null ? "floor" : "top"} there`);
+      } else if (under === null && top === null) {
+        // Off the floor: on the ground round it, where the world says where that is, or on what stands well above it.
+        const ground = route.ground?.(plane.x, plane.z) ?? null;
+        expect(ground === null || Math.abs(lies - ground) < 0.05 || lies > ground + PAPER_PLANE.groundClear, `a plane ${where} lies ${fmt(lies - ground, 2)} m over the ground ${at}`);
+      }
+    } else {
+      // Gone: faded away in the air, out beyond the floor and well below where it was thrown from.
+      expect(planes.planes.length === 0, `a plane ${where} is still ${plane.flight} ${at} after ${seconds} s`);
+      expect(under === null && (route.top?.(plane.x, plane.z) ?? null) === null && plane.y < floor - 3, `a plane ${where} faded away ${plane.flight} ${at}${under === null ? "" : `, ${fmt(plane.y - under, 2)} m over the paving`}`);
+      tally.away++;
+    }
+  }
+  return `${tally.thrown} throws: ${tally.floor} came down on the floor, ${tally.top} on top of something standing, ${tally.solid} on a roof or the ground off the floor, ${tally.away} flew out beyond it; at most ${tally.strikes} strikes for one`;
 });
 
 check("Roblox's chat emotes, the bow of an offering and stroking the cat: /e and a name plays one, the one-offs play once and end still, the dances go on, and none jolts the figure or sinks it into the floor", () => {

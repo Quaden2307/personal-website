@@ -244,6 +244,17 @@ export interface WalkToPlane {
    */
   walls?(x: number, z: number): number | null;
   /**
+   * The height of the ground at (x, z) round the walk, where `floor` and `top` are null: what something thrown over a
+   * wall or off the floor's edge comes down on, such as the cleared slope either side of a flight of stairs. The
+   * world's collision field is made for the flight, which it must keep clear of rock and trees, so it may put them
+   * some metres nearer than they are (the forest in blocks that reach out over a clearing): near the walk that is too
+   * coarse for a paper plane to come down on. Where this gives a height, what the walker throws comes down there and
+   * asks the collision field only 12 m above it, so give one only where nothing nearer stands that it should strike:
+   * not under trees, nor at the foot of a cliff. Null elsewhere. Left out, the collision field is asked everywhere
+   * off the floor.
+   */
+  ground?(x: number, z: number): number | null;
+  /**
    * How what stands or passes at (x, y, z) is lit, where the sun and the sky are not all there is to it: in a
    * passage under a mountain, say, that the sky hardly reaches and lit air fills. The walker is lit by it, and so
    * are the plane waiting at the gate and any vehicle flown through, so it must say the sun and the sky are the
