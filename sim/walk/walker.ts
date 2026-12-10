@@ -132,13 +132,22 @@ const FADE_RATE = 2.8;
 
 /**
  * Where the walker holds a tool, in their own frame (m, facing -Z): out in front of them at chest height on their
- * right, as a Roblox character holds one out. Seen through their own eyes it is held further out, so that it is
- * low in the view on the right, as a tool is in Roblox's first person, and no bigger there than a hand's width.
- * Their hand is a ball this big.
+ * right, as a Roblox character holds one out. Their hand is a ball this big.
  */
 const HOLD = { x: 0.24, y: 0.6, z: -0.2 } as const;
-const HOLD_EYES = { x: 0.26, y: 0.7, z: -0.8 } as const;
 const HAND_RADIUS = 0.055;
+/**
+ * Seen through the walker's own eyes a tool is held further out, low on the right of the view, as a tool is in
+ * Roblox's first person: about a third of the way from the middle of the view to its right edge and half way down,
+ * wherever that edge is. So where depends on how wide the view is, as the tangent of half its width (`wide`): in a
+ * view as wide as a computer's window or wider, as HOLD_EYES_WIDE says; in one as narrow as a phone's held upright,
+ * as HOLD_EYES_NARROW says, nearer the middle so that it is still in sight, and a little further off so that it
+ * takes up less of the view; in between, in proportion. Each gives where the middle of the paper plane is from the
+ * eyes (m), and how far it is turned in toward the middle of the view (radians, to the left), so that it points up
+ * the view to about the middle, where it will be thrown.
+ */
+const HOLD_EYES_WIDE = { wide: 1.25, x: 0.3, y: -0.25, z: -0.7, turn: 0.5 } as const;
+const HOLD_EYES_NARROW = { wide: 0.4, x: 0.12, y: -0.3, z: -0.85, turn: 0.6 } as const;
 /** Where the hand holds the ticket up to show it: in front of the face, a little to the right. */
 const SHOW_AT = { x: 0.12, y: 0.98, z: -0.36 } as const;
 /**
@@ -164,12 +173,12 @@ export const RELOAD_TIME = 0.6;
 const RELOAD_GROW = 0.12;
 /**
  * Where a held paper plane sits on the hand, and how far its nose is tipped up (radians). Through the walker's own
- * eyes it is tipped up further, so that its top faces them rather than lying almost edge on, and turned out to the
- * right as far as it is held to the right of them, so that it points straight up the view and looks like the dart
- * it is rather than a wedge pointing at the middle of the view.
+ * eyes it is also turned in toward the middle of the view (HOLD_EYES_WIDE), tipped up a little further and banked
+ * with its right wing up, all toward the eyes, so that they see it from above and from its left side: the top of
+ * both wings, the fold down its middle and the keel under it, the dart it is. Seen from straight behind, as it
+ * would be held pointing the way the walker faces or away from the eyes, it shows only as a pale wedge.
  */
-const PLANE_ON_HAND = { y: HAND_RADIUS + 0.012, z: 0.02, tilt: 0.12, tiltEyes: 0.3 } as const;
-const PLANE_TURN_EYES = -Math.atan2(HOLD_EYES.x, -(HOLD_EYES.z + PLANE_ON_HAND.z));
+const PLANE_ON_HAND = { y: HAND_RADIUS + 0.012, z: 0.02, tilt: 0.12, tiltEyes: 0.25, bankEyes: 0.5 } as const;
 
 /**
  * The ForceField: its shells are this much larger than the cone and the head, it shows in this colour, and it comes
@@ -281,6 +290,10 @@ export class Walker {
   private readonly showAt = new THREE.Vector3(SHOW_AT.x, SHOW_AT.y, SHOW_AT.z);
   private readonly offerAt = new THREE.Vector3(OFFER_AT.x, OFFER_AT.y, OFFER_AT.z);
   private readonly offerEyes = new THREE.Vector3(OFFER_EYES.x, OFFER_EYES.y, OFFER_EYES.z);
+  /** Where the hand holds a tool through the walker's own eyes, and how far a paper plane in it is turned in, for a view as wide as `viewWide` (`viewWidth`). */
+  private readonly eyesHold = new THREE.Vector3();
+  private eyesTurn = 0;
+  private viewWide = Number.NaN;
   private readonly toolMatrix = new THREE.Matrix4();
   private readonly offsetMatrix = new THREE.Matrix4();
   private readonly unitScale = new THREE.Vector3(1, 1, 1);
@@ -358,9 +371,10 @@ export class Walker {
     this.heldPlane = new THREE.Mesh(planeGeometry, paper);
     this.heldPlane.name = "held paper plane";
     this.heldPlane.position.set(0, PLANE_ON_HAND.y, PLANE_ON_HAND.z);
-    // Tipped up, then turned.
+    // Banked, tipped up, then turned.
     this.heldPlane.rotation.order = "YXZ";
     this.heldPlane.rotation.x = PLANE_ON_HAND.tilt;
+    this.viewWidth(HOLD_EYES_WIDE.wide);
     this.heldTicket = createTicketModel(this.toolsOwned);
     this.heldTicket.position.set(0, HAND_RADIUS + 0.03, -0.01);
     // The sticks' feet just below the middle of the hand, so that it closes round their stems.
@@ -649,6 +663,26 @@ export class Walker {
   }
 
   /**
+   * Says how wide the view is, as the tangent of half its width: through the walker's own eyes that decides where
+   * they hold a tool, so that it is in sight however narrow the view (HOLD_EYES_WIDE, HOLD_EYES_NARROW).
+   */
+  viewWidth(wide: number): void {
+    if (wide === this.viewWide) return;
+    this.viewWide = wide;
+    const narrow = HOLD_EYES_NARROW;
+    const widest = HOLD_EYES_WIDE;
+    const share = clamp((wide - narrow.wide) / (widest.wide - narrow.wide), 0, 1);
+    const between = (a: number, b: number): number => a + (b - a) * share;
+    // The hand, under the middle of the plane on it; the eyes are in the middle of the head.
+    this.eyesHold.set(
+      between(narrow.x, widest.x),
+      FIGURE.headHeight + between(narrow.y, widest.y) - PLANE_ON_HAND.y,
+      between(narrow.z, widest.z) - PLANE_ON_HAND.z,
+    );
+    this.eyesTurn = between(narrow.turn, widest.turn);
+  }
+
+  /**
    * Says how much of the walker should show, 1 (all of them) to 0 (nothing, though their shadow stays): they fade
    * as the camera comes right up to them and are gone when it looks through their own eyes. The change is eased
    * over `dt` seconds at FADE_RATE, as in Roblox, so that a camera pushed in close by a wall does not make them
@@ -774,7 +808,7 @@ export class Walker {
    * into `out` and returns it.
    */
   releasePoint(x: number, y: number, z: number, heading: number, out: THREE.Vector3): THREE.Vector3 {
-    const hold = this.shown > UNSEEN ? HOLD : HOLD_EYES;
+    const hold = this.shown > UNSEEN ? HOLD : this.eyesHold;
     const along = hold.z + PLANE_ON_HAND.z;
     const cos = Math.cos(heading);
     const sin = Math.sin(heading);
@@ -912,7 +946,7 @@ export class Walker {
     this.sinceThrow += dt;
     // Through the walker's own eyes the tool is held where those eyes can see it.
     const eyes = this.shown <= UNSEEN;
-    const hold = eyes ? HOLD_EYES : HOLD;
+    const hold = eyes ? this.eyesHold : HOLD;
     const hand = this.handLocal.set(hold.x, hold.y, hold.z);
     let lean = 0;
     if (holding === "paperPlane" && this.sinceThrow < THROW_TIME) {
@@ -942,8 +976,8 @@ export class Walker {
     const grown = holding === "paperPlane" ? smoothstepJs(RELOAD_TIME, RELOAD_TIME + RELOAD_GROW, this.sinceThrow) : 0;
     this.heldPlane.visible = !offering && holding === "paperPlane" && grown > 0;
     this.heldPlane.scale.setScalar(Math.max(0.001, grown));
-    this.heldPlane.rotation.x = hold === HOLD ? PLANE_ON_HAND.tilt : PLANE_ON_HAND.tiltEyes;
-    this.heldPlane.rotation.y = hold === HOLD ? 0 : PLANE_TURN_EYES;
+    if (eyes) this.heldPlane.rotation.set(PLANE_ON_HAND.tiltEyes, this.eyesTurn, PLANE_ON_HAND.bankEyes);
+    else this.heldPlane.rotation.set(PLANE_ON_HAND.tilt, 0, 0);
     this.heldTicket.visible = !offering && holding === "ticket";
     return lean;
   }

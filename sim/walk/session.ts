@@ -794,6 +794,9 @@ export class WalkSession implements Pilot {
     this.camera.follow = this.flight.controls.byFinger;
     this.camera.update(pose, frameSeconds);
     this.walker.fade(this.camera.walkerShown, frameSeconds);
+    // Through the walker's own eyes, how wide the view is says where they hold a tool.
+    const view = this.sim.camera;
+    this.walker.viewWidth(Math.tan((view.fov * Math.PI) / 360) * view.aspect);
     if (this.route.light) this.walker.light(this.route.light(pose.x, pose.y + HEAD_MIDDLE / 2, pose.z, this.lightHere));
     // A shoulder button pressed a moment ago, unless the other came with it (Backpack.shoulder).
     this.backpack.tick(performance.now() / 1000);
