@@ -27,6 +27,7 @@ import { PaperPlaneView } from "./paperPlaneView";
 import { createFloorPreview, type FloorPreview } from "./floor-preview";
 import { createWalkState, HEAD_MIDDLE, placeWalker, STUD, stepWalk, WALK, walkingGround, within, wrapHeading, type WalkInput, type WalkState } from "./motion";
 import { Badges, SPEEDRUN_TIME, type Badge, type BadgeStore, type BadgeView } from "./badges";
+import { loadAvatar, readAvatar, saveAvatar, type Avatar } from "./avatar";
 import { emoteCommand, EMOTES, type Emote } from "./emotes";
 import { bubbleLook, Voices, WALKER } from "./voices";
 import { Talk, type TalkView } from "./talk";
@@ -197,6 +198,22 @@ export interface WalkDebugHandle {
    * gliding, falling or resting, how long since it was thrown (s), and how much of it shows (1, fading to 0).
    */
   planes(): { id: number; x: number; y: number; z: number; speed: number; flight: PlaneFlight; age: number; shown: number; from: PlaneVector }[];
+  /** What the walker wears (sim/walk/avatar.ts). */
+  avatar(): Avatar;
+  /** Dresses the walker, changing what is given and keeping the rest, as the avatar editor does (WalkSession.setAvatar). */
+  setAvatar(avatar: Partial<Avatar>): void;
+  /** Opens the avatar editor's view of the walker, or with null closes it (WalkSession.dress). */
+  dress(frame: AvatarFrame | null): void;
+}
+
+/**
+ * Where on the view the walker should stand while their avatar is chosen, clear of the avatar editor: the middle of
+ * the space left, x and y from -1 to 1 across and up the view, and how much of the view's height that space takes.
+ */
+export interface AvatarFrame {
+  x: number;
+  y: number;
+  tall: number;
 }
 
 /** Boarding: the view fades out, stays out while the walker goes and the flight begins, and fades in again (s). */
@@ -206,8 +223,20 @@ const FADE_IN = 0.7;
 
 const DEG = 180 / Math.PI;
 
-/** Where the badges won are kept in the browser. */
+/** Where the badges won are kept in the browser, and what the walker wears. */
 const BADGES_KEY = "fly:badges";
+const AVATAR_KEY = "fly:avatar";
+/**
+ * The avatar editor's view of the walker (WalkSession.dress): looking at their front, tilted down this far
+ * (radians), the walker this tall with a hat on (m) filling this much of the space beside the editor, from no nearer
+ * and no further than these (m), and the middle of what shows this far below the middle of their head (m).
+ */
+const DRESS_TILT = (8 * Math.PI) / 180;
+const DRESS_TALL = 1.6;
+const DRESS_FILL = 0.72;
+const DRESS_NEAREST = 1.2;
+const DRESS_FURTHEST = 6;
+const DRESS_MIDDLE = 0.2;
 /** How fast the walker must go for the clock of "Speedrunner" to start (m/s): their first move. */
 const SETTING_OFF = 0.1;
 
@@ -308,6 +337,11 @@ export class WalkSession implements Pilot {
   /** Badges won on visits to the gate (sim/walk/badges.ts), and how many people there can be talked with. */
   private readonly badges: Badges;
   private readonly talkers: number;
+  /** Where what the walker wears is kept between visits (sim/walk/avatar.ts). */
+  private readonly avatarStore = browserStore(AVATAR_KEY);
+  /** While the avatar editor is open (`dress`): the view as it was before, to go back to, and where the walker stands on it. */
+  private dressing: { heading: number; tilt: number; distance: number } | null = null;
+  private dressFrame: AvatarFrame | null = null;
   /** Seconds walked since the visit began or began again, and when in them the walker first moved (null until then): the clock for "Speedrunner". */
   private walkClock = 0;
   private setOffAt: number | null = null;
@@ -357,6 +391,7 @@ export class WalkSession implements Pilot {
     this.state = createWalkState(route.start);
     this.ground = walkingGround(route);
     this.walker = new Walker(sim.scene, world.collision, world.bounds.ceiling + 100);
+    this.walker.setAvatar(loadAvatar(this.avatarStore));
     this.voices = new Voices(route.voices ?? []);
     this.talk = new Talk(this.voices, route.voices ?? []);
     this.talkers = (route.voices ?? []).filter((voice) => voice.dialog && voice.dialog.prompt.trim().length > 0).length;
@@ -446,6 +481,61 @@ export class WalkSession implements Pilot {
     return this.badges.list();
   }
 
+  /** What the walker wears (sim/walk/avatar.ts). */
+  get avatar(): Readonly<Avatar> {
+    return this.walker.avatar;
+  }
+
+  /** Dresses the walker as `avatar` says, and keeps it for later visits, as Roblox keeps an avatar on the account. */
+  setAvatar(avatar: Readonly<Avatar>): void {
+    const worn = readAvatar(avatar);
+    this.walker.setAvatar(worn);
+    saveAvatar(this.avatarStore, worn);
+    this.sim.requestFrame();
+  }
+
+  /** True while the avatar editor's view of the walker is up (`dress`). */
+  get dressed(): boolean {
+    return this.dressing !== null;
+  }
+
+  /**
+   * Opens the avatar editor's view of the walker, or with null closes it. Open, the camera swings round to their
+   * front and has them stand where `frame` says, beside the editor, at a distance that has them fill most of the
+   * space there; the walker stands still, the view can still be turned and zoomed, and any conversation ends.
+   * Closed, the view swings back to where it was. Called again while open, it moves them to a new `frame` (the
+   * window changed size, say).
+   */
+  dress(frame: AvatarFrame | null): void {
+    const camera = this.camera;
+    if (frame) {
+      if (this.stage !== "walking") return;
+      if (!this.dressing) {
+        this.dressing = { heading: camera.heading, tilt: camera.tiltDown, distance: camera.wanted };
+        this.walker.emote(null);
+        this.talk.stop();
+        this.passBubbles();
+        camera.swingTo(this.state.heading + Math.PI, DRESS_TILT);
+      }
+      this.dressFrame = { ...frame };
+      // From as far as has the walker, hat and all, fill DRESS_FILL of the space beside the editor.
+      const tanUp = Math.tan((this.sim.camera.fov * Math.PI) / 360);
+      const distance = DRESS_TALL / (DRESS_FILL * Math.max(0.2, frame.tall) * 2 * tanUp);
+      camera.setZoomRange([DRESS_NEAREST, DRESS_FURTHEST]);
+      camera.setDistance(Math.min(DRESS_FURTHEST, Math.max(DRESS_NEAREST, distance)));
+      camera.setSubject(frame.x, frame.y, DRESS_MIDDLE);
+    } else if (this.dressing) {
+      const was = this.dressing;
+      this.dressing = null;
+      this.dressFrame = null;
+      camera.setZoomRange(null);
+      camera.swingTo(was.heading, was.tilt);
+      camera.setDistance(was.distance);
+      camera.setSubject(0, 0, 0);
+    }
+    this.sim.requestFrame();
+  }
+
   /** The hotbar: the tools in the walker's backpack, in their slots, and which is held (sim/walk/backpack.ts). */
   backpackView(): SlotView[] {
     return this.backpack.views();
@@ -472,7 +562,7 @@ export class WalkSession implements Pilot {
    * a tap nothing. Only on foot.
    */
   activate(at: { x: number; y: number } | null = null): void {
-    if (this.stage !== "walking") return;
+    if (this.stage !== "walking" || this.dressing) return;
     const held = this.backpack.held;
     if (held === "paperPlane") this.throwPlane(at);
     else if (held === "ticket") this.showTicket();
@@ -499,7 +589,8 @@ export class WalkSession implements Pilot {
     }
     this.copyState(this.previous);
     let input = this.still;
-    if (this.stage === "walking") {
+    // While the avatar editor is up the walker stands still for their portrait.
+    if (this.stage === "walking" && !this.dressing) {
       // The keys are read against the way the view looks; through the walker's own eyes they face that way too.
       input = this.flight.controls.readWalk(this.input);
       input.view = this.camera.heading;
@@ -648,7 +739,7 @@ export class WalkSession implements Pilot {
 
   /** What E, Enter or a tap on the prompt does: takes the ticket at the booth, boards at the plane, talks to whoever is near. */
   use(): void {
-    if (this.stage !== "walking") return;
+    if (this.stage !== "walking" || this.dressing) return;
     const prompt = this.prompt();
     if (prompt === "talk") {
       const voice = this.talk.nearest(this.headNow());
@@ -684,6 +775,13 @@ export class WalkSession implements Pilot {
 
   /** Back to the plaza, on foot and without a ticket, with the plane waiting at the gate again. */
   restart(): void {
+    if (this.dressing) {
+      // Straight back to the visit's own first view, not to the one before the avatar editor opened.
+      this.dressing = null;
+      this.dressFrame = null;
+      this.camera.setZoomRange(null);
+      this.camera.setSubject(0, 0, 0);
+    }
     this.flight.park(this.route.plane);
     this.camera.avoid(this.flight.parkedPlane);
     placeWalker(this.state, this.route.start.position, this.route.start.heading);
@@ -1068,7 +1166,8 @@ export class WalkSession implements Pilot {
       const people = this.route.voices ?? [];
       const nearest = this.talk.nearest(this.headNow());
       for (let i = 0; i < people.length; i++) {
-        if (!this.talk.marked(i)) continue;
+        // Nobody is talked to while the avatar editor is up.
+        if (!this.talk.marked(i) || this.dressing) continue;
         const head = people[i].head;
         const at = this.bubbleAt.set(head[0], head[1] + MARK_ABOVE, head[2]).applyMatrix4(camera.matrixWorldInverse);
         const depth = -at.z;
@@ -1160,6 +1259,7 @@ export class WalkSession implements Pilot {
           talkingWith: this.talk.with,
           holding: this.backpack.held,
           planeReady: this.walker.planeReady,
+          dressing: this.dressing !== null,
         };
       },
       setInput: (input) => this.flight.controls.setScriptedWalk(input),
@@ -1231,6 +1331,9 @@ export class WalkSession implements Pilot {
           shown,
           from: { ...from },
         })),
+      avatar: () => ({ ...this.walker.avatar }),
+      setAvatar: (avatar) => this.setAvatar({ ...this.walker.avatar, ...avatar }),
+      dress: (frame) => this.dress(frame),
     };
   }
 }

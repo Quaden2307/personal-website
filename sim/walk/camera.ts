@@ -38,6 +38,12 @@
  * The first view of a visit is the one thing the camera chooses for itself:
  * behind the walker, tilted so that the sight the walk leads to
  * (WalkToPlane.landmark) is in the picture above their head.
+ *
+ * While the walker's player chooses their avatar (WalkSession.dress), the walk
+ * swings the camera round to face them (`swingTo`), keeps it within a range of
+ * distances (`setZoomRange`), and has the walker stand off to one side of the
+ * picture, clear of the avatar editor (`setSubject`): the camera and the point
+ * it looks at move across the view together, so nothing turns.
  */
 import type * as THREE from "three/webgpu";
 import type { CollisionField, SolidBox, Vec3Tuple, WalkToPlane } from "../core/types";
@@ -109,6 +115,9 @@ const EDGE_STRIDE = 0.5;
 const DIST_SOLID = 2;
 const DIST_GONE = 0.5;
 const HALF = 0.5;
+/** How long a swing of the view to a new direction takes (s), and how quickly the walker's place on the view eases to a new one (s). */
+const SWING_TIME = 0.6;
+const SUBJECT_EASE = 0.18;
 /** With a finger (Roblox's Follow camera), the view swings round after the walker only this long (s) after it was last turned by hand. */
 const FOLLOW_AFTER = 2;
 /** ... and only for a swing larger than this (radians) a second: a walker going almost straight into or out of the picture does not turn it. */
@@ -184,6 +193,18 @@ export class WalkCamera {
   private followFrom = false;
   /** Height of what the walker stood on at the last update (WalkerView.ground), if they said. */
   private standingOn: number | null = null;
+  /** A swing of the view under way (`swingTo`): from and to which direction and tilt, and how far through it is (s). */
+  private swing: { fromYaw: number; fromTilt: number; toYaw: number; toTilt: number; time: number } | null = null;
+  /**
+   * Where on the view the walker stands (`setSubject`): the point `raise` metres below the middle of their head is
+   * at x, y across and up the view (-1 to 1), eased toward what was last asked.
+   */
+  private subjectX = 0;
+  private subjectY = 0;
+  private subjectRaise = 0;
+  private subjectWanted = { x: 0, y: 0, raise: 0 };
+  /** The nearest and furthest the camera may be asked to stand (studs), or null for Roblox's own. */
+  private zoomRange: readonly [number, number] | null = null;
 
   private readonly camera: THREE.PerspectiveCamera;
   private readonly field: CollisionField | undefined;
@@ -245,6 +266,8 @@ export class WalkCamera {
   /** Turns the view by hand: `yaw` to the left and `tilt` downward (radians), as far as it tilts. */
   turn(yaw: number, tilt: number): void {
     if (yaw === 0 && tilt === 0) return;
+    // A hand on the view takes it from a swing under way.
+    this.swing = null;
     this.yaw = wrap(this.yaw + yaw);
     this.tilt = clamp(this.tilt + tilt, -MOST_TILT, MOST_TILT);
     this.sinceTurned = 0;
@@ -267,9 +290,30 @@ export class WalkCamera {
 
   /** Points the view along `heading`, tilted down by `tilt` (radians), as turning it by hand would. */
   look(heading: number, tilt: number): void {
+    this.swing = null;
     this.yaw = wrap(heading);
     this.tilt = clamp(tilt, -MOST_TILT, MOST_TILT);
     this.sinceTurned = 0;
+  }
+
+  /** Swings the view round to look along `heading`, tilted down by `tilt` (radians), easing over SWING_TIME the shorter way round. */
+  swingTo(heading: number, tilt: number): void {
+    this.swing = { fromYaw: this.yaw, fromTilt: this.tilt, toYaw: wrap(heading), toTilt: clamp(tilt, -MOST_TILT, MOST_TILT), time: 0 };
+    this.sinceTurned = 0;
+  }
+
+  /**
+   * Has the walker stand at x, y on the view (-1 to 1 across and up it) rather than in its middle: the point `raise`
+   * metres below the middle of their head is put there. 0, 0, 0 puts the head back in the middle. Eased.
+   */
+  setSubject(x: number, y: number, raise = 0): void {
+    this.subjectWanted = { x: clamp(x, -0.9, 0.9), y: clamp(y, -0.9, 0.9), raise };
+  }
+
+  /** Keeps the camera between `nearest` and `furthest` metres from the head, or with null lets it go where Roblox's would. */
+  setZoomRange(range: readonly [nearest: number, furthest: number] | null): void {
+    this.zoomRange = range ? [range[0] / STUD, range[1] / STUD] : null;
+    if (range) this.setZoom(this.zoom);
   }
 
   /**
@@ -322,6 +366,11 @@ export class WalkCamera {
   }
 
   private setZoom(studs: number): void {
+    const range = this.zoomRange;
+    if (range) {
+      this.zoom = clamp(studs, range[0], range[1]);
+      return;
+    }
     this.zoom = studs < FIRST_PERSON_BELOW ? FIRST_PERSON : Math.min(studs, FARTHEST);
   }
 
@@ -363,7 +412,8 @@ export class WalkCamera {
 
   /** True while the camera is still on its way to the distance asked for: a paused view should go on being drawn. */
   get settling(): boolean {
-    return this.moving;
+    const wanted = this.subjectWanted;
+    return this.moving || this.swing !== null || Math.abs(wanted.x - this.subjectX) > 1e-4 || Math.abs(wanted.y - this.subjectY) > 1e-4 || Math.abs(wanted.raise - this.subjectRaise) > 1e-4;
   }
 
   /** The walk is over: the camera draws again from as near as it did before. */
@@ -385,16 +435,42 @@ export class WalkCamera {
     // A long gap between frames (the tab was hidden, the page busy) starts Follow afresh, as in Roblox.
     if (dt > 1) this.followFrom = false;
     if (this.follow && this.followFrom && !this.firstPerson && this.sinceTurned >= FOLLOW_AFTER) this.followWalker(pivotX, pivotZ, dt);
+    const swing = this.swing;
+    if (swing) {
+      swing.time += Math.max(0, dt);
+      const through = Math.min(1, swing.time / SWING_TIME);
+      const eased = through * through * (3 - 2 * through);
+      this.yaw = wrap(swing.fromYaw + wrap(swing.toYaw - swing.fromYaw) * eased);
+      this.tilt = swing.fromTilt + (swing.toTilt - swing.fromTilt) * eased;
+      if (through >= 1) this.swing = null;
+    }
+    const wanted = this.subjectWanted;
+    const ease = dt > 0 ? 1 - Math.exp(-dt / SUBJECT_EASE) : 1;
+    this.subjectX += (wanted.x - this.subjectX) * ease;
+    this.subjectY += (wanted.y - this.subjectY) * ease;
+    this.subjectRaise += (wanted.raise - this.subjectRaise) * ease;
     // From the head out along the arm to the camera: behind the way the view looks, and above it by the tilt.
     const level = Math.cos(this.tilt);
     const outX = Math.sin(this.yaw) * level;
     const outY = Math.sin(this.tilt);
     const outZ = Math.cos(this.yaw) * level;
+    // With the walker off the middle of the view (`setSubject`), the camera stands off to the side and above or below
+    // by as much, for each metre out, as puts their head where it is asked to be, looking the same way: along the
+    // view's right (across the ground) and up (square to the right and the way it looks).
+    const tanUp = Math.tan((this.fieldOfView() * Math.PI) / 360);
+    const tanAcross = tanUp * this.camera.aspect;
+    const raiseShare = this.distance > 0.05 ? this.subjectRaise / this.distance : 0;
+    const across = -this.subjectX * tanAcross;
+    const up = -(this.subjectY * tanUp + raiseShare);
+    const armX = outX + Math.cos(this.yaw) * across - Math.sin(this.yaw) * Math.sin(this.tilt) * up;
+    const armY = outY + Math.cos(this.tilt) * up;
+    const armZ = outZ - Math.sin(this.yaw) * across - Math.cos(this.yaw) * Math.sin(this.tilt) * up;
+    const armLength = Math.hypot(armX, armY, armZ);
 
     // The spring carries the distance toward what is asked for, and whatever is in the way stops it short at once.
     const goal = this.wanted;
     let most = FARTHEST * STUD;
-    if (goal > 0) most = this.clearAlong(pivotX, pivotY, pivotZ, outX, outY, outZ, Math.max(goal, this.distance));
+    if (goal > 0) most = this.clearAlong(pivotX, pivotY, pivotZ, armX / armLength, armY / armLength, armZ / armLength, Math.max(goal, this.distance) * armLength) / armLength;
     if (this.fresh || dt <= 0) {
       if (this.fresh) {
         this.distance = Math.min(goal, most);
@@ -423,7 +499,7 @@ export class WalkCamera {
     const distance = this.distance;
     this.moving = Math.abs(Math.min(goal, most) - distance) > 1e-3 || Math.abs(this.speed) > 1e-3;
 
-    camera.position.set(pivotX + outX * distance, pivotY + outY * distance, pivotZ + outZ * distance);
+    camera.position.set(pivotX + armX * distance, pivotY + armY * distance, pivotZ + armZ * distance);
     // Where Roblox would have had the camera: at the distance asked for, whatever came in the way (FIRST_PERSON
     // studs out through the walker's eyes).
     const nominal = this.zoom * STUD;

@@ -1,0 +1,332 @@
+/*
+ * The avatar editor on foot (AvatarEditor.tsx). In a wide window it stands down the left side, leaving the rest of
+ * the view to the walker, whom the walk turns round to face the camera and stand in the middle of that rest. In a
+ * narrow one, as on a phone held upright, it lies along the bottom as a sheet, with the walker above it. The colours
+ * come from the layer it sits in (FlightHud.module.css, .hud).
+ */
+.editor {
+  position: absolute;
+  inset-block: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-bottom));
+  inset-inline-start: max(1rem, env(safe-area-inset-left));
+  display: flex;
+  flex-direction: column;
+  inline-size: min(25rem, 42vw);
+  padding: 1rem 1rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background-color: var(--glass);
+  -webkit-backdrop-filter: blur(16px) saturate(1.2);
+  backdrop-filter: blur(16px) saturate(1.2);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+  animation: arrive 220ms ease-out;
+}
+
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateX(-0.75rem);
+  }
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-block-end: 0.75rem;
+}
+
+.title {
+  margin: 0;
+  font-size: 1.3rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+/* ----- Tabs: what to change ------------------------------------------------------------- */
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin-block-end: 0.8rem;
+}
+
+.tab {
+  appearance: none;
+  padding: 0.28rem 0.62rem;
+  border: 1px solid rgba(232, 238, 242, 0.2);
+  border-radius: 999px;
+  background-color: rgba(232, 238, 242, 0.06);
+  color: var(--soft);
+  font: inherit;
+  font-size: 0.82rem;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease-out,
+    border-color 140ms ease-out,
+    color 140ms ease-out;
+}
+
+.tab:hover {
+  background-color: rgba(232, 238, 242, 0.15);
+  color: var(--ink);
+}
+
+.tab[aria-selected="true"] {
+  border-color: var(--cream);
+  background-color: var(--cream);
+  color: #14191e;
+  font-weight: 600;
+}
+
+/* ----- The grid of things to put on --------------------------------------------------------- */
+
+.grid {
+  flex: 1;
+  min-block-size: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(5.4rem, 1fr));
+  align-content: start;
+  gap: 0.55rem;
+  /* Room for the focus ring round the tiles at the edges, which would otherwise be cut off by the scrolling. */
+  margin-inline: -4px;
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(232, 238, 242, 0.25) transparent;
+}
+
+.tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.3rem;
+  padding: 0.35rem 0.35rem 0.4rem;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease-out,
+    border-color 140ms ease-out;
+}
+
+.tile:hover {
+  background-color: rgba(232, 238, 242, 0.07);
+}
+
+.picture {
+  display: block;
+  aspect-ratio: 1;
+  border-radius: 9px;
+  /* A pale spot under each picture, as items stand in Roblox's editor. */
+  background:
+    radial-gradient(circle at 50% 42%, rgba(232, 238, 242, 0.2), rgba(232, 238, 242, 0.05) 70%),
+    rgba(232, 238, 242, 0.04);
+  box-shadow: inset 0 0 0 1px rgba(232, 238, 242, 0.08);
+}
+
+.picture svg {
+  display: block;
+  box-sizing: border-box;
+  inline-size: 100%;
+  block-size: 100%;
+  padding: 10%;
+  overflow: visible;
+}
+
+.tile[aria-pressed="true"] .picture {
+  box-shadow: inset 0 0 0 2px var(--cream);
+}
+
+.name {
+  overflow: hidden;
+  font-size: 0.76rem;
+  line-height: 1.25;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tile[aria-pressed="true"] .name {
+  color: var(--cream);
+  font-weight: 600;
+}
+
+/* The worn one's tick, at the picture's top right corner. */
+.tick {
+  position: absolute;
+  inset-block-start: 0.05rem;
+  inset-inline-end: 0.05rem;
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45));
+}
+
+.tick circle {
+  fill: var(--cream);
+}
+
+.tick path {
+  fill: none;
+  stroke: #14191e;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ----- Colours ---------------------------------------------------------------------------- */
+
+.swatches {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(2.6rem, 1fr));
+  gap: 0.6rem;
+  padding: 0.2rem;
+}
+
+.swatch {
+  appearance: none;
+  aspect-ratio: 1;
+  inline-size: 100%;
+  max-inline-size: 3.2rem;
+  justify-self: center;
+  padding: 0;
+  border: 2px solid rgba(255, 255, 255, 0.22);
+  border-radius: 50%;
+  cursor: pointer;
+  box-shadow: inset 0 -3px 6px rgba(0, 0, 0, 0.18);
+  transition:
+    transform 120ms ease-out,
+    box-shadow 120ms ease-out;
+}
+
+.swatch:hover {
+  transform: scale(1.07);
+}
+
+/* The colour worn is ringed: a gap of the panel's own colour, then a cream ring. */
+.swatch[aria-pressed="true"] {
+  border-color: rgba(13, 18, 23, 0.9);
+  box-shadow:
+    0 0 0 2px var(--cream),
+    inset 0 -3px 6px rgba(0, 0, 0, 0.18);
+}
+
+.hint {
+  margin: 0.7rem 0 0;
+  color: var(--soft);
+  font-size: 0.78rem;
+  text-wrap: pretty;
+}
+
+/* Where a finger is the only pointer it says what a finger does, and where there is a mouse what the mouse does. */
+.touchOnly {
+  display: none;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .touchOnly {
+    display: inline;
+  }
+
+  .pointerOnly {
+    display: none;
+  }
+}
+
+/* ----- A narrow window: a sheet along the bottom ---------------------------------------------- */
+
+@media (max-width: 40rem) {
+  .editor {
+    inset-block-start: auto;
+    inset-block-end: 0;
+    inset-inline: 0;
+    inline-size: auto;
+    block-size: min(46vh, 26rem);
+    block-size: min(46dvh, 26rem);
+    padding: 0.85rem max(0.9rem, env(safe-area-inset-left)) max(0.6rem, env(safe-area-inset-bottom))
+      max(0.9rem, env(safe-area-inset-right));
+    border-inline: 0;
+    border-block-end: 0;
+    border-radius: 18px 18px 0 0;
+    animation-name: rise;
+  }
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(1.5rem);
+    }
+  }
+
+  .header {
+    margin-block-end: 0.55rem;
+  }
+
+  .title {
+    font-size: 1.15rem;
+  }
+
+  .tabs {
+    flex-wrap: nowrap;
+    margin-block-end: 0.6rem;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .tab {
+    flex: none;
+  }
+
+  .grid {
+    grid-template-columns: repeat(auto-fill, minmax(4.9rem, 1fr));
+    gap: 0.4rem;
+  }
+
+  .hint {
+    margin-block-start: 0.45rem;
+  }
+}
+
+/* A short window, as a phone on its side: the panel down the side, kept small. */
+@media (max-height: 30rem) and (min-width: 40.01rem) {
+  .editor {
+    inset-block: max(0.5rem, env(safe-area-inset-top)) max(0.5rem, env(safe-area-inset-bottom));
+    inline-size: min(20rem, 42vw);
+    padding: 0.7rem 0.8rem 0.6rem;
+  }
+
+  .header {
+    margin-block-end: 0.45rem;
+  }
+
+  .tabs {
+    margin-block-end: 0.5rem;
+  }
+
+  .grid {
+    grid-template-columns: repeat(auto-fill, minmax(4.6rem, 1fr));
+  }
+
+  .hint {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .editor {
+    animation: none;
+  }
+
+  .swatch,
+  .swatch:hover {
+    transition: none;
+    transform: none;
+  }
+}

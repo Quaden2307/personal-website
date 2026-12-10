@@ -10,7 +10,9 @@
  * them in a hand of their own, as a Roblox character holds one out: a paper
  * plane, which they throw with a flick, or the ticket, which they hold up to
  * show. As in Roblox the tool never fades with them, so through their eyes it
- * is still there, low in the view on the right.
+ * is still there, low in the view on the right. They wear what their player
+ * chose for them, as a Roblox avatar does (avatar.ts): a hat (hats.ts), a face
+ * painted on the front of the head (faces.ts), a skin tone and a shirt colour.
  *
  * Their shadow is drawn by hand on the ground under them. The scenery's sun
  * draws shadows far too coarsely for something a metre tall, so the walker's
@@ -18,7 +20,8 @@
  * cone and a ball cast along the ground away from the sun, sharp at the feet
  * and softer at the head, and a soft dark patch right under them where little
  * light gets in. The cast part fades in the shade of rock (worked out the way
- * the vehicles' is, sim/flight/lighting.ts), where there is no sun to block.
+ * the vehicles' is, sim/flight/lighting.ts), where there is no sun to block. A
+ * hat adds its own: the round shadow of its brim, and its crown's.
  * The sheet darkens the ground by multiplying it, toward the colour that
  * shade takes on under the sky, so it looks like the scenery's own shadows.
  */
@@ -26,9 +29,12 @@ import * as THREE from "three/webgpu";
 import { abs, dot, float, Fn, length, materialColor, mix, positionLocal, select, smoothstep, sqrt, uniform, vec2, vec3 } from "three/tsl";
 import type { CollisionField, WalkLight, WalkToPlane } from "../core/types";
 import { sunlightAt } from "../flight/lighting";
+import { colourOf, DEFAULT_AVATAR, SHIRT_COLOURS, SKIN_TONES, type Avatar, type FaceId } from "./avatar";
 import type { ToolId } from "./backpack";
 import { EmoteTrack, stillPose, type Emote, type EmotePose } from "./emotes";
+import { drawFace, FACE_BOX } from "./faces";
 import { createFigure, FIGURE, type FigureColours } from "./figure";
+import { createHat, type Hat } from "./hats";
 import { WALK } from "./motion";
 import { createPaperPlaneGeometry, createTicketModel, PAPER_COLOUR, PAPER_ROUGHNESS } from "./toolModels";
 
@@ -75,6 +81,15 @@ const HOP_STRETCH = 0.1;
 const JUMP_STRETCH = 0.1;
 const LAND_SQUASH = 0.2;
 const LAND_TIME = 0.09;
+
+/** How fast a propeller on the walker's hat turns (radians a second): by itself, more for each m/s they go, and more in the air. */
+const PROPELLER_IDLE = 2.5;
+const PROPELLER_PACE = 3;
+const PROPELLER_AIR = 14;
+/** The canvas a face is painted on (pixels), as wide and tall as FACE_BOX is in degrees, and how far out from the head it lies (m). */
+const FACE_PIXELS = { width: 512, height: Math.round((512 * FACE_BOX.height) / FACE_BOX.width) } as const;
+const FACE_LIFT = 0.0015;
+const DEGREE = Math.PI / 180;
 
 /** The shadow sheet: how far it sits above the ground (m), and its size across and behind the feet. */
 const SHADOW_LIFT = 0.02;
@@ -170,6 +185,13 @@ export class Walker {
   /** How the spot the walker stands on is lit beyond the sun and the sky (`light`): the share of the sky's light that reaches them, and the light from every side that they give back in their own colour. */
   private readonly skyShare = uniform(1);
   private readonly glow = uniform(new THREE.Color(0, 0, 0));
+  /** The hat's shadow (HatShadow in hats.ts): its brim's radius and height over the middle of the head, and its crown's r0, h0, r1, h1. A radius of -1 is none. */
+  private readonly hatBrim = uniform(new THREE.Vector2(-1, 0));
+  private readonly hatCrown = uniform(new THREE.Vector4(-1, 0, -1, 0));
+  /** What the walker wears (avatar.ts), the hat on their head, and the face painted on it (made the first time a face other than the dots is worn). */
+  private worn: Avatar = { ...DEFAULT_AVATAR };
+  private hat: Hat | null = null;
+  private face: { mesh: THREE.Mesh; context: CanvasRenderingContext2D; texture: THREE.CanvasTexture; owned: { dispose(): void }[] } | null = null;
 
   private sun: THREE.DirectionalLight | null = null;
   private sky: THREE.HemisphereLight | null = null;
@@ -252,15 +274,7 @@ export class Walker {
     // so that the first fade does not have the renderer build new shaders for them in the middle of a zoom.
     this.figure.object.traverse((part) => {
       const material = (part as THREE.Mesh).material as THREE.Material | undefined;
-      if (!material || this.materials.includes(material)) return;
-      material.transparent = true;
-      this.materials.push(material);
-      // The body and the head take the light of the spot they stand on (`light`); the eyes are flat black anyway.
-      const lit = material as THREE.MeshStandardNodeMaterial;
-      if (lit.isMeshStandardNodeMaterial) {
-        lit.aoNode = this.skyShare;
-        lit.emissiveNode = materialColor.mul(this.glow);
-      }
+      if (material) this.fadeWith(material);
     });
 
     // The tools are drawn beside the figure rather than in it, so that they never fade with it (Roblox's
@@ -320,6 +334,109 @@ export class Walker {
 
   set visible(visible: boolean) {
     this.object.visible = visible;
+  }
+
+  /**
+   * Has `material` fade with the walker (`fade`): a see-through kind from the start, at full strength, so that the
+   * first fade does not have the renderer build new shaders for it in the middle of a zoom. Lit materials take the
+   * light of the spot the walker stands on (`light`); the eyes and a painted face are flat anyway.
+   */
+  private fadeWith(material: THREE.Material): void {
+    if (this.materials.includes(material)) return;
+    material.transparent = true;
+    material.opacity = this.shown;
+    this.materials.push(material);
+    const lit = material as THREE.MeshStandardNodeMaterial;
+    if (lit.isMeshStandardNodeMaterial) {
+      lit.aoNode = this.skyShare;
+      lit.emissiveNode = materialColor.mul(this.glow);
+    }
+  }
+
+  /** What the walker wears now. */
+  get avatar(): Readonly<Avatar> {
+    return this.worn;
+  }
+
+  /** Dresses the walker as `avatar` says (avatar.ts): their shirt and skin, their face, their hat. */
+  setAvatar(avatar: Readonly<Avatar>): void {
+    const skin = colourOf(SKIN_TONES, avatar.skin);
+    this.figure.body.color.setHex(colourOf(SHIRT_COLOURS, avatar.shirt));
+    this.figure.skin.color.setHex(skin);
+    (this.hand.material as THREE.MeshStandardNodeMaterial).color.setHex(skin);
+    if (avatar.face !== this.worn.face || (avatar.face !== "dots" && !this.face)) this.wearFace(avatar.face);
+    if (avatar.hat !== this.worn.hat) this.wearHat(avatar);
+    this.worn = { ...avatar };
+  }
+
+  /** Paints face `face` on the walker's head, or for the gate's own dots shows the two balls for eyes instead. */
+  private wearFace(face: FaceId): void {
+    const dots = face === "dots";
+    for (const eye of this.figure.eyes) eye.visible = dots;
+    if (dots) {
+      if (this.face) this.face.mesh.visible = false;
+      return;
+    }
+    const painted = this.face ?? this.createFace();
+    drawFace(painted.context, face, FACE_PIXELS.width, FACE_PIXELS.height);
+    painted.texture.needsUpdate = true;
+    painted.mesh.visible = true;
+  }
+
+  /**
+   * The face's canvas and the patch of the head it is worn on: the front of a ball a hair larger than the head,
+   * FACE_BOX across and down in degrees round it, with a degree of the canvas on each degree of the head.
+   */
+  private createFace(): NonNullable<Walker["face"]> {
+    const canvas = document.createElement("canvas");
+    canvas.width = FACE_PIXELS.width;
+    canvas.height = FACE_PIXELS.height;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("This browser cannot paint the walker's face: no 2D canvas.");
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = 4;
+    // Over the head, and never hiding it: drawn after it, writing no depth, nudged toward the camera.
+    const material = new THREE.MeshBasicNodeMaterial({ map: texture, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 });
+    // The face looks toward -Z, which a ball's angle round from +X reaches at three quarters of a turn. Its left edge
+    // (as the viewer sees it) is the figure's right, +X, where three's ball begins.
+    const geometry = new THREE.SphereGeometry(
+      FIGURE.headRadius + FACE_LIFT,
+      40,
+      36,
+      1.5 * Math.PI + FACE_BOX.left * DEGREE,
+      FACE_BOX.width * DEGREE,
+      (90 + FACE_BOX.top) * DEGREE,
+      FACE_BOX.height * DEGREE,
+    );
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = "walker face";
+    mesh.receiveShadow = false;
+    this.figure.head.add(mesh);
+    this.fadeWith(material);
+    this.face = { mesh, context, texture, owned: [texture, material, geometry] };
+    return this.face;
+  }
+
+  /** Puts the hat `avatar` names on the walker's head, taking off the one there, and has it cast its shadow. */
+  private wearHat(avatar: Readonly<Avatar>): void {
+    if (this.hat) {
+      for (const material of this.hat.materials) {
+        const at = this.materials.indexOf(material);
+        if (at >= 0) this.materials.splice(at, 1);
+      }
+      this.hat.dispose();
+      this.hat = null;
+    }
+    const hat = createHat(avatar.hat);
+    const brim = hat?.shadow.brim ?? null;
+    const crown = hat?.shadow.crown ?? null;
+    this.hatBrim.value.set(brim ? brim[0] : -1, brim ? brim[1] : 0);
+    this.hatCrown.value.set(crown ? crown[0] : -1, crown ? crown[1] : 0, crown ? crown[2] : -1, crown ? crown[3] : 0);
+    if (!hat) return;
+    for (const material of hat.materials) this.fadeWith(material);
+    this.figure.head.add(hat.object);
+    this.hat = hat;
   }
 
   /**
@@ -512,6 +629,11 @@ export class Walker {
     // The head rocks a little less than the body, as if balancing.
     this.figure.head.rotation.set(-emoted.headNod, 0, -0.4 * WADDLE * Math.sin(phase) * swing - emoted.headRoll);
     this.headHeight.value = (FIGURE.headHeight + BOB * lift * swing) * body.scale.y + emoted.rise;
+    const spinner = this.hat?.spinner;
+    if (spinner) {
+      const spin = PROPELLER_IDLE + PROPELLER_PACE * Math.max(0, this.pace) + (pose.aloft ? PROPELLER_AIR : 0);
+      spinner.rotation.y = (spinner.rotation.y + spin * dt) % (Math.PI * 2);
+    }
     this.placeTools();
 
     this.placeShadow(pose, base, floor, dt);
@@ -614,6 +736,8 @@ export class Walker {
 
   dispose(): void {
     this.object.removeFromParent();
+    this.hat?.dispose();
+    for (const thing of this.face?.owned ?? []) thing.dispose();
     this.figure.dispose();
     this.hand.geometry.dispose();
     (this.hand.material as THREE.Material).dispose();
@@ -747,12 +871,29 @@ export class Walker {
     const headAt = vec2(0, along.mul(headHeight));
     const radii = vec2(FIGURE.headRadius, float(FIGURE.headRadius).div(high));
     const head = length(point.sub(headAt).div(radii)).sub(1).mul(FIGURE.headRadius);
+    // A hat's (hats.ts): a flat brim casts a circle as wide as itself, and a crown standing up from the head a shape
+    // like the cone's, from a round at its foot to one at its top, both carried away from the sun by their height.
+    const brim = length(point.sub(vec2(0, along.mul(headHeight.add(this.hatBrim.y))))).sub(this.hatBrim.x);
+    const crown = Fn(() => {
+      const crownShape = this.hatCrown;
+      const foot = point.sub(vec2(0, along.mul(headHeight.add(crownShape.y))));
+      const length_ = along.mul(crownShape.w.sub(crownShape.y)).max(0.01);
+      const b = crownShape.x.sub(crownShape.z).div(length_).clamp(-0.99, 0.99);
+      const a = sqrt(float(1).sub(b.mul(b)));
+      const q = vec2(abs(foot.x), foot.y);
+      const k = dot(q, vec2(b.negate(), a));
+      const toFoot = length(q).sub(crownShape.x);
+      const toTop = length(q.sub(vec2(0, length_))).sub(crownShape.z);
+      const toSide = dot(q, vec2(a, b)).sub(crownShape.x);
+      return select(k.lessThan(0), toFoot, select(k.greaterThan(a.mul(length_)), toTop, toSide));
+    })();
     // The edge is softer the higher the part that casts it: sharp at the feet, softest at the top of the head.
     const height = point.y.div(along.max(0.05)).add(lifted);
     const edge = mix(float(0.025), float(0.09), height.div(FIGURE.headHeight + FIGURE.headRadius).clamp(0, 1));
+    const cast_ = cone.min(head).min(brim).min(crown);
     // Nothing is cast past where the ground to lay it on ends.
     const onGround = float(1).sub(smoothstep(this.floorEnd.sub(0.3), this.floorEnd, away));
-    const cast = float(1).sub(smoothstep(edge.negate(), edge, cone.min(head))).mul(this.sunlit).mul(onGround);
+    const cast = float(1).sub(smoothstep(edge.negate(), edge, cast_)).mul(this.sunlit).mul(onGround);
     // Where little light gets in, right under the walker while they stand on the ground.
     const grounded = float(1).sub(smoothstep(0.0, 0.25, lifted));
     const contact = float(1).sub(smoothstep(0.0, 0.48, length(ground))).pow(1.6).mul(CONTACT).mul(grounded);

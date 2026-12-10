@@ -40,6 +40,8 @@ const { Talk, TALK_REACH, TALK_NEAR, MOST_CHOICES, GOODBYE, ANSWER_WAIT, REPLY_W
 const { Badges, BADGES, SPEEDRUN_TIME, CREATOR, awardText } = await load("sim/walk/badges.ts");
 const { Backpack, HOTBAR_SLOTS, BOTH_SHOULDERS, slotKey } = await load("sim/walk/backpack.ts");
 const { PaperPlanes, PAPER_PLANE, insideBox: insideSolid } = await load("sim/walk/paperPlane.ts");
+const { HATS, FACES, SKIN_TONES, SHIRT_COLOURS, CHARACTERS, DEFAULT_AVATAR, colourOf, sameAvatar, readAvatar, loadAvatar, saveAvatar } = await load("sim/walk/avatar.ts");
+const { FACE_BOX, FACE_PARTS } = await load("sim/walk/faces.ts");
 const gate = await load("sim/worlds/zhangjiajie/gate.ts");
 const { createWalk } = gate;
 
@@ -2165,6 +2167,139 @@ check("Badges are won once each and kept for the next visit, as Roblox's are, an
   const run = times[0] + times[1];
   expect(run <= SPEEDRUN_TIME - 3, `at a run the visit takes ${fmt(run)} s, too near the ${SPEEDRUN_TIME} s Speedrunner allows`);
   return `${BADGES.length} badges, each won once, announced once and kept, odd storage shrugged off; at a run the gate's visit takes ${fmt(run)} s of the ${SPEEDRUN_TIME} s Speedrunner allows`;
+});
+
+check("The avatar editor offers a sound wardrobe: ids of their own, names that fit a tile, characters made of what is offered, faces inside the patch they are painted on, and what is kept read back, with junk and failing storage shrugged off", () => {
+  // The hats, faces and characters are named under their tiles; a colour's name is only its swatch's tip.
+  const lists = [["hats", HATS, 16], ["faces", FACES, 16], ["characters", CHARACTERS, 16], ["skin tones", SKIN_TONES, 24], ["shirt colours", SHIRT_COLOURS, 24]];
+  for (const [what, list, longest] of lists) {
+    expect(list.length > 1 && new Set(list.map((each) => each.id)).size === list.length, `two ${what} share an id`);
+    for (const each of list) expect(each.name.length > 0 && each.name.length <= longest, `"${each.name}" is too long a name for one of the ${what}`);
+  }
+  for (const [what, list] of [["skin tones", SKIN_TONES], ["shirt colours", SHIRT_COLOURS]]) {
+    expect(list.every((each) => Number.isInteger(each.colour) && each.colour >= 0 && each.colour <= 0xffffff), `one of the ${what} is not a colour`);
+    expect(new Set(list.map((each) => each.colour)).size === list.length, `two ${what} are the same colour`);
+  }
+  expect(colourOf(SKIN_TONES, "no such tone") === SKIN_TONES[0].colour, "a colour that is not offered is not the gate's own");
+  // The first character is the gate's own walker, and each is made of what is offered and differs from the others.
+  expect(sameAvatar(CHARACTERS[0].avatar, DEFAULT_AVATAR), "the first character is not the gate's own walker");
+  for (const character of CHARACTERS) expect(sameAvatar(readAvatar(character.avatar), character.avatar), `${character.name} wears something not offered`);
+  for (let i = 0; i < CHARACTERS.length; i++) {
+    for (let j = i + 1; j < CHARACTERS.length; j++) expect(!sameAvatar(CHARACTERS[i].avatar, CHARACTERS[j].avatar), `${CHARACTERS[i].name} and ${CHARACTERS[j].name} are dressed alike`);
+  }
+  // Every face has something drawn, and all of it inside the patch of the head it is painted on.
+  const right = FACE_BOX.left + FACE_BOX.width;
+  const bottom = FACE_BOX.top + FACE_BOX.height;
+  for (const face of FACES) {
+    const parts = FACE_PARTS[face.id];
+    expect(parts && parts.length > 0, `${face.name} has nothing drawn`);
+    for (const part of parts) {
+      let box;
+      if (part.kind === "ellipse") box = [part.cx - part.rx, part.cy - part.ry, part.cx + part.rx, part.cy + part.ry];
+      else if (part.kind === "rect") box = [part.x, part.y, part.x + part.width, part.y + part.height];
+      else {
+        // Every point of the path, its curves' control points too, and half the line's width round them.
+        const numbers = part.d.match(/-?[\d.]+/g).map(Number);
+        const xs = numbers.filter((_, i) => i % 2 === 0);
+        const ys = numbers.filter((_, i) => i % 2 === 1);
+        const half = (part.width ?? 0) / 2;
+        box = [Math.min(...xs) - half, Math.min(...ys) - half, Math.max(...xs) + half, Math.max(...ys) + half];
+      }
+      expect(box[0] >= FACE_BOX.left && box[1] >= FACE_BOX.top && box[2] <= right && box[3] <= bottom, `part of ${face.name} lies outside the patch it is painted on: ${box.map((v) => fmt(v)).join(", ")}`);
+    }
+  }
+  // Kept and read back; anything not offered is the gate's own again, the rest kept; junk and failing storage shrugged off.
+  let kept = null;
+  const store = {
+    load: () => kept,
+    save: (text) => {
+      kept = text;
+    },
+  };
+  const worn = { hat: "crown", face: "cool", skin: "nougat", shirt: "navyBlue" };
+  saveAvatar(store, worn);
+  expect(sameAvatar(loadAvatar(store), worn), `kept as ${kept}, it came back as ${JSON.stringify(loadAvatar(store))}`);
+  kept = '{"hat":"sombrero","face":"wink","skin":7,"shirt":"pink"}';
+  const mixed = loadAvatar(store);
+  expect(sameAvatar(mixed, { hat: "none", face: "wink", skin: "original", shirt: "pink" }), `kept as ${kept}, it came back as ${JSON.stringify(mixed)}`);
+  for (const junk of ["{", "null", "[]", "5", '"crown"', ""]) {
+    kept = junk;
+    expect(sameAvatar(loadAvatar(store), DEFAULT_AVATAR), `kept as ${JSON.stringify(junk)}, it came back as ${JSON.stringify(loadAvatar(store))}`);
+  }
+  const fail = () => {
+    throw new Error("no storage");
+  };
+  saveAvatar({ load: fail, save: fail }, worn);
+  expect(sameAvatar(loadAvatar({ load: fail, save: fail }), DEFAULT_AVATAR) && sameAvatar(loadAvatar(null), DEFAULT_AVATAR), "storage that fails, or none, did not give the gate's own walker");
+  return `${HATS.length} hats, ${FACES.length} faces, ${SKIN_TONES.length} skin tones, ${SHIRT_COLOURS.length} shirt colours and ${CHARACTERS.length} characters; kept and read back, junk and failing storage shrugged off`;
+});
+
+check("The avatar editor's view swings smoothly round to the walker's front, stands them where the page asks on the view, keeps the camera between the distances asked, gives way to a hand on the view, and swings back", () => {
+  const walker = { x: 0, y: 0, z: 0 };
+  const { eye, camera } = walkCamera({ floor: () => 0 }, undefined, 16 / 9);
+  camera.reset(walker, 0);
+  camera.update(walker, 0);
+  const was = { heading: camera.heading, tilt: camera.tiltDown, distance: camera.wanted };
+  /** Where a point falls on the stand-in's view, -1 to 1 across and up it. */
+  const onView = (x, y, z) => {
+    const [fx, fy, fz] = lookingAlong(eye);
+    const level = Math.hypot(fx, fz);
+    const r = [-fz / level, 0, fx / level];
+    const u = [r[1] * fz - r[2] * fy, r[2] * fx - r[0] * fz, r[0] * fy - r[1] * fx];
+    const d = [x - eye.position.x, y - eye.position.y, z - eye.position.z];
+    const depth = d[0] * fx + d[1] * fy + d[2] * fz;
+    const tanUp = Math.tan((eye.fov * Math.PI) / 360);
+    return { x: (d[0] * r[0] + d[2] * r[2]) / depth / (tanUp * eye.aspect), y: (d[0] * u[0] + d[1] * u[1] + d[2] * u[2]) / depth / tanUp };
+  };
+  // Round to the front, 8 degrees down, in under a second and with no jolt: no frame turns it more than twice the average.
+  const tilt = (8 * Math.PI) / 180;
+  camera.swingTo(was.heading + Math.PI, tilt);
+  let fastest = 0;
+  let frames = 0;
+  for (; frames < 2 / FRAME && camera.settling; frames++) {
+    const before = camera.heading;
+    camera.update(walker, FRAME);
+    fastest = Math.max(fastest, Math.abs(wrapAngle(camera.heading - before)));
+  }
+  const took = frames * FRAME;
+  expect(Math.abs(wrapAngle(camera.heading - was.heading - Math.PI)) < 1e-6 && Math.abs(camera.tiltDown - tilt) < 1e-6, `the view ended at ${fmt(camera.heading * DEG)}°, ${fmt(camera.tiltDown * DEG)}° down`);
+  expect(took < 1, `the swing took ${fmt(took, 2)} s`);
+  expect(fastest <= (2 * Math.PI * FRAME) / took + 1e-9, `one frame of the swing turned the view ${fmt(fastest * DEG)}°`);
+  // Stood where the page asks: the head's middle at 0.3 across and 0.1 down, and then the point 0.2 m below it at the middle.
+  camera.setSubject(0.3, -0.1);
+  for (let i = 0; i < 2 / FRAME; i++) camera.update(walker, FRAME);
+  const head = onView(walker.x, HEAD_MIDDLE, walker.z);
+  expect(Math.abs(head.x - 0.3) < 0.01 && Math.abs(head.y + 0.1) < 0.01, `the head's middle is at ${fmt(head.x, 3)}, ${fmt(head.y, 3)} on the view, not 0.3, -0.1`);
+  camera.setSubject(0, 0, 0.2);
+  for (let i = 0; i < 2 / FRAME; i++) camera.update(walker, FRAME);
+  const below = onView(walker.x, HEAD_MIDDLE - 0.2, walker.z);
+  expect(Math.abs(below.x) < 0.01 && Math.abs(below.y) < 0.02, `0.2 m below the head's middle is at ${fmt(below.x, 3)}, ${fmt(below.y, 3)} on the view, not the middle`);
+  // Between 1.2 and 6 m: the wheel goes no nearer nor further, nor into the walker's eyes.
+  camera.setZoomRange([1.2, 6]);
+  camera.zoomBy(40);
+  const nearest = camera.wanted;
+  camera.setDistance(0);
+  const eyes = camera.firstPerson;
+  camera.zoomBy(-40);
+  const furthest = camera.wanted;
+  expect(Math.abs(nearest - 1.2) < 1e-9 && !eyes && Math.abs(furthest - 6) < 1e-9, `the camera went from ${fmt(nearest, 2)} to ${fmt(furthest, 2)} m${eyes ? ", and into the walker's eyes" : ""}`);
+  // A hand on the view stops a swing where it is.
+  camera.swingTo(was.heading, was.tilt);
+  for (let i = 0; i < 5; i++) camera.update(walker, FRAME);
+  camera.turn(0.05, 0);
+  const held = camera.heading;
+  for (let i = 0; i < 1 / FRAME; i++) camera.update(walker, FRAME);
+  expect(Math.abs(wrapAngle(camera.heading - held)) < 1e-9, `after a turn by hand the swing went on ${fmt(wrapAngle(camera.heading - held) * DEG)}°`);
+  // And back as it was.
+  camera.setZoomRange(null);
+  camera.setSubject(0, 0, 0);
+  camera.setDistance(was.distance);
+  camera.swingTo(was.heading, was.tilt);
+  for (let i = 0; i < 2 / FRAME; i++) camera.update(walker, FRAME);
+  const back = onView(walker.x, HEAD_MIDDLE, walker.z);
+  expect(Math.abs(wrapAngle(camera.heading - was.heading)) < 1e-6 && Math.abs(camera.tiltDown - was.tilt) < 1e-6 && Math.abs(camera.wanted - was.distance) < 1e-9, "the view did not swing back as it was");
+  expect(Math.abs(back.x) < 1e-3 && Math.abs(back.y) < 1e-3, `back, the head's middle is at ${fmt(back.x, 3)}, ${fmt(back.y, 3)} on the view, not its middle`);
+  return `round to the front in ${fmt(took, 2)} s, at most ${fmt(fastest * DEG, 1)}° a frame; the head stood within 0.01 of where asked; kept between 1.2 and 6 m; a hand stops the swing; back as it was`;
 });
 
 check("The backpack is Roblox's: a tool comes into the lowest empty slot, its key takes it out and puts it away, and a controller's shoulder buttons step along the hotbar, past either end putting it away, as both pressed at once do", () => {

@@ -12,11 +12,16 @@ import { PHONE_HOTBAR_SLOTS, type SlotView, type ToolId } from "@/sim/walk/backp
 import { EMOTE_NAMES, EMOTES, WHEEL, wheelSlot as slotPointedAt } from "@/sim/walk/emotes";
 import type { TalkView } from "@/sim/walk/talk";
 import { CHAT_LONGEST } from "@/sim/walk/voices";
+import type { Avatar } from "@/sim/walk/avatar";
+import AvatarEditor from "./AvatarEditor";
 import TuningPanel from "./TuningPanel";
 import styles from "./FlightHud.module.css";
 
-/** Behind the start card, under way (on foot or in the air), or behind the pause menu. */
-type Phase = "start" | "running" | "paused";
+/**
+ * Behind the start card, under way (on foot or in the air), behind the pause menu, or choosing the walker's avatar
+ * (opened from the start card or the pause menu, and back to it after).
+ */
+type Phase = "start" | "running" | "paused" | "dressing";
 
 const vehicleIds = Object.keys(vehicles);
 
@@ -30,6 +35,8 @@ const BUBBLE_GAP = 6;
 const CHAT_ESCAPE = 600;
 /** How long a note under the chat bar stays up (ms). */
 const CHAT_NOTE_TIME = 5000;
+/** The avatar editor stands down the side of the window when it is narrower than this share of it, and lies along the bottom otherwise. */
+const AVATAR_SIDE = 0.75;
 
 function Key({ children }: { children: string }) {
   return <kbd className={styles.key}>{children}</kbd>;
@@ -368,10 +375,18 @@ function TalkChoices({
 /** Things on a card whose tops (or bottoms) lie within this of each other are on the same row (CSS pixels). */
 const SAME_ROW = 8;
 
-/** The card that is up, or null. */
+/** The card that is up (the avatar editor counts as one), or null. */
 function openCard(): HTMLElement | null {
-  return document.querySelector<HTMLElement>("[data-sim-start], [data-sim-pause]");
+  return document.querySelector<HTMLElement>("[data-sim-start], [data-sim-pause], [data-sim-avatar]");
 }
+
+/** The arrow keys in the avatar editor, which move between its tiles as the D-pad does. */
+const ARROW_WAYS: Readonly<Record<string, MenuAction>> = {
+  ArrowUp: "menu-up",
+  ArrowDown: "menu-down",
+  ArrowLeft: "menu-left",
+  ArrowRight: "menu-right",
+};
 
 /** What a controller can pick on a card: its buttons, links, inputs and folded lists that are shown. */
 function pickable(card: HTMLElement): HTMLElement[] {
@@ -854,22 +869,52 @@ export default function FlightHud({
     (next: Phase) => {
       if (phaseRef.current === next) return;
       phaseRef.current = next;
+      // The world goes on behind the start card and the avatar editor (the walker stands still there), and stops
+      // behind the pause menu.
+      if (next === "paused") sim.pause();
+      else sim.resume();
+      flight.controls.setActive(next === "running");
       if (next === "running") {
-        sim.resume();
-        // On foot the page takes hold of the mouse here, and the sound starts, which a browser only allows from a
-        // click or a key press.
-        flight.controls.setActive(true);
+        // On foot the page takes hold of the mouse here (setActive), and the sound starts, which a browser only
+        // allows from a click or a key press.
         flight.sound.unlock();
         flight.sound.setPaused(false);
       } else {
-        sim.pause();
-        flight.controls.setActive(false);
         flight.controls.releaseAll();
         flight.sound.setPaused(true);
       }
       setPhase(next);
     },
     [sim, flight],
+  );
+
+  // The avatar editor: what the walker wears, the card it was opened from (to go back to), and the panel itself,
+  // whose room the walker is kept out of.
+  const [avatar, setAvatar] = useState<Avatar | null>(() => (walk ? { ...walk.avatar } : null));
+  const dressFromRef = useRef<"start" | "paused">("start");
+  const avatarRef = useRef<HTMLElement>(null);
+
+  const openAvatar = useCallback(() => {
+    const from = phaseRef.current;
+    if (!walk || stageRef.current !== "walking" || (from !== "start" && from !== "paused")) return;
+    dressFromRef.current = from;
+    setAvatar({ ...walk.avatar });
+    go("dressing");
+  }, [walk, go]);
+
+  const closeAvatar = useCallback(() => {
+    if (phaseRef.current !== "dressing") return;
+    walk?.dress(null);
+    go(dressFromRef.current);
+  }, [walk, go]);
+
+  const wear = useCallback(
+    (next: Avatar) => {
+      if (!walk) return;
+      walk.setAvatar(next);
+      setAvatar({ ...walk.avatar });
+    },
+    [walk],
   );
 
   /** Opens the chat bar and puts the keys on it: the walker stops where they are while their player types. */
@@ -1048,6 +1093,21 @@ export default function FlightHud({
     flight.listen({
       onAction(action) {
         const aloft = stageRef.current === "flying";
+        if (phaseRef.current === "dressing") {
+          // In the avatar editor Esc, B and Start go back to the card it was opened from; the D-pad moves between
+          // its tabs and tiles and A presses the one picked, as on a card. With nothing picked, either starts from
+          // what is worn on the tab shown.
+          const card = openCard();
+          const item = card && picked(card);
+          if (action === "pause" || action === "menu-back") closeAvatar();
+          else if (action.startsWith("menu-") && card && !item) {
+            (card.querySelector<HTMLElement>('[role="tabpanel"] [aria-pressed="true"]') ?? card.querySelector<HTMLElement>('[role="tabpanel"] button'))?.focus();
+          } else if (action === "menu-select") item?.click();
+          else if (action.startsWith("menu-") && card) moveOnCard(card, action as MenuAction);
+          else if (action === "activate") flight.controls.takeTap();
+          else if (action === "mute") change({ sound: !flight.options.sound });
+          return;
+        }
         if (action === "pause") go(phaseRef.current === "running" ? "paused" : "running");
         else if (action === "menu-select") {
           // A presses what is picked on the card. With nothing picked it starts or resumes, as the card's first button would.
@@ -1106,7 +1166,7 @@ export default function FlightHud({
       },
     });
     return () => flight.listen({});
-  }, [flight, walk, go, change, closeChat, openWheel, closeWheel, pickTalk]);
+  }, [flight, walk, go, change, closeChat, openWheel, closeWheel, pickTalk, closeAvatar]);
 
   useEffect(() => {
     flight.controls.listenDevice((pad) => {
@@ -1149,11 +1209,13 @@ export default function FlightHud({
     return () => walk.listen({});
   }, [walk]);
 
-  // The start card: any key, or a click on the view, starts the visit.
+  // The start card: any key, or a click on the view, starts the visit. Enter or Space on one of the card's buttons
+  // presses that button instead, as the browser has it (the first of them starts the visit too).
   useEffect(() => {
     if (phase !== "start") return;
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || event.key === "Tab") return;
+      if ((event.key === "Enter" || event.key === " ") && event.target instanceof HTMLButtonElement) return;
       go("running");
     };
     const onPointer = (event: PointerEvent) => {
@@ -1167,6 +1229,35 @@ export default function FlightHud({
       host.removeEventListener("pointerdown", onPointer);
     };
   }, [phase, host, go]);
+
+  // While the avatar editor is up the walker faces the camera in the room the editor leaves: beside it where it stands
+  // down the side of the window, above it where it lies along the bottom. Again whenever either changes size.
+  useLayoutEffect(() => {
+    const panel = avatarRef.current;
+    if (phase !== "dressing" || !walk || !panel) return;
+    const frame = () => {
+      const view = host.getBoundingClientRect();
+      const box = panel.getBoundingClientRect();
+      if (view.width <= 0 || view.height <= 0) return;
+      let left = view.left;
+      let right = view.right;
+      let bottom = view.bottom;
+      if (box.width < view.width * AVATAR_SIDE) {
+        if (box.left - view.left < view.right - box.right) left = Math.max(left, box.right);
+        else right = Math.min(right, box.left);
+      } else bottom = Math.min(bottom, box.top);
+      walk.dress({
+        x: ((left + right) / 2 - view.left) / view.width * 2 - 1,
+        y: 1 - ((view.top + bottom) / 2 - view.top) / view.height * 2,
+        tall: (bottom - view.top) / view.height,
+      });
+    };
+    frame();
+    const sizes = new ResizeObserver(frame);
+    sizes.observe(panel);
+    sizes.observe(host);
+    return () => sizes.disconnect();
+  }, [phase, walk, host]);
 
   // Looking at another tab pauses the visit.
   useEffect(() => {
@@ -1625,7 +1716,8 @@ export default function FlightHud({
   const releaseFocus = (event: ReactPointerEvent) => {
     if (event.pointerType === "touch") return;
     const active = document.activeElement;
-    if (active instanceof HTMLElement && active !== document.body && !(active instanceof HTMLTextAreaElement) && !active.closest("[data-sim-chat]")) {
+    // The chat bar keeps the keys, and so does the avatar editor, whose arrows go on from the tile just clicked.
+    if (active instanceof HTMLElement && active !== document.body && !(active instanceof HTMLTextAreaElement) && !active.closest("[data-sim-chat], [data-sim-avatar]")) {
       active.blur();
     }
   };
@@ -1683,7 +1775,7 @@ export default function FlightHud({
         </div>
       )}
 
-      {phase !== "start" && !flying && (
+      {phase !== "start" && phase !== "dressing" && !flying && (
         <p className={styles.ticket} data-on={ticket} data-sim-ticket aria-live="polite">
           <span className={styles.ticketStub}>Ticket</span>
           <span>One seat on the plane at the gate</span>
@@ -1773,7 +1865,7 @@ export default function FlightHud({
         />
       )}
 
-      {phase !== "start" && (
+      {phase !== "start" && phase !== "dressing" && (
         <div className={styles.corner} data-sim-ui>
           {flying && (
             <button type="button" className={styles.small} aria-pressed={tuningOpen} onClick={() => setTuningOpen((open) => !open)}>
@@ -2018,9 +2110,33 @@ export default function FlightHud({
                 {walk ? "Start walking" : "Start flying"}
               </button>
               <span className={`${styles.aside} ${usingPad ? "" : styles.pointerOnly}`}>{usingPad ? "or press A" : "or press any key"}</span>
+              {walk && stage === "walking" && (
+                <button type="button" className={`${styles.button} ${styles.end}`} data-sim-avatar-open onClick={openAvatar}>
+                  Avatar
+                </button>
+              )}
             </div>
           </section>
         </div>
+      )}
+
+      {phase === "dressing" && walk && avatar && (
+        <AvatarEditor
+          avatar={avatar}
+          onChange={wear}
+          onDone={closeAvatar}
+          usingPad={usingPad}
+          panelRef={avatarRef}
+          doneClassName={`${styles.button} ${styles.primary}`}
+          onKeyDown={(event) => {
+            // The arrows move between the editor's tabs and tiles, as the D-pad does, rather than turning the view.
+            const way = ARROW_WAYS[event.key];
+            if (!way || event.metaKey || event.ctrlKey || event.altKey) return;
+            event.preventDefault();
+            event.stopPropagation();
+            moveOnCard(event.currentTarget, way);
+          }}
+        />
       )}
 
       {phase === "paused" && !flying && (
@@ -2043,6 +2159,11 @@ export default function FlightHud({
               >
                 Back to the start
               </button>
+              {walk && (
+                <button type="button" className={styles.button} data-sim-avatar-open onClick={openAvatar}>
+                  Avatar
+                </button>
+              )}
             </div>
 
             <div className={styles.slider}>

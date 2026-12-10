@@ -1487,6 +1487,11 @@
   font-size: 0.85rem;
 }
 
+/* At the far end of a row of actions, as the start card's Avatar button. */
+.end {
+  margin-inline-start: auto;
+}
+
 .card[data-sim-pause] .actions {
   margin-block: 0.75rem 1.15rem;
 }

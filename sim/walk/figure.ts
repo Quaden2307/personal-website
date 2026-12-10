@@ -38,6 +38,11 @@ export interface Figure {
   readonly object: THREE.Group;
   /** The head with its eyes, to nod or tilt on its own. Its origin is the head's centre. */
   readonly head: THREE.Group;
+  /** The cone's material and the head's, to colour them anew (the walker's avatar, sim/walk/avatar.ts). */
+  readonly body: THREE.MeshStandardNodeMaterial;
+  readonly skin: THREE.MeshStandardNodeMaterial;
+  /** The two dots for eyes, hidden while another face is painted on the head instead (sim/walk/faces.ts). */
+  readonly eyes: readonly THREE.Mesh[];
   dispose(): void;
 }
 
@@ -68,8 +73,10 @@ export function createFigure(colours: FigureColours): Figure {
   // Two black dots on the front of the head, pressed flat against it so they read as painted on.
   const eyeGeometry = keep(new THREE.SphereGeometry(FIGURE.eyeRadius, 16, 12));
   const eyeMaterial = keep(new THREE.MeshBasicNodeMaterial({ color: 0x0b0b0d }));
+  const eyes: THREE.Mesh[] = [];
   for (const side of [-1, 1]) {
     const eye = new THREE.Mesh(eyeGeometry, eyeMaterial);
+    eyes.push(eye);
     const x = (side * FIGURE.eyeSpacing) / 2;
     const y = FIGURE.eyeRaise;
     // On the head's surface, a hair inside it.
@@ -90,6 +97,9 @@ export function createFigure(colours: FigureColours): Figure {
   return {
     object,
     head,
+    body: bodyMaterial,
+    skin: headMaterial,
+    eyes,
     dispose() {
       object.removeFromParent();
       for (const thing of owned) thing.dispose();

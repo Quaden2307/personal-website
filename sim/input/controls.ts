@@ -889,8 +889,9 @@ export class Controls {
     if (event.pointerType === "touch") {
       if (this.onFoot) {
         // The first finger on the lower left is the stick; any other looks around, and two of those pinch. While a
-        // menu is open there is no stick (Roblox hides it under the choices of a conversation).
-        if (this.touchId === null && this.menu === null && this.inStickZone(event)) {
+        // menu is open there is no stick (Roblox hides it under the choices of a conversation), nor until the walk is
+        // under way: behind a card or the avatar editor every finger looks around.
+        if (this.touchId === null && this.menu === null && this.active && this.inStickZone(event)) {
           this.touchId = event.pointerId;
           const at = this.locate(event);
           this.originX = at.x;
