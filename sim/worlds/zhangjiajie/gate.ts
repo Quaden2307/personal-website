@@ -868,9 +868,12 @@ function hidingSpots(): WalkHidingSpot[] {
 /**
  * The walk from the plaza to the plane (see WalkToPlane), for the simulator. `offer` plants three lit sticks in the censer's ash when the
  * walker offers incense there (the censer is drawn by gateCenser.ts, which this file cannot reach); left out, an
- * offering plants nothing, as for checks that load this file alone.
+ * offering plants nothing, as for checks that load this file alone. `around` is the height of what is drawn at world x
+ * and z besides the gate (the plain's ground as baked, or the top of a tree's crown over it, which this file cannot
+ * reach either), or null where it is not known, for the ground round the walk (see groundBeside); left out, that
+ * ground is given only beside the stairs, where the gate's own bank is surely the higher.
  */
-export function createWalk(offer: () => void = () => {}): WalkToPlane {
+export function createWalk(offer: () => void = () => {}, around: (x: number, z: number) => number | null = () => null): WalkToPlane {
   return {
     start: { position: worldPoint(START.x, PLAZA.y, START.z), heading: HEADING },
     floor(x, z) {
@@ -904,6 +907,12 @@ export function createWalk(offer: () => void = () => {}): WalkToPlane {
     walls(x, z) {
       const [lx, lz] = toLocal(x, z);
       return wallTopAt(lx, lz);
+    },
+    // The ground round the walk where what the walker throws comes down: the bank beside the stairs and before the
+    // plaza, the plain round the plaza, and the trees' crowns.
+    ground(x, z) {
+      const [lx, lz] = toLocal(x, z);
+      return groundBeside(lx, lz, around);
     },
     // Whoever has something to say says it in a bubble over their head as the walker comes near.
     voices: PEOPLE.flatMap((person) =>
@@ -1051,6 +1060,40 @@ export const forest = {
     return FOOT + slopeHeight(lx, Math.max(lz, faceAt(lx)));
   },
 };
+
+/**
+ * Where the ground round the walk is given (see groundBeside): out to this far either side of the gate's middle and
+ * this far behind the plaza, metres, past where a paper plane thrown from the walk comes down; and no nearer the
+ * mountain's front face than `face`. Nearer, the bake rounds the bank up into the cliff (tools/worldgen/lib/gate.mjs
+ * blends the two over 4 m), so the ground stands higher than slopeHeight says, and what comes down there must still
+ * strike the cliff, which the collision field holds.
+ */
+const BESIDE = { across: 60, behind: PLAZA.south + 30, face: 8 } as const;
+/**
+ * Without what is drawn round the gate (see groundBeside), the bank is given only where the forest is at least this
+ * cleared (see forest.clearing) beside the stairs: further out the trees stand at more than half their size.
+ */
+const BESIDE_CLEARED = 0.5;
+
+/**
+ * Height of the ground round the walk at (x, z) in the gate's frame, where what the walker throws over a wall or off
+ * an edge comes down (see WalkToPlane.ground), or null. `around` is the height of what is drawn there besides the gate
+ * itself, at world x and z: the plain's ground, or the top of a tree's crown standing over it (see createWalk). It is
+ * the higher of that and the bank as slopeHeight shapes it and the bake draws it: the bank beside the stairs and
+ * before the plaza, the plain round the plaza (where the bank has sunk under it), and a crown's top where a tree
+ * stands, at the point itself rather than in the collision field's coarse blocks. Null on the walk's own ground and
+ * walls, near the mountain's face, and away from the gate. Where `around` gives nothing, only the bank beside the
+ * stairs where the forest is cleared, which stands over the plain by a metre or more.
+ */
+export function groundBeside(x: number, z: number, around: (x: number, z: number) => number | null): number | null {
+  if (Math.abs(x) > BESIDE.across || z > BESIDE.behind || z < faceAt(x) + BESIDE.face) return null;
+  if (groundAt(x, z) !== null || wallTopAt(x, z) !== null) return null;
+  const [wx, wz] = toWorld(x, z);
+  const bank = FOOT + slopeHeight(x, z);
+  const drawn = around(wx, wz);
+  if (drawn !== null) return Math.max(bank, drawn);
+  return z < PLAZA.north && Math.abs(x) < STAIRS.halfWidth + 10 && forest.clearing(wx, wz) >= BESIDE_CLEARED ? bank : null;
+}
 
 function smooth(edge0: number, edge1: number, x: number): number {
   const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));

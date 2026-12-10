@@ -11,7 +11,7 @@ import { LeanShadowNode } from "../../core/shadows";
 import type { CollisionField, QualityTier, SimContext, WorldFactory } from "../../core/types";
 import { loadWorldAssets, type WorldAssets } from "./assets";
 import { createCollisionField, GroundMesh } from "./collision";
-import { CrownMap, canopyGrid, type ChunkArea } from "./crownLayout";
+import { CrownMap, canopyGrid, crownTopAt, type ChunkArea } from "./crownLayout";
 import { CrownField } from "./crowns";
 import { createWalk, forest as gateForest } from "./gate";
 import { SHAFT_COLOUR, createGateGlow } from "./gateGlow";
@@ -107,6 +107,11 @@ const createWorld: WorldFactory = () => {
   let shafts: SunShafts | null = null;
   let sun: THREE.DirectionalLight | null = null;
   let collision: (CollisionField & { pillarCount: number }) | undefined;
+  /**
+   * The height of the plain's ground as drawn at world x and z, or of the top of a tree's crown standing over it, once
+   * loaded with the collision data: what the walker throws comes down on it round the gate (see createWalk).
+   */
+  let around: ((x: number, z: number) => number) | null = null;
   /** Toward the source of the direct light, and toward the sun's place in the sky (see the settings: they can differ). */
   const lightVector = new THREE.Vector3(...lightDirection(atmosphere));
   const sunVector = new THREE.Vector3(...sunDirection(atmosphere));
@@ -135,8 +140,15 @@ const createWorld: WorldFactory = () => {
     // spawn, which is 1,700 m from the centre.
     bounds: { center: [0, 0], radius: 2400, ceiling: CEILING },
     // The visit starts on foot at the gate on the plateau behind the viewpoint (see gate.ts). Incense offered at its
-    // censer is lit by the gate's scene, once it is built.
-    walk: createWalk(() => gate?.lightIncense()),
+    // censer is lit by the gate's scene, once it is built, and what is thrown off the walk comes down on the plain and
+    // the trees as they are drawn, once they are loaded.
+    walk: createWalk(
+      () => gate?.lightIncense(),
+      (x, z) => {
+        const height = around ? around(x, z) : -Infinity;
+        return height > -Infinity ? height : null;
+      },
+    ),
     bookmarks: [
       {
         name: "photo",
@@ -332,6 +344,8 @@ const createWorld: WorldFactory = () => {
       // drawn and the crowns standing on it, so the plane meets them where they are seen.
       if (assets.collision) {
         const groundMesh = new GroundMesh(groundPoints, groundIndex.array, COLLISION_RADIUS);
+        const sample = new Float64Array(2);
+        around = (x, z) => Math.max(groundMesh.sample(x, z, sample)[0], crownTopAt(crownMap, x, z));
         collision = createCollisionField({
           shapes: assets.data.shapes,
           instances: assets.data.instances,
@@ -446,6 +460,7 @@ const createWorld: WorldFactory = () => {
       fog = null;
       sun = null;
       collision = undefined;
+      around = null;
       context = null;
     },
   };

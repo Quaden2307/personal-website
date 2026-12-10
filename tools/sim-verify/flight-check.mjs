@@ -48,7 +48,11 @@ const { Wreck, WRECK, RESPAWN, BODY_DOWN, WRECK_REACTIONS, turnVector } = await 
 const { EnvelopeHunt, ENVELOPE, BLESSINGS, FIND_REACTIONS } = await load("sim/walk/envelopes.ts");
 const { Kite, KITE } = await load("sim/walk/kite.ts");
 const gate = await load("sim/worlds/zhangjiajie/gate.ts");
-const { createWalk } = gate;
+/**
+ * The gate's walk as the browser has it: given the plain's ground and the trees' crowns as drawn, which the ground round
+ * the walk takes the higher of with the gate's own bank (see createWalk in gate.ts and index.ts).
+ */
+const createWalk = () => gate.createWalk(undefined, zhangjiajie.around);
 
 const STEP = 1 / 120;
 const DEG = 180 / Math.PI;
@@ -70,7 +74,7 @@ async function loadZhangjiajie() {
   const { buildGround } = await load("tools/worldgen/lib/ground.mjs");
   const { createTerrain } = await load("tools/worldgen/lib/terrain.mjs");
   const { createCollisionField, GroundMesh } = await load("sim/worlds/zhangjiajie/collision.ts");
-  const { CrownMap, canopyGrid } = await load("sim/worlds/zhangjiajie/crownLayout.ts");
+  const { CrownMap, canopyGrid, crownTopAt } = await load("sim/worlds/zhangjiajie/crownLayout.ts");
   const { forest: gateForest } = await load("sim/worlds/zhangjiajie/gate.ts");
   const baked = path.join(root, "public/sim/zhangjiajie");
   const data = JSON.parse(await readFile(path.join(baked, "world.json"), "utf8"));
@@ -84,15 +88,24 @@ async function loadZhangjiajie() {
   // The crowns as the world lays them out: on the plain ground everywhere but in the chunks, which have their own trees,
   // and at the gate as its layout has them.
   const chunks = data.shapes.filter((shape) => shape.box).map((shape) => [shape.box[0], shape.box[2], shape.box[3], shape.box[5]]);
-  const canopy = canopyGrid(new CrownMap(ground.positions, ground.indices, chunks, gateForest));
+  const crownMap = new CrownMap(ground.positions, ground.indices, chunks, gateForest);
+  const canopy = canopyGrid(crownMap);
+  const groundMesh = new GroundMesh(ground.positions, ground.indices, 3000);
+  const sample = new Float64Array(2);
   return {
     collision: createCollisionField({
       shapes: data.shapes,
       instances: data.instances,
       bytes,
-      ground: new GroundMesh(ground.positions, ground.indices, 3000),
+      ground: groundMesh,
       canopy,
     }),
+    // What is drawn round the gate besides the gate itself, as the browser gives it to the walk: the plain's ground,
+    // or the top of a tree's crown standing over it.
+    around: (x, z) => {
+      const height = Math.max(groundMesh.sample(x, z, sample)[0], crownTopAt(crownMap, x, z));
+      return height > -Infinity ? height : null;
+    },
     // As in sim/worlds/zhangjiajie/index.ts.
     bounds: { center: [0, 0], radius: 2400, ceiling: 900 },
     start: { x: 40, y: 380, z: 1700, yaw: 0 },
@@ -2680,7 +2693,12 @@ check("At Zhangjiajie's gate a paper plane thrown out of the arch from the end o
         onFloor++;
         expect(Math.abs(plane.y - under - PAPER_PLANE.restHigh) < 0.02, `a plane thrown at ${fmt(x)}, ${fmt(z)} lies ${fmt(plane.y - under, 3)} m over the floor at ${fmt(plane.x)}, ${fmt(plane.z)}`);
       } else {
-        expect(collision.distance(plane.x, plane.y, plane.z) > -0.05, `a plane thrown at ${fmt(x)}, ${fmt(z)} lies inside rock at ${fmt(plane.x)}, ${fmt(plane.y)}, ${fmt(plane.z)}`);
+        // On the ground the world gives round the walk it lies as drawn, which the collision field's coarse blocks
+        // may stand over (in the narrow bed beside the stairs, say); elsewhere it must be out of the rock.
+        const beside = route.ground?.(plane.x, plane.z);
+        if (typeof beside !== "number" || Math.abs(plane.y - beside - PAPER_PLANE.restHigh) >= 0.02) {
+          expect(collision.distance(plane.x, plane.y, plane.z) > -0.05, `a plane thrown at ${fmt(x)}, ${fmt(z)} lies inside rock at ${fmt(plane.x)}, ${fmt(plane.y)}, ${fmt(plane.z)}`);
+        }
       }
     }
   }

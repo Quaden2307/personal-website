@@ -524,6 +524,80 @@ function crownProfiles(): { dome: Float32Array; cone: Float32Array } {
 }
 
 /**
+ * crownTopAt looks this many cells either way of the point's for crowns that reach over it. The biggest crown at full
+ * growth and spread reaches 22.2 m from its middle (see crownsAt: an emergent broadleaf, oval, on a steep slope, and
+ * PROFILE_END), and a crown three cells off stands at least 2.1 cells (18.9 m) away, four cells off 27.9 m.
+ */
+const TOP_CELLS = 3;
+/** A crown as crownTopAt measures it, as drawn on its map: its middle, how far it reaches, its foot and height. */
+interface CrownTop {
+  x: number;
+  z: number;
+  across: number;
+  reach: number;
+  foot: number;
+  height: number;
+  conifer: boolean;
+}
+
+/**
+ * For each map, the crowns crownTopAt has measured, by cell: each point it is asked about needs the 49 cells round it,
+ * and working out a cell's crowns and their size on the map anew each time costs some microseconds and makes garbage.
+ */
+const measured = new WeakMap<CrownMap, Map<number, CrownTop[]>>();
+
+/** The crowns of a cell as drawn on the map, measured once (see measured). */
+function crownTops(map: CrownMap, cx: number, cz: number): CrownTop[] {
+  let cells = measured.get(map);
+  if (!cells) measured.set(map, (cells = new Map()));
+  const key = cellKey(cx, cz);
+  let tops = cells.get(key);
+  if (!tops) {
+    tops = [];
+    for (const crown of crownsAt(cx, cz)) {
+      const drawn = drawnSize(map, crown);
+      if (drawn <= 0) continue;
+      const across = Math.max(crown.stretch[0], crown.stretch[2]) * drawn;
+      tops.push({
+        x: crown.x,
+        z: crown.z,
+        across,
+        reach: across * (crown.conifer ? 1 : PROFILE_END),
+        foot: map.sample(map.foot, crown.x, crown.z) - SINK + crown.lift * drawn,
+        height: crown.stretch[1] * drawn,
+        conifer: crown.conifer,
+      });
+    }
+    cells.set(key, tops);
+  }
+  return tops;
+}
+
+/**
+ * The highest any crown's surface reaches over the point (x, z), metres, or -Infinity where none does: as canopyGrid
+ * works it out for a cell, but at the point itself, so not up to a cell's width out from the crown. For what comes
+ * down near the walk at the gate, where a crown drawn beside the stairs stands a few metres from where a cell of the
+ * grid would put it.
+ */
+export function crownTopAt(map: CrownMap, x: number, z: number): number {
+  const { dome, cone } = crownProfiles();
+  const cx0 = Math.floor(x / CELL);
+  const cz0 = Math.floor(z / CELL);
+  let top = -Infinity;
+  for (let cz = cz0 - TOP_CELLS; cz <= cz0 + TOP_CELLS; cz++) {
+    for (let cx = cx0 - TOP_CELLS; cx <= cx0 + TOP_CELLS; cx++) {
+      for (const crown of crownTops(map, cx, cz)) {
+        const distance = Math.hypot(x - crown.x, z - crown.z);
+        if (distance >= crown.reach) continue;
+        const profile = crown.conifer ? cone : dome;
+        top = Math.max(top, crown.foot + crown.height * profile[Math.floor((distance / crown.across / PROFILE_END) * PROFILE_STEPS)]);
+      }
+    }
+  }
+  return top;
+}
+
+/**
  * The top of the canopy for collisions: for each cell of a grid LID_STEP metres wide, the
  * highest any crown's surface reaches over it, from the nearest point of the cell to the
  * crown's middle, so never lower than the crown itself. Crowns are taken at full size
