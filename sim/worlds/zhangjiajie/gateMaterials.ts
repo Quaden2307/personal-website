@@ -3,7 +3,7 @@ import { abs, attribute, cameraPosition, clamp, cos, dFdx, dFdy, diffuseColor, d
 import { noise3 } from "../../atmosphere/noise";
 import type { Sky } from "../../atmosphere/sky";
 import type { StudyVariants } from "../../core/types";
-import { FLOOR, FOOT, HEADING, MOUNTAIN, PASSAGE, PASSAGE_LIGHT } from "./gate";
+import { BALUSTRADE, FLOOR, FOOT, HEADING, MOUNTAIN, PASSAGE, PASSAGE_LIGHT, PLAZA, STAIRS } from "./gate";
 import { PANEL_HEIGHT, TIMBER } from "./gateMasonry";
 import { bumpNormal } from "./materials";
 
@@ -29,6 +29,13 @@ const PATH_TINT = vec3(1.27, 1.23, 1.16);
 /** The width of a joint between two stones, metres, and how far from it the stone is darkened by the dirt that gathers there. */
 const JOINT = 0.012;
 const GRIME = 0.045;
+/**
+ * Where few feet go, along the foot of the balustrades and the stairs' walls that close the paving in, the stone stays
+ * damp in a mountain's air: within `reach` metres of them it is darker (by `dark` at the foot) and a cooler grey
+ * (`tint`), and moss grows in its joints, more there (`edge`) than anywhere else off the worn strip (`anywhere`).
+ */
+const DAMP = { reach: 0.9, dark: 0.18, tint: vec3(0.9, 0.96, 0.86), edge: 0.6, anywhere: 0.12 } as const;
+const MOSS = vec3(0.06, 0.085, 0.03);
 /** How deep the stone's grain stands, a pit is sunk, and a joint lies below the stones' faces, metres: what the low sun picks out. */
 const RELIEF = { grain: 0.0007, pit: 0.0011, joint: 0.004 } as const;
 
@@ -309,8 +316,28 @@ function mottle(pixel: FloatNode): FloatNode {
 }
 
 /**
+ * How far a point (x, z) of the paving is from the foot of what closes it in, metres in the gate's frame: on the plaza
+ * its balustrades, on three sides and either side of the stairs' foot; on the landing the stairs' walls; on the floor
+ * through the arch its balustrades, along its sides and either side of the stairs' head (its far end is open). Worked
+ * out without branches, as a few lines' distances.
+ */
+function pavingEdge(x: FloatNode, z: FloatNode): FloatNode {
+  const across = abs(x);
+  const far = 99;
+  // Past the stairs' sides there is a balustrade at the plaza's front and the floor's back; between them, none.
+  const besideStairs = step(STAIRS.halfWidth + 0.3, across);
+  const plaza = min(min(float(PLAZA.halfWidth - BALUSTRADE.inset).sub(across), float(PLAZA.south - BALUSTRADE.inset).sub(z)), z.sub(PLAZA.north + BALUSTRADE.inset).add(besideStairs.oneMinus().mul(far)));
+  const landing = float(STAIRS.halfWidth).sub(across);
+  const paved = min(float(FLOOR.halfWidth - BALUSTRADE.inset).sub(across), float(FLOOR.south - BALUSTRADE.inset).sub(z).add(besideStairs.oneMinus().mul(far)));
+  const onPlaza = step(PLAZA.north - 1, z);
+  const onFloor = step(z, FLOOR.south + 1);
+  return plaza.mul(onPlaza).add(paved.mul(onFloor)).add(landing.mul(float(1).sub(onPlaza).sub(onFloor)));
+}
+
+/**
  * The paving of the plaza, the landing and the floor: slabs a metre by half a metre in rows across the
- * way, every slab its own tone of grey, with the worn strip up the middle.
+ * way, every slab its own tone of grey, with the worn strip up the middle, and damp, darker stone with moss in its
+ * joints along the foot of the balustrades and walls round it.
  */
 export function createPavingMaterial(sky: Sky, grain: THREE.Texture): THREE.MeshStandardNodeMaterial {
   const material = new THREE.MeshStandardNodeMaterial({ metalness: 0 });
@@ -326,7 +353,11 @@ export function createPavingMaterial(sky: Sky, grain: THREE.Texture): THREE.Mesh
   const rough = mix(float(1), float(0.6), path);
   const grained = speckle.mul(0.2).add(clouds.mul(0.14)).mul(rough).add(1).mul(pits.mul(-0.22).mul(rough).add(1));
   const stone = tone.mul(mix(vec3(1, 1, 1), PATH_TINT, path)).mul(each.mul(0.2).add(0.9).add(mottle(pixel))).mul(grained);
-  const colour = stone.mul(joint.mul(-0.45).add(1)).mul(grime.mul(-0.14).add(1)).mul(border.mul(-0.3).add(1));
+  const laid = stone.mul(joint.mul(-0.45).add(1)).mul(grime.mul(-0.14).add(1)).mul(border.mul(-0.3).add(1));
+  // Damp along the foot of the balustrades and walls, and moss in the joints there and, a little, anywhere off the worn strip.
+  const damp = float(1).sub(smoothstep(0.0, DAMP.reach, pavingEdge(x, z)));
+  const mossy = max(joint, grime.mul(0.6)).mul(damp.mul(DAMP.edge).add(DAMP.anywhere)).mul(path.oneMinus());
+  const colour = mix(laid.mul(damp.mul(-DAMP.dark).add(1)).mul(mix(vec3(1, 1, 1), DAMP.tint, damp)), MOSS, mossy);
   material.colorNode = colour;
   material.roughnessNode = mix(float(0.86), float(0.72), path).sub(clouds.mul(0.1));
   material.normalNode = bumpNormal(speckle.mul(RELIEF.grain).mul(rough).sub(pits.mul(RELIEF.pit)).sub(joint.mul(RELIEF.joint)));
