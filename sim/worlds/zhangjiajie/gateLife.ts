@@ -679,6 +679,13 @@ const FEAR = { still: 1.8, perSpeed: 0.55, jumping: 1.2 } as const;
 const PASSER_FEAR = FEAR.still + FEAR.perSpeed * 1;
 /** A pigeon this near one that takes off follows it up, a moment after, metres. */
 const FOLLOW = 3.2;
+/** How near the walker's cat may come before a pigeon takes off, metres: farther than a person, for it hunts them. */
+const CAT_FEAR = 3.2;
+/**
+ * Paper planes: a pigeon takes off from one that swoops within `low` metres above it and `near` metres of it across
+ * the ground, and from one that comes down within `landed` metres of it in the first `settling` seconds after landing.
+ */
+const PLANE_FEAR = { low: 2.2, near: 1.8, landed: 2.0, settling: 0.5 } as const;
 /** In the air: speed (m/s); how high over the plaza they fly round (m), from the first to the second; how long they stay up (s). */
 const FLIGHT = { speed: 7.5, low: 6.5, high: 9, shortest: 6, longest: 11 } as const;
 /** On the ground: walking speed (m/s), and how far from one another they keep (m). */
@@ -982,7 +989,23 @@ function createPigeons(random: () => number, shadeTint: THREE.Node<"color">, off
     return round;
   };
 
-  /** Somewhere for a round's pigeons to come down: open plaza, well clear of the booth, the pavilions and the walker. */
+  /** The walker's cat's feet this frame, or null while it is not out. */
+  let cat: { x: number; y: number; z: number } | null = null;
+
+  /** What else puts a pigeon on the ground up: the walker's cat coming near, or a paper plane swooping low over it or landing beside it. */
+  const frightFrom = (pigeon: Pigeon, around: LifeNeighbours): { x: number; z: number } | null => {
+    if (around.cat && Math.abs(around.cat.y - pigeon.y) < 1.5 && Math.hypot(around.cat.x - pigeon.x, around.cat.z - pigeon.z) < CAT_FEAR) return around.cat;
+    for (const plane of around.planes) {
+      const across = Math.hypot(plane.x - pigeon.x, plane.z - pigeon.z);
+      const above = plane.y - pigeon.y;
+      if (plane.resting ? plane.still < PLANE_FEAR.settling && across < PLANE_FEAR.landed && Math.abs(above) < 1.5 : above < PLANE_FEAR.low && above > -0.5 && across < PLANE_FEAR.near) {
+        return plane;
+      }
+    }
+    return null;
+  };
+
+  /** Somewhere for a round's pigeons to come down: open plaza, well clear of the booth, the pavilions, the walker and the walker's cat. */
   const landingFor = (round: FlightRound, walker: { x: number; z: number } | null): { x: number; z: number } => {
     let best = { x: round.cx, z: round.cz };
     let bestScore = -Infinity;
@@ -990,7 +1013,7 @@ function createPigeons(random: () => number, shadeTint: THREE.Node<"color">, off
       const x = (chance() * 2 - 1) * (PLAZA.halfWidth - 4);
       const z = PLAZA.north + 4 + chance() * (PLAZA.south - PLAZA.north - 8);
       if (!onPlaza(x, z) || nearObstacle(x, z, 6)) continue;
-      const fromWalker = walker ? Math.hypot(x - walker.x, z - walker.z) : 20;
+      const fromWalker = Math.min(walker ? Math.hypot(x - walker.x, z - walker.z) : 20, cat ? Math.hypot(x - cat.x, z - cat.z) : 20);
       // As far from the walker as can be, up to a point, not too far from where they fly round, and off the
       // visitors' way, where they would only be put up again.
       const score = Math.min(fromWalker, 14) - 0.15 * Math.hypot(x - round.cx, z - round.cz) - (offRound(x, z) ? 0 : 8);
@@ -1116,8 +1139,8 @@ function createPigeons(random: () => number, shadeTint: THREE.Node<"color">, off
       wantZ = d > 1e-3 ? (dz / d) * speed : 0;
       wantY = clamp((glide - pigeon.y) * 2.2, -3, 1.5);
       most = 9;
-      if (walker && Math.hypot(walker.x - spot.x, walker.z - spot.z) < fear + 1.5) {
-        // The walker has come to where it meant to land: round again.
+      if ((walker && Math.hypot(walker.x - spot.x, walker.z - spot.z) < fear + 1.5) || (cat && Math.hypot(cat.x - spot.x, cat.z - spot.z) < CAT_FEAR + 1)) {
+        // The walker, or the cat, has come to where it meant to land: round again.
         pigeon.phase = "flight";
         pigeon.spot = null;
         pigeon.round = roundFor(pigeon, now);
@@ -1184,7 +1207,8 @@ function createPigeons(random: () => number, shadeTint: THREE.Node<"color">, off
      * Moves every pigeon on, and draws them where they are. `walker` is the walker's feet in the gate's frame, or null;
      * `passers` the visitors walking past on the plaza, in the gate's frame.
      */
-    update(time: number, walker: { x: number; y: number; z: number } | null, passers: readonly { x: number; z: number }[]): void {
+    update(time: number, walker: { x: number; y: number; z: number } | null, passers: readonly { x: number; z: number }[], around: LifeNeighbours | null): void {
+      cat = around?.cat ?? null;
       const dt = last === null ? 0 : clamp(time - last, 0, 0.1);
       last = time;
       // How fast the walker moves along the ground and up, smoothed over a few frames.
@@ -1209,6 +1233,13 @@ function createPigeons(random: () => number, shadeTint: THREE.Node<"color">, off
             if (passer) {
               pigeon.startled = time + chance() * 0.12;
               pigeon.from = [passer.x, passer.z];
+            }
+          }
+          if (pigeon.startled === null && around) {
+            const from = frightFrom(pigeon, around);
+            if (from) {
+              pigeon.startled = time + chance() * 0.1;
+              pigeon.from = [from.x, from.z];
             }
           }
           if (pigeon.startled !== null && time >= pigeon.startled) takeOff(pigeon, time);
@@ -1312,6 +1343,12 @@ export interface GateLifeOptions {
   offRound?: (x: number, z: number) => boolean;
 }
 
+/** The walker's cat (its feet, or null while it is not out) and the paper planes thrown, in the gate's frame (see GatePlane in gateMonkeys.ts). */
+export interface LifeNeighbours {
+  cat: { x: number; y: number; z: number } | null;
+  planes: readonly { x: number; y: number; z: number; resting: boolean; still: number }[];
+}
+
 export interface GateLife {
   /** The ribbons, the birds and the pigeons, in the gate's frame. */
   readonly group: THREE.Group;
@@ -1319,10 +1356,18 @@ export interface GateLife {
   shade(collision: CollisionField, ceiling: number): void;
   /**
    * Once a frame. `time` is the sim's clock, seconds; the camera's place is in the gate's frame, and so are
-   * `walker`, the walker's feet, or null while nobody walks, and `passers`, the visitors walking past on the plaza,
-   * who put the pigeons up as the walker does.
+   * `walker`, the walker's feet, or null while nobody walks, `passers`, the visitors walking past on the plaza,
+   * who put the pigeons up as the walker does, and `around`, the walker's cat and the paper planes thrown, which
+   * put them up too.
    */
-  update(time: number, cameraX: number, cameraZ: number, walker: { x: number; y: number; z: number } | null, passers?: readonly { x: number; z: number }[]): void;
+  update(
+    time: number,
+    cameraX: number,
+    cameraZ: number,
+    walker: { x: number; y: number; z: number } | null,
+    passers?: readonly { x: number; z: number }[],
+    around?: LifeNeighbours,
+  ): void;
   dispose(): void;
 }
 
@@ -1350,7 +1395,7 @@ export function createGateLife(options: GateLifeOptions): GateLife {
       ribbons.shade(collision, ceiling, options.toLight);
       birds.shade(collision);
     },
-    update(time, cameraX, cameraZ, walker, passers = []) {
+    update(time, cameraX, cameraZ, walker, passers = [], around) {
       const off = Math.hypot(cameraX, cameraZ - 60);
       ribbons.mesh.visible = off < RIBBONS_SEEN;
       birds.mesh.visible = off < BIRDS_SEEN;
@@ -1358,7 +1403,7 @@ export function createGateLife(options: GateLifeOptions): GateLife {
       for (const mesh of pigeons.meshes) mesh.visible = pigeonsSeen;
       clock.value = time % CLOCK_WRAP;
       if (birds.mesh.visible) birds.update(time);
-      if (pigeonsSeen) pigeons.update(time, walker, passers);
+      if (pigeonsSeen) pigeons.update(time, walker, passers, around ?? null);
     },
     dispose() {
       ribbons.dispose();

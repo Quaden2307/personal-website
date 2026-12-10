@@ -5,12 +5,13 @@ import type { CollisionField } from "../../core/types";
 import { sunlightAt } from "../../flight/lighting";
 import { stillPose, type EmoteTrack } from "../../walk/emotes";
 import { FIGURE } from "../../walk/figure";
+import type { PaperPlane } from "../../walk/paperPlane";
 import { BOOTH, CENTRE, feetOf, FLOOR, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, STAIRS, stairHeight, toLocal, toWorld } from "./gate";
 import { butterfliesSeen, createButterflies } from "./gateButterflies";
 import { createGateCenser } from "./gateCenser";
 import { createGateFalls } from "./gateFalls";
 import { createGateLife } from "./gateLife";
-import { createGateMonkeys } from "./gateMonkeys";
+import { createGateMonkeys, type GatePlane } from "./gateMonkeys";
 import { createGateStone } from "./gateStone";
 import { createGateUndergrowth } from "./gateUndergrowth";
 import { GateVisitors } from "./gateVisitors";
@@ -85,6 +86,13 @@ const STAFF_NOTICE = 14;
 const VIEW_AHEAD = 5.5;
 /** What the simulator names the walker's figure in the scene (sim/walk/walker.ts). */
 const WALKER = "walker";
+/**
+ * What the walk names the walker's pet cat (a group, shown while the cat is out) and the part of it at its feet, and
+ * the paper planes thrown on foot, whose `userData.planes` lists each plane's place and flight in world space.
+ */
+const PET = "pet cat";
+const PET_FEET = "cat";
+const PAPER_PLANES = "paper planes";
 /** In the air, someone the middle of the view rests on, within the first of these of them (metres), looks back at the camera; from the second off, at what it follows. */
 const MEETS_EYES = 0.6;
 const LOOKS_PAST = 1.6;
@@ -370,6 +378,49 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   let frames = 0;
   const walkerAt = new THREE.Vector3();
   const feetWorld = new THREE.Vector3();
+  // The walker's cat and the paper planes, looked for the same way; what the monkeys and the pigeons make of them, in
+  // the gate's frame, kept from frame to frame.
+  let pet: THREE.Object3D | null = null;
+  let petFeet: THREE.Object3D | null = null;
+  let thrown: THREE.Object3D | null = null;
+  let searches = 0;
+  const petWorld = new THREE.Vector3();
+  const catAt = { x: 0, y: 0, z: 0 };
+  const planesAt: GatePlane[] = [];
+  const headingCos = Math.cos(HEADING);
+  const headingSin = Math.sin(HEADING);
+  /** The walker's cat's feet in the gate's frame, or null while it is not out. */
+  const catNow = (onFoot: boolean): { x: number; y: number; z: number } | null => {
+    if (!onFoot || !pet?.parent || !petFeet || !shown(pet)) return null;
+    const feet = petFeet.getWorldPosition(petWorld);
+    const [x, z] = toLocal(feet.x, feet.z);
+    catAt.x = x;
+    catAt.y = feet.y;
+    catAt.z = z;
+    return catAt;
+  };
+  /** The paper planes thrown, in the gate's frame. */
+  const planesNow = (onFoot: boolean): readonly GatePlane[] => {
+    const list = onFoot && thrown?.parent ? (thrown.userData.planes as readonly PaperPlane[] | undefined) : undefined;
+    const n = list ? list.length : 0;
+    for (let i = planesAt.length; i < n; i++) planesAt.push({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, resting: false, still: 0 });
+    planesAt.length = n;
+    for (let i = 0; i < n; i++) {
+      const plane = list![i];
+      const at = planesAt[i];
+      const [x, z] = toLocal(plane.x, plane.z);
+      at.x = x;
+      at.y = plane.y;
+      at.z = z;
+      // Its velocity turned into the gate's frame, as toLocal turns a place.
+      at.vx = plane.vx * headingCos - plane.vz * headingSin;
+      at.vy = plane.vy;
+      at.vz = plane.vx * headingSin + plane.vz * headingCos;
+      at.resting = plane.flight === "resting";
+      at.still = plane.still;
+    }
+    return planesAt;
+  };
   // Whether something is shown: it and all it hangs from.
   const shown = (object: THREE.Object3D): boolean => {
     for (let each: THREE.Object3D | null = object; each; each = each.parent) if (!each.visible) return false;
@@ -415,6 +466,13 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     // draws from a hand's breadth off (sim/walk/camera.ts).
     const onFoot = camera.near < options.near / 2;
     if (onFoot && (!walker || !walker.parent) && frames++ % 30 === 0) walker = group.parent?.getObjectByName(WALKER) ?? null;
+    if (onFoot && (!pet?.parent || !thrown?.parent) && searches++ % 30 === 0) {
+      if (!pet?.parent) {
+        pet = group.parent?.getObjectByName(PET) ?? null;
+        petFeet = pet?.getObjectByName(PET_FEET) ?? null;
+      }
+      if (!thrown?.parent) thrown = group.parent?.getObjectByName(PAPER_PLANES) ?? null;
+    }
     const visitor = onFoot && walker?.parent && shown(walker) ? walker.getWorldPosition(walkerAt) : null;
     // Where the walker's feet are in the gate's frame, drawn or not.
     const walkerFeet = onFoot && walker?.parent ? walker.getWorldPosition(feetWorld) : null;
@@ -440,10 +498,12 @@ export function createGateScene(options: GateSceneOptions): GateScene {
       sunlit.setX(i, visitors.sunlit[j]);
       placeShadow(i);
     }
-    // The ribbons, the birds and the pigeons, which the walker and the visitors walking past put up.
-    life.update(time, cameraX, cameraZ, visitorFeet, visitors.passers());
-    // The monkeys on the balustrades, which bound off from the walker.
-    monkeys.update(time, cameraX, cameraZ, visitorFeet);
+    // The ribbons, the birds and the pigeons, which the walker, the visitors walking past, the walker's cat and the
+    // paper planes put up; and the monkeys on the balustrades, which bound off from the walker and the planes and
+    // watch the cat.
+    const around = { cat: catNow(onFoot), planes: planesNow(onFoot) };
+    life.update(time, cameraX, cameraZ, visitorFeet, visitors.passers(), around);
+    monkeys.update(time, cameraX, cameraZ, visitorFeet, around);
 
     for (let i = 0; i < count; i++) {
       // Which visitor this is, from 0: less than 0 for those who stand about.

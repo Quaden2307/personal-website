@@ -114,6 +114,17 @@ const WATCH = 7.5;
 /** How long a leap off the balustrade lasts, and the climb back up, seconds. */
 const DROP_TIME = 0.85;
 const CLIMB_TIME = 1.25;
+/**
+ * Paper planes: one that will pass within `near` of a monkey's middle in the next `ahead` seconds sends it off along
+ * its rail as the walker does, one within `hit` of it has hit it and it leaps off, and one that comes down within
+ * `landed` of it sends it off in the first `settling` seconds after landing (metres, seconds).
+ */
+const PLANE = { near: 0.9, ahead: 0.3, hit: 0.3, landed: 1.4, settling: 0.35 } as const;
+/** The walker's cat: the monkeys watch it from this far, and the young lean down to peer at it from this near, metres. It cannot climb to them, so it never puts them to flight. */
+const CAT = { watch: 6, peer: 2.4 } as const;
+/** With nobody about, a monkey stares at a paper plane come to rest this near it, metres. */
+const PLANE_LOOK = 3;
+const NO_PLANES: readonly GatePlane[] = [];
 
 // --- The rails they sit on ---------------------------------------------------------------------------
 
@@ -180,16 +191,23 @@ function bay(rail: Rail, k: number): number {
   return (ends[k] + ends[k + 1]) / 2;
 }
 
+/** The answer hopAt gives, kept from one call to the next so that none makes a new one: read it before calling again. */
+const hopNow = { through: 0, tuck: 0, lift: 0 };
+
 /** Where a monkey is in a bound over the nearest post within reach: how far through it (0 to 1), how much it tucks up (0 to 1, most at the top), and how high it is (world metres); all 0 away from the posts. */
-function hopAt(rail: Rail, s: number): { through: number; tuck: number; lift: number } {
+function hopAt(rail: Rail, s: number): { readonly through: number; readonly tuck: number; readonly lift: number } {
+  hopNow.through = hopNow.tuck = hopNow.lift = 0;
   for (const post of rail.posts) {
     const d = s - post;
     if (Math.abs(d) < HOP.reach) {
       const through = (d + HOP.reach) / (2 * HOP.reach);
-      return { through, tuck: Math.sin(Math.PI * through), lift: HOP.height * 4 * through * (1 - through) };
+      hopNow.through = through;
+      hopNow.tuck = Math.sin(Math.PI * through);
+      hopNow.lift = HOP.height * 4 * through * (1 - through);
+      break;
     }
   }
-  return { through: 0, tuck: 0, lift: 0 };
+  return hopNow;
 }
 
 /** How fast a monkey goes at s along its rail, world metres a second: slower as it sets off and arrives, faster over a post. */
@@ -497,10 +515,12 @@ class Pose {
 
 /** Each side's sign along x: side 0 is toward +x. */
 const SIDES = [1, -1] as const;
+/** Where a hand reaches to as a pose is made, kept from one pose to the next so that none makes a new one. */
+const reachTo = new THREE.Vector3();
 
 /** Sitting on its rump with its knees drawn up, hands over its knees, as a macaque sits on a rail; and what it does sitting. `into` and `left` are the seconds since the act began and until it ends. */
-function sitPose(out: Pose, act: Act, into: number, left: number, time: number, own: number): Pose {
-  const lean = act === "groom" ? 0.6 : act === "groomed" ? 0.42 : act === "cradle" || act === "tend" ? 0.3 : 0.27;
+function sitPose(out: Pose, act: Act, into: number, left: number, time: number, own: number, peer = 0): Pose {
+  const lean = (act === "groom" ? 0.6 : act === "groomed" ? 0.42 : act === "cradle" || act === "tend" ? 0.3 : 0.27) + 0.42 * peer;
   out.pelvis.set(0, 0.075, -0.1);
   out.spine.set(0, Math.cos(lean), Math.sin(lean));
   out.belly.set(0, -Math.sin(lean), Math.cos(lean));
@@ -528,25 +548,25 @@ function sitPose(out: Pose, act: Act, into: number, left: number, time: number, 
     const x = -0.056;
     const y = out.head.y - 0.012 + 0.009 * Math.sin(time * 38);
     const z = out.head.z - 0.01;
-    out.wrist[1].lerp(new THREE.Vector3(x, y, z), w);
-    out.hand[1].lerp(new THREE.Vector3(0.25, 0.9, 0.3), w).normalize();
-    out.elbowPole[1].lerp(new THREE.Vector3(-1, 0.2, 0.1), w);
+    out.wrist[1].lerp(reachTo.set(x, y, z), w);
+    out.hand[1].lerp(reachTo.set(0.25, 0.9, 0.3), w).normalize();
+    out.elbowPole[1].lerp(reachTo.set(-1, 0.2, 0.1), w);
   } else if (act === "eat") {
     // Food held in the left hand before its chest; the right hand takes it to the mouth now and again, and it chews.
     out.wrist[0].set(0.03, chestY - 0.07, chestZ + 0.1);
     out.hand[0].set(-0.4, 0.5, 0.6).normalize();
     const u = frac(into / 2.6 + own);
     const w = u < 0.35 ? Math.sin((Math.PI * u) / 0.35) : 0;
-    out.wrist[1].lerp(new THREE.Vector3(-0.014, out.head.y - 0.04, out.head.z + 0.055), w * easeIn);
-    out.hand[1].lerp(new THREE.Vector3(0.3, 0.7, 0.4), w * easeIn).normalize();
+    out.wrist[1].lerp(reachTo.set(-0.014, out.head.y - 0.04, out.head.z + 0.055), w * easeIn);
+    out.hand[1].lerp(reachTo.set(0.3, 0.7, 0.4), w * easeIn).normalize();
   } else if (act === "play") {
     // A swipe at the other with one hand or the other.
     const beat = time * 0.75 + own;
     const u = frac(beat);
     const side = Math.floor(beat) % 2 === 0 ? 0 : 1;
     const w = u < 0.22 ? Math.sin((Math.PI * u) / 0.22) : 0;
-    out.wrist[side].lerp(new THREE.Vector3(SIDES[side] * 0.02, chestY + 0.03, chestZ + 0.24), w);
-    out.hand[side].lerp(new THREE.Vector3(0, 0.3, 1), w).normalize();
+    out.wrist[side].lerp(reachTo.set(SIDES[side] * 0.02, chestY + 0.03, chestZ + 0.24), w);
+    out.hand[side].lerp(reachTo.set(0, 0.3, 1), w).normalize();
   }
   return out;
 }
@@ -599,8 +619,8 @@ function hopPose(out: Pose, tuck: number, lift: number): Pose {
   out.head.y += lift;
   for (let side = 0; side < 2; side++) {
     const sign = SIDES[side];
-    out.wrist[side].lerp(new THREE.Vector3(sign * 0.03, 0.12, 0.16), tuck).y += lift;
-    out.ankle[side].lerp(new THREE.Vector3(sign * 0.03, 0.1, -0.06), tuck).y += lift;
+    out.wrist[side].lerp(reachTo.set(sign * 0.03, 0.12, 0.16), tuck).y += lift;
+    out.ankle[side].lerp(reachTo.set(sign * 0.03, 0.1, -0.06), tuck).y += lift;
   }
   if (tuck > 0.05) out.resting.fill(false);
   return out;
@@ -626,9 +646,13 @@ function blendPoses(a: Pose, b: Pose, t: number, out: Pose): Pose {
   return out;
 }
 
+/** The way along a limb and the way its middle joint bends, kept from one limb to the next so that none makes a new one. */
+const bendAxis = new THREE.Vector3();
+const bendSide = new THREE.Vector3();
+
 /** Where the middle joint of a limb goes, from where the limb starts and ends, its two bones' lengths and the way it should bend. The end is pulled in if it is out of reach. */
 function bend(root: THREE.Vector3, end: THREE.Vector3, upper: number, lower: number, pole: THREE.Vector3, joint: THREE.Vector3): void {
-  const axis = new THREE.Vector3().subVectors(end, root);
+  const axis = bendAxis.subVectors(end, root);
   let d = axis.length();
   const most = (upper + lower) * 0.995;
   const least = Math.abs(upper - lower) + 1e-4;
@@ -643,7 +667,7 @@ function bend(root: THREE.Vector3, end: THREE.Vector3, upper: number, lower: num
   }
   const a = (upper * upper - lower * lower + d * d) / (2 * d);
   const h = Math.sqrt(Math.max(0, upper * upper - a * a));
-  const side = new THREE.Vector3().copy(pole).addScaledVector(axis, -pole.dot(axis));
+  const side = bendSide.copy(pole).addScaledVector(axis, -pole.dot(axis));
   if (side.lengthSq() < 1e-8) side.set(axis.y, -axis.x, 0);
   side.normalize();
   joint.copy(root).addScaledVector(axis, a).addScaledVector(side, h);
@@ -850,6 +874,8 @@ interface Monkey {
   headYaw: number;
   headPitch: number;
   headRoll: number;
+  /** How far it leans down to peer at the walker's cat below it, 0 to 1. */
+  peer: number;
   // Where it was last drawn, in the gate's frame: its torso's frame, for the one grooming it and for its baby.
   readonly at: THREE.Vector3;
   readonly torsoX: THREE.Vector3;
@@ -868,10 +894,31 @@ export interface GateMonkeysOptions {
   shadeTint: THREE.Node<"color">;
 }
 
+/** A paper plane in the gate's frame: where its middle is (metres), how fast it flies (metres a second), and whether it has come to rest and since how long (seconds). */
+export interface GatePlane {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  resting: boolean;
+  still: number;
+}
+
+/** What else on the walk the monkeys mind, in the gate's frame: the walker's cat (its feet, or null while it is not out) and the paper planes thrown. */
+export interface MonkeyNeighbours {
+  cat: { x: number; y: number; z: number } | null;
+  planes: readonly GatePlane[];
+}
+
 export interface GateMonkeys {
   readonly group: THREE.Group;
-  /** Once a frame. `time` is the sim's clock, seconds; the camera's place and `walker`, the walker's feet (or null while nobody walks), are in the gate's frame. */
-  update(time: number, cameraX: number, cameraZ: number, walker: { x: number; y: number; z: number } | null): void;
+  /**
+   * Once a frame. `time` is the sim's clock, seconds; the camera's place, `walker`, the walker's feet (or null while
+   * nobody walks), and `around` are in the gate's frame.
+   */
+  update(time: number, cameraX: number, cameraZ: number, walker: { x: number; y: number; z: number } | null, around?: MonkeyNeighbours): void;
   dispose(): void;
 }
 
@@ -916,6 +963,7 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
       up: 0,
       yaw: 0,
       turn: 0,
+      peer: 0,
       headYaw: 0,
       headPitch: 0,
       headRoll: 0,
@@ -1112,6 +1160,7 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
 
   let last: number | null = null;
   let walkerLast: { x: number; y: number; z: number; time: number } | null = null;
+  const lastFeet = { x: 0, y: 0, z: 0, time: 0 };
   let walkerSpeed = 0;
   let walkerRising = 0;
 
@@ -1121,9 +1170,10 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
   /**
    * Off along its rail, away from what frightened it at (x, z), and those near it on the same rail with it, in a file
    * that keeps the order they sat in: the one in front runs farthest, each behind it stops short of the one ahead.
-   * One left with no room to run leaps off the far side. Those farther from it set off a moment after it.
+   * One left with no room to run leaps off the far side. Those farther from it set off a moment after it, and all of
+   * them `delay` seconds later still.
    */
-  const startle = (monkey: Monkey, time: number, fromX: number, fromZ: number, touching = false) => {
+  const startle = (monkey: Monkey, time: number, fromX: number, fromZ: number, touching = false, delay = 0) => {
     const rail = monkey.rail;
     const from = alongRail(rail, fromX, fromZ);
     let dir = monkey.s >= from ? 1 : -1;
@@ -1147,7 +1197,7 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
       if ((target - one.s) * dir < FLEE.least || (one === monkey && touching)) {
         // Nowhere to go along the rail: off the far side, at once if it is the one frightened, else a moment after.
         one.mode = "drop";
-        one.since = time + (one === monkey ? 0 : 0.1 + 0.2 * one.own);
+        one.since = time + delay + (one === monkey ? 0 : 0.1 + 0.2 * one.own);
         railPoint(rail, one.s, v1);
         one.leapX = v1.x;
         one.leapY = v1.y;
@@ -1158,7 +1208,7 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
         one.target = target;
         one.gait = RUN;
         one.travelled = 0;
-        one.since = time + (Math.abs(one.s - monkey.s) < 1 ? 0 : 0.12 + 0.2 * one.own);
+        one.since = time + delay + (Math.abs(one.s - monkey.s) < 1 ? 0 : 0.12 + 0.2 * one.own);
       }
     }
   };
@@ -1249,6 +1299,42 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
   /** Where the walker's head is, in the gate's frame, or null. */
   let watched: THREE.Vector3 | null = null;
   const watchedAt = new THREE.Vector3();
+  /** Where the walker's cat's head is, or null while it is not out; and the paper planes thrown; in the gate's frame. */
+  let pet: THREE.Vector3 | null = null;
+  const petAt = new THREE.Vector3();
+  let planesNow: readonly GatePlane[] = NO_PLANES;
+  const planeAt = new THREE.Vector3();
+  const looked: [number, number, number] = [0, 0, 0];
+
+  /** A paper plane flying at a monkey, or coming down beside it, sends it off along its rail as the walker does; one that hits it, off the rail. */
+  const scareByPlanes = (monkey: Monkey, time: number) => {
+    if (monkey.hidden || monkey.mode === "drop" || monkey.mode === "gone" || monkey.mode === "climb") return;
+    // Its middle, a little below its head.
+    const cx = monkey.at.x;
+    const cy = monkey.at.y - 0.15 * monkey.k;
+    const cz = monkey.at.z;
+    for (const plane of planesNow) {
+      const dx = plane.x - cx;
+      const dy = plane.y - cy;
+      const dz = plane.z - cz;
+      let hit = false;
+      let near: boolean;
+      if (plane.resting) near = plane.still < PLANE.settling && Math.hypot(dx, dz) < PLANE.landed && Math.abs(dy) < 1.2;
+      else {
+        // How near it will pass in the next moment, flying on as it flies now.
+        const speed2 = plane.vx * plane.vx + plane.vy * plane.vy + plane.vz * plane.vz;
+        const t = speed2 > 1e-6 ? clamp(-(dx * plane.vx + dy * plane.vy + dz * plane.vz) / speed2, 0, PLANE.ahead) : 0;
+        hit = Math.hypot(dx, dy, dz) < PLANE.hit;
+        near = hit || Math.hypot(dx + plane.vx * t, dy + plane.vy * t, dz + plane.vz * t) < PLANE.near;
+      }
+      // Running already, it minds only a hit.
+      if (monkey.mode === "flee" ? hit : near) {
+        // A beat before it bolts, as it starts at the thing coming at it: time enough for a well-thrown plane to hit it.
+        startle(monkey, time, plane.x, plane.z, hit, hit ? 0 : 0.12 + 0.14 * monkey.own);
+        return;
+      }
+    }
+  };
 
   /** The head's turn toward where it would look: at the walker when near, or about it as monkeys look about. */
   const lookTargets = (monkey: Monkey, time: number, sittingNow: boolean): [number, number, number] => {
@@ -1287,23 +1373,55 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
       pitch = -0.1;
       roll = 0;
     }
-    // The walker, when near: those running or wary watch them from farther.
+    // Whom it watches: the walker when near (from farther while it runs or is wary), or the walker's cat if that is
+    // nearer; with neither about, a paper plane come to rest beside it.
+    let target: THREE.Vector3 | null = null;
+    let range = 0;
+    let distance = Infinity;
     if (watched) {
-      v1.copy(watched).sub(monkey.at);
-      const distance = Math.hypot(v1.x, v1.z);
-      const range = monkey.mode === "round" ? WATCH : WATCH * 1.6;
-      if (distance < range && act !== "groom") {
-        const x = v1.dot(across);
-        const z = v1.dot(forward);
-        const wantYaw = Math.atan2(x, z);
-        const wantPitch = -Math.atan2(v1.y, Math.max(0.1, Math.hypot(x, z)));
-        const share = 1 - smooth(range * 0.7, range, distance);
-        yaw += (clamp(wantYaw, -1.45, 1.45) - yaw) * share;
-        pitch += (clamp(wantPitch, -0.6, 0.6) - pitch) * share;
-        if (sittingNow) monkey.turn += (clamp(wantYaw - Math.sign(wantYaw) * 1.0, -0.6, 0.6) * share - monkey.turn) * 0.05;
-      } else monkey.turn *= 0.95;
+      const d = Math.hypot(watched.x - monkey.at.x, watched.z - monkey.at.z);
+      const r = monkey.mode === "round" ? WATCH : WATCH * 1.6;
+      if (d < r) {
+        target = watched;
+        range = r;
+        distance = d;
+      }
+    }
+    if (pet) {
+      const d = Math.hypot(pet.x - monkey.at.x, pet.z - monkey.at.z);
+      if (d < CAT.watch && d < distance) {
+        target = pet;
+        range = CAT.watch;
+        distance = d;
+      }
+    }
+    if (!target) {
+      for (const plane of planesNow) {
+        const d = Math.hypot(plane.x - monkey.at.x, plane.z - monkey.at.z);
+        if (plane.resting && d < PLANE_LOOK && d < distance) {
+          target = planeAt.set(plane.x, plane.y, plane.z);
+          range = PLANE_LOOK;
+          distance = d;
+        }
+      }
+    }
+    if (target && act !== "groom") {
+      v1.copy(target).sub(monkey.at);
+      const x = v1.dot(across);
+      const z = v1.dot(forward);
+      const wantYaw = Math.atan2(x, z);
+      const wantPitch = -Math.atan2(v1.y, Math.max(0.1, Math.hypot(x, z)));
+      const share = 1 - smooth(range * 0.7, range, distance);
+      yaw += (clamp(wantYaw, -1.45, 1.45) - yaw) * share;
+      pitch += (clamp(wantPitch, -0.6, 0.6 + 0.3 * monkey.peer) - pitch) * share;
+      // Its seat turns toward them, leaving its head the rest of the turn; leaning down to peer, it turns to face them.
+      const reach = 0.6 + 0.8 * monkey.peer;
+      if (sittingNow) monkey.turn += (clamp(wantYaw - Math.sign(wantYaw) * (1.0 - 0.8 * monkey.peer), -reach, reach) * share - monkey.turn) * 0.05;
     } else monkey.turn *= 0.95;
-    return [clamp(yaw, -1.45, 1.45), clamp(pitch, -0.6, 0.7), roll];
+    looked[0] = clamp(yaw, -1.45, 1.45);
+    looked[1] = clamp(pitch, -0.6, 0.7 + 0.2 * monkey.peer);
+    looked[2] = roll;
+    return looked;
   };
 
   /** Places a monkey, works out its limbs, and draws it. */
@@ -1372,7 +1490,11 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
 
     // Its pose: sitting and on all fours, blended as it gets up or sits down.
     const act = monkey.mode === "round" ? plan.act : "wary";
-    sitPose(sitting, act, monkey.mode === "round" ? plan.into : 10, monkey.mode === "round" ? plan.left : 10, time, monkey.own);
+    // The young lean down to peer at the walker's cat when it comes below them.
+    const peering =
+      pet !== null && monkey.member.plays !== undefined && !moving && (monkey.mode === "round" || monkey.mode === "wary") && Math.hypot(pet.x - monkey.at.x, pet.z - monkey.at.z) < CAT.peer;
+    monkey.peer += ((peering ? 1 : 0) - monkey.peer) * (snap ? 1 : 1 - Math.exp(-dt / 0.45));
+    sitPose(sitting, act, monkey.mode === "round" ? plan.into : 10, monkey.mode === "round" ? plan.left : 10, time, monkey.own, monkey.peer);
     const phase = monkey.mode === "climb" ? time * 2.2 : monkey.travelled / (monkey.gait.cycle * k);
     walkPose(walking, monkey.mode === "climb" || monkey.mode === "drop" ? WALK : monkey.gait, phase);
     if (tuck > 0 || lift > 0) hopPose(walking, tuck, lift / k);
@@ -1574,7 +1696,7 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
 
   return {
     group,
-    update(time, cameraX, cameraZ, walker) {
+    update(time, cameraX, cameraZ, walker, around) {
       group.visible = Math.hypot(cameraX - SEEN_FROM.x, cameraZ - SEEN_FROM.z) < MONKEYS_SEEN;
       if (!group.visible) {
         last = null;
@@ -1590,16 +1712,28 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
         walkerSpeed += (Math.hypot(walker.x - walkerLast.x, walker.z - walkerLast.z) / step - walkerSpeed) * settle;
         walkerRising += (Math.abs(walker.y - walkerLast.y) / step - walkerRising) * settle;
       }
-      walkerLast = walker ? { ...walker, time } : null;
+      if (walker) {
+        lastFeet.x = walker.x;
+        lastFeet.y = walker.y;
+        lastFeet.z = walker.z;
+        lastFeet.time = time;
+        walkerLast = lastFeet;
+      } else walkerLast = null;
       const fear = FEAR.still + FEAR.perSpeed * Math.min(walkerSpeed, 12) + (walkerRising > 0.8 ? FEAR.jumping : 0);
       watched = walker ? watchedAt.set(walker.x, walker.y + 1.0, walker.z) : null;
+      pet = around?.cat ? petAt.set(around.cat.x, around.cat.y + 0.2, around.cat.z) : null;
+      planesNow = around?.planes ?? NO_PLANES;
       if (snap) {
         // Starting afresh, or after a jump in the clock: everyone goes back to their round.
         for (const monkey of monkeys) {
           monkey.mode = "round";
         }
       }
-      for (const monkey of monkeys) if (monkey.index !== BABY) think(monkey, time, dt, walker, fear);
+      for (const monkey of monkeys) {
+        if (monkey.index === BABY) continue;
+        if (!snap) scareByPlanes(monkey, time);
+        think(monkey, time, dt, walker, fear);
+      }
       for (const monkey of monkeys) if (monkey.index !== BABY) draw(monkey, time, dt, snap);
       for (const mesh of meshes) mesh.instanceMatrix.needsUpdate = true;
       dark.needsUpdate = true;
