@@ -270,6 +270,20 @@ export interface WalkToPlane {
    * hidden.
    */
   hidingSpots?: readonly WalkHidingSpot[];
+  /**
+   * How the air moves at (x, y, z) at `time` (the world's clock, seconds, as WorldModule.update is given it), for
+   * what the walker flies on it, such as a kite: its velocity, metres a second in world space, written into `out` and
+   * returned. Its gusts should be those that the world's own things move in (ribbons, smoke, leaves), so that what
+   * the walker flies tugs as they lift. Left out, the walk flies things in a steady breeze of its own.
+   */
+  breeze?(x: number, y: number, z: number, time: number, out: WalkBreeze): WalkBreeze;
+}
+
+/** The air's velocity at a spot on the walk (WalkToPlane.breeze), metres a second, world space. */
+export interface WalkBreeze {
+  x: number;
+  y: number;
+  z: number;
 }
 
 /** A spot about the walk where something is hidden for the visitor to find (WalkToPlane.hidingSpots). */
