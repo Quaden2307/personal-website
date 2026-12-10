@@ -10,6 +10,7 @@
  * head a long one, as a cone's does.
  */
 import * as THREE from "three/webgpu";
+import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
 import type { HatId } from "./avatar";
 import { FIGURE } from "./figure";
 
@@ -34,6 +35,33 @@ export interface Hat {
 }
 
 const R = FIGURE.headRadius;
+
+/**
+ * A cap's peak: a crescent `thick` deep, from just inside the foot of the crown (`foot`, the crown's radius there) out
+ * to `reach`, `half` radians either side of the front (-Z), its top at `top` where it meets the crown and tipped down
+ * from there by `tip` radians all along its curve, as a real peak is sewn round its crown: so it meets the crown
+ * everywhere, with no forehead showing between them and nothing standing up at its sides.
+ */
+function capPeak(foot: number, reach: number, half: number, thick: number, tip: number, top: number): THREE.BufferGeometry {
+  const outline = new THREE.Shape();
+  outline.absarc(0, 0, reach, Math.PI / 2 - half, Math.PI / 2 + half, false);
+  outline.absarc(0, 0, foot - 0.004, Math.PI / 2 + half, Math.PI / 2 - half, true);
+  const flat = new THREE.ExtrudeGeometry(outline, { depth: thick, bevelEnabled: false, curveSegments: 48 });
+  // Laid flat, the front toward -Z and the depth going up.
+  flat.rotateX(-Math.PI / 2);
+  const at = flat.getAttribute("position");
+  const slope = Math.tan(tip);
+  for (let i = 0; i < at.count; i++) {
+    const r = Math.hypot(at.getX(i), at.getZ(i));
+    at.setY(i, at.getY(i) - thick + top - Math.max(0, r - foot) * slope);
+  }
+  // Smooth over the top and underneath, the edges kept sharp (their corners have texture coordinates of their own).
+  flat.deleteAttribute("normal");
+  const peak = mergeVertices(flat);
+  flat.dispose();
+  peak.computeVertexNormals();
+  return peak;
+}
 
 /** Builds hat `id` for the walker's head, or null for none. */
 export function createHat(id: HatId): Hat | null {
@@ -95,11 +123,8 @@ export function createHat(id: HatId): Hat | null {
     const dome = new THREE.SphereGeometry(R + 0.012, 48, 16, 0, Math.PI * 2, 0, down);
     add(dome, red);
     const edgeHeight = (R + 0.012) * Math.cos(down);
-    const peak = new THREE.CylinderGeometry(0.42, 0.42, 0.014, 40, 1, false, Math.PI - 0.9, 1.8);
-    const peakMesh = add(peak, deep);
-    peakMesh.position.y = edgeHeight - 0.004;
-    // Tipped down a little at the front.
-    peakMesh.rotation.x = -0.12;
+    // The peak, tipped down a little from the dome's edge.
+    add(capPeak((R + 0.012) * Math.sin(down), 0.42, 0.9, 0.014, 0.12, edgeHeight + 0.003), deep);
     const button = new THREE.SphereGeometry(0.022, 12, 8);
     button.translate(0, R + 0.012, 0);
     add(button, red);
@@ -193,10 +218,8 @@ export function createHat(id: HatId): Hat | null {
     const top = new THREE.CylinderGeometry(0.285, 0.236, topHigh, 48);
     top.translate(0, seat + bandHigh + topHigh / 2, 0);
     add(top, white);
-    const peak = new THREE.CylinderGeometry(0.36, 0.36, 0.012, 40, 1, false, Math.PI - 0.75, 1.5);
-    const peakMesh = add(peak, peakMaterial);
-    peakMesh.position.y = seat + 0.004;
-    peakMesh.rotation.x = -0.35;
+    // The peak, tipped well down from the foot of the band.
+    add(capPeak(0.232, 0.36, 0.75, 0.012, 0.35, seat + 0.01), peakMaterial);
     // The badge on the front of the band: a gold boss with a wing either side.
     const front = -0.236;
     const boss = new THREE.SphereGeometry(0.018, 12, 8);
