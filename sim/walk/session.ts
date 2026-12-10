@@ -42,7 +42,9 @@ import { EnvelopeHunt, FIND_REACTIONS, type EnvelopeFind, type EnvelopeView as E
 import { EnvelopeView } from "./envelopeView";
 import { createFloorPreview, type FloorPreview } from "./floor-preview";
 import { createWalkState, HEAD_MIDDLE, placeWalker, stepAmongSeats, STUD, WALK, walkingGround, within, wrapHeading, type WalkInput, type WalkState } from "./motion";
-import { Seats } from "./seats";
+import { Seats, seatGap } from "./seats";
+import { CLICK_TO_MOVE, clickedOn, findWay, LEAD, lineIntoBox, markerPose, pickWalk, trailDots, WayWalk, type Landing, type MarkerPose, type PickWorld, type WayPoint } from "./clickToMove";
+import { WayView } from "./wayView";
 import { Badges, SPEEDRUN_TIME, type Badge, type BadgeStore, type BadgeView } from "./badges";
 import { loadAvatar, readAvatar, saveAvatar, type Avatar } from "./avatar";
 import { Cat } from "./cat";
@@ -113,7 +115,21 @@ export interface WalkReadout {
   fallen: boolean;
   /** Roblox's Shift Lock is on and in force (WalkSession.toggleShiftLock): the page marks the middle of the view with its cursor. */
   shiftLock: boolean;
+  /**
+   * Roblox's Click to Move (WalkSession.clickToMove): the marker over where the walker is being led (`goal`), or over
+   * where a click had no way to (`failed`), or null for none; `key`, new for each marker; where on the view its tip
+   * touches (x and y from -1 to 1 across and up it) and whether that is in front of the camera; and how it is drawn
+   * at this moment (clickToMove.ts markerPose), as the page draws it over everything, as Roblox's billboard is.
+   */
+  wayMark: { kind: "goal" | "failed" | null; key: number; x: number; y: number; shown: boolean; pose: MarkerPose };
 }
+
+/**
+ * What a click or a tap with Roblox's Click to Move did (WalkSession.clickToMove): the walker is led along a way to
+ * where it landed, it had no way to it, or it landed on nothing (the sky), or could not be acted on, and nothing
+ * happened.
+ */
+export type ClickResult = "walking" | "failed" | null;
 
 /**
  * A bubble over someone's head as the page should draw it this frame (WalkSession.showBubbles): what it says,
@@ -281,6 +297,21 @@ export interface WalkDebugHandle {
    * for how long yet it lets them be after they got up from it (s).
    */
   seats(): { position: Vec3Tuple; heading: number; halfWidth: number; halfDepth: number; seated: boolean; cooling: number }[];
+  /** What a right click on the view, or a tap with Tap to Move, at `at` does (WalkSession.clickToMove): x and y from -1 to 1 across and up the view. */
+  clickToMove(at: { x: number; y: number }): ClickResult;
+  /** Where a click at `at` on the view lands (clickToMove.ts pickWalk), without acting on it, or null on the sky. */
+  landing(at: { x: number; y: number }): Landing | null;
+  /**
+   * The way Click to Move leads the walker along, or null: its waypoints (m), the one walked toward, the seat clicked
+   * on that they are to walk into at the end, the head of whoever was clicked on, the waypoints with a dot of the
+   * trail, how many times the way has been found again from where the walker had got stuck, and whether they are
+   * walking on into the seat.
+   */
+  way(): { points: WayPoint[]; next: number; seat: number | null; person: Vec3Tuple | null; dots: number[]; again: number; into: boolean } | null;
+  /** The marker Click to Move shows (WalkReadout.wayMark): what kind, where in the world (m), and how long it has been up (s); or null. */
+  wayMark(): { kind: "goal" | "failed"; x: number; y: number; z: number; age: number } | null;
+  /** Where on the view the world's point (x, y, z) is: x and y from -1 to 1 across and up it, and whether it is in front of the camera. */
+  toView(x: number, y: number, z: number): { x: number; y: number; front: boolean };
 }
 
 /**
@@ -606,6 +637,23 @@ export class WalkSession implements Pilot {
    * seat they have just sat down on (SIT_EASE).
    */
   private readonly settling = { x: 0, y: 0, z: 0, heading: 0 };
+  /**
+   * Roblox's Click to Move (`clickToMove`): the way the walker is led along, or null. `follower` leads them from
+   * waypoint to waypoint; `goal` is where the click asked them to go, and `landing` where it landed; `seat` the seat
+   * clicked on, which they walk on into once the way ends, for `into` seconds so far (null until then); `rise` that
+   * they are to get up from the seat they sit on first; `slow` how long they have hardly moved; and `again` how many
+   * times the way has been found again.
+   */
+  private way: { walk: WayWalk; landing: Landing; seat: number | null; person: Vec3Tuple | null } | null = null;
+  /** The marker over where the walker is led, or over where a click had no way to, and how long it has been up (s); null without one. */
+  private wayMark: { kind: "goal" | "failed"; key: number; x: number; y: number; z: number; age: number } | null = null;
+  private wayMarks = 0;
+  /** The trail of dots along the way (wayView.ts), and what a click can land on (clickToMove.ts PickWorld). */
+  private readonly wayView: WayView;
+  private readonly pickWorld: PickWorld;
+  private readonly pickFrom = new Vector3();
+  private readonly pickAlong = new Vector3();
+  private readonly markSpot = new Vector3();
 
   constructor(
     private readonly sim: Sim,
@@ -633,6 +681,8 @@ export class WalkSession implements Pilot {
     this.hunt = new EnvelopeHunt(route.hidingSpots ?? [], browserStore(ENVELOPES_KEY));
     this.envelopeView = new EnvelopeView(sim.scene, route, this.hunt);
     this.seats = new Seats(route.seats ?? [], WALK);
+    this.wayView = new WayView(sim.scene);
+    this.pickWorld = this.createPickWorld();
     this.camera = new WalkCamera(sim.camera, world.collision, route, HEAD_MIDDLE);
     flight.park(route.plane);
     this.camera.avoid(flight.parkedPlane);
@@ -785,6 +835,7 @@ export class WalkSession implements Pilot {
       if (!this.dressing) {
         this.dressing = { heading: camera.heading, tilt: camera.tiltDown, distance: camera.wanted };
         this.walker.emote(null);
+        this.stopWay();
         this.talk.stop();
         this.passBubbles();
         camera.swingTo(this.state.heading + Math.PI, DRESS_TILT);
@@ -844,6 +895,64 @@ export class WalkSession implements Pilot {
   }
 
   /**
+   * What a right click on the view does with Roblox's Click to Move on, or a tap with Tap to Move
+   * (ControlOptions.clickToMove), as its ClickToMoveController does: looks along the view through `at` (x and y from
+   * -1 to 1 across and up it) for where it lands (clickToMove.ts pickWalk), finds a way across the floor to there
+   * (findWay), and leads the walker along it, with a trail of dots and a marker bobbing over its end. A click on a
+   * wall goes to the floor in front of it; on a table, a lantern or someone, to the floor beside them, and on someone
+   * what the walker holds is used at them once there, as Roblox's activates the tool held on reaching a character
+   * clicked on (a paper plane is thrown at their head); on a seat, the walker walks on into it at the end, and sits.
+   * Sitting, they get up first. Where there is no way, a marker shakes where the click landed and the walker shakes
+   * their head, as Roblox's plays its failure animation; on the sky nothing happens. Only on foot, and not while
+   * bowing at the burner, in the avatar editor or in pieces.
+   */
+  clickToMove(at: { x: number; y: number }): ClickResult {
+    if (this.stage !== "walking" || this.dressing || this.offering || this.wreck) return null;
+    const landing = this.landing(at);
+    if (!landing) return null;
+    const seat = landing.kind === "top" ? this.seatAt(landing.x, landing.z) : null;
+    // The seat they sit on already: nothing to do.
+    if (seat !== null && seat === this.seats.seated) return null;
+    this.stopWay();
+    const s = this.state;
+    const goal = landing.goal;
+    const points = goal ? findWay(this.route, WALK, s.x, s.z, goal.x, goal.z) : null;
+    const end = points?.[points.length - 1];
+    // To a seat, the way must end near enough it to walk on into it.
+    if (!goal || !points || !end || (seat !== null && seatGap(this.seats.seats[seat], end.x, end.z) > LEAD.seatReach)) {
+      this.failWay(landing);
+      return "failed";
+    }
+    const middle = seat !== null ? this.seats.seats[seat].position : null;
+    const voices = this.route.voices ?? [];
+    const person = seat === null ? (voices[clickedOn(voices, landing)]?.head ?? null) : null;
+    this.way = {
+      walk: new WayWalk(points, goal, middle && { x: middle[0], y: middle[1], z: middle[2] }, this.seats.seated !== null),
+      landing,
+      seat,
+      person,
+    };
+    this.wayView.show(points, trailDots(points));
+    this.wayView.mark(null);
+    // The marker stands over the way's end, or over the seat to be sat on.
+    const over = seat !== null ? this.seats.seats[seat].position : null;
+    this.wayMark = over
+      ? { kind: "goal", key: ++this.wayMarks, x: over[0], y: over[1], z: over[2], age: 0 }
+      : { kind: "goal", key: ++this.wayMarks, x: end.x, y: end.y, z: end.z, age: 0 };
+    this.sim.requestFrame();
+    return "walking";
+  }
+
+  /** Stops Click to Move leading the walker, if it is, and takes its trail and marker away, as Roblox's CleanupPath does. */
+  stopWay(): void {
+    if (!this.way) return;
+    this.way = null;
+    this.wayView.clear();
+    if (this.wayMark?.kind === "goal") this.wayMark = null;
+    this.sim.requestFrame();
+  }
+
+  /**
    * Has the page draw the bubbles over people's heads, and over those the walker can talk to the bubble that says
    * so: `viewer` is told where they are on the screen each frame the view is drawn while there are any, and once
    * more with none when the last goes. Null stops it.
@@ -875,6 +984,8 @@ export class WalkSession implements Pilot {
       input.view = this.camera.heading;
       // In Shift Lock, as through their own eyes, they face the way the view looks (Roblox's CameraRelative rotation).
       input.faceView = this.camera.firstPerson || this.shiftLocked();
+      // Click to Move leads the walker along its way, unless the keys take over.
+      this.leadWay(input);
       // Moving or jumping stops an emote, as in Roblox.
       if (input.forward !== 0 || input.right !== 0 || input.jump) this.walker.emote(null);
     }
@@ -891,6 +1002,7 @@ export class WalkSession implements Pilot {
     const sat = stepAmongSeats(this.seats, s, input, this.ground, dt, this.route.headroom, free);
     this.pushing = this.seats.seated === null && Math.hypot(input.right, input.forward) > STEPS_PUSHED;
     if (wasSeated && this.seats.seated === null) this.listener.onEvent?.("stood");
+    this.followWay(dt);
     // Offering, and standing still, the walker turns to face the burner (through their own eyes they face the view);
     // petting the cat, to face the cat.
     if (this.petTurn !== null && (this.pet.state.petting <= 0 || input.forward !== 0 || input.right !== 0)) this.petTurn = null;
@@ -1000,6 +1112,7 @@ export class WalkSession implements Pilot {
     this.flyKite(frameSeconds);
     this.flyPlanes(frameSeconds);
     this.drawEnvelopes(frameSeconds);
+    this.drawWay(frameSeconds);
     if (this.cat.visible) this.drawPet(blend, frameSeconds);
     this.ringBells();
 
@@ -1041,6 +1154,8 @@ export class WalkSession implements Pilot {
     this.camera.update(this.wreck ? this.headView : this.pose, frameSeconds);
     this.walker.fade(this.camera.walkerShown, frameSeconds);
     this.envelopeView.update(this.huntClock, this.sim.camera);
+    // The trail's dots are sized for how far they are from the camera, which has moved.
+    this.drawWay(0);
     // The kite's line and streamers are laid out facing the camera, which has moved.
     this.kiteView.update(this.kite, this.walker.reelPoint(this.reelAt), this.sim.camera, this.pageHeight(), this.kiteClock);
     this.passBubbles();
@@ -1073,6 +1188,7 @@ export class WalkSession implements Pilot {
     this.cat.dispose();
     this.planeView.dispose();
     this.envelopeView.dispose();
+    this.wayView.dispose();
     this.flight.controls.setOnFoot(false);
     this.camera.release();
     this.flight.dispose();
@@ -1100,18 +1216,36 @@ export class WalkSession implements Pilot {
     out.holdPhase = this.incenseHold.phase;
     out.fallen = this.wreck !== null;
     out.shiftLock = this.shiftLocked();
+    this.markPoint(out.wayMark);
     return out;
+  }
+
+  /** Where Click to Move's marker is on the view, and how it is drawn now (WalkReadout.wayMark). */
+  private markPoint(out: WalkReadout["wayMark"]): void {
+    const mark = this.wayMark;
+    out.kind = null;
+    out.shown = false;
+    if (!mark || this.stage !== "walking" || this.wreck) return;
+    out.kind = mark.kind;
+    out.key = mark.key;
+    markerPose(mark.kind, mark.age, out.pose);
+    const camera = this.sim.camera;
+    camera.updateMatrixWorld();
+    const at = this.markSpot.set(mark.x, mark.y, mark.z).project(camera);
+    out.x = at.x;
+    out.y = at.y;
+    out.shown = at.z < 1 && Math.abs(at.x) < 1.5 && Math.abs(at.y) < 1.5;
   }
 
   /**
    * Shift with Roblox's Shift Lock Switch on (ControlOptions.shiftLockSwitch): switches Shift Lock on or off, as
    * Roblox's MouseLockController does. While it is on, the walker faces the way the view looks and steps sideways
    * and back without turning, and the camera looks from over their right shoulder (WalkCamera.setShoulder). As in
-   * Roblox, it is for the keys and the mouse only. Returns whether it is on now.
+   * Roblox, it is for the keys and the mouse only, and not with Click to Move. Returns whether it is on now.
    */
   toggleShiftLock(): boolean {
     const controls = this.flight.controls;
-    if (this.stage !== "walking" || !this.flight.options.shiftLockSwitch || controls.byFinger || controls.usingPad) return false;
+    if (this.stage !== "walking" || !this.flight.options.shiftLockSwitch || this.flight.options.clickToMove || controls.byFinger || controls.usingPad) return false;
     this.shiftLock = !this.shiftLock;
     this.sim.requestFrame();
     return this.shiftLock;
@@ -1119,13 +1253,14 @@ export class WalkSession implements Pilot {
 
   /**
    * Shift Lock is on and in force: on foot and walking, played with the keys and the mouse with its switch on, and
-   * not in the avatar editor or in pieces. A finger or a controller, or the switch turned off, turns it off, as
-   * Roblox's does when it stops being had.
+   * not in the avatar editor or in pieces. A finger or a controller, the switch turned off, or Click to Move turned
+   * on (with which Roblox's MouseLockController offers no Shift Lock) turns it off, as Roblox's does when it stops
+   * being had.
    */
   private shiftLocked(): boolean {
     if (!this.shiftLock) return false;
     const controls = this.flight.controls;
-    if (!this.flight.options.shiftLockSwitch || controls.byFinger || controls.usingPad) {
+    if (!this.flight.options.shiftLockSwitch || this.flight.options.clickToMove || controls.byFinger || controls.usingPad) {
       this.shiftLock = false;
       return false;
     }
@@ -1166,6 +1301,7 @@ export class WalkSession implements Pilot {
       this.stage = "boarding";
       this.boarding = 0;
       this.arriving = 0;
+      this.stopWay();
       this.seats.rise();
       // The kite comes down: there is no flying it from a seat in the plane.
       this.kite.pack();
@@ -1200,6 +1336,9 @@ export class WalkSession implements Pilot {
     this.flight.park(this.route.plane);
     this.camera.avoid(this.flight.parkedPlane);
     this.seats.reset();
+    this.stopWay();
+    this.wayMark = null;
+    this.wayView.mark(null);
     placeWalker(this.state, this.route.start.position, this.route.start.heading);
     this.camera.reset(this.state, this.state.heading);
     // An offering under way is dropped, sticks and all.
@@ -1249,6 +1388,10 @@ export class WalkSession implements Pilot {
     if (this.stage !== "walking" || this.wreck || this.dressing) return false;
     const s = this.state;
     this.walker.emote(null);
+    // Roblox's Died ends a path, and with it the trail and the marker.
+    this.stopWay();
+    this.wayMark = null;
+    this.wayView.mark(null);
     // Off any seat, which the pieces fall from.
     if (this.seats.seated !== null) {
       this.seats.rise();
@@ -1467,14 +1610,14 @@ export class WalkSession implements Pilot {
   }
 
   /**
-   * Throws the paper plane in the walker's hand, if there is one in it yet, at whatever is in the middle of the view
-   * or at `at` on the screen (x and y from -1 to 1): the walker turns that way, the plane leaves their hand, and the
-   * next comes into it a moment later.
+   * Throws the paper plane in the walker's hand, if there is one in it yet, at whatever is in the middle of the view,
+   * at `at` on the screen (x and y from -1 to 1), or at the world's point `toward`: the walker turns that way, the plane
+   * leaves their hand, and the next comes into it a moment later.
    */
-  private throwPlane(at: { x: number; y: number } | null): void {
+  private throwPlane(at: { x: number; y: number } | null, toward: Vector3 | null = null): void {
     if (!this.walker.planeReady) return;
     const s = this.state;
-    const target = this.aimAt(at, this.aimTo);
+    const target = toward ?? this.aimAt(at, this.aimTo);
     if (Math.hypot(target.x - s.x, target.z - s.z) > 0.3) s.heading = Math.atan2(-(target.x - s.x), -(target.z - s.z));
     const from = this.walker.releasePoint(s.x, s.y, s.z, s.heading, this.planeFrom);
     let aimX = target.x - from.x;
@@ -1582,6 +1725,142 @@ export class WalkSession implements Pilot {
       if (collision && (ground === null || y > ground + 2) && collision.distance(x, y, z) < 0.1) break;
     }
     return out.multiplyScalar(Math.min(along, AIM_FAR)).add(from);
+  }
+
+  // ----- Click to Move ---------------------------------------------------------
+
+  /** Where a click at `at` on the view (x and y from -1 to 1 across and up it) lands on the walk, looking from the camera (clickToMove.ts pickWalk); null on the sky. */
+  private landing(at: { x: number; y: number }): Landing | null {
+    const camera = this.sim.camera;
+    camera.updateMatrixWorld();
+    const from = this.pickFrom.setFromMatrixPosition(camera.matrixWorld);
+    const along = this.pickAlong.set(at.x, at.y, 0.5).unproject(camera).sub(from).normalize();
+    return pickWalk(this.pickWorld, from.x, from.y, from.z, along.x, along.y, along.z, WALK.maxStep);
+  }
+
+  /** The seat whose top is at (x, z), give or take a few centimetres, or null. */
+  private seatAt(x: number, z: number): number | null {
+    const seats = this.seats.seats;
+    let best: number | null = null;
+    let nearest = 0.05;
+    for (let i = 0; i < seats.length; i++) {
+      const gap = seatGap(seats[i], x, z);
+      if (gap <= nearest) {
+        best = i;
+        nearest = gap;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * A click with no way to where it landed, or a way given up on: any way walked stops, the walker shakes their head,
+   * as Roblox's plays its failure animation, and a marker shakes over the spot, with a dot under it, as Roblox's
+   * FailureWaypoint does. Roblox puts these on whatever its ray finds from 2.5 studs over the spot to 10 studs under
+   * that; where it finds nothing (high up a cliff, say), there are none.
+   */
+  private failWay(landing: Landing): void {
+    this.stopWay();
+    this.walker.shakeHead();
+    // A spot on a wall is looked down from just in front of it.
+    const back = landing.kind === "wall" ? 0.1 : 0;
+    const across = Math.hypot(this.pickAlong.x, this.pickAlong.z) || 1;
+    const x = landing.x - (this.pickAlong.x / across) * back;
+    const z = landing.z - (this.pickAlong.z / across) * back;
+    const route = this.route;
+    const under = route.floor(x, z) ?? route.top?.(x, z) ?? route.ground?.(x, z) ?? null;
+    const from = landing.y + 2.5 * STUD;
+    if (under !== null && under <= from + 1e-6 && under >= from - 10 * STUD) {
+      this.wayMark = { kind: "failed", key: ++this.wayMarks, x, y: under, z, age: 0 };
+      this.wayView.mark({ x, y: under, z });
+    } else {
+      this.wayMark = null;
+      this.wayView.mark(null);
+    }
+    this.sim.requestFrame();
+  }
+
+  /**
+   * Click to Move, before a step: the walker is led along the way (clickToMove.ts WayWalk.lead). The keys that move
+   * (W, A, S, D, the up and down arrows, a stick) let go of the way, as in Roblox; a jump does not.
+   */
+  private leadWay(input: WalkInput): void {
+    const way = this.way;
+    if (!way) return;
+    if (input.forward !== 0 || input.right !== 0 || this.offering) {
+      this.stopWay();
+      return;
+    }
+    way.walk.lead(this.state.x, this.state.z, input.view, this.seats.seated !== null, input);
+  }
+
+  /**
+   * Click to Move, after a step (clickToMove.ts WayWalk.follow): at the end of the way it stops, and if the click
+   * landed on someone, whatever the walker holds is used at them, as Roblox's activates the tool held on reaching a
+   * character clicked on (a paper plane is thrown at their head); sitting down ends it; a waypoint not reached in time,
+   * or no way found again from where the walker got stuck, ends it as a click with no way.
+   */
+  private followWay(dt: number): void {
+    const way = this.way;
+    if (!way) return;
+    const s = this.state;
+    const step = way.walk.follow(s, this.seats.seated !== null, dt, () => findWay(this.route, WALK, s.x, s.z, way.walk.goal.x, way.walk.goal.z));
+    if (step === "walking") return;
+    if (step === "rerouted") {
+      this.wayView.show(way.walk.follower.points, trailDots(way.walk.follower.points));
+      return;
+    }
+    if (step === "failed") {
+      this.failWay(way.landing);
+      return;
+    }
+    this.stopWay();
+    if (step === "arrived" && way.person) this.useAt(way.person);
+  }
+
+  /** What a click of a tool does (`activate`), aimed at the world's point `at` rather than at a spot on the view: a paper plane is thrown at it. */
+  private useAt(at: Vec3Tuple): void {
+    if (this.stage !== "walking" || this.dressing || this.offering || this.wreck) return;
+    const held = this.backpack.held;
+    if (held === "paperPlane") this.throwPlane(null, this.aimTo.set(at[0], at[1], at[2]));
+    else if (held === "kite") this.tugKite();
+    else if (held === "ticket") this.showTicket();
+  }
+
+  /** Click to Move, each frame: the trail's dots, sized for how far they are from the camera, and the marker's clock. */
+  private drawWay(frameSeconds: number): void {
+    this.wayView.update(this.way ? this.way.walk.follower.next : 0, this.sim.camera);
+    const mark = this.wayMark;
+    if (!mark) return;
+    mark.age += frameSeconds;
+    if (mark.kind === "failed" && mark.age >= CLICK_TO_MOVE.failed) {
+      this.wayMark = null;
+      this.wayView.mark(null);
+    }
+  }
+
+  /** What a click can land on: the walk's floor, the tops of what stands on it, its low walls, the ground about it, what is built, the waiting plane and the world's rock. */
+  private createPickWorld(): PickWorld {
+    const route = this.route;
+    const collision = this.sim.world.collision;
+    return {
+      floor: route.floor,
+      top: route.top,
+      walls: route.walls,
+      ground: route.ground,
+      solids: route.solids,
+      rock: collision ? (x, y, z) => collision.distance(x, y, z) : undefined,
+      other: (ox, oy, oz, dx, dy, dz) => {
+        const plane = this.flight.parkedPlane;
+        if (!plane) return Infinity;
+        // Round the plane's box first, then its parts: a click past the wings goes through.
+        const outer = lineIntoBox(plane, ox, oy, oz, dx, dy, dz);
+        if (outer === Infinity && !insideBox(plane, ox, oy, oz, 0, this.bumped)) return Infinity;
+        let nearest = Infinity;
+        for (const part of this.flight.parkedParts) nearest = Math.min(nearest, lineIntoBox(part, ox, oy, oz, dx, dy, dz));
+        return nearest;
+      },
+    };
   }
 
   /**
@@ -2214,6 +2493,8 @@ export class WalkSession implements Pilot {
           this.seats.rise();
           this.listener.onEvent?.("stood");
         }
+        // Put somewhere else, as Roblox's Pather ends on its character being moved.
+        this.stopWay();
         placeWalker(this.state, [x, y, z], heading);
         this.camera.reset(this.state, this.state.heading);
         this.jumped = true;
@@ -2312,6 +2593,22 @@ export class WalkSession implements Pilot {
           seated: this.seats.seated === index,
           cooling: this.seats.coolingFor(index),
         })),
+      clickToMove: (at) => this.clickToMove(at),
+      landing: (at) => this.landing(at),
+      way: () => {
+        const way = this.way;
+        if (!way) return null;
+        const { follower, again, into } = way.walk;
+        const points = follower.points.map((point) => ({ ...point }));
+        return { points, next: follower.next, seat: way.seat, person: way.person && [...way.person], dots: trailDots(points), again, into: into !== null };
+      },
+      wayMark: () => (this.wayMark ? { kind: this.wayMark.kind, x: this.wayMark.x, y: this.wayMark.y, z: this.wayMark.z, age: this.wayMark.age } : null),
+      toView: (x, y, z) => {
+        const camera = this.sim.camera;
+        camera.updateMatrixWorld();
+        const at = this.markSpot.set(x, y, z).project(camera);
+        return { x: at.x, y: at.y, front: at.z < 1 };
+      },
     };
   }
 }

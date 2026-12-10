@@ -49,6 +49,7 @@ const { EnvelopeHunt, ENVELOPE, BLESSINGS, FIND_REACTIONS } = await load("sim/wa
 const { Kite, KITE } = await load("sim/walk/kite.ts");
 const { Seats: SeatsOf, SEAT, seatGap, touchesSeat: touchesSeatOf } = await load("sim/walk/seats.ts");
 const { stepAmongSeats } = await load("sim/walk/motion.ts");
+const { CLICK_TO_MOVE, WAY, LEAD, FloorGrid, findWay: findClickWay, pickWalk, lineIntoBox, clickedOn, trailDots, dotSize, markerPose, WayFollower, WayWalk } = await load("sim/walk/clickToMove.ts");
 /** The seats as the walk has them, felt by the walker's body (WALK). */
 const Seats = class extends SeatsOf {
   constructor(seats) {
@@ -4268,6 +4269,402 @@ check("At Zhangjiajie's gate every seat can be sat on and got up from, with room
     });
   }
   return `${tried.length} seats, each sat on from the floor round it and got up from; none touched on the visit, walked or run`;
+});
+
+/**
+ * A made-up place to try Click to Move on: a 20 m square floor at 0, cut across the middle by a low wall (1 m) with a
+ * 2 m gap in it from x 4 to 6; a dais one step up (0.3 m) and a platform too high to step onto (1 m); a roof too low
+ * for anyone to walk under; a stool, a table and a booth; and the ground 3 m down all round. `blocked` takes boxes
+ * [x0, z0, x1, z1] of floor taken away, for someone stepping into the way.
+ */
+function clickPlace() {
+  const stool = { position: [2, 0.35, 6], heading: 0, halfWidth: 0.2, halfDepth: 0.2 };
+  const table = { x: -2, z: 6, radius: 0.5, top: 0.62 };
+  const booth = { x: 7.5, y: 0, z: -6.5, heading: 0, min: [-1.5, 0, -1.5], max: [1.5, 2.5, 1.5] };
+  const blocked = [];
+  const inside = (x, z) => Math.abs(x) <= 10 && Math.abs(z) <= 10;
+  const inWall = (x, z) => Math.abs(z) < 0.25 && !(x > 4 && x < 6);
+  const onTable = (x, z) => Math.hypot(x - table.x, z - table.z) <= table.radius;
+  const floor = (x, z) => {
+    if (!inside(x, z) || inWall(x, z) || onTable(x, z) || seatGap(stool, x, z) === 0) return null;
+    if (Math.abs(x - booth.x) <= 1.5 && Math.abs(z - booth.z) <= 1.5) return null;
+    for (const [x0, z0, x1, z1] of blocked) if (x >= x0 && x <= x1 && z >= z0 && z <= z1) return null;
+    if (x >= -8 && x <= -4 && z >= 4 && z <= 8) return 0.3;
+    if (x >= -8 && x <= -4 && z >= -8 && z <= -4) return 1;
+    return 0;
+  };
+  return {
+    floor,
+    top: (x, z) => (seatGap(stool, x, z) === 0 ? stool.position[1] : onTable(x, z) ? table.top : null),
+    walls: (x, z) => (inside(x, z) && inWall(x, z) ? 1 : null),
+    ground: (x, z) => (inside(x, z) ? null : -3),
+    headroom: (x, z) => (x >= 6 && x <= 9 && z >= 4 && z <= 7 ? 1 : null),
+    solids: [booth],
+    seats: [stool],
+    stool,
+    table,
+    blocked,
+  };
+}
+
+/** Where a click lands looking from `from` toward `to` (clickToMove.ts pickWalk). */
+function clickToward(world, from, to) {
+  const d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+  const length = Math.hypot(...d);
+  return pickWalk(world, from[0], from[1], from[2], d[0] / length, d[1] / length, d[2] / length, WALK.maxStep);
+}
+
+/** How long a way is across the ground (m). */
+const wayLength = (points) => points.reduce((sum, point, k) => (k === 0 ? 0 : sum + Math.hypot(point.x - points[k - 1].x, point.z - points[k - 1].z)), 0);
+
+/**
+ * Leads `state` along `walk` (WayWalk) as the walk does, among `place`'s seats, with the view looking `view(t)` and
+ * Shift held if `run`, for at most `seconds`; the way is found again with `findAgain`, or across `place`'s floor.
+ * Checks every step that the walker is on the floor, or on a seat sitting, or in a jump no higher than one carries
+ * them. Returns what ended it and when, or "walking" if nothing did.
+ */
+function leadAlong(place, walk, state, { seconds = 40, view = () => 0, run = false, seats = new Seats(place.seats ?? []), findAgain } = {}) {
+  const ground = walkingGround(place);
+  const again = findAgain ?? (() => findClickWay(place, WALK, state.x, state.z, walk.goal.x, walk.goal.z));
+  for (let time = 0; time < seconds; time += STEP) {
+    const input = walkInput({ view: view(time), run });
+    walk.lead(state.x, state.z, input.view, seats.seated !== null, input);
+    stepAmongSeats(seats, state, input, ground, STEP, place.headroom, true);
+    const under = ground(state.x, state.z);
+    expect(under !== null, `led along a way, the walker left the floor at ${fmt(state.x, 2)}, ${fmt(state.z, 2)}`);
+    const feet = state.y - under;
+    if (state.grounded) expect(Math.abs(feet) < 0.03, `led along a way, the walker stands ${fmt(feet, 2)} m off the floor at ${fmt(state.x, 2)}, ${fmt(state.z, 2)}`);
+    else expect(feet > -1e-6 && feet < HIGHEST_FEET, `led along a way, the walker's feet are ${fmt(feet, 2)} m over the floor at ${fmt(state.x, 2)}, ${fmt(state.z, 2)}`);
+    const step = walk.follow(state, seats.seated !== null, STEP, again);
+    if (step !== "walking" && step !== "rerouted") return { step, time: time + STEP, seats };
+  }
+  return { step: "walking", time: seconds, seats };
+}
+
+check("Click to Move finds its way as Roblox's PathfindingService does: across the floor and round what is in the way, through a gap, up a step and never up a ledge or under a roof too low, with waypoints 4 studs apart that keep clear of every edge, to the nearest place to stand by a table or a wall; and where there is no way it says so at once", () => {
+  const place = clickPlace();
+  // Across the wall, through its gap: from where the walker stands to the very spot, waypoints no more than 4 studs apart.
+  let grid = new FloorGrid(place, WALK, 0, 8);
+  const across = findClickWay(place, WALK, 0, 8, 0, -8, grid);
+  expect(across !== null, "no way through the gap in the wall");
+  const first = across[0];
+  const last = across[across.length - 1];
+  expect(first.x === 0 && first.z === 8 && last.x === 0 && last.z === -8, `the way runs from ${fmt(first.x)}, ${fmt(first.z)} to ${fmt(last.x)}, ${fmt(last.z)}, not from where the walker stands to where they clicked`);
+  for (let k = 1; k < across.length; k++) {
+    const apart = Math.hypot(across[k].x - across[k - 1].x, across[k].z - across[k - 1].z);
+    expect(apart <= WAY.spacing + 1e-9, `waypoints ${k - 1} and ${k} are ${fmt(apart, 2)} m apart, more than 4 studs`);
+    expect(across[k].y === place.floor(across[k].x, across[k].z), `waypoint ${k} at ${fmt(across[k].x, 2)}, ${fmt(across[k].z, 2)} is not on the floor`);
+  }
+  const gap = across.some((point, k) => k > 0 && (point.z < 0) !== (across[k - 1].z < 0) && Math.min(point.x, across[k - 1].x) > 4.3 && Math.max(point.x, across[k - 1].x) < 5.7);
+  expect(gap, "the way does not go through the gap in the wall with room on both sides");
+  // Every straight stretch keeps clear of the edges: a ring the walker's width round each point along it is all floor.
+  for (let k = 1; k < across.length; k++) {
+    const a = across[k - 1];
+    const b = across[k];
+    const pieces = Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 0.05);
+    for (let p = 0; p <= pieces; p++) {
+      const x = a.x + ((b.x - a.x) * p) / pieces;
+      const z = a.z + ((b.z - a.z) * p) / pieces;
+      for (let r = 0; r < 12; r++) {
+        const angle = (r / 12) * Math.PI * 2;
+        const near = place.floor(x + Math.sin(angle) * (WALK.radius - 0.05), z + Math.cos(angle) * (WALK.radius - 0.05));
+        expect(near !== null, `the way from waypoint ${k - 1} to ${k} passes within ${fmt(WALK.radius - 0.05, 2)} m of an edge at ${fmt(x, 2)}, ${fmt(z, 2)}`);
+      }
+    }
+  }
+  // Straightened: hardly longer than the shortest way round the wall's end.
+  const shortest = 2 * Math.hypot(4.4, 8);
+  const long = wayLength(across);
+  expect(long < shortest * 1.08, `the way through the gap is ${fmt(long, 2)} m, against ${fmt(shortest, 2)} m round the gap's near side`);
+  const asked = grid.asked;
+
+  // Up a step onto the dais, and not up the ledge onto the platform: that one, with no way, is given up on quickly.
+  const dais = findClickWay(place, WALK, 0, 8, -6, 6);
+  expect(dais !== null && dais[dais.length - 1].y === 0.3, "no way up the step onto the dais");
+  grid = new FloorGrid(place, WALK, 0, 8);
+  const started = performance.now();
+  const ledge = findClickWay(place, WALK, 0, 8, -6, -6, grid);
+  const took = performance.now() - started;
+  expect(ledge === null, "a way was found up a 1 m ledge");
+  expect(grid.asked <= WAY.most + 1000 && took < 500, `finding there is no way up the ledge asked the floor at ${grid.asked} places and took ${fmt(took)} ms`);
+
+  // To the table and the stool, where nobody stands: to the nearest place beside them that there is room to stand.
+  for (const [name, x, z, clear] of [["table", place.table.x, place.table.z, place.table.radius], ["stool", 2, 6, 0.2]]) {
+    const way = findClickWay(place, WALK, 0, 8, x, z);
+    const end = way?.[way.length - 1];
+    expect(end && Math.hypot(end.x - x, end.z - z) <= WAY.nearGoal, `no way to beside the ${name}`);
+    const off = Math.hypot(end.x - x, end.z - z);
+    expect(off >= clear + WALK.radius && off <= clear + WAY.room + 2 * WAY.cell, `the way to the ${name} ends ${fmt(off, 2)} m from its middle, not as near as there is room to stand`);
+  }
+  // Under the roof too low for the walker: to the nearest place outside it, not under it.
+  const roof = findClickWay(place, WALK, 0, 8, 7.5, 5.5);
+  const roofEnd = roof?.[roof.length - 1];
+  expect(roofEnd && place.headroom(roofEnd.x, roofEnd.z) === null && Math.hypot(roofEnd.x - 7.5, roofEnd.z - 5.5) <= WAY.nearGoal, `the way to under the low roof ends at ${roofEnd ? `${fmt(roofEnd.x, 2)}, ${fmt(roofEnd.z, 2)}` : "nothing"}`);
+  // From close against the wall and from on the stool, the way starts from the nearest place with room.
+  for (const [name, x, z] of [["against the wall", 0, 0.5], ["on the stool", 2, 6]]) {
+    const way = findClickWay(place, WALK, x, z, 0, 8);
+    expect(way !== null && Math.hypot(way[0].x - x, way[0].z - z) <= WAY.nearStart, `no way from ${name}`);
+  }
+  return `through the gap in ${across.length} waypoints, ${fmt(long, 1)} m against ${fmt(shortest, 1)} m (the floor asked at ${asked} places); no way up the ledge, found in ${fmt(took)} ms`;
+});
+
+check("A click lands where Roblox's ray from the camera does: on the floor or on top of what stands there where it meets it; on a wall, a booth or the plane the walk goes to the floor 1.5 studs in front, if there is floor no more than 50 studs down; off the walk and on the sky there is nowhere to go", () => {
+  const place = clickPlace();
+  const near = (landing, x, y, z, within = 0.02) => landing && Math.hypot(landing.x - x, landing.y - y, landing.z - z) <= within;
+  const say = (landing) => (landing ? `${landing.kind} at ${fmt(landing.x, 2)}, ${fmt(landing.y, 2)}, ${fmt(landing.z, 2)}${landing.goal ? `, going to ${fmt(landing.goal.x, 2)}, ${fmt(landing.goal.y, 2)}, ${fmt(landing.goal.z, 2)}` : ", going nowhere"}` : "nothing");
+  // The floor, the dais, the table and the stool: where the line meets each, and the walk goes there.
+  for (const [name, from, to, kind] of [
+    ["the floor", [0, 2, 9], [0, 0, 5], "floor"],
+    ["the dais", [-6, 2, 9.5], [-6, 0.3, 6], "floor"],
+    ["the table", [-2, 2, 9], [-2, 0.62, 6], "top"],
+    ["the stool", [2, 2, 9], [2, 0.35, 6], "top"],
+  ]) {
+    const landing = clickToward(place, from, to);
+    expect(landing?.kind === kind && near(landing, ...to) && near(landing.goal, ...to), `a click on ${name} landed as ${say(landing)}`);
+  }
+  // The wall from either side: the floor 1.5 studs back toward the camera.
+  for (const side of [1, -1]) {
+    const landing = clickToward(place, [-5, 1.6, 6 * side], [-5, 0.5, 0.25 * side]);
+    const goalZ = 0.25 * side + side * CLICK_TO_MOVE.offWall;
+    expect(landing?.kind === "wall" && landing.goal && Math.abs(landing.goal.z - goalZ) < 0.1 && landing.goal.y === 0 && Math.abs(landing.goal.x + 5) < 1e-6, `a click on the wall from ${side > 0 ? "its south" : "its north"} side landed as ${say(landing)}`);
+  }
+  // The booth's side, over the wall in front of it: in front of the booth.
+  const booth = clickToward(place, [7.5, 1.6, 0.5], [7.5, 1.2, -5]);
+  expect(booth?.kind === "wall" && Math.abs(booth.z + 5) < 1e-6 && booth.goal && Math.abs(booth.goal.z - (-5 + CLICK_TO_MOVE.offWall)) < 1e-6, `a click on the booth landed as ${say(booth)}`);
+  // Something else in the way (the waiting plane, given as a line's way into it) is met as the booth is.
+  const plane = { x: -6, y: 0, z: 2.5, heading: 0, min: [-1, 0, -0.5], max: [1, 1.5, 0.5] };
+  const withPlane = { ...place, other: (ox, oy, oz, dx, dy, dz) => lineIntoBox(plane, ox, oy, oz, dx, dy, dz) };
+  const atPlane = clickToward(withPlane, [-6, 1.6, 6], [-6, 1, 2]);
+  expect(atPlane?.kind === "wall" && Math.abs(atPlane.z - 3) < 1e-6 && atPlane.goal && Math.abs(atPlane.goal.z - (3 + CLICK_TO_MOVE.offWall)) < 1e-6, `a click on the plane landed as ${say(atPlane)}`);
+  // Off the edge onto the ground below: off the walk, nowhere to go. The sky: nothing at all.
+  const off = clickToward(place, [0, 2, 9], [0, -3, 13]);
+  expect(off?.kind === "off" && off.goal === null && off.y === -3, `a click on the ground off the walk landed as ${say(off)}`);
+  const sky = clickToward(place, [0, 2, 9], [0, 10, 20]);
+  expect(sky === null, `a click on the sky landed as ${say(sky)}`);
+  // Rock 9 m up over the floor: the floor 1.5 studs out from it; 30 m up, more than 50 studs over it, nowhere; rock
+  // lower than 8 m over the floor is not trusted (the field is coarse) and the click goes on through to the floor.
+  const rock = (cx, cy, cz, r) => ({ ...place, rock: (x, y, z) => Math.hypot(x - cx, y - cy, z - cz) - r });
+  const low = clickToward(rock(0, 12, -5, 3), [0, 2, 9], [0, 12, -5]);
+  expect(low?.kind === "wall" && low.goal && low.goal.y === 0 && low.y - low.goal.y <= CLICK_TO_MOVE.wallDrop, `a click on rock 9 m up landed as ${say(low)}`);
+  const high = clickToward(rock(0, 33, -5, 3), [0, 2, 9], [0, 33, -5]);
+  expect(high?.kind === "wall" && high.goal === null, `a click on rock 30 m up landed as ${say(high)}`);
+  const under = clickToward(rock(0, 1, 5, 0.8), [0, 2, 9], [0, 0, 2]);
+  expect(under?.kind === "floor" && near(under, 0, 0, 2), `a click through rock near the floor landed as ${say(under)}`);
+  return "floor, dais, table and stool where they were clicked; in front of the wall from both sides, the booth and the plane; off the walk and the sky nowhere; rock by its height";
+});
+
+check("Led by Click to Move the walker walks the way as Roblox's Pather leads its character: along the ground whichever way the view looks, each waypoint passed by Roblox's rule, to where the click landed in about the time it takes to walk there, faster running; into a seat clicked on, sitting down; up off a seat with a jump first; round someone stepping into the way by finding it again; and with no way left, or a waypoint not reached in 8 s, it gives up", () => {
+  const place = clickPlace();
+  // Roblox's reached rule: within a stud, or a sixteenth of the speed toward it, or anywhere past the line through it.
+  for (const [x, z, vz, want] of [
+    [0, -3.8, 0, 2],
+    [0, -3.6, 0, 1],
+    [0, -3.6, -8, 2],
+    [3, -4.05, 0, 2],
+  ]) {
+    const follower = new WayFollower([{ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -4 }, { x: 0, y: 0, z: -8 }]);
+    follower.step(x, z, 0, vz, STEP);
+    expect(follower.next === want, `at ${x}, ${z} going ${-vz} m/s toward the waypoint at 0, -4, it is ${follower.next === 2 ? "" : "not "}passed`);
+  }
+  // A waypoint not reached in Roblox's 8 s gives up, and not before.
+  const stood = new WayFollower([{ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -4 }]);
+  let gaveUp = null;
+  for (let t = STEP; t < 10 && gaveUp === null; t += STEP) if (stood.step(0, 0, 0, 0, STEP) === "failed") gaveUp = t;
+  expect(gaveUp !== null && Math.abs(gaveUp - CLICK_TO_MOVE.timeout) < 2 * STEP, `standing still, the way gave up after ${gaveUp === null ? "never" : `${fmt(gaveUp, 2)} s`}`);
+
+  // Through the gap to the far side, with the view held still, turning all the while, and looking back: the same walk.
+  const through = (view, run = false) => {
+    const state = createWalkState({ position: [0, 0, 8], heading: 0 });
+    const points = findClickWay(place, WALK, 0, 8, 0, -8);
+    const walk = new WayWalk(points, points[points.length - 1], null, false);
+    const end = leadAlong(place, walk, state, { view, run });
+    return { ...end, state, length: wayLength(points), again: walk.again };
+  };
+  const still = through(() => 0);
+  expect(still.step === "arrived", `led through the gap, the walk ended ${still.step}`);
+  const off = Math.hypot(still.state.x, still.state.z + 8);
+  expect(off < CLICK_TO_MOVE.reached + 0.05, `the walker stopped ${fmt(off, 2)} m from where they were led`);
+  const walkTime = still.length / WALK.walk;
+  expect(still.time < walkTime + 0.6 && still.again === 0, `the ${fmt(still.length, 1)} m way took ${fmt(still.time, 2)} s, against ${fmt(walkTime, 2)} s at a walk (found again ${still.again} times)`);
+  for (const [name, view] of [["turning", (t) => t * 1.7], ["looking back", () => Math.PI]]) {
+    const other = through(view);
+    expect(other.step === "arrived" && Math.abs(other.time - still.time) < 0.1 && Math.hypot(other.state.x - still.state.x, other.state.z - still.state.z) < 0.2, `with the view ${name} the walk went otherwise: ${other.step} after ${fmt(other.time, 2)} s at ${fmt(other.state.x, 2)}, ${fmt(other.state.z, 2)}`);
+  }
+  const ran = through(() => 0, true);
+  expect(ran.step === "arrived" && ran.time < ran.length / WALK.run + 0.6, `running, the way took ${fmt(ran.time, 2)} s`);
+
+  // Into the stool: they sit on it, facing its way.
+  const stool = place.stool;
+  let seats = new Seats(place.seats);
+  let state = createWalkState({ position: [0, 0, 8], heading: 0 });
+  let points = findClickWay(place, WALK, 0, 8, stool.position[0], stool.position[2]);
+  let walk = new WayWalk(points, points[points.length - 1], { x: stool.position[0], y: stool.position[1], z: stool.position[2] }, false);
+  let end = leadAlong(place, walk, state, { seats });
+  expect(end.step === "ended" && seats.seated === 0 && sittingOn(state, stool), `led into the stool, the walk ended ${end.step} with the walker ${seats.seated === 0 ? "sitting" : "not sitting"} at ${fmt(state.x, 2)}, ${fmt(state.z, 2)}`);
+  // From the stool, up with a jump first and on to the far side, not sitting down again.
+  const jumps = state.jumps;
+  points = findClickWay(place, WALK, state.x, state.z, 0, -8);
+  walk = new WayWalk(points, points[points.length - 1], null, true);
+  end = leadAlong(place, walk, state, { seats });
+  expect(end.step === "arrived" && state.jumps === jumps + 1 && seats.seated === null && Math.hypot(state.x, state.z + 8) < 0.4, `led away from the stool, the walk ended ${end.step} after ${state.jumps - jumps} jumps at ${fmt(state.x, 2)}, ${fmt(state.z, 2)}`);
+
+  // Someone steps into the way, square across it: the walker stops against them, the way is found again round them.
+  seats = new Seats(place.seats);
+  state = createWalkState({ position: [5, 0, 8], heading: 0 });
+  points = findClickWay(place, WALK, 5, 8, 5, -8);
+  walk = new WayWalk(points, points[points.length - 1], null, false);
+  place.blocked.push([3, 3.9, 7, 4.1]);
+  end = leadAlong(place, walk, state, { seats });
+  expect(end.step === "arrived" && walk.again >= 1 && Math.hypot(state.x - 5, state.z + 8) < 0.4, `with someone in the way, the walk ended ${end.step} at ${fmt(state.x, 2)}, ${fmt(state.z, 2)}, the way found again ${walk.again} times`);
+  // And with the gap closed behind them, there is no way: it gives up as a click with no way.
+  state = createWalkState({ position: [5, 0, 3], heading: 0 });
+  points = findClickWay(place, WALK, 5, 3, 5, -8);
+  walk = new WayWalk(points, points[points.length - 1], null, false);
+  place.blocked.push([4, -0.3, 6, 0.3]);
+  end = leadAlong(place, walk, state, { seats });
+  expect(end.step === "failed" && end.time < 3, `with the gap closed, the walk ended ${end.step} after ${fmt(end.time, 2)} s`);
+  place.blocked.length = 0;
+  return `${fmt(still.length, 1)} m through the gap in ${fmt(still.time, 2)} s walking (${fmt(walkTime, 2)} s at a walk), ${fmt(ran.time, 2)} s running, the same whichever way the view looks; sat down, got up, round someone, given up`;
+});
+
+check("Click to Move draws Roblox's trail and markers: a dot on every second waypoint but none within 3 studs of the end, 1.5 studs wide near the camera and 2.5 times that far off; the marker over the end bobs half its height and back every second; one where a click had no way shakes side to side four times over 1.375 s, darkening at each far side, and is still at either end", () => {
+  // Dots: Roblox's even waypoints, counted from 1, short of the end.
+  const points = Array.from({ length: 12 }, (_, k) => ({ x: 0, y: 0, z: -k * WAY.spacing }));
+  const dots = trailDots(points);
+  const want = [1, 3, 5, 7, 9];
+  expect(JSON.stringify(dots) === JSON.stringify(want), `the trail's dots are on waypoints ${JSON.stringify(dots)}, not ${JSON.stringify(want)}`);
+  const short = trailDots(points.slice(0, 3).map((point, k) => ({ ...point, z: -k * 0.4 })));
+  expect(short.length === 0, `a way 0.8 m long has dots on ${JSON.stringify(short)}`);
+  expect(Math.abs(dotSize(0) - 1.5 * 0.28) < 1e-9 && Math.abs(dotSize(2) - dotSize(0)) < 1e-9, "a dot near the camera is not 1.5 studs across");
+  expect(Math.abs(dotSize(200) - 2.5 * dotSize(0)) < 1e-9 && dotSize(15) > dotSize(5) && dotSize(15) < dotSize(25), "dots do not grow to 2.5 times as wide far off, evenly between");
+  // The marker over the end: up half its height in 0.5 s, slowing, and down again, over and over.
+  let lowest = Infinity;
+  let highest = -Infinity;
+  for (let age = 0; age < 3; age += 0.01) {
+    const pose = markerPose("goal", age);
+    lowest = Math.min(lowest, pose.rise);
+    highest = Math.max(highest, pose.rise);
+    expect(pose.shift === 0 && pose.turn === 0 && pose.shade === 1, `the marker over the end moved other than up and down at ${fmt(age, 2)} s`);
+  }
+  expect(Math.abs(markerPose("goal", 0).rise) < 1e-9 && Math.abs(markerPose("goal", 0.5).rise - 0.5) < 1e-9 && Math.abs(markerPose("goal", 1).rise) < 1e-9 && lowest >= 0 && highest <= 0.5 + 1e-9, `the marker over the end bobs between ${fmt(lowest, 2)} and ${fmt(highest, 2)} of its height`);
+  // Slowing at the top (Sine Out): more of the way up in its first half than in its second.
+  expect(markerPose("goal", 0.25).rise > 0.3, "the marker over the end does not ease out toward the top");
+  // The failure marker: still, out, four times over and back, darkening on the far side, back, still.
+  const sample = (age) => markerPose("failed", age);
+  expect(sample(0.1).shift === 0 && sample(0.1).turn === 0, "the failure marker moved in its first beat");
+  const out = sample(0.125 + 0.0625);
+  expect(Math.abs(out.shift - 0.1) < 1e-9 && Math.abs(out.turn - 10) < 1e-9 && out.shade === 1, `half a beat in, the failure marker is at ${fmt(out.shift, 3)} across, turned ${fmt(out.turn, 1)}°, not out to the right`);
+  let swings = 0;
+  let darkest = 1;
+  let was = out.shift;
+  let biggestJump = 0;
+  for (let age = 0.1875; age <= 1.375; age += 0.001) {
+    const pose = sample(age);
+    expect(Math.abs(pose.shift) <= 0.1 + 1e-9 && Math.abs(pose.turn) <= 10 + 1e-9, `the failure marker went beyond a tenth of its width at ${fmt(age, 3)} s`);
+    if (pose.shift < -0.1 + 1e-6 && was >= -0.1 + 1e-6) swings++;
+    darkest = Math.min(darkest, pose.shade);
+    biggestJump = Math.max(biggestJump, Math.abs(pose.shift - was));
+    was = pose.shift;
+  }
+  expect(swings === 4, `the failure marker swung over to the far side ${swings} times, not Roblox's 4`);
+  expect(Math.abs(darkest - 0.75) < 1e-3, `the failure marker darkened to ${fmt(darkest, 3)}, not 0.75`);
+  expect(biggestJump < 0.01, `the failure marker jumped ${fmt(biggestJump, 3)} of its width in a millisecond`);
+  const back = sample(1.25);
+  const done = sample(1.37);
+  expect(Math.abs(back.shift) < 1e-9 && Math.abs(done.shift) < 1e-9 && done.turn === 0 && done.shade === 1, "the failure marker is not back in the middle, still, for its last beat");
+  return `dots on waypoints ${JSON.stringify(dots)} of 12; the end's marker bobs 0 to 0.5 of its height; the failure marker swings ${swings} times, darkest ${fmt(darkest, 2)}`;
+});
+
+check("At Zhangjiajie's gate Click to Move walks from where the visit starts to the ticket window, up the stairs to the plane and into every seat, on the floor all the way and in about the time it takes; a click on anyone standing about the gate finds them; and every click on the floor in view from the plaza and from beside the plane has a way to it", () => {
+  const route = createWalk();
+  const field = zhangjiajie.collision;
+  const world = { floor: route.floor, top: route.top, walls: route.walls, ground: route.ground, solids: route.solids, rock: (x, y, z) => field.distance(x, y, z) };
+  const [sx, , sz] = route.start.position;
+  const legs = [
+    ["the ticket window", route.ticket.position, null],
+    ["the plane", route.plane.position, null],
+    ...(route.seats ?? []).map((seat, index) => [`seat ${index}`, seat.position, index]),
+  ];
+  let longest = { time: 0 };
+  for (const [name, at, seatIndex] of legs) {
+    const started = performance.now();
+    const points = findClickWay(route, WALK, sx, sz, at[0], at[2]);
+    const took = performance.now() - started;
+    expect(points !== null, `no way from where the visit starts to ${name}`);
+    const seat = seatIndex === null ? null : { x: at[0], y: at[1], z: at[2] };
+    if (seat) expect(seatGap(route.seats[seatIndex], points[points.length - 1].x, points[points.length - 1].z) <= LEAD.seatReach, `the way to ${name} ends too far from it to walk on into it`);
+    const state = createWalkState(route.start);
+    const seats = new Seats(route.seats ?? []);
+    const walk = new WayWalk(points, points[points.length - 1], seat, false);
+    const end = leadAlong(route, walk, state, { seats, view: () => route.start.heading, seconds: 90 });
+    const length = wayLength(points);
+    if (seat) {
+      expect(end.step === "ended" && seats.seated === seatIndex, `led into ${name}, the walk ended ${end.step} with the walker sitting on ${seats.seated}`);
+    } else {
+      expect(end.step === "arrived", `led to ${name}, the walk ended ${end.step} at ${fmt(state.x)}, ${fmt(state.y)}, ${fmt(state.z)}`);
+      expect(seats.seated === null, `led to ${name}, the walker sat down on seat ${seats.seated} on the way`);
+    }
+    expect(end.time < length / WALK.walk + 3 && walk.again === 0, `the ${fmt(length)} m way to ${name} took ${fmt(end.time, 1)} s (${fmt(length / WALK.walk, 1)} s at a walk), found again ${walk.again} times`);
+    expect(took < 400, `finding the way to ${name} took ${fmt(took)} ms`);
+    if (end.time > longest.time) longest = { name, time: end.time, length, took, waypoints: points.length };
+  }
+  // A click on anyone with something to say, from a few metres off, lands on them, and the way ends beside them.
+  const voices = route.voices ?? [];
+  let found = 0;
+  for (const [index, voice] of voices.entries()) {
+    const [hx, hy, hz] = voice.head;
+    let landed = null;
+    for (let k = 0; k < 16 && !landed; k++) {
+      const angle = (k / 16) * Math.PI * 2;
+      const from = [hx + Math.sin(angle) * 3, hy + 0.6, hz + Math.cos(angle) * 3];
+      const feet = route.floor(from[0], from[2]);
+      if (feet === null || Math.abs(feet + 1.6 - from[1]) > 1.2) continue;
+      const landing = clickToward(world, from, [hx, hy - 0.4, hz]);
+      if (landing && clickedOn(voices, landing) === index) landed = landing;
+    }
+    if (!landed) continue;
+    found++;
+    const points = findClickWay(route, WALK, sx, sz, landed.goal.x, landed.goal.z);
+    const end = points?.[points.length - 1];
+    expect(end && Math.hypot(end.x - hx, end.z - hz) <= WAY.nearGoal, `no way to beside whoever has their head at ${fmt(hx)}, ${fmt(hy)}, ${fmt(hz)}`);
+  }
+  expect(found >= voices.length * 0.75, `only ${found} of the ${voices.length} people who say something could be clicked on from 3 m off`);
+  // Every click in view on the floor or on top of what stands on it, from the start and from the top of the stairs, looking about.
+  let clicks = 0;
+  let floorClicks = 0;
+  const kinds = {};
+  // Beside the plane, on the side the walker comes up to it from, within reach of its door.
+  const [px, , pz] = route.plane.position;
+  const apart = Math.hypot(sx - px, sz - pz);
+  const bx = px + ((sx - px) / apart) * (route.plane.reach - 0.5);
+  const bz = pz + ((sz - pz) / apart) * (route.plane.reach - 0.5);
+  const beside = [bx, route.floor(bx, bz), bz];
+  expect(beside[1] !== null, "there is no floor to stand on within reach of the plane on the way up to it");
+  for (const [name, [x, y, z], heading] of [
+    ["where the visit starts", route.start.position, route.start.heading],
+    ["beside the plane", beside, route.start.heading + Math.PI],
+  ]) {
+    for (let yaw = -150; yaw <= 180; yaw += 30) {
+      for (let pitch = 3; pitch <= 45; pitch += 6) {
+        const h = heading + yaw / DEG;
+        const p = pitch / DEG;
+        const eye = [x, y + 1.6, z];
+        const d = [-Math.sin(h) * Math.cos(p), -Math.sin(p), -Math.cos(h) * Math.cos(p)];
+        const landing = pickWalk(world, ...eye, ...d, WALK.maxStep);
+        clicks++;
+        const kind = landing ? (landing.goal ? landing.kind : `${landing.kind} (nowhere)`) : "sky";
+        kinds[kind] = (kinds[kind] ?? 0) + 1;
+        if (!landing?.goal) continue;
+        if (landing.kind === "floor") floorClicks++;
+        const points = findClickWay(route, WALK, x, z, landing.goal.x, landing.goal.z);
+        const end = points?.[points.length - 1];
+        expect(end && Math.hypot(end.x - landing.goal.x, end.z - landing.goal.z) <= WAY.nearGoal, `from ${name}, a click looking ${yaw}° round and ${pitch}° down landed as ${landing.kind} at ${fmt(landing.x, 1)}, ${fmt(landing.y, 1)}, ${fmt(landing.z, 1)} with no way there`);
+        if (landing.kind === "floor") expect(Math.abs(landing.y - route.floor(landing.x, landing.z)) < 1e-9, `a click on the floor landed off it, at ${fmt(landing.y, 2)} m`);
+      }
+    }
+  }
+  expect(floorClicks > clicks / 3, `only ${floorClicks} of ${clicks} clicks looking about landed on the floor`);
+  return `longest: ${longest.name}, ${fmt(longest.length)} m in ${fmt(longest.time, 1)} s (${longest.waypoints} waypoints, found in ${fmt(longest.took)} ms); ${found} of ${voices.length} people clicked on; ${clicks} clicks looking about: ${Object.entries(kinds).map(([k, n]) => `${n} ${k}`).join(", ")}`;
 });
 
 check("The same keys give exactly the same walk", () => {

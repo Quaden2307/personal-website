@@ -240,11 +240,14 @@ const TOOL_NOTE_TIME = 3500;
 /** How long the line that says how to get up stays up after the walker sits down on a seat (ms). */
 const SEAT_NOTE_TIME = 3500;
 
-/** What doing something with each tool takes, with the mouse, with a finger and on a controller. */
-const TOOL_USES: Record<ToolId, { pointer: string; touch: string; pad: string }> = {
-  paperPlane: { pointer: "Click to throw it", touch: "Tap where to throw it", pad: "throws it" },
-  kite: { pointer: "Click to tug the line", touch: "Tap the view to tug the line", pad: "tugs the line" },
-  ticket: { pointer: "Click to show it", touch: "Tap the view to show it", pad: "shows it" },
+/**
+ * What doing something with each tool takes, with the mouse, with a finger, with a finger when Tap to Move has a tap
+ * walk (two fingers tapped together use the tool, as in Roblox) and on a controller.
+ */
+const TOOL_USES: Record<ToolId, { pointer: string; touch: string; tapToMove: string; pad: string }> = {
+  paperPlane: { pointer: "Click to throw it", touch: "Tap where to throw it", tapToMove: "Tap with two fingers where to throw it", pad: "throws it" },
+  kite: { pointer: "Click to tug the line", touch: "Tap the view to tug the line", tapToMove: "Tap with two fingers to tug the line", pad: "tugs the line" },
+  ticket: { pointer: "Click to show it", touch: "Tap the view to show it", tapToMove: "Tap with two fingers to show it", pad: "shows it" },
 };
 
 /** A tool's picture in its slot, as a Roblox tool's TextureId: a white paper dart, the swallow kite, and the ticket with its red stub. */
@@ -621,28 +624,84 @@ function ShiftLockCursor() {
 }
 
 /**
- * The controls on foot, which are Roblox's, for keys and for a finger as in ControlsList. `shiftLock`: Roblox's Shift
- * Lock Switch is on, so Shift is Shift Lock's rather than a run's. `seats`: the walk has seats to sit on.
+ * The marker Roblox's Click to Move puts over where the walker is being led, and over where a click had no way to
+ * (its waypoint.png, 263 by 311 pixels, drawn on a billboard 42 by 50): a round-headed pin, pale grey shading to
+ * white toward the top left of its head and seven tenths opaque, in a soft dark shadow that is not under it.
  */
-function WalkControlsList({ paused = false, shiftLock = false, seats = false }: { paused?: boolean; shiftLock?: boolean; seats?: boolean }) {
+function WaypointPin() {
+  const pin = "M131 286L53.8 196.6A102 102 0 1 1 208.2 196.6Z";
+  return (
+    <svg viewBox="0 0 263 311" width="42" height="50">
+      <defs>
+        <radialGradient id="sim-way-pin-fill" gradientUnits="userSpaceOnUse" cx="131" cy="92" r="180">
+          <stop offset="0" stopColor="#fefefe" />
+          <stop offset="0.33" stopColor="#e8e8e8" />
+          <stop offset="0.5" stopColor="#e1e1e1" />
+          <stop offset="0.6" stopColor="#d3d3d3" />
+          <stop offset="0.88" stopColor="#c0c0c0" />
+          <stop offset="1" stopColor="#bdbdbd" />
+        </radialGradient>
+        <filter id="sim-way-pin-blur" x="-25%" y="-25%" width="150%" height="150%">
+          <feGaussianBlur stdDeviation="11" />
+        </filter>
+        <mask id="sim-way-pin-out" maskUnits="userSpaceOnUse" x="0" y="0" width="263" height="311">
+          <rect width="263" height="311" fill="#fff" />
+          <path d={pin} fill="#000" />
+        </mask>
+      </defs>
+      <g mask="url(#sim-way-pin-out)">
+        <path d={pin} fill="#000" fillOpacity="0.45" filter="url(#sim-way-pin-blur)" />
+      </g>
+      <path d={pin} fill="url(#sim-way-pin-fill)" fillOpacity="0.7" />
+    </svg>
+  );
+}
+
+/**
+ * The controls on foot, which are Roblox's, for keys and for a finger as in ControlsList. `shiftLock`: Roblox's Shift
+ * Lock Switch is on, so Shift is Shift Lock's rather than a run's. `clickToMove`: Roblox's Click to Move is on (Tap to
+ * Move on a touch screen), so a right click or a tap walks there, the mouse is not held, and there is no Shift Lock.
+ * `seats`: the walk has seats to sit on.
+ */
+function WalkControlsList({
+  paused = false,
+  shiftLock = false,
+  clickToMove = false,
+  seats = false,
+}: {
+  paused?: boolean;
+  shiftLock?: boolean;
+  clickToMove?: boolean;
+  seats?: boolean;
+}) {
   return (
     <>
       <dl className={`${styles.controls} ${styles.pointerOnly}`}>
         <dt>Move</dt>
-        <dd>
-          <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key>, the way the view looks
-        </dd>
+        {clickToMove ? (
+          <dd>
+            Right-click where to go (Control and a click on a Mac): dots show the way. <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key> still walk.
+          </dd>
+        ) : (
+          <dd>
+            <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key>, the way the view looks
+          </dd>
+        )}
         <dt>Look around</dt>
-        <dd>
-          Move the mouse. <Key>Esc</Key> gives it back.
-        </dd>
+        {clickToMove ? (
+          <dd>Drag with a mouse button held.</dd>
+        ) : (
+          <dd>
+            Move the mouse. <Key>Esc</Key> gives it back.
+          </dd>
+        )}
         <dt>Zoom</dt>
         <dd>Scroll. All the way in is first person.</dd>
         <dt>Jump</dt>
         <dd>
           <Key>Space</Key>
         </dd>
-        {shiftLock ? (
+        {shiftLock && !clickToMove ? (
           <>
             <dt>Shift Lock</dt>
             <dd>
@@ -693,9 +752,9 @@ function WalkControlsList({ paused = false, shiftLock = false, seats = false }: 
       </dl>
       <dl className={`${styles.controls} ${styles.touchOnly}`}>
         <dt>Move</dt>
-        <dd>Drag a thumb on the lower left of the screen. All the way out runs.</dd>
+        <dd>{clickToMove ? "Tap where to go: dots show the way." : "Drag a thumb on the lower left of the screen. All the way out runs."}</dd>
         <dt>Look around</dt>
-        <dd>Drag anywhere else.</dd>
+        <dd>{clickToMove ? "Drag anywhere." : "Drag anywhere else."}</dd>
         <dt>Zoom</dt>
         <dd>Pinch. All the way in is first person.</dd>
         <dt>Jump</dt>
@@ -710,8 +769,9 @@ function WalkControlsList({ paused = false, shiftLock = false, seats = false }: 
         <dd>Tap the button that appears at the ticket booth and at the plane.</dd>
         <dt>Tools</dt>
         <dd>
-          Tap the paper plane at the bottom of the screen, then tap where to throw it; or the kite, then tap the view to tug its line. Tap it again to
-          put it away.
+          {clickToMove
+            ? "Tap the paper plane at the bottom of the screen, then tap with two fingers where to throw it; or the kite, then tap with two fingers to tug its line. Tap it again to put it away."
+            : "Tap the paper plane at the bottom of the screen, then tap where to throw it; or the kite, then tap the view to tug its line. Tap it again to put it away."}
         </dd>
         <dt>Chat</dt>
         <dd>Chat, at the top of the screen. People near you may answer a hello.</dd>
@@ -1048,6 +1108,9 @@ export default function FlightHud({
   const heldRef = useRef<ToolId | null>(null);
   const aimRef = useRef<HTMLDivElement>(null);
   const lockRef = useRef<HTMLDivElement>(null);
+  // Roblox's Click to Move marks where the walker is being led with a pin that bobs over the spot, and where a click
+  // had no way to with one that shakes, drawn over everything as Roblox's billboards are (WalkReadout.wayMark).
+  const wayMarkRef = useRef<HTMLDivElement>(null);
   const talkRef = useRef<TalkView | null>(null);
   const talkPickedRef = useRef<number | null>(null);
   /** What the held mouse and a controller point into while the walker's choices are up, kept for when the emote wheel closes over them. */
@@ -1081,8 +1144,11 @@ export default function FlightHud({
       setViewing(null);
       // The world goes on behind the start card and the avatar editor (the walker stands still there), and stops
       // behind the pause menu.
-      if (next === "paused") sim.pause();
-      else sim.resume();
+      // Roblox's menu opening ends a Click to Move path (MenuOpened, CleanupPath): so does pausing.
+      if (next === "paused") {
+        sim.pause();
+        walk?.stopWay();
+      } else sim.resume();
       flight.controls.setActive(next === "running");
       if (next === "running") {
         // On foot the page takes hold of the mouse here (setActive), and the sound starts, which a browser only
@@ -1095,7 +1161,7 @@ export default function FlightHud({
       }
       setPhase(next);
     },
-    [sim, flight],
+    [sim, flight, walk],
   );
 
   // The avatar editor: what the walker wears, the card it was opened from (to go back to), and the panel itself,
@@ -1369,6 +1435,7 @@ export default function FlightHud({
           } else if (action === "menu-select") item?.click();
           else if (action.startsWith("menu-") && card) moveOnCard(card, action as MenuAction);
           else if (action === "activate") flight.controls.takeTap();
+          else if (action === "move-to") flight.controls.takeMoveAt();
           else if (action === "mute") change({ sound: !flight.options.sound });
           return;
         }
@@ -1418,6 +1485,10 @@ export default function FlightHud({
           // Where a finger tapped is taken whether or not it is acted on, so that it never stands for a later click.
           const tap = flight.controls.takeTap();
           if (phaseRef.current === "running") walk?.activate(tap);
+        } else if (action === "move-to") {
+          // Likewise where a right click or a tap with Click to Move was.
+          const at = flight.controls.takeMoveAt();
+          if (phaseRef.current === "running" && at) walk?.clickToMove(at);
         } else if (action.startsWith("slot-")) {
           if (phaseRef.current === "running") walk?.selectSlot(Number(action.slice("slot-".length)));
         } else if (action === "tools-back" || action === "tools-on") {
@@ -1846,6 +1917,7 @@ export default function FlightHud({
       holdPhase: "idle",
       fallen: false,
       shiftLock: false,
+      wayMark: { kind: null, key: 0, x: 0, y: 0, shown: false, pose: { rise: 0, shift: 0, turn: 0, shade: 1 } },
     };
     const shown = {
       speed: "",
@@ -1872,6 +1944,8 @@ export default function FlightHud({
       aim: false,
       aimAt: "",
       shiftLock: false,
+      wayMark: "",
+      wayMarkAt: "",
     };
     let handle = 0;
     const tick = () => {
@@ -2015,6 +2089,31 @@ export default function FlightHud({
         }
       }
 
+      // Click to Move's marker, where it is on the view, bobbing or shaking as its pose says.
+      const wayMark = wayMarkRef.current;
+      if (wayMark) {
+        const mark = walking.wayMark;
+        const on = phaseRef.current === "running" && walking.stage === "walking" && mark.kind !== null && mark.shown;
+        const kind = on ? (mark.kind as string) : "";
+        if (kind !== shown.wayMark) {
+          shown.wayMark = kind;
+          wayMark.dataset.on = String(on);
+          if (on) wayMark.dataset.kind = kind;
+        }
+        if (on) {
+          const { rise, shift, turn, shade } = mark.pose;
+          const at = `${(50 + mark.x * 50).toFixed(2)}% ${(50 - mark.y * 50).toFixed(2)}% ${(shift * 100 - 50).toFixed(1)}% ${(-100 - rise * 100).toFixed(1)}% ${turn.toFixed(1)} ${shade.toFixed(3)}`;
+          if (at !== shown.wayMarkAt) {
+            shown.wayMarkAt = at;
+            wayMark.style.left = `${(50 + mark.x * 50).toFixed(2)}%`;
+            wayMark.style.top = `${(50 - mark.y * 50).toFixed(2)}%`;
+            // The tip on the spot, raised and moved as Roblox's SizeOffset moves its billboard, and turned about the tip.
+            wayMark.style.transform = `translate(${(shift * 100 - 50).toFixed(1)}%, ${(-100 - rise * 100).toFixed(1)}%) rotate(${turn.toFixed(1)}deg)`;
+            wayMark.style.filter = shade < 1 ? `brightness(${shade.toFixed(3)})` : "";
+          }
+        }
+      }
+
       // A finger's stick: a ring where it rests, and a line to the finger.
       const stick = flight.touchStick();
       const active = phaseRef.current === "running" && stick.active;
@@ -2118,6 +2217,9 @@ export default function FlightHud({
       <div ref={aimRef} className={styles.aim} data-on="false" data-sim-aim aria-hidden="true" />
       <div ref={lockRef} className={styles.shiftLock} data-on="false" data-sim-shift-lock aria-hidden="true">
         <ShiftLockCursor />
+      </div>
+      <div ref={wayMarkRef} className={styles.wayMark} data-on="false" data-sim-way-mark aria-hidden="true">
+        <WaypointPin />
       </div>
 
       <div ref={stickRef} className={styles.stick} data-state="off" data-sim-stick aria-hidden="true">
@@ -2438,7 +2540,7 @@ export default function FlightHud({
           ) : (
             <>
               <span className={styles.pointerOnly}>{TOOL_USES[toolNote.id].pointer}</span>
-              <span className={styles.touchOnly}>{TOOL_USES[toolNote.id].touch}</span>
+              <span className={styles.touchOnly}>{options.clickToMove ? TOOL_USES[toolNote.id].tapToMove : TOOL_USES[toolNote.id].touch}</span>
             </>
           )}
         </p>
@@ -2526,16 +2628,25 @@ export default function FlightHud({
 
       {phase === "running" && stage === "walking" && prompt === null && !talk?.choices && !toolNoteShown && !seatNoteShown && !usingPad && (
         <p className={styles.hints} data-on={hintsShown} aria-hidden="true">
-          <span className={styles.pointerOnly}>
-            <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key> move
-          </span>
-          <span className={styles.pointerOnly}>Mouse looks</span>
+          {options.clickToMove ? (
+            <>
+              <span className={styles.pointerOnly}>Right-click moves</span>
+              <span className={styles.pointerOnly}>Drag looks</span>
+            </>
+          ) : (
+            <>
+              <span className={styles.pointerOnly}>
+                <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key> move
+              </span>
+              <span className={styles.pointerOnly}>Mouse looks</span>
+            </>
+          )}
           <span className={styles.pointerOnly}>Scroll zooms</span>
           <span className={styles.pointerOnly}>
             <Key>Space</Key> jump
           </span>
           <span className={styles.pointerOnly}>
-            <Key>Shift</Key> {options.shiftLockSwitch ? "shift lock" : "run"}
+            <Key>Shift</Key> {options.shiftLockSwitch && !options.clickToMove ? "shift lock" : "run"}
           </span>
           <span className={styles.pointerOnly}>
             <Key>1</Key> paper plane
@@ -2552,7 +2663,11 @@ export default function FlightHud({
           <span className={styles.pointerOnly}>
             <Key>Esc</Key> pause
           </span>
-          <span className={styles.touchOnly}>Left thumb moves, drag elsewhere to look, pinch to zoom, tap the plane below to throw one</span>
+          <span className={styles.touchOnly}>
+            {options.clickToMove
+              ? "Tap where to go, drag to look, pinch to zoom; with the paper plane out, a two-finger tap throws it"
+              : "Left thumb moves, drag elsewhere to look, pinch to zoom, tap the plane below to throw one"}
+          </span>
         </p>
       )}
 
@@ -2574,7 +2689,7 @@ export default function FlightHud({
             {usingPad ? (
               <PadControlsList walking={walk !== null} hovers={hovers} seats={seatsHere} />
             ) : walk ? (
-              <WalkControlsList shiftLock={options.shiftLockSwitch} seats={seatsHere} />
+              <WalkControlsList shiftLock={options.shiftLockSwitch} clickToMove={options.clickToMove} seats={seatsHere} />
             ) : (
               <ControlsList hovers={hovers} />
             )}
@@ -2680,15 +2795,32 @@ export default function FlightHud({
               Sound
             </label>
             {walk && (
+              <label className={styles.check} data-sim-click-to-move>
+                <input type="checkbox" checked={options.clickToMove} onChange={(event) => change({ clickToMove: event.target.checked })} />
+                <span>
+                  <span className={styles.pointerOnly}>
+                    Click to Move <span className={styles.checkNote}>A right click walks you there, and the mouse stays free</span>
+                  </span>
+                  <span className={styles.touchOnly}>
+                    Tap to Move <span className={styles.checkNote}>A tap walks you there, in place of the thumbstick</span>
+                  </span>
+                </span>
+              </label>
+            )}
+            {walk && (
               <div className={styles.pointerOnly}>
                 <label className={styles.check} data-sim-shift-lock-switch>
                   <input
                     type="checkbox"
-                    checked={options.shiftLockSwitch}
+                    checked={options.shiftLockSwitch && !options.clickToMove}
+                    disabled={options.clickToMove}
                     onChange={(event) => change({ shiftLockSwitch: event.target.checked })}
                   />
                   <span>
-                    Shift Lock Switch <span className={styles.checkNote}>Shift turns Shift Lock on and off instead of running</span>
+                    Shift Lock Switch{" "}
+                    <span className={styles.checkNote}>
+                      {options.clickToMove ? "Not with Click to Move, as in Roblox" : "Shift turns Shift Lock on and off instead of running"}
+                    </span>
                   </span>
                 </label>
               </div>
@@ -2718,7 +2850,11 @@ export default function FlightHud({
             {walk && <BadgeList badges={walk.badgeList()} />}
             {captureList}
 
-            {usingPad ? <PadControlsList walking hovers={false} seats={seatsHere} /> : <WalkControlsList paused shiftLock={options.shiftLockSwitch} seats={seatsHere} />}
+            {usingPad ? (
+              <PadControlsList walking hovers={false} seats={seatsHere} />
+            ) : (
+              <WalkControlsList paused shiftLock={options.shiftLockSwitch} clickToMove={options.clickToMove} seats={seatsHere} />
+            )}
 
             <div className={styles.links}>
               <a className={styles.link} href="/">

@@ -700,6 +700,28 @@
   opacity: 1;
 }
 
+/* Roblox's Click to Move marker (WaypointPin), on a billboard 42 by 50 pixels drawn over everything: placed with the
+   bottom of its picture on the spot, raised, moved and turned about there by the page each frame as Roblox's tweens
+   move its billboard. Not to be pointed at: a click goes through it to the view. */
+.wayMark {
+  position: absolute;
+  top: 0;
+  left: 0;
+  inline-size: 42px;
+  block-size: 50px;
+  transform-origin: 50% 100%;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.wayMark svg {
+  display: block;
+}
+
+.wayMark[data-on="true"] {
+  visibility: visible;
+}
+
 .readout {
   position: absolute;
   left: 1rem;

@@ -96,6 +96,11 @@ const LAND_TIME = 0.09;
  * settling in and of getting up again (s).
  */
 const SIT = { settle: 0.07, lean: 0.07, plop: 0.55, ease: 0.08 } as const;
+/**
+ * Shaking the head, as Roblox's Click to Move has the character do where a click has no way to it: this far each way
+ * (radians), this many times a second, for this long (s), dying away.
+ */
+const SHAKE = { turn: 0.5, often: 3.2, time: 0.8 } as const;
 
 /** How fast a propeller on the walker's hat turns (radians a second): by itself, more for each m/s they go, and more in the air. */
 const PROPELLER_IDLE = 2.5;
@@ -270,6 +275,8 @@ export class Walker {
   private shadeKnown = false;
   /** Seconds into a jump for joy, or null on the ground. */
   private hopping: number | null = null;
+  /** Seconds into a shake of the head, or null. */
+  private shaking: number | null = null;
   /** The emotes played over the last moments, and where they have the figure now. */
   private readonly emotes = new EmoteTrack();
   private readonly emoted = stillPose();
@@ -803,6 +810,11 @@ export class Walker {
     if (this.hopping === null) this.hopping = 0;
   }
 
+  /** A shake of the head, "no", as Roblox's Click to Move plays where a click has no way to it (SHAKE). */
+  shakeHead(): void {
+    this.shaking = 0;
+  }
+
   /** Takes tool `tool` into the walker's hand, or with null puts away the one held (backpack.ts). */
   hold(tool: ToolId | null): void {
     if (tool === this.holding) return;
@@ -978,7 +990,14 @@ export class Walker {
     // The head rocks a little less than the body, as if balancing, and turns to watch what it is asked to: round
     // first, then up (the order the head's turn is put together in).
     this.lookAt(pose, dt);
-    this.figure.head.rotation.set(-emoted.headNod + this.lookUp, this.lookRound, -0.4 * WADDLE * Math.sin(phase) * swing - emoted.headRoll, "YXZ");
+    let shake = 0;
+    if (this.shaking !== null) {
+      this.shaking += dt;
+      const through = this.shaking / SHAKE.time;
+      if (through >= 1) this.shaking = null;
+      else shake = SHAKE.turn * Math.sin(this.shaking * SHAKE.often * Math.PI * 2) * (1 - through);
+    }
+    this.figure.head.rotation.set(-emoted.headNod + this.lookUp, this.lookRound + shake, -0.4 * WADDLE * Math.sin(phase) * swing - emoted.headRoll, "YXZ");
     this.headHeight.value = (FIGURE.headHeight + BOB * lift * swing) * body.scale.y + emoted.rise;
     const spinner = this.hat?.spinner;
     if (spinner) {

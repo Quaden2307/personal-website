@@ -36,7 +36,8 @@ import type { WalkInput } from "../walk/motion";
  * come from a game controller while a card is up (the start card or the pause menu): move to the next button on
  * the card, press the one picked (A), close the pause menu (B). "emotes" is "." (Roblox's key for its emote wheel),
  * or Y on a controller on foot. "capture" is C, on foot and in the air: a picture of the view for the page's
- * captures, as Roblox's capture button takes one.
+ * captures, as Roblox's capture button takes one. "move-to" is a right click on the view, or a tap on it, with Roblox's
+ * Click to Move on (ControlOptions.clickToMove): the walker walks to where it landed (`takeMoveAt`).
  */
 export type ControlAction =
   | "pause"
@@ -53,6 +54,7 @@ export type ControlAction =
   | "emotes"
   | "shift-lock"
   | "capture"
+  | "move-to"
   | MenuAction;
 /** A slot of the hotbar picked by its number key: "slot-0" is the first (key 1) and "slot-9" the tenth (key 0). */
 export type SlotAction = `slot-${0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`;
@@ -70,6 +72,14 @@ export interface ControlOptions {
    * does in Roblox, rather than running. In the air Shift is the throttle either way.
    */
   shiftLockSwitch: boolean;
+  /**
+   * On foot, Roblox's "Movement Mode: Click to Move" ("Tap to Move" on a touch screen): a right click on the view, or a
+   * tap, walks the walker there (action "move-to", where: `takeMoveAt`), as Roblox's ClickToMoveController does. The
+   * page does not hold the mouse then: a drag with either button turns the view, and the keys still walk. On a touch
+   * screen there is no stick: a finger anywhere looks round, and two fingers tapped together use the tool held. Shift
+   * Lock is not to be had with it, as in Roblox.
+   */
+  clickToMove: boolean;
 }
 
 /** The slowest and the fastest the view may be set to turn on foot, as multiples of Roblox's own speed. */
@@ -178,6 +188,8 @@ const MAC_NOTCH = 4.000244140625;
 const PINCH_CLICK = 30;
 /** Two fingers on a touch screen: clicks of the wheel for each pixel they move apart. Roblox's own. */
 const SPREAD_CLICKS = 0.04;
+/** A Mac, where Ctrl and a click is a right click. */
+const MAC = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 /** After the browser has given the mouse back, an Escape within this long (ms) is the press that made it do so, not a second one. */
 const SAME_ESCAPE = 400;
 /**
@@ -204,6 +216,12 @@ const RUN_FROM = 0.92;
  */
 const TAP_TIME = 300;
 const TAP_SLOP = 10;
+/**
+ * With Click to Move, a right click that walks: down and up again within this long (ms), moving less than this (px).
+ * Longer, or further, it turns the view. Roblox's own (ClickToMoveController.lua).
+ */
+const MOVE_CLICK_TIME = 250;
+const MOVE_CLICK_SLOP = 5;
 
 /**
  * A game controller, read in the browser's standard layout: the number of each button. A is the bottom face button
@@ -334,8 +352,12 @@ export class Controls {
   /** The walker holds a tool (`setHolding`), and where the last tap that used it was, until taken (`takeTap`). */
   private holding = false;
   private tap: { x: number; y: number } | null = null;
-  /** A press of the mouse on the view on foot that the browser does not hold: when, and how far it has moved since (px), to tell a click from a drag. */
-  private clickDown: { at: number; moved: number } | null = null;
+  /** A press of the mouse on the view on foot that the browser does not hold: which button, when, and how far it has moved since (px), to tell a click from a drag. */
+  private clickDown: { button: number; at: number; moved: number } | null = null;
+  /** With Click to Move: where the last click or tap that walks was, until taken (`takeMoveAt`). */
+  private moveAt: { x: number; y: number } | null = null;
+  /** Two fingers down on the view together: when the second came, and how far both have moved since (px), to tell a tap of the two from a pinch. */
+  private pair: { at: number; moved: number } | null = null;
 
   // A game controller, read once a frame while one is connected (`pollPad`).
   private padFrame: number | null = null;
@@ -395,7 +417,25 @@ export class Controls {
   }
 
   setOptions(options: ControlOptions): void {
+    const switched = options.clickToMove !== this.options.clickToMove;
     this.options = { ...options };
+    // Click to Move switched on or off: the page lets go of the mouse, or takes it again.
+    if (switched) this.holdMouse();
+  }
+
+  /** Roblox's Shift Lock Switch is on and may be had: not with Click to Move, as in Roblox. */
+  private get shiftLockSwitch(): boolean {
+    return this.options.shiftLockSwitch && !this.options.clickToMove;
+  }
+
+  /**
+   * Where on the view the right click or the tap behind the last "move-to" was (x and y from -1 to 1 across and up
+   * it), once.
+   */
+  takeMoveAt(): { x: number; y: number } | null {
+    const at = this.moveAt;
+    this.moveAt = null;
+    return at;
   }
 
   /**
@@ -533,7 +573,7 @@ export class Controls {
     let right = down("KeyD") - down("KeyA");
     let forward = Math.min(1, down("KeyW") + down("ArrowUp")) - Math.min(1, down("KeyS") + down("ArrowDown"));
     // With Roblox's Shift Lock Switch on, Shift is Shift Lock's on foot, and the keys do not run.
-    let run = !this.options.shiftLockSwitch && (held.has("ShiftLeft") || held.has("ShiftRight"));
+    let run = !this.shiftLockSwitch && (held.has("ShiftLeft") || held.has("ShiftRight"));
     if (right === 0 && forward === 0 && this.touchId !== null) {
       right = shaped(this.stickX);
       forward = shaped(this.stickY);
@@ -716,7 +756,7 @@ export class Controls {
     }
     if (!HELD_KEYS.has(event.code)) return;
     // On foot with Roblox's Shift Lock Switch on, Shift switches Shift Lock on or off, as Roblox's MouseLockController does.
-    if (this.onFoot && this.options.shiftLockSwitch && (event.code === "ShiftLeft" || event.code === "ShiftRight")) {
+    if (this.onFoot && this.shiftLockSwitch && (event.code === "ShiftLeft" || event.code === "ShiftRight")) {
       event.preventDefault();
       if (!event.repeat) this.onAction("shift-lock");
       return;
@@ -734,9 +774,12 @@ export class Controls {
 
   // ----- The mouse, held by the page to look around on foot ---------------------------
 
-  /** Whether the page should be holding the mouse now: on foot, under way, not being played with a finger, and in a browser that can hold one at all. */
+  /**
+   * Whether the page should be holding the mouse now: on foot, under way, not being played with a finger, and in a
+   * browser that can hold one at all; and not with Click to Move, where the mouse points at where to walk.
+   */
   private wantsMouse(): boolean {
-    if (!this.onFoot || !this.active || this.scriptedWalk !== null) return false;
+    if (!this.onFoot || !this.active || this.scriptedWalk !== null || this.options.clickToMove) return false;
     if (typeof (this.host as { requestPointerLock?: unknown }).requestPointerLock !== "function") return false;
     // A finger has no mouse to hold: nor has a device with only a touch screen, where a key started this.
     return !this.byFinger;
@@ -842,6 +885,12 @@ export class Controls {
 
   // ----- Pointer ----------------------------------------------------------------
 
+  /** Where (clientX, clientY) is on the view: x and y from -1 to 1 across and up it. */
+  private viewPoint(clientX: number, clientY: number): { x: number; y: number } {
+    const box = this.host.getBoundingClientRect();
+    return { x: ((clientX - box.left) / box.width) * 2 - 1, y: 1 - ((clientY - box.top) / box.height) * 2 };
+  }
+
   /** Where the pointer is, in pixels from the middle of the window, and how far a finger's full deflection reaches. */
   private locate(event: PointerEvent): { x: number; y: number } {
     const box = this.host.getBoundingClientRect();
@@ -868,6 +917,7 @@ export class Controls {
     this.stickY = 0;
     this.lookFingers.clear();
     this.fingerDown.clear();
+    this.pair = null;
   }
 
   /** How far apart the two fingers that look around are (pixels), or 0 unless there are exactly two. */
@@ -893,6 +943,7 @@ export class Controls {
       finger.y = event.clientY;
       const down = this.fingerDown.get(event.pointerId);
       if (down) down.moved += Math.hypot(dx, dy);
+      if (this.pair) this.pair.moved += Math.hypot(dx, dy);
       if (this.lookFingers.size === 1) {
         // One finger drags the view round, the way the mouse does.
         this.lookYaw -= dx * FINGER_TURN * this.options.lookSpeed;
@@ -930,7 +981,8 @@ export class Controls {
         // The first finger on the lower left is the stick; any other looks around, and two of those pinch. While a
         // menu is open there is no stick (Roblox hides it under the choices of a conversation), nor until the walk is
         // under way: behind a card or the avatar editor every finger looks around.
-        if (this.touchId === null && this.menu === null && this.active && this.inStickZone(event)) {
+        // With Tap to Move there is no stick, as in Roblox: every finger looks around, and a tap walks.
+        if (this.touchId === null && this.menu === null && this.active && !this.options.clickToMove && this.inStickZone(event)) {
           this.touchId = event.pointerId;
           const at = this.locate(event);
           this.originX = at.x;
@@ -939,8 +991,11 @@ export class Controls {
         } else if (this.lookFingers.size < 2) {
           this.lookFingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
           this.fingerDown.set(event.pointerId, { at: performance.now(), moved: 0 });
-          // Two fingers pinch: neither is a tap.
-          if (this.lookFingers.size === 2) for (const finger of this.fingerDown.values()) finger.moved = Infinity;
+          // Two fingers pinch: neither is a tap. Together, both down and up again at once, they may be a tap of two.
+          if (this.lookFingers.size === 2) {
+            for (const finger of this.fingerDown.values()) finger.moved = Infinity;
+            this.pair = { at: performance.now(), moved: 0 };
+          }
         }
         return;
       }
@@ -972,8 +1027,10 @@ export class Controls {
     if (asking) this.askForMouse();
     // Until it does, or in the air, a drag with the button held looks around: the left button, and on foot the right as well, as in Roblox.
     if ((event.button !== 0 && !(this.onFoot && event.button === 2)) || this.lookPointer !== null) return;
-    // Where the browser will not hold the mouse, a click on foot uses the tool held there, as a tap does.
-    this.clickDown = this.onFoot && event.button === 0 && !asking ? { at: performance.now(), moved: 0 } : null;
+    // Where the browser will not hold the mouse, a click on foot uses the tool held there, as a tap does; with Click to
+    // Move a right click (Ctrl and a click on a Mac) walks there.
+    const button = event.button === 0 && event.ctrlKey && this.options.clickToMove && MAC ? 2 : event.button;
+    this.clickDown = this.onFoot && !asking && (button === 0 || (button === 2 && this.options.clickToMove)) ? { button, at: performance.now(), moved: 0 } : null;
     this.lookPointer = event.pointerId;
     this.lookX = event.clientX;
     this.lookY = event.clientY;
@@ -995,14 +1052,26 @@ export class Controls {
         this.stickX = 0;
         this.stickY = 0;
       }
-      // A finger that came down on the view and up again without dragging is a tap: it uses the tool held, there.
+      // A finger that came down on the view and up again without dragging is a tap: it uses the tool held, there; with
+      // Tap to Move it walks there instead, and two fingers tapped together use the tool, as in Roblox.
       const down = this.fingerDown.get(event.pointerId);
       this.fingerDown.delete(event.pointerId);
       const tapped = down && event.type === "pointerup" && performance.now() - down.at < TAP_TIME && down.moved < TAP_SLOP;
-      if (tapped && this.lookFingers.size === 1 && this.onFoot && this.active && this.holding && this.menu === null) {
-        const box = this.host.getBoundingClientRect();
-        this.tap = { x: ((event.clientX - box.left) / box.width) * 2 - 1, y: 1 - ((event.clientY - box.top) / box.height) * 2 };
+      const playing = this.onFoot && this.active && this.menu === null;
+      const pair = this.pair;
+      if (this.lookFingers.size === 2) this.pair = null;
+      if (tapped && this.lookFingers.size === 1 && playing && this.options.clickToMove) {
+        this.moveAt = this.viewPoint(event.clientX, event.clientY);
+        this.onAction("move-to");
+      } else if (tapped && this.lookFingers.size === 1 && playing && this.holding) {
+        this.tap = this.viewPoint(event.clientX, event.clientY);
         this.onAction("activate");
+      } else if (pair && this.lookFingers.size === 2 && event.type === "pointerup" && playing && this.holding && this.options.clickToMove) {
+        const other = [...this.lookFingers.entries()].find(([id]) => id !== event.pointerId)?.[1];
+        if (other && performance.now() - pair.at < TAP_TIME && pair.moved < TAP_SLOP * 2) {
+          this.tap = this.viewPoint((event.clientX + other.x) / 2, (event.clientY + other.y) / 2);
+          this.onAction("activate");
+        }
       }
       this.lookFingers.delete(event.pointerId);
       return;
@@ -1010,11 +1079,16 @@ export class Controls {
     if (event.pointerId === this.lookPointer && (event.type !== "pointerup" || event.button === 0 || event.button === 2)) {
       const down = this.clickDown;
       this.clickDown = null;
-      const clicked = down && event.type === "pointerup" && event.button === 0 && performance.now() - down.at < TAP_TIME && down.moved < TAP_SLOP;
-      if (clicked && this.onFoot && this.active && this.holding && this.menu === null) {
-        const box = this.host.getBoundingClientRect();
-        this.tap = { x: ((event.clientX - box.left) / box.width) * 2 - 1, y: 1 - ((event.clientY - box.top) / box.height) * 2 };
+      const held = down ? performance.now() - down.at : Infinity;
+      const playing = this.onFoot && this.active && this.menu === null;
+      const clicked = down && down.button === 0 && event.type === "pointerup" && event.button === 0 && held < TAP_TIME && down.moved < TAP_SLOP;
+      const moved = down && down.button === 2 && event.type === "pointerup" && held < MOVE_CLICK_TIME && down.moved < MOVE_CLICK_SLOP;
+      if (clicked && playing && this.holding) {
+        this.tap = this.viewPoint(event.clientX, event.clientY);
         this.onAction("activate");
+      } else if (moved && playing && this.options.clickToMove) {
+        this.moveAt = this.viewPoint(event.clientX, event.clientY);
+        this.onAction("move-to");
       }
       this.endLook();
     }

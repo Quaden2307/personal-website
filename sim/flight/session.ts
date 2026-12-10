@@ -132,7 +132,7 @@ function save(key: string, value: unknown): void {
 }
 
 function loadOptions(): FlightOptions {
-  const options: FlightOptions = { vehicle: "plane", invertPitch: false, lookSpeed: 1, shiftLockSwitch: false, sound: true };
+  const options: FlightOptions = { vehicle: "plane", invertPitch: false, lookSpeed: 1, shiftLockSwitch: false, clickToMove: false, sound: true };
   const saved = load(OPTIONS_KEY);
   if (saved !== null && typeof saved === "object") {
     const record = saved as Record<string, unknown>;
@@ -140,6 +140,7 @@ function loadOptions(): FlightOptions {
     if (typeof record.invertPitch === "boolean") options.invertPitch = record.invertPitch;
     if (typeof record.sound === "boolean") options.sound = record.sound;
     if (typeof record.shiftLockSwitch === "boolean") options.shiftLockSwitch = record.shiftLockSwitch;
+    if (typeof record.clickToMove === "boolean") options.clickToMove = record.clickToMove;
     if (typeof record.lookSpeed === "number" && Number.isFinite(record.lookSpeed)) {
       options.lookSpeed = clamp(record.lookSpeed, LOOK_SPEEDS.least, LOOK_SPEEDS.most);
     }
