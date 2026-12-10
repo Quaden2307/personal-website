@@ -256,6 +256,14 @@ export interface WalkToPlane {
    * heads as Roblox's characters chat. Left out, nobody says anything.
    */
   voices?: readonly WalkVoice[];
+  /**
+   * An incense burner on the way, where the walker may offer incense as visitors to a temple in China do, planting
+   * three lit sticks in its ash: `prompt` is where the prompt to offer is drawn, over the burner, as Roblox draws a
+   * ProximityPrompt over the part it is on; `light()` plants three burning sticks there, which send up smoke of their
+   * own and burn down over a few minutes, and may be called again while earlier ones still burn. Left out, there is
+   * no burner to offer at.
+   */
+  incense?: { prompt: Vec3Tuple; light(): void };
 }
 
 /** Someone about the walk with something to say to a walker who comes near (WalkToPlane.voices). */

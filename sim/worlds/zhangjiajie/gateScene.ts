@@ -123,6 +123,8 @@ export interface GateScene {
   shade(collision: CollisionField, ceiling: number): void;
   /** Once a frame: the people shift and look about. `time` is the sim's clock, seconds. */
   update(time: number, camera: THREE.PerspectiveCamera): void;
+  /** The walker offers incense at the censer: three lit sticks go into its ash (WalkToPlane.incense). */
+  lightIncense(): void;
   dispose(): void;
 }
 
@@ -489,6 +491,9 @@ export function createGateScene(options: GateSceneOptions): GateScene {
       falls.shade(collision);
     },
     update,
+    lightIncense() {
+      censer.light();
+    },
     dispose() {
       group.removeFromParent();
       for (const item of owned) item.dispose();

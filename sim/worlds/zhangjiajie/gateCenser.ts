@@ -664,6 +664,62 @@ const INCENSE: Point = [0.16, 0.085, 0.04];
 const STICK_ASH: Point = [0.42, 0.41, 0.39];
 const ASH_COLOUR: Point = [0.17, 0.165, 0.158];
 
+/** How far the ash reaches out from the bowl's middle, metres. */
+const ASH_RADIUS = 0.59;
+/** The ash's height at a point: a low mound. */
+function ashAt(x: number, z: number): number {
+  const r = Math.hypot(x - CENSER.x, z - CENSER.z) / ASH_RADIUS;
+  return BOTTOM + ASH + 0.018 * (1 - r * r);
+}
+
+/** Corners round a stick of incense, and how thick it is (its radius), metres. */
+const STICK_SIDES = 5;
+const STICK_RADIUS = 0.0014;
+/** A ring round a stick: how far along it from its foot, metres, how wide, its colour and how much it glows. */
+type Band = readonly [along: number, radius: number, colour: Point, ember: number];
+/** How many rings a burning stick has (see `stickBands`). */
+const BURNING_BANDS = 8;
+
+/** A stick's rings from its foot: `stem` metres of red, then `incense` of brown, then, if it burns, a glowing tip under its ash. */
+function stickBands(stem: number, incense: number, burning: boolean): Band[] {
+  const thin = STICK_RADIUS;
+  const bands: Band[] = [
+    [-0.03, thin, STEM, 0],
+    [stem, thin, STEM, 0],
+    [stem, thin * 0.95, INCENSE, 0],
+  ];
+  if (burning) {
+    // The incense up to the glowing ring, then its ash, a little wider and grey, coming to a soft point.
+    const top = stem + incense;
+    bands.push([Math.max(stem, top - 0.003), thin * 0.95, INCENSE, 0], [top, thin * 1.05, INCENSE, 1], [top + 0.002, thin * 1.1, STICK_ASH, 0.35], [top + 0.009, thin * 0.85, STICK_ASH, 0], [top + 0.012, 0, STICK_ASH, 0]);
+  } else {
+    bands.push([stem + incense, thin * 0.95, INCENSE, 0], [stem + incense + 0.001, 0, INCENSE, 0]);
+  }
+  return bands;
+}
+
+/** Two ways across a stick that runs along `dir` (a unit vector): unit vectors square to it and to each other. */
+function acrossStick(dir: Point): [Point, Point] {
+  const ax: Point = Math.abs(dir[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const s1 = normalise(cross(dir, ax));
+  return [s1, cross(dir, s1)];
+}
+
+/** The point on a ring round a stick at `a` radians round, `r` out from its line: where it is, and the way out there. */
+function ringPoint(foot: Point, dir: Point, across: readonly [Point, Point], along: number, r: number, a: number): [Point, Point] {
+  const [s1, s2] = across;
+  const c = Math.cos(a);
+  const s = Math.sin(a);
+  const n: Point = [s1[0] * c + s2[0] * s, s1[1] * c + s2[1] * s, s1[2] * c + s2[2] * s];
+  return [[foot[0] + dir[0] * along + n[0] * r, foot[1] + dir[1] * along + n[1] * r, foot[2] + dir[2] * along + n[2] * r], n];
+}
+
+/** Where the smoke leaves a burning stick that has `incense` metres left above a `stem` (stickBands): just over its tip. */
+function stickTip(foot: Point, dir: Point, stem: number, incense: number): THREE.Vector3 {
+  const along = stem + incense + 0.008;
+  return new THREE.Vector3(foot[0] + dir[0] * along, foot[1] + dir[1] * along, foot[2] + dir[2] * along);
+}
+
 /**
  * The ash in the bowl and the incense standing in it: a mesh of its own, coloured at its corners, with the burning
  * tips glowing (`ember`). Returns where the burning bundles' tips are, for the smoke.
@@ -681,13 +737,7 @@ function buildIncense(random: () => number): { geometry: THREE.BufferGeometry; b
     embers.push(ember);
     return positions.length / 3 - 1;
   };
-  const surface = BOTTOM + ASH;
-  const radius = 0.59;
-  /** The ash's height at a point: a low mound, with the dimples and lumps that sticks pushed in leave. */
-  const ashAt = (x: number, z: number): number => {
-    const r = Math.hypot(x - CENSER.x, z - CENSER.z) / radius;
-    return surface + 0.018 * (1 - r * r);
-  };
+  const radius = ASH_RADIUS;
 
   // The ash: rings out from the middle.
   const rings = 22;
@@ -723,43 +773,26 @@ function buildIncense(random: () => number): { geometry: THREE.BufferGeometry; b
     }
   }
 
-  /** A stick from `foot` along `dir` (a unit vector): `stem` metres of red, then `incense` of brown, then, if it burns, a glowing tip under its ash. */
-  const stick = (foot: Point, dir: Point, stem: number, incense: number, burning: boolean) => {
-    const sides = 5;
-    const thin = 0.0014;
-    // Two ways across the stick.
-    const ax: Point = Math.abs(dir[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
-    const s1: Point = normalise(cross(dir, ax));
-    const s2: Point = cross(dir, s1);
-    const bands: [number, number, Point, number][] = [
-      [-0.03, thin, STEM, 0],
-      [stem, thin, STEM, 0],
-      [stem, thin * 0.95, INCENSE, 0],
-    ];
-    if (burning) {
-      // The incense up to the glowing ring, then its ash, a little wider and grey, coming to a soft point.
-      bands.push([stem + incense - 0.003, thin * 0.95, INCENSE, 0], [stem + incense, thin * 1.05, INCENSE, 1], [stem + incense + 0.002, thin * 1.1, STICK_ASH, 0.35], [stem + incense + 0.009, thin * 0.85, STICK_ASH, 0], [stem + incense + 0.012, 0, STICK_ASH, 0]);
-    } else {
-      bands.push([stem + incense, thin * 0.95, INCENSE, 0], [stem + incense + 0.001, 0, INCENSE, 0]);
-    }
+  /** A stick from `foot` along `dir` (a unit vector), as `stickBands` has it; returns where its smoke leaves it. */
+  const stick = (foot: Point, dir: Point, stem: number, incense: number, burning: boolean): THREE.Vector3 => {
+    const across = acrossStick(dir);
     let previous: number[] | null = null;
-    for (const [along, r, colour, ember] of bands) {
+    for (const [along, r, colour, ember] of stickBands(stem, incense, burning)) {
       const ring: number[] = [];
-      for (let i = 0; i < sides; i++) {
-        const a = (i / sides) * Math.PI * 2;
-        const n: Point = [s1[0] * Math.cos(a) + s2[0] * Math.sin(a), s1[1] * Math.cos(a) + s2[1] * Math.sin(a), s1[2] * Math.cos(a) + s2[2] * Math.sin(a)];
-        ring.push(corner([foot[0] + dir[0] * along + n[0] * r, foot[1] + dir[1] * along + n[1] * r, foot[2] + dir[2] * along + n[2] * r], n, colour, ember));
+      for (let i = 0; i < STICK_SIDES; i++) {
+        const [p, n] = ringPoint(foot, dir, across, along, r, (i / STICK_SIDES) * Math.PI * 2);
+        ring.push(corner(p, n, colour, ember));
       }
       if (previous) {
-        for (let i = 0; i < sides; i++) {
+        for (let i = 0; i < STICK_SIDES; i++) {
           const a = previous[i];
-          const b = previous[(i + 1) % sides];
-          indices.push(a, b, ring[(i + 1) % sides], a, ring[(i + 1) % sides], ring[i]);
+          const b = previous[(i + 1) % STICK_SIDES];
+          indices.push(a, b, ring[(i + 1) % STICK_SIDES], a, ring[(i + 1) % STICK_SIDES], ring[i]);
         }
       }
       previous = ring;
     }
-    return [foot[0] + dir[0] * (stem + incense + 0.008), foot[1] + dir[1] * (stem + incense + 0.008), foot[2] + dir[2] * (stem + incense + 0.008)] as Point;
+    return stickTip(foot, dir, stem, incense);
   };
 
   /** A point in the ash at a random place within `within` of the middle. */
@@ -791,8 +824,8 @@ function buildIncense(random: () => number): { geometry: THREE.BufferGeometry; b
       const fan = (s - 1) * 0.05;
       const dir = normalise([tilt[0] + fan, tilt[1], tilt[2] + fan * 0.3]);
       const length = 0.06 + 0.2 * (1 - burnt) + random() * 0.012;
-      const tip = stick([x + (s - 1) * 0.006, ashAt(x, z) - 0.02, z + (s - 1) * 0.004], dir, 0.07, length, true);
-      if (s === 1) bundles.push({ tip: new THREE.Vector3(...tip) });
+      const tip = stick([x + (s - 1) * 0.006, ashAt(x, z) - 0.02, z + (s - 1) * 0.004], dir, STEM_LENGTH, length, true);
+      if (s === 1) bundles.push({ tip });
     }
   }
 
@@ -804,6 +837,35 @@ function buildIncense(random: () => number): { geometry: THREE.BufferGeometry; b
   geometry.setIndex(indices);
   geometry.computeBoundingSphere();
   return { geometry, bundles };
+}
+
+/**
+ * Where offerings are planted: spots in the front half of the ash, toward the plaza the walker comes from, each as far
+ * as it can be from the bundles burning there already and from the spots before it.
+ */
+function offeringSpots(bundles: readonly Bundle[]): [number, number][] {
+  const taken: [number, number][] = bundles.map((bundle) => [bundle.tip.x, bundle.tip.z]);
+  const spots: [number, number][] = [];
+  for (let k = 0; k < OFFERINGS; k++) {
+    let best: [number, number] = [CENSER.x, CENSER.z + 0.2];
+    let widest = -1;
+    for (let i = 0; i <= 20; i++) {
+      for (let j = 0; j <= 10; j++) {
+        const x = CENSER.x + (i / 20 - 0.5) * 0.8;
+        const z = CENSER.z + 0.05 + (j / 10) * 0.35;
+        if (Math.hypot(x - CENSER.x, z - CENSER.z) > 0.4) continue;
+        let gap = Infinity;
+        for (const [tx, tz] of taken) gap = Math.min(gap, Math.hypot(x - tx, z - tz));
+        if (gap > widest) {
+          widest = gap;
+          best = [x, z];
+        }
+      }
+    }
+    spots.push(best);
+    taken.push(best);
+  }
+  return spots;
 }
 
 function cross(a: Point, b: Point): Point {
@@ -829,7 +891,7 @@ function createIncenseMaterial(clock: THREE.UniformNode<"float", number>): THREE
   material.colorNode = colour.mul(mottle).mul(float(1).sub(flecks.mul(0.5)));
   // The ash lies in soft lumps where sticks were pushed in and pulled out; the sticks themselves are too thin for it to show.
   const lumps = noise3(p.mul(26).add(vec3(0.7, 3.1, 5.2))).mul(0.0022).add(noise3(p.mul(85).add(vec3(6.4, 1.2, 0.3))).mul(0.0007));
-  material.normalNode = bumpNormal(lumps.mul(float(1).sub(ember.mul(0))));
+  material.normalNode = bumpNormal(lumps);
   const flicker = noise3(vec3(p.x.mul(60), p.z.mul(60), clock.mul(1.3))).mul(0.3).add(0.85);
   material.emissiveNode = EMBER.mul(ember).mul(flicker);
   return material;
@@ -876,6 +938,21 @@ const EVERY_WAY = 0.12;
 /** The shader's clock starts again after this many seconds, so that it stays exact however long the page is open. */
 const CLOCK_WRAP = 600;
 
+/**
+ * Offerings, three sticks at a time that the walker plants and lights (WalkToPlane.incense): how many can burn at once
+ * (another takes the place of the one lit longest ago), how long one burns before it goes out, seconds, and how much
+ * incense a fresh stick has above its red stem, metres. Real sticks burn for half an hour or so; these burn about ten
+ * times as fast, so that a visitor who waits a minute sees them shorten.
+ */
+const OFFERINGS = 6;
+const BURN = 300;
+const FRESH = 0.26;
+/** The red stem of every stick, below its incense, metres. */
+const STEM_LENGTH = 0.07;
+/** Puffs of smoke for each offering, on top of SMOKE.puffs, and all of them together. */
+const OFFERING_PUFFS = 24;
+const ALL_PUFFS = SMOKE.puffs + OFFERINGS * OFFERING_PUFFS;
+
 /** Random numbers for one puff in one round of its life, the same every time it is asked: from its number, the round and which. */
 function hash(puff: number, round: number, which: number): number {
   let h = Math.imul(puff + 1, 0x9e3779b1) ^ Math.imul(round + 7, 0x85ebca77) ^ Math.imul(which + 13, 0xc2b2ae3d);
@@ -908,6 +985,8 @@ export interface GateCenser {
   readonly smoke: readonly THREE.Material[];
   /** Once a frame. `time` is the sim's clock, seconds; `camera` is the camera's place in the gate's frame (y in world metres). */
   update(time: number, camera: { x: number; y: number; z: number }): void;
+  /** The walker offers incense: three sticks are planted in the ash, lit, as the clock stood at the last frame. */
+  light(): void;
   dispose(): void;
 }
 
@@ -953,13 +1032,80 @@ export function createGateCenser(options: GateCenserOptions): GateCenser {
   group.add(sticks);
   const bundles = incense.bundles;
 
+  // --- Offerings: the walker's own sticks, drawn with the incense's material, rewritten as they burn down ---
+  const spots = offeringSpots(bundles);
+  const offeringCorners = OFFERINGS * 3 * BURNING_BANDS * STICK_SIDES;
+  const offeringPositions = new Float32Array(offeringCorners * 3);
+  const offeringNormals = new Float32Array(offeringCorners * 3);
+  const offeringColours = new Float32Array(offeringCorners * 3);
+  const offeringEmbers = new Float32Array(offeringCorners);
+  const offeringIndex: number[] = [];
+  for (let stick = 0; stick < OFFERINGS * 3; stick++) {
+    for (let band = 0; band + 1 < BURNING_BANDS; band++) {
+      for (let i = 0; i < STICK_SIDES; i++) {
+        const a = (stick * BURNING_BANDS + band) * STICK_SIDES + i;
+        const b = (stick * BURNING_BANDS + band) * STICK_SIDES + ((i + 1) % STICK_SIDES);
+        offeringIndex.push(a, b, b + STICK_SIDES, a, b + STICK_SIDES, a + STICK_SIDES);
+      }
+    }
+  }
+  const offeringGeometry = new THREE.BufferGeometry();
+  const changing = (array: Float32Array, size: number) => new THREE.BufferAttribute(array, size).setUsage(THREE.DynamicDrawUsage);
+  offeringGeometry.setAttribute("position", changing(offeringPositions, 3));
+  offeringGeometry.setAttribute("normal", changing(offeringNormals, 3));
+  offeringGeometry.setAttribute("color", changing(offeringColours, 3));
+  offeringGeometry.setAttribute("ember", changing(offeringEmbers, 1));
+  offeringGeometry.setIndex(offeringIndex);
+  offeringGeometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(CENSER.x, BOTTOM + ASH + 0.15, CENSER.z), 0.75);
+  const offered = new THREE.Mesh(offeringGeometry, incenseMaterial);
+  offered.name = "gate-censer-offerings";
+  offered.receiveShadow = true;
+  offered.visible = false;
+  group.add(offered);
+
+  /** An offering in the ash: when it was lit, its three sticks, where its smoke leaves it now, and how old it was last drawn. */
+  interface Offering {
+    lit: number;
+    sticks: { foot: Point; dir: Point; incense: number }[];
+    tip: THREE.Vector3;
+    drawn: number;
+  }
+  const offerings: (Offering | null)[] = Array.from({ length: OFFERINGS }, () => null);
+  /** How many offerings have been made, each planted a little differently; and the sim's clock at the last frame, seconds. */
+  let made = 0;
+  let now = 0;
+
+  /** Writes offering `k` into the offerings' mesh as it is `age` seconds after it was lit. */
+  const drawOffering = (k: number, offering: Offering, age: number) => {
+    const burnt = Math.min(1, age / BURN);
+    // The tips flare as they catch and settle to a steady glow; burnt down to the stem, they are out.
+    const glow = burnt >= 1 ? 0 : 1 + 1.2 * Math.exp(-age / 6);
+    offering.sticks.forEach((stick, s) => {
+      const left = stick.incense * (1 - burnt);
+      const across = acrossStick(stick.dir);
+      stickBands(STEM_LENGTH, left, true).forEach(([along, r, colour, ember], band) => {
+        for (let i = 0; i < STICK_SIDES; i++) {
+          const corner = ((k * 3 + s) * BURNING_BANDS + band) * STICK_SIDES + i;
+          const [p, n] = ringPoint(stick.foot, stick.dir, across, along, r, (i / STICK_SIDES) * Math.PI * 2);
+          offeringPositions.set(p, corner * 3);
+          offeringNormals.set(n, corner * 3);
+          offeringColours.set(colour, corner * 3);
+          offeringEmbers[corner] = ember * glow;
+        }
+      });
+      if (s === 1) offering.tip.copy(stickTip(stick.foot, stick.dir, STEM_LENGTH, left));
+    });
+    offering.drawn = age;
+    for (const name of ["position", "normal", "color", "ember"]) offeringGeometry.getAttribute(name).needsUpdate = true;
+  };
+
   // --- The smoke: puffs ---
   const puffGeometry = new THREE.BufferGeometry();
-  const puffPositions = new Float32Array(SMOKE.puffs * 4 * 3);
-  const puffUv = new Float32Array(SMOKE.puffs * 4 * 2);
-  const puffData = new Float32Array(SMOKE.puffs * 4 * 4);
+  const puffPositions = new Float32Array(ALL_PUFFS * 4 * 3);
+  const puffUv = new Float32Array(ALL_PUFFS * 4 * 2);
+  const puffData = new Float32Array(ALL_PUFFS * 4 * 4);
   const puffIndex: number[] = [];
-  for (let p = 0; p < SMOKE.puffs; p++) {
+  for (let p = 0; p < ALL_PUFFS; p++) {
     puffUv.set([0, 0, 1, 0, 1, 1, 0, 1], p * 8);
     const a = p * 4;
     puffIndex.push(a, a + 1, a + 2, a, a + 2, a + 3);
@@ -1034,7 +1180,8 @@ export function createGateCenser(options: GateCenserOptions): GateCenser {
 
   // --- The smoke: threads ---
   const threadGeometry = new THREE.BufferGeometry();
-  const threadCount = bundles.length;
+  // One off each of the censer's own bundles, and one off each offering's.
+  const threadCount = bundles.length + OFFERINGS;
   const threadPositions = new Float32Array(threadCount * THREAD.points * 2 * 3);
   const threadUv = new Float32Array(threadCount * THREAD.points * 2 * 2);
   const threadFade = new Float32Array(threadCount * THREAD.points * 2);
@@ -1070,14 +1217,14 @@ export function createGateCenser(options: GateCenserOptions): GateCenser {
 
   // --- Each frame ---
   const across = [WIND[1], -WIND[0]] as const;
-  const order = Array.from({ length: SMOKE.puffs }, (_, i) => i);
-  const centres = new Float32Array(SMOKE.puffs * 3);
-  const sizes = new Float32Array(SMOKE.puffs);
-  const fades = new Float32Array(SMOKE.puffs);
-  const seeds = new Float32Array(SMOKE.puffs);
-  const beams = new Float32Array(SMOKE.puffs);
-  const spins = new Float32Array(SMOKE.puffs);
-  const distances = new Float32Array(SMOKE.puffs);
+  const order = Array.from({ length: ALL_PUFFS }, (_, i) => i);
+  const centres = new Float32Array(ALL_PUFFS * 3);
+  const sizes = new Float32Array(ALL_PUFFS);
+  const fades = new Float32Array(ALL_PUFFS);
+  const seeds = new Float32Array(ALL_PUFFS);
+  const beams = new Float32Array(ALL_PUFFS);
+  const spins = new Float32Array(ALL_PUFFS);
+  const distances = new Float32Array(ALL_PUFFS);
   const toCamera = new THREE.Vector3();
   const right = new THREE.Vector3();
   const upward = new THREE.Vector3();
@@ -1100,16 +1247,42 @@ export function createGateCenser(options: GateCenserOptions): GateCenser {
     return lit;
   };
 
-  /** Where puff `p` is at `time`, and how big and how thick it is, into the arrays above. */
+  /**
+   * Where puff `p` is at `time`, and how big and how thick it is, into the arrays above. The censer's own puffs come
+   * first, each off one of its bundles in turn; then each offering's, which come only while it burns, so that the
+   * smoke of sticks just lit climbs up from them.
+   */
   const placePuff = (p: number, time: number) => {
-    const offset = (p / SMOKE.puffs) * SMOKE.life + hash(p, 0, 0) * 0.6;
+    const own = p < SMOKE.puffs;
+    const index = own ? p : (p - SMOKE.puffs) % OFFERING_PUFFS;
+    const offset = (index / (own ? SMOKE.puffs : OFFERING_PUFFS)) * SMOKE.life + hash(p, 0, 0) * 0.6;
     const t = time + offset;
     const round = Math.floor(t / SMOKE.life);
     const age = t - round * SMOKE.life;
     const share = age / SMOKE.life;
     const r = (k: number) => hash(p, round, k);
-    const bundle = bundles[Math.floor(r(1) * bundles.length) % bundles.length];
     const born = time - age;
+    let tip: THREE.Vector3;
+    let strength = 1;
+    if (own) {
+      tip = bundles[Math.floor(r(1) * bundles.length) % bundles.length].tip;
+    } else {
+      const offering = offerings[Math.floor((p - SMOKE.puffs) / OFFERING_PUFFS)];
+      const since = offering ? born - offering.lit : -1;
+      if (!offering || since < 0 || since > BURN) {
+        // Nothing yet, or no longer: nothing to draw.
+        centres.set([CENSER.x, BOTTOM, CENSER.z], p * 3);
+        sizes[p] = 0;
+        fades[p] = 0;
+        seeds[p] = 0;
+        spins[p] = 0;
+        beams[p] = 0;
+        return;
+      }
+      tip = offering.tip;
+      // As much smoke as one of the censer's own bundles sends up, and more while the incense is fresh.
+      strength = (SMOKE.puffs / bundles.length / OFFERING_PUFFS) * (1 + 0.8 * Math.exp(-since / 20));
+    }
     // Up: fast while hot, then steadily, each puff at its own pace.
     const rise = SMOKE.lift * SMOKE.cool * (1 - Math.exp(-age / SMOKE.cool)) + SMOKE.rise * age * (0.8 + 0.4 * r(2));
     // Down the wind once out of the bowl, by as much of a gust as there was while it rose.
@@ -1121,14 +1294,14 @@ export function createGateCenser(options: GateCenserOptions): GateCenser {
     const wander = 0.02 + 0.075 * age ** 0.9;
     const wx = wander * Math.sin(age * (0.6 + 0.5 * r(3)) + r(4) * 6.3);
     const wz = wander * Math.sin(age * (0.5 + 0.5 * r(5)) + r(6) * 6.3);
-    const x = bundle.tip.x + WIND[0] * blow + across[0] * meander + wx;
-    const y = bundle.tip.y + 0.3 + rise;
-    const z = bundle.tip.z + WIND[1] * blow + across[1] * meander + wz;
+    const x = tip.x + WIND[0] * blow + across[0] * meander + wx;
+    const y = tip.y + 0.3 + rise;
+    const z = tip.z + WIND[1] * blow + across[1] * meander + wz;
     const size = SMOKE.size + SMOKE.grow * age ** 0.9 * (0.85 + 0.3 * r(7));
     // Thick as it leaves the threads, thinning as it spreads, gone at the end of its life. The smoke in a puff is
     // spread over its area, and the column holds more puffs side by side the wider they grow, so its thickness falls
     // off a little faster than the square of the puff's size.
-    const fade = SMOKE.thick * smooth(0, 0.45, age) * (1 - share) ** 0.7 * (0.18 / (0.18 + size)) ** 1.6;
+    const fade = strength * SMOKE.thick * smooth(0, 0.45, age) * (1 - share) ** 0.7 * (0.18 / (0.18 + size)) ** 1.6;
     centres[p * 3] = x;
     centres[p * 3 + 1] = y;
     centres[p * 3 + 2] = z;
@@ -1145,7 +1318,25 @@ export function createGateCenser(options: GateCenserOptions): GateCenser {
     group,
     bronze,
     smoke: [puffMaterial, threadMaterial],
+    light() {
+      // The first place free or burnt out, or failing that the one lit longest ago.
+      let k = offerings.findIndex((offering) => !offering || now - offering.lit >= BURN);
+      if (k < 0) k = offerings.reduce((oldest, offering, i) => ((offering?.lit ?? 0) < (offerings[oldest]?.lit ?? 0) ? i : oldest), 0);
+      const [x, z] = spots[k];
+      const seed = made++;
+      // Three, fanned a little, leaning a little away from the hand that planted them from the front, each its own way.
+      const sticks = [0, 1, 2].map((s) => ({
+        foot: [x + (s - 1) * 0.006, ashAt(x, z) - 0.02, z + (s - 1) * 0.004] as Point,
+        dir: normalise([(s - 1) * 0.05 + (hash(seed, s, 1) - 0.5) * 0.06, 1, -0.06 + (hash(seed, s, 2) - 0.5) * 0.06]),
+        incense: FRESH + (hash(seed, s, 3) - 0.5) * 0.012,
+      }));
+      const offering: Offering = { lit: now, sticks, tip: new THREE.Vector3(), drawn: 0 };
+      offerings[k] = offering;
+      drawOffering(k, offering, 0);
+      offered.visible = true;
+    },
     update(time, camera) {
+      now = time;
       const away = Math.hypot(camera.x - CENSER.x, camera.z - CENSER.z);
       const shown = away < SMOKE_SEEN;
       puffs.visible = shown;
@@ -1154,8 +1345,18 @@ export function createGateCenser(options: GateCenserOptions): GateCenser {
       clock.value = time % CLOCK_WRAP;
       lights();
 
+      // The offerings burn down: drawn again each frame while their tips flare, then whenever they are a millimetre
+      // shorter, until they are out. (A clock that has gone back starts them again.)
+      offerings.forEach((offering, k) => {
+        if (!offering) return;
+        if (time < offering.lit) offering.lit = time;
+        const age = Math.min(BURN, time - offering.lit);
+        if (offering.drawn >= BURN && age >= BURN) return;
+        if (age < 30 || age >= BURN || (age - offering.drawn) * (FRESH / BURN) > 0.001 || age < offering.drawn) drawOffering(k, offering, age);
+      });
+
       // The puffs, drawn farthest first, so that each lies over those behind it.
-      for (let p = 0; p < SMOKE.puffs; p++) {
+      for (let p = 0; p < ALL_PUFFS; p++) {
         placePuff(p, time);
         distances[p] = Math.hypot(camera.x - centres[p * 3], camera.y - centres[p * 3 + 1], camera.z - centres[p * 3 + 2]);
       }
@@ -1167,7 +1368,7 @@ export function createGateCenser(options: GateCenserOptions): GateCenser {
         upward.crossVectors(toCamera, right);
         const size = sizes[p];
         // A puff the camera is in or right against would cover the view in a blur: it thins away as the camera nears.
-        const near = smooth(0.3, 0.3 + size * 1.6, distances[p]);
+        const near = size > 0 ? smooth(0.3, 0.3 + size * 1.6, distances[p]) : 0;
         const spin = spins[p];
         const c = Math.cos(spin);
         const s = Math.sin(spin);
@@ -1196,7 +1397,23 @@ export function createGateCenser(options: GateCenserOptions): GateCenser {
       if (threads.visible) {
         const blow = 0.3 + 0.7 * gust(CENSER.x, CENSER.z, time);
         for (let t = 0; t < threadCount; t++) {
-          const tip = bundles[t].tip;
+          let tip: THREE.Vector3;
+          let strength = 1;
+          if (t < bundles.length) {
+            tip = bundles[t].tip;
+          } else {
+            const offering = offerings[t - bundles.length];
+            const age = offering ? time - offering.lit : -1;
+            if (!offering || age < 0 || age >= BURN) {
+              // No sticks here burning: the thread is drawn as nothing.
+              threadPositions.fill(0, t * THREAD.points * 6, (t + 1) * THREAD.points * 6);
+              threadFade.fill(0, t * THREAD.points * 2, (t + 1) * THREAD.points * 2);
+              continue;
+            }
+            tip = offering.tip;
+            // It rises as the tips catch, thicker while the incense is fresh, and thins away as they go out.
+            strength = smooth(0, 1.5, age) * (1 + 0.6 * Math.exp(-age / 20)) * (1 - smooth(BURN - 12, BURN, age));
+          }
           const phase = t * 2.39;
           let previousX = tip.x;
           let previousY = tip.y;
@@ -1220,7 +1437,7 @@ export function createGateCenser(options: GateCenserOptions): GateCenser {
             const half = 0.003 + 0.03 * along ** 1.4;
             const a = (t * THREAD.points + k) * 2;
             threadPositions.set([x - right.x * half, y - right.y * half, z - right.z * half, x + right.x * half, y + right.y * half, z + right.z * half], a * 3);
-            const fade = 0.5 * smooth(0, 0.06, along) * (1 - along) ** 1.4 * (1 - smooth(THREADS_SEEN * 0.5, THREADS_SEEN, away));
+            const fade = strength * 0.5 * smooth(0, 0.06, along) * (1 - along) ** 1.4 * (1 - smooth(THREADS_SEEN * 0.5, THREADS_SEEN, away));
             threadFade[a] = fade;
             threadFade[a + 1] = fade;
             previousX = x;
@@ -1238,6 +1455,7 @@ export function createGateCenser(options: GateCenserOptions): GateCenser {
       patterns?.dispose();
       incense.geometry.dispose();
       incenseMaterial.dispose();
+      offeringGeometry.dispose();
       puffGeometry.dispose();
       puffMaterial.dispose();
       threadGeometry.dispose();

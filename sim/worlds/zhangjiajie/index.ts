@@ -133,8 +133,9 @@ const createWorld: WorldFactory = () => {
     // turn back from 85% of it, about 2,040 m out, near the rim (2,080 m) and well outside the
     // spawn, which is 1,700 m from the centre.
     bounds: { center: [0, 0], radius: 2400, ceiling: CEILING },
-    // The visit starts on foot at the gate on the plateau behind the viewpoint (see gate.ts).
-    walk: createWalk(),
+    // The visit starts on foot at the gate on the plateau behind the viewpoint (see gate.ts). Incense offered at its
+    // censer is lit by the gate's scene, once it is built.
+    walk: createWalk(() => gate?.lightIncense()),
     bookmarks: [
       {
         name: "photo",

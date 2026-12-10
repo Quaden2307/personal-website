@@ -291,7 +291,8 @@ export function onStone(x: number, z: number, margin: number): boolean {
  * middle (x, z) in the gate's frame. It stands on an octagonal stone plinth of two steps, which the walker can climb:
  * each `apothem` from the middle to the middle of a side, with a side facing each way along and across the plaza, and
  * its top `top` above the plaza. The bronze reaches `reach` out from the middle (its lip, and the handles standing on
- * it), and its rim and the top of its handles are `rim` and `top` above the plaza.
+ * it), and its rim and the top of its handles are `rim` and `top` above the plaza. The prompt to offer incense there
+ * hangs `prompt` above the plaza over its middle, clear above the handles.
  */
 export const CENSER = {
   x: 0,
@@ -303,6 +304,7 @@ export const CENSER = {
   reach: 0.72,
   rim: 1.31,
   top: 1.66,
+  prompt: 2.15,
 } as const;
 
 /**
@@ -798,8 +800,12 @@ export function wallTopAt(x: number, z: number): number | null {
   return top;
 }
 
-/** The walk from the plaza to the plane (see WalkToPlane). */
-export function createWalk(): WalkToPlane {
+/**
+ * The walk from the plaza to the plane (see WalkToPlane), for the simulator. `offer` plants three lit sticks in the censer's ash when the
+ * walker offers incense there (the censer is drawn by gateCenser.ts, which this file cannot reach); left out, an
+ * offering plants nothing, as for checks that load this file alone.
+ */
+export function createWalk(offer: () => void = () => {}): WalkToPlane {
   return {
     start: { position: worldPoint(START.x, PLAZA.y, START.z), heading: HEADING },
     floor(x, z) {
@@ -838,6 +844,13 @@ export function createWalk(): WalkToPlane {
     voices: PEOPLE.flatMap((person) =>
       person.says ? [{ ...person.says, head: worldPoint(person.x, feetOf(person) + PERSON_HEAD_TOP * person.size, person.z) }] : [],
     ),
+    // The censer, where the walker may plant three lit sticks of their own.
+    incense: {
+      prompt: worldPoint(CENSER.x, PLAZA.y + CENSER.prompt, CENSER.z),
+      light() {
+        offer();
+      },
+    },
     // In the passage the walker, the plane and whatever flies through take its gold light as the people there do:
     // between its walls and under its roof, beyond which (in the air beside or above the mountain) is the open sky.
     light(x, y, z, out) {
