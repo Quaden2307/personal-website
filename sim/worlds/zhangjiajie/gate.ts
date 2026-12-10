@@ -221,6 +221,23 @@ export const CHESS_ALONG: readonly [number, number] = (() => {
   return [(black.x - red.x) / length, (black.z - red.z) / length];
 })();
 
+/**
+ * A street seller's handcart near the foot of the stairs, as at any scenic spot in China (gateCart.ts): candied
+ * hawthorns on sticks stuck in a bundle of straw on a pole, and sweet potatoes roasting in an oil drum. Its middle on
+ * the plaza; `facing`, the way its front faces, a heading as a person's, toward the way from the start and the booth;
+ * and how far it reaches, metres: `back` behind its middle and `handles` ahead along it, to the left of its front, and
+ * `half` either side, out to its wheels' hubs; the top of its straw pole is `top` above the plaza.
+ */
+export const CART = { x: 17.2, z: 99.5, facing: (3 * Math.PI) / 4, back: 0.8, handles: 1.55, half: 0.6, top: 1.95 } as const;
+/** Along the cart toward its handles, and toward its front: unit directions in the gate's frame. */
+export const CART_ALONG: readonly [number, number] = [-Math.cos(CART.facing), Math.sin(CART.facing)];
+export const CART_FRONT: readonly [number, number] = [-Math.sin(CART.facing), -Math.cos(CART.facing)];
+/** A point `along` the cart toward its handles and `front` toward its front from its middle, in the gate's frame. */
+export const onCartFrame = (along: number, front: number): { x: number; z: number } => ({
+  x: CART.x + CART_ALONG[0] * along + CART_FRONT[0] * front,
+  z: CART.z + CART_ALONG[1] * along + CART_FRONT[1] * front,
+});
+
 /** How high the booth's walls stand above the plaza, and a pavilion's columns above its base, metres. */
 export const BOOTH_HEIGHT = 2.95;
 export const PAVILION_HEIGHT = 2.45;
@@ -423,6 +440,15 @@ export function censerPlinth(x: number, z: number): number {
 /** Whether (x, z) in the gate's frame lies within `margin` of the censer's bronze, taken as round. */
 export function onCenser(x: number, z: number, margin: number): boolean {
   return Math.hypot(x - CENSER.x, z - CENSER.z) < CENSER.reach + margin;
+}
+
+/** Whether (x, z) in the gate's frame is on the seller's cart (CART), or within `margin` metres of it. */
+export function onCart(x: number, z: number, margin: number): boolean {
+  const dx = x - CART.x;
+  const dz = z - CART.z;
+  const along = dx * CART_ALONG[0] + dz * CART_ALONG[1];
+  const front = dx * CART_FRONT[0] + dz * CART_FRONT[1];
+  return along > -CART.back - margin && along < CART.handles + margin && Math.abs(front) < CART.half + margin;
 }
 
 /**
@@ -663,6 +689,22 @@ export const PEOPLE: readonly Person[] = [
     colour: [0.3, 0.42, 0.32],
     says: { lines: ["Move the horse!", "I'd push the cannon."], reach: 4, after: 3.2 },
   },
+  // The seller at the handcart near the foot of the stairs (CART), by the drum of sweet potatoes at its back, calling
+  // out to whoever comes by; and a child who has stopped at its front to look up at the candied hawthorns.
+  {
+    ...onCartFrame(-0.95, 1.15),
+    facing: CART.facing,
+    size: 0.97,
+    colour: [0.42, 0.2, 0.14],
+    says: { lines: ["Tanghulu! Sweet and sour!", "Hot roast sweet potatoes!"], reach: 5 },
+  },
+  {
+    ...onCartFrame(0.45, 1.2),
+    facing: CART.facing + Math.PI,
+    size: 0.72,
+    colour: [0.9, 0.5, 0.15],
+    says: { lines: ["Can I have one? Please?"], reach: 3, after: 1.2 },
+  },
 ];
 
 /** Height of a person's feet in the gate's frame: what they stand on, and in the booth its floor. */
@@ -783,7 +825,7 @@ function onBoard(x: number, z: number): boolean {
 
 /**
  * What stands at (x, z) in the gate's frame, where the walker may not stand on the floor: null for nothing,
- * Infinity for something too tall to get on top of (the booth, the stone, the censer, a pavilion's column), or else the height of the
+ * Infinity for something too tall to get on top of (the booth, the stone, the censer, the cart, a pavilion's column), or else the height of the
  * top of what stands there, the highest where two meet: a pavilion's table, the chess board on one, a stone lantern, a person's head.
  * Each is taken out of the floor a little wider than it is (the walker's own half-width is the walking code's
  * affair), and its top is taken to be level across all of that: the walker, half a metre across at the feet,
@@ -793,6 +835,7 @@ function standing(x: number, z: number): number | null {
   if (Math.abs(x - BOOTH.x) < BOOTH.halfWidth + 0.35 && Math.abs(z - BOOTH.z) < BOOTH.halfDepth + 0.35) return Infinity;
   if (onStone(x, z, 0.35)) return Infinity;
   if (onCenser(x, z, 0.12)) return Infinity;
+  if (onCart(x, z, 0.12)) return Infinity;
   let top: number | null = null;
   const reach = (height: number) => {
     if (top === null || height > top) top = height;
@@ -902,6 +945,27 @@ function censerSolids(): SolidBox[] {
   const half = 0.48;
   const foot = PLAZA.y + CENSER.steps[CENSER.steps.length - 1].top;
   return [0, Math.PI / 4].map((turn) => ({ x, y: 0, z, heading: HEADING + turn, min: [-half, foot, -half], max: [half, PLAZA.y + CENSER.rim, half] }));
+}
+
+/**
+ * The seller's cart as boxes for the walk's camera: its bed with the wheels either side, and the drum on it, from and
+ * to the given distances along the cart toward its handles and toward its front. They are kept inside the cart's own
+ * outline far enough that the camera's margin round them stays clear of the walker's head where the walker comes
+ * nearest (as with the censer's). Its handles and its pole are too slight to matter.
+ */
+function cartSolids(): SolidBox[] {
+  const [x, z] = toWorld(CART.x, CART.z);
+  // A box's -Z is the way it faces and its +X is to the right of that: toward the cart's front is -Z, and along it
+  // toward its handles, to the left of its front, is -X.
+  const box = (along0: number, along1: number, front0: number, front1: number, low: number, high: number): SolidBox => ({
+    x,
+    y: 0,
+    z,
+    heading: HEADING + CART.facing,
+    min: [-along1, PLAZA.y + low, -front1],
+    max: [-along0, PLAZA.y + high, -front0],
+  });
+  return [box(-0.64, 0.52, -0.44, 0.44, 0, 0.72), box(-0.6, -0.2, -0.22, 0.22, 0.72, 1.16)];
 }
 
 /** The top of the wall beside the stairs at z in the gate's frame, under its balustrade: a little above the line of the steps' edges, and level beside the landing. */
@@ -1027,7 +1091,7 @@ export function createWalk(offer: () => void = () => {}, around: (x: number, z: 
     takeoff: { position: worldPoint(0, FLOOR.y + TAKEOFF.height, TAKEOFF.z), heading: HEADING, speed: 45 },
     // High in the opening, so that from the plaza the camera turns up as far as it will and the arch's crown is in the view.
     landmark: worldPoint(0, FLOOR.y + LANDMARK_HEIGHT, 0),
-    // The booth's walls and its roof, the pavilions' roofs, the stone and the censer: what the view could be shut inside,
+    // The booth's walls and its roof, the pavilions' roofs, the stone, the censer and the cart: what the view could be shut inside,
     // or see through. Columns, stone lanterns and balustrades are too slight to matter, and the mountain is in the
     // collision field.
     solids: [
@@ -1036,6 +1100,7 @@ export function createWalk(offer: () => void = () => {}, around: (x: number, z: 
       ...PAVILION_ROOFS.flatMap(roofSolids),
       stoneSolid(),
       ...censerSolids(),
+      ...cartSolids(),
     ],
     top(x, z) {
       const [lx, lz] = toLocal(x, z);

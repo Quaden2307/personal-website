@@ -391,7 +391,7 @@ export interface GateParts {
 }
 
 /** Collects shadows drawn flat on the ground under things too slim for the sun's own coarse shadows: each corner says how dark the shadow is there, 0 (none) to 1. */
-class ShadowBuilder {
+export class ShadowBuilder {
   private readonly positions: number[] = [];
   private readonly shades: number[] = [];
   private readonly indices: number[] = [];
@@ -479,7 +479,7 @@ function castShadow(shadows: ShadowBuilder, light: GateLight, x: number, z: numb
  * over it: round, `radius` round, or a box whose length runs along `along` (a unit vector on the ground), `half`
  * either side of its middle, and `depth` either side across that.
  */
-type Caster = { x: number; z: number; low: number; high: number } & ({ radius: number } | { along: readonly [number, number]; half: number; depth: number });
+export type Caster = { x: number; z: number; low: number; high: number } & ({ radius: number } | { along: readonly [number, number]; half: number; depth: number });
 
 /** How far apart groundShadow works out the shade on the ground, metres. */
 const SHADOW_STEP = 0.03;
@@ -507,7 +507,7 @@ function hull(points: readonly (readonly [number, number])[]): [number, number][
  * higher the caster. `keep` (0 to 1) takes it out where something else already shades the ground. The sheet lies
  * `lift` over the ground: under small things, less than they stand tall.
  */
-function groundShadow(shadows: ShadowBuilder, light: GateLight, ground: number, casters: readonly Caster[], keep: (x: number, z: number) => number = () => 1, lift = SHADOW_LIFT): void {
+export function groundShadow(shadows: ShadowBuilder, light: GateLight, ground: number, casters: readonly Caster[], keep: (x: number, z: number) => number = () => 1, lift = SHADOW_LIFT): void {
   const level = Math.hypot(light.x, light.z);
   if (level < 1e-4 || light.y < 0.05 || casters.length === 0) return;
   // Where on the ground the shadow of a point a metre up falls, from under it.

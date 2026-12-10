@@ -6,9 +6,10 @@ import { sunlightAt } from "../../flight/lighting";
 import { stillPose, type EmoteTrack } from "../../walk/emotes";
 import { FIGURE } from "../../walk/figure";
 import type { PaperPlane } from "../../walk/paperPlane";
-import { BOOTH, CENTRE, feetOf, FLOOR, gust, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, STAIRS, stairHeight, STOOL, toLocal, toWorld, WIND } from "./gate";
+import { BOOTH, CART, CENTRE, feetOf, FLOOR, gust, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, STAIRS, stairHeight, STOOL, toLocal, toWorld, WIND } from "./gate";
 import { createGateBells } from "./gateBells";
 import { butterfliesSeen, createButterflies } from "./gateButterflies";
+import { buildCart, createCartSigns } from "./gateCart";
 import { createGateCenser } from "./gateCenser";
 import { createGateChess } from "./gateChess";
 import { createGateFalls } from "./gateFalls";
@@ -70,6 +71,8 @@ const CONTACT = 0.42;
 
 /** Past this distance from the gate the people are too small to see and are not drawn, metres. */
 const PEOPLE_SEEN = 700;
+/** Past this distance from the seller's cart, metres, it is too small to see and is not drawn. */
+const CART_SEEN = 400;
 /**
  * The camera draws nothing nearer than its near plane, so someone it passes closer to than that would show cut
  * open. They shrink away to nothing instead. The plane's corners are the farthest of it from the camera: someone
@@ -235,6 +238,24 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   drawn.visible = options.castShadow;
   group.add(drawn);
   owned.push(built.shadows, drawnMaterial);
+
+  // The street seller's handcart near the foot of the stairs: its wood, steel, straw and fruit drawn as the gate's
+  // timber is, its painted board and card, and its shadow drawn on the paving as the stools' are (gateCart.ts). It is
+  // far too small for the sun's coarse shadows, so it casts none of those.
+  const cartBuilt = buildCart(light);
+  const cart = new THREE.Group();
+  cart.name = "gate-cart";
+  const cartBody = new THREE.Mesh(cartBuilt.timber, materials.timber);
+  cartBody.name = "gate-cart-body";
+  cartBody.receiveShadow = true;
+  const cartShadow = new THREE.Mesh(cartBuilt.shadows, drawnMaterial);
+  cartShadow.name = "gate-cart-shadow";
+  cartShadow.renderOrder = 1;
+  cartShadow.visible = options.castShadow;
+  const cartSigns = createCartSigns();
+  cart.add(cartBody, cartShadow, cartSigns.signs);
+  group.add(cart);
+  owned.push(cartBuilt.timber, cartBuilt.shadows, cartSigns);
 
   // The sign over the booth's window, leaning out a little as such boards do.
   const sign = createSign();
@@ -626,6 +647,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     lanterns.update(time);
     undergrowth?.update(camera);
     people.visible = Math.hypot(cameraX, cameraZ - 60) < PEOPLE_SEEN;
+    cart.visible = Math.hypot(cameraX - CART.x, cameraZ - CART.z) < CART_SEEN;
     if (!people.visible) {
       life.update(time, cameraX, cameraZ, null);
       monkeys.update(time, cameraX, cameraZ, null);
