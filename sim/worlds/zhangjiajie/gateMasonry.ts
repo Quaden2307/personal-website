@@ -12,8 +12,6 @@ import {
   LANTERNS,
   LANTERN_CAP,
   LANTERN_HALF,
-  PAPER_LANTERN,
-  PAPER_LANTERNS,
   PAVILIONS,
   PAVILION_BASE,
   PAVILION_FRAME,
@@ -823,6 +821,16 @@ function column(timber: Builder, x: number, z: number, y0: number, y1: number, r
   );
 }
 
+/**
+ * One red paper lantern hung from the origin, finished as the timber is (createTimberMaterial), for the lanterns that
+ * swing in the breeze under the eaves of the booth and the pavilions (gateLanterns.ts).
+ */
+export function paperLanternGeometry(): THREE.BufferGeometry {
+  const lantern = new Builder(plainTimber(ROUGH.lacquer));
+  paperLantern(lantern, 0, 0, 0);
+  return lantern.build();
+}
+
 /** A red paper lantern hung from (x, y, z): a round body that glows, gilded caps, a cord above and a tassel below. */
 function paperLantern(timber: Builder, x: number, y: number, z: number): void {
   const body: [number, number][] = [
@@ -1013,8 +1021,8 @@ function buildBooth(parts: GateParts): void {
   for (const side of [-1, 1]) timber.box(x - hw + wall, ceiling - 0.14, z + side * 1.2 - 0.06, x + hw - wall, ceiling, z + side * 1.2 + 0.06, LACQUER_DARK, { top: false, bottom: true, indoors: INDOORS });
 
   roof(parts, BOOTH_ROOF);
-  // A lantern under the eave either side of the window, and one in the room, over the seller.
-  for (const lantern of PAPER_LANTERNS) paperLantern(timber, lantern.x, BOOTH_ROOF.eave - PAPER_LANTERN.hang, lantern.z);
+  // A lantern in the room, over the seller, out of the wind. The two under the eave either side of the window swing
+  // in the breeze, so they are drawn apart from the masonry (gateLanterns.ts, from paperLanternGeometry).
   paperLantern(timber, x + 0.5, ceiling, z);
 }
 

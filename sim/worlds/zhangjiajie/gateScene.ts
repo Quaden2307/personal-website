@@ -10,6 +10,7 @@ import { BOOTH, CENTRE, feetOf, FLOOR, gust, HEADING, PAVILIONS, PEOPLE, PERSON_
 import { butterfliesSeen, createButterflies } from "./gateButterflies";
 import { createGateCenser } from "./gateCenser";
 import { createGateFalls } from "./gateFalls";
+import { createGateLanterns } from "./gateLanterns";
 import { createGateLife, joined as joinedGeometry, painted } from "./gateLife";
 import { createGateMonkeys, type GatePlane } from "./gateMonkeys";
 import { createGateStone } from "./gateStone";
@@ -27,8 +28,8 @@ import type { SceneLight } from "./materials";
  * (gateStone.ts), the people, and the ribbons on the balustrades, the birds in the air and the pigeons on
  * the plaza (gateLife.ts), the waterfall on the cliff left of the stairs (gateFalls.ts), the shrubs on the
  * banks beside the stairs (gateUndergrowth.ts), the butterflies over them (gateButterflies.ts), and the
- * bronze incense burner on the plaza and its smoke (gateCenser.ts; its plinth is part of the masonry), and the
- * monkeys on the balustrades (gateMonkeys.ts).
+ * bronze incense burner on the plaza and its smoke (gateCenser.ts; its plinth is part of the masonry), the
+ * monkeys on the balustrades (gateMonkeys.ts), and the paper lanterns that swing under the eaves (gateLanterns.ts).
  * The mountain, its arch and the forested slope are baked with the rest of the scenery
  * (tools/worldgen/lib/gate.mjs).
  *
@@ -199,6 +200,10 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     group.add(mesh);
     owned.push(built[part]);
   }
+  // The paper lanterns under the eaves of the booth and the pavilions, which swing in the breeze.
+  const lanterns = createGateLanterns(materials.timber);
+  group.add(lanterns.mesh);
+  owned.push(lanterns);
 
   // The shadows of the lantern posts and the pavilions' columns, drawn on the paving (see gateMasonry.ts).
   const shadeTint = uniform(new THREE.Color(0.42, 0.46, 0.56));
@@ -573,6 +578,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     const cameraY = camera.position.y;
     falls.update(time, { x: cameraX, y: cameraY, z: cameraZ });
     censer.update(time, { x: cameraX, y: cameraY, z: cameraZ });
+    lanterns.update(time);
     undergrowth?.update(camera);
     people.visible = Math.hypot(cameraX, cameraZ - 60) < PEOPLE_SEEN;
     if (!people.visible) {

@@ -218,9 +218,31 @@ export const PAVILION_ROOFS: readonly Roof[] = PAVILIONS.map((p) => ({
 /**
  * A red paper lantern hangs under the booth's eave either side of its window: where, in the gate's frame. Each
  * hangs from `hang` below the eave; its body is `radius` wide, and its lower cap is `drop` below where it hangs.
+ * They swing in the breeze (gateLanterns.ts), their lower caps out to `swing` metres from under their hooks.
  */
 export const PAPER_LANTERNS: readonly { x: number; z: number }[] = [-1, 1].map((side) => ({ x: BOOTH.x - BOOTH.halfWidth - 0.72, z: BOOTH.z + side * 2.25 }));
-export const PAPER_LANTERN = { hang: 0.1, drop: 0.65, radius: 0.175 } as const;
+export const PAPER_LANTERN = { hang: 0.1, drop: 0.65, radius: 0.175, swing: 0.2 } as const;
+/** The pavilions' lanterns hang this far in from each corner of their eaves, along both edges, metres, just under the rafters there. */
+const CORNER_LANTERN_IN = 0.35;
+/**
+ * Where every paper lantern hangs from, in the gate's frame with heights in world metres: the booth's two, and one
+ * under each corner of each pavilion's roof, where its eaves curl up.
+ */
+export const HUNG_LANTERNS: readonly { x: number; y: number; z: number }[] = [
+  ...PAPER_LANTERNS.map((lantern) => ({ x: lantern.x, y: BOOTH_ROOF.eave - PAPER_LANTERN.hang, z: lantern.z })),
+  ...PAVILION_ROOFS.flatMap((roof) =>
+    [
+      [-1, -1],
+      [1, -1],
+      [-1, 1],
+      [1, 1],
+    ].map(([sx, sz]) => {
+      const x = roof.x + sx * (roof.halfX - CORNER_LANTERN_IN);
+      const z = roof.z + sz * (roof.halfZ - CORNER_LANTERN_IN);
+      return { x, y: (roofUnderside(roof, x, z) ?? roof.eave) - 0.02, z };
+    }),
+  ),
+];
 
 /**
  * Stone lanterns, each on a post about as tall as a person: pairs along the way across the plaza to the
@@ -602,8 +624,8 @@ function roofUnderside(roof: Roof, x: number, z: number): number | null {
 
 /**
  * The clear height over the plaza or a pavilion's base at (x, z) in the gate's frame, or over the top of what
- * stands there (`topAt`), where something built hangs over it: the booth's eaves and the paper lanterns under
- * them, a pavilion's eaves, its beams and the rafters inside them. Null under the open sky (see
+ * stands there (`topAt`), where something built hangs over it: the booth's eaves, the paper lanterns under them
+ * and the pavilions', a pavilion's eaves, its beams and the rafters inside them. Null under the open sky (see
  * WalkToPlane.headroom). The arch is far too high to count.
  */
 export function headroomAt(x: number, z: number): number | null {
@@ -612,8 +634,9 @@ export function headroomAt(x: number, z: number): number | null {
     if (height !== null && height < lowest) lowest = height;
   };
   under(roofUnderside(BOOTH_ROOF, x, z));
-  for (const lantern of PAPER_LANTERNS) {
-    if (Math.hypot(x - lantern.x, z - lantern.z) < PAPER_LANTERN.radius) under(BOOTH_ROOF.eave - PAPER_LANTERN.hang - PAPER_LANTERN.drop);
+  // Under a paper lantern, wherever the wind has it.
+  for (const lantern of HUNG_LANTERNS) {
+    if (Math.hypot(x - lantern.x, z - lantern.z) < PAPER_LANTERN.radius + PAPER_LANTERN.swing) under(lantern.y - PAPER_LANTERN.drop);
   }
   PAVILIONS.forEach((p, i) => {
     under(roofUnderside(PAVILION_ROOFS[i], x, z));
