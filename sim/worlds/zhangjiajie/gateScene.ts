@@ -7,6 +7,7 @@ import { stillPose, type EmoteTrack } from "../../walk/emotes";
 import { FIGURE } from "../../walk/figure";
 import { BOOTH, CENTRE, feetOf, FLOOR, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, STAIRS, stairHeight, toLocal, toWorld } from "./gate";
 import { butterfliesSeen, createButterflies } from "./gateButterflies";
+import { createGateCenser } from "./gateCenser";
 import { createGateFalls } from "./gateFalls";
 import { createGateLife } from "./gateLife";
 import { createGateStone } from "./gateStone";
@@ -21,7 +22,8 @@ import type { SceneLight } from "./materials";
  * are drawn with in gateMaterials.ts), the sign over the booth's window, the inscribed stone on the plaza
  * (gateStone.ts), the people, and the ribbons on the balustrades, the birds in the air and the pigeons on
  * the plaza (gateLife.ts), the waterfall on the cliff left of the stairs (gateFalls.ts), the shrubs on the
- * banks beside the stairs (gateUndergrowth.ts), and the butterflies over them (gateButterflies.ts).
+ * banks beside the stairs (gateUndergrowth.ts), the butterflies over them (gateButterflies.ts), and the
+ * bronze incense burner on the plaza and its smoke (gateCenser.ts; its plinth is part of the masonry).
  * The mountain, its arch and the forested slope are baked with the rest of the scenery
  * (tools/worldgen/lib/gate.mjs).
  *
@@ -217,6 +219,19 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   group.add(butterflies.mesh);
   owned.push(butterflies);
   offerStudy("gate life", "hidden", [butterflies.material]);
+  // --- The censer on the plaza and its smoke (made after the butterflies, so that its random numbers move nothing before it) ---
+  const censer = createGateCenser({
+    castShadow: options.castShadow,
+    sky: options.sky,
+    sun: options.sky.uniforms.sunDirection.value,
+    light: options.sun,
+    toLight: options.toLight,
+    ambient: options.ambient,
+    random: options.random,
+  });
+  group.add(censer.group);
+  owned.push(censer);
+  offerStudy("gate stonework", "flat", [censer.bronze]);
   const flutter = (time: number, cameraX: number, cameraZ: number, feet: { x: number; y: number; z: number } | null) => {
     butterflies.mesh.visible = butterfliesSeen(cameraX, cameraZ);
     if (butterflies.mesh.visible) butterflies.update(time, feet);
@@ -341,6 +356,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     const [cameraX, cameraZ] = toLocal(camera.position.x, camera.position.z);
     const cameraY = camera.position.y;
     falls.update(time, { x: cameraX, y: cameraY, z: cameraZ });
+    censer.update(time, { x: cameraX, y: cameraY, z: cameraZ });
     undergrowth?.update(camera);
     people.visible = Math.hypot(cameraX, cameraZ - 60) < PEOPLE_SEEN;
     if (!people.visible) {

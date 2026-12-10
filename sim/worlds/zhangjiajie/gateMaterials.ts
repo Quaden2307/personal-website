@@ -183,20 +183,17 @@ const COS = Math.cos(HEADING);
 const SIN = Math.sin(HEADING);
 
 /**
- * The sky as smooth stone and glazed tiles show it at a glancing view: looking across the plaza toward
- * the arch, the paving shines with the bright sky seen through it. `gloss` is how much of a mirror the
- * surface is, 0 to 1.
- *
- * What the surface would mirror is the sky's colour in the mirrored direction, unless the mountain
- * stands in the way: a ray that crosses the mountain's front or its back counts only if it passes
- * through the arch's opening there. (The mountain is far too large and too near for the sun and the sky
- * round it to be mirrored in the plaza otherwise: they show only up the middle, through the arch.)
+ * What a surface at the point being drawn mirrors, looking from the camera: the mirrored direction (`away`, in the
+ * world), how head on the surface is seen (`facing`, the cosine), and how much of the open sky lies that way: `seen`,
+ * less where the mountain stands in the way, and `clear`, less where the forest and the far ridges stand low over the
+ * ground. A ray that crosses the mountain's front or its back counts only if it passes through the arch's opening
+ * there. (The mountain is far too large and too near for the sun and the sky round it to be mirrored on the plaza
+ * otherwise: they show only up the middle, through the arch.) The point is taken in the gate's frame, as the mesh
+ * being drawn must give it.
  */
-function skyShine(sky: Sky, gloss: FloatNode | number): Vec3Node {
+export function mirrorView(): { away: Vec3Node; facing: FloatNode; seen: FloatNode; clear: FloatNode } {
   const toSurface = positionWorld.sub(cameraPosition).normalize();
   const facing = clamp(dot(toSurface.negate(), normalWorldGeometry), 0, 1);
-  // Schlick's Fresnel for stone or glaze: a few percent head on, nearly all at a glancing view.
-  const mirrored = pow(facing.oneMinus(), 5).mul(0.96).add(0.04);
   const away = reflect(toSurface, normalWorldGeometry).normalize();
   // The mirrored ray in the gate's frame, from the point being drawn.
   const from = positionLocal;
@@ -231,6 +228,18 @@ function skyShine(sky: Sky, gloss: FloatNode | number): Vec3Node {
   const seen = through(PASSAGE.south).mul(through(PASSAGE.north));
   // Low over the ground the forest and the far ridges stand in the way.
   const clear = smoothstep(0.02, 0.16, away.y);
+  return { away, facing, seen, clear };
+}
+
+/**
+ * The sky as smooth stone and glazed tiles show it at a glancing view: looking across the plaza toward
+ * the arch, the paving shines with the bright sky seen through it (see mirrorView). `gloss` is how much of
+ * a mirror the surface is, 0 to 1.
+ */
+function skyShine(sky: Sky, gloss: FloatNode | number): Vec3Node {
+  const { away, facing, seen, clear } = mirrorView();
+  // Schlick's Fresnel for stone or glaze: a few percent head on, nearly all at a glancing view.
+  const mirrored = pow(facing.oneMinus(), 5).mul(0.96).add(0.04);
   return sky.color(away).mul(mirrored).mul(seen).mul(clear).mul(gloss);
 }
 

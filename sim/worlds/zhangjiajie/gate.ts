@@ -85,6 +85,42 @@ export function passageInside(z: number): number {
   return (1 - smooth(PASSAGE.south - 6, PASSAGE.south + 14, z)) * smooth(PASSAGE.north - 10, PASSAGE.north + 6, z);
 }
 
+/**
+ * How far outside the arch's opening a point of one of its mouths lies, metres, 0 inside: (x, y) across the
+ * mouth in the gate's frame and the world's height. The walls rise straight for PASSAGE.wall metres and the arch
+ * over them is taken as half an ellipse PASSAGE.top tall, which is near enough for anything that fades over a few
+ * metres at its edge: the sun's shafts (gateGlow.ts) and the smoke lit by the sun through it (gateCenser.ts).
+ */
+export function outsideOpening(x: number, y: number): number {
+  const up = y - FLOOR.y;
+  const across = Math.max(0, Math.abs(x) - PASSAGE.halfWidth);
+  if (up < 0) return Math.hypot(across, up);
+  if (up <= PASSAGE.wall) return across;
+  const u = x / PASSAGE.halfWidth;
+  const v = (up - PASSAGE.wall) / PASSAGE.top;
+  const r = Math.hypot(u, v);
+  return r <= 1 ? 0 : ((r - 1) * Math.hypot(u * PASSAGE.halfWidth, v * PASSAGE.top)) / r;
+}
+
+/** The way the wind blows, in the gate's frame (across it, and toward the plaza): out of the arch and down the stairs, a little across them. A unit vector. */
+export const WIND: readonly [number, number] = [Math.sin(0.4), Math.cos(0.4)];
+
+/**
+ * How hard the wind blows at (x, z) in the gate's frame at `time` (the sim's clock, seconds), 0 (still) to 1: gusts
+ * some ninety metres apart cross the gate at seven metres a second, their fronts bent, with quicker flurries in them.
+ * The ribbons on the balustrades work out the same in their shader (gateLife.ts, with a flurry of their own each), so
+ * the censer's smoke (gateCenser.ts) bends in the gusts that lift them. Their clock starts again every 200π seconds,
+ * and so does this one.
+ */
+export function gust(x: number, z: number, time: number): number {
+  const clock = time % (200 * Math.PI);
+  const downwind = x * WIND[0] + z * WIND[1];
+  const across = x * WIND[1] - z * WIND[0];
+  const front = Math.sin(clock * 0.5 - downwind * 0.07 + Math.sin(across * 0.045 + clock * 0.11) * 1.6);
+  const flurry = Math.sin(clock * 1.7 - downwind * 0.35) * 0.5 + 0.5;
+  return smooth(-0.6, 0.9, front) * (flurry * 0.35 + 0.65);
+}
+
 /** The paved floor at the top of the stairs and through the arch: its height and its edges. Flat, so the plane stands level on it. */
 export const FLOOR = { y: 362, halfWidth: 10, north: -24, south: 44 } as const;
 
@@ -247,6 +283,50 @@ export function onStone(x: number, z: number, margin: number): boolean {
   const u = Math.abs(across) / (STONE.halfWidth + margin);
   const v = Math.abs(out) / (STONE.halfDepth + margin);
   return u ** STONE.round + v ** STONE.round < 1;
+}
+
+/**
+ * A bronze incense burner on the axis, midway across the plaza between the second and third pairs of stone lanterns,
+ * as a temple sets one on the way up to its hall for visitors to plant their sticks in (gateCenser.ts draws it). Its
+ * middle (x, z) in the gate's frame. It stands on an octagonal stone plinth of two steps, which the walker can climb:
+ * each `apothem` from the middle to the middle of a side, with a side facing each way along and across the plaza, and
+ * its top `top` above the plaza. The bronze reaches `reach` out from the middle (its lip, and the handles standing on
+ * it), and its rim and the top of its handles are `rim` and `top` above the plaza.
+ */
+export const CENSER = {
+  x: 0,
+  z: PLAZA.north + 28,
+  steps: [
+    { apothem: 1.5, top: 0.15 },
+    { apothem: 1.2, top: 0.3 },
+  ],
+  reach: 0.72,
+  rim: 1.31,
+  top: 1.66,
+} as const;
+
+/**
+ * How far out from the censer's middle (x, z) in the gate's frame lies as its octagonal plinth measures: the distance
+ * from the middle to the middle of a side of the octagon, with a side facing each way along and across the plaza,
+ * whose outline passes through the point.
+ */
+export function censerOut(x: number, z: number): number {
+  const dx = Math.abs(x - CENSER.x);
+  const dz = Math.abs(z - CENSER.z);
+  return Math.max(dx, dz, (dx + dz) * Math.SQRT1_2);
+}
+
+/** Height of the top of the censer's plinth above the plaza at (x, z) in the gate's frame: 0 off it. */
+export function censerPlinth(x: number, z: number): number {
+  const out = censerOut(x, z);
+  let top = 0;
+  for (const step of CENSER.steps) if (out <= step.apothem) top = step.top;
+  return top;
+}
+
+/** Whether (x, z) in the gate's frame lies within `margin` of the censer's bronze, taken as round. */
+export function onCenser(x: number, z: number, margin: number): boolean {
+  return Math.hypot(x - CENSER.x, z - CENSER.z) < CENSER.reach + margin;
 }
 
 /**
@@ -487,10 +567,10 @@ export function treadAt(z: number): number {
   return PLAZA.y + FLIGHT_RISE + steps(Math.min(d - FLIGHT_RUN - STAIRS.landing, FLIGHT_RUN));
 }
 
-/** Height of the plaza's top at (x, z) in the gate's frame: its paving, or a pavilion's base. */
+/** Height of the plaza's top at (x, z) in the gate's frame: its paving, a pavilion's base, or a step of the censer's plinth. */
 function plazaHeight(x: number, z: number): number {
   const reach = (p: (typeof PAVILIONS)[number]) => p.half + PAVILION_BASE.margin;
-  return PLAZA.y + (PAVILIONS.some((p) => Math.abs(x - p.x) <= reach(p) && Math.abs(z - p.z) <= reach(p)) ? PAVILION_BASE.height : 0);
+  return PLAZA.y + (PAVILIONS.some((p) => Math.abs(x - p.x) <= reach(p) && Math.abs(z - p.z) <= reach(p)) ? PAVILION_BASE.height : 0) + censerPlinth(x, z);
 }
 
 /** Height of a roof's tiles over (x, z) in the gate's frame, or null beyond its eaves. */
@@ -541,7 +621,7 @@ export function headroomAt(x: number, z: number): number | null {
   return lowest === Infinity ? null : lowest - (topAt(x, z) ?? plazaHeight(x, z));
 }
 
-/** Height of what a person stands on at (x, z) in the gate's frame: the plaza, a pavilion's base, a step, the floor. */
+/** Height of what a person stands on at (x, z) in the gate's frame: the plaza, a pavilion's base or the censer's plinth, a step, the floor. */
 export function standingAt(x: number, z: number): number {
   return z >= PLAZA.north ? plazaHeight(x, z) : z <= FLOOR.south ? FLOOR.y : treadAt(z);
 }
@@ -559,7 +639,7 @@ function onPlane(x: number, z: number): boolean {
 
 /**
  * What stands at (x, z) in the gate's frame, where the walker may not stand on the floor: null for nothing,
- * Infinity for something too tall to get on top of (the booth, the stone, a pavilion's column), or else the height of the
+ * Infinity for something too tall to get on top of (the booth, the stone, the censer, a pavilion's column), or else the height of the
  * top of what stands there, the highest where two meet: a pavilion's table, a stone lantern, a person's head.
  * Each is taken out of the floor a little wider than it is (the walker's own half-width is the walking code's
  * affair), and its top is taken to be level across all of that: the walker, half a metre across at the feet,
@@ -568,6 +648,7 @@ function onPlane(x: number, z: number): boolean {
 function standing(x: number, z: number): number | null {
   if (Math.abs(x - BOOTH.x) < BOOTH.halfWidth + 0.35 && Math.abs(z - BOOTH.z) < BOOTH.halfDepth + 0.35) return Infinity;
   if (onStone(x, z, 0.35)) return Infinity;
+  if (onCenser(x, z, 0.12)) return Infinity;
   let top: number | null = null;
   const reach = (height: number) => {
     if (top === null || height > top) top = height;
@@ -654,6 +735,22 @@ function stoneSolid(): SolidBox {
   return { x, y: 0, z, heading: HEADING + STONE.facing, min: [-half[0], PLAZA.y, -half[1]], max: [half[0], PLAZA.y + STONE.height, half[1]] };
 }
 
+/**
+ * The censer's bronze as boxes for the walk's camera: one square with the plaza and one turned by an eighth of a turn,
+ * from the plinth's top to the rim, together an octagon a little inside its round body. The camera keeps a margin
+ * round each (CLEAR_OF_BOX in sim/walk/camera.ts), which comes out to about as far as the walker's head can come.
+ */
+function censerSolids(): SolidBox[] {
+  const [x, z] = toWorld(CENSER.x, CENSER.z);
+  // The walker's middle keeps their radius, 0.3 m, farther off than `standing` lets the floor come, less a couple of
+  // centimetres where the round bronze shows between the points round their feet that the walk looks at: 1.12 m from
+  // the censer's middle at the nearest. Each square's margin reaches 0.78 m out to its sides and 1.10 m to its
+  // corners, so their head is never in it, where the camera would be pulled right in to it.
+  const half = 0.48;
+  const foot = PLAZA.y + CENSER.steps[CENSER.steps.length - 1].top;
+  return [0, Math.PI / 4].map((turn) => ({ x, y: 0, z, heading: HEADING + turn, min: [-half, foot, -half], max: [half, PLAZA.y + CENSER.rim, half] }));
+}
+
 /** The top of the wall beside the stairs at z in the gate's frame, under its balustrade: a little above the line of the steps' edges, and level beside the landing. */
 function stairWallTop(z: number): number {
   const pitch = STAIRS.rise / STAIRS.run;
@@ -714,13 +811,15 @@ export function createWalk(): WalkToPlane {
     takeoff: { position: worldPoint(0, FLOOR.y + TAKEOFF.height, TAKEOFF.z), heading: HEADING, speed: 45 },
     // High in the opening, so that from the plaza the camera turns up as far as it will and the arch's crown is in the view.
     landmark: worldPoint(0, FLOOR.y + LANDMARK_HEIGHT, 0),
-    // The booth's walls and its roof, the pavilions' roofs and the stone: what the view could be shut inside, or see
-    // through. Columns, stone lanterns and balustrades are too slight to matter, and the mountain is in the collision field.
+    // The booth's walls and its roof, the pavilions' roofs, the stone and the censer: what the view could be shut inside,
+    // or see through. Columns, stone lanterns and balustrades are too slight to matter, and the mountain is in the
+    // collision field.
     solids: [
       solid(BOOTH.x - BOOTH.halfWidth, PLAZA.y, BOOTH.z - BOOTH.halfDepth, BOOTH.x + BOOTH.halfWidth, PLAZA.y + BOOTH_HEIGHT, BOOTH.z + BOOTH.halfDepth),
       ...roofSolids(BOOTH_ROOF),
       ...PAVILION_ROOFS.flatMap(roofSolids),
       stoneSolid(),
+      ...censerSolids(),
     ],
     top(x, z) {
       const [lx, lz] = toLocal(x, z);

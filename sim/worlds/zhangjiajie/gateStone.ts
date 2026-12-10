@@ -22,10 +22,10 @@ import { bumpNormal } from "./materials";
  */
 
 type FloatNode = THREE.Node<"float">;
-type Stroke = readonly (readonly [x: number, y: number, width: number])[];
+export type Stroke = readonly (readonly [x: number, y: number, width: number])[];
 
 /** 天: strokes as runs of points [x, y, width pressed] in a box one character wide, y down. */
-const TIAN: readonly Stroke[] = [
+export const TIAN: readonly Stroke[] = [
   // The short top stroke: the brush's tip in at the upper left, pressed, drawn along rising a little, pressed down into the end.
   [[0.292, 0.205, 0.016], [0.31, 0.224, 0.07], [0.345, 0.226, 0.05], [0.5, 0.215, 0.045], [0.645, 0.201, 0.047], [0.682, 0.199, 0.058], [0.708, 0.21, 0.074], [0.712, 0.226, 0.05], [0.7, 0.233, 0.02]],
   // The long stroke across.
@@ -37,7 +37,7 @@ const TIAN: readonly Stroke[] = [
 ];
 
 /** 门, the same way. */
-const MEN: readonly Stroke[] = [
+export const MEN: readonly Stroke[] = [
   // The dot at the top left.
   [[0.19, 0.068, 0.02], [0.215, 0.094, 0.056], [0.252, 0.142, 0.08], [0.27, 0.18, 0.07], [0.262, 0.2, 0.036]],
   // The upright on the left, ending round.
@@ -98,7 +98,7 @@ function catmull(a: readonly number[], b: readonly number[], c: readonly number[
 }
 
 /** Presses the brush along a stroke, `size` pixels to a character, its box's top left at (x0, y0). */
-function brush(context: CanvasRenderingContext2D, stroke: Stroke, x0: number, y0: number, size: number): void {
+export function brush(context: CanvasRenderingContext2D, stroke: Stroke, x0: number, y0: number, size: number): void {
   const dab = (x: number, y: number, w: number) => {
     context.beginPath();
     context.ellipse(x0 + x * size, y0 + y * size, Math.max(0.3, w * size * BRUSH.long), Math.max(0.3, w * size * BRUSH.short), BRUSH.lean, 0, Math.PI * 2);
@@ -121,7 +121,7 @@ function brush(context: CanvasRenderingContext2D, stroke: Stroke, x0: number, y0
 }
 
 /** Blurs one channel of an image in place: a box `radius` pixels each way, three times over, which comes close to a Gaussian. */
-function blurChannel(data: Uint8ClampedArray, width: number, height: number, channel: number, radius: number): void {
+export function blurChannel(data: Uint8ClampedArray, width: number, height: number, channel: number, radius: number): void {
   const values = new Float32Array(width * height);
   for (let i = 0; i < values.length; i++) values[i] = data[i * 4 + channel];
   const scratch = new Float32Array(values.length);

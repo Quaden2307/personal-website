@@ -2,7 +2,7 @@ import * as THREE from "three/webgpu";
 import { Fn, If, dot, exp, float, max, min, uniform, vec3 } from "three/tsl";
 import type { ViewRay } from "../../atmosphere/fog";
 import type { StudyVariants } from "../../core/types";
-import { CENTRE, FLOOR, HEADING, PASSAGE, ROCK_UNDER, toLocal } from "./gate";
+import { CENTRE, FLOOR, HEADING, PASSAGE, ROCK_UNDER, outsideOpening, toLocal } from "./gate";
 
 type Vec3Node = THREE.Node<"vec3">;
 
@@ -45,22 +45,6 @@ const SHAFTS_BEAMS_IN = 10;
 
 /** The light of the shafts at their brightest, linear RGB: the glow's gold, a little paler, as sunlight through thin haze is. */
 export const SHAFT_COLOUR = [1.5, 0.95, 0.42] as const;
-
-/**
- * How far outside the arch's opening a point of one of its mouths lies, metres, 0 inside: (x, y) across the
- * mouth in the gate's frame and the world's height. The walls rise straight for PASSAGE.wall metres and the arch
- * over them is taken as half an ellipse PASSAGE.top tall, which is near enough for a fade over SHAFTS_MARGIN.
- */
-function outsideOpening(x: number, y: number): number {
-  const up = y - FLOOR.y;
-  const across = Math.max(0, Math.abs(x) - PASSAGE.halfWidth);
-  if (up < 0) return Math.hypot(across, up);
-  if (up <= PASSAGE.wall) return across;
-  const u = x / PASSAGE.halfWidth;
-  const v = (up - PASSAGE.wall) / PASSAGE.top;
-  const r = Math.hypot(u, v);
-  return r <= 1 ? 0 : (r - 1) * Math.hypot(u * PASSAGE.halfWidth, v * PASSAGE.top) / r;
-}
 
 /** The glow, as createGateGlow gives it: the light for the fog, and a switch for the frame study. */
 export interface GateGlow {

@@ -4,6 +4,7 @@ import {
   BOOTH,
   BOOTH_HEIGHT,
   BOOTH_ROOF,
+  CENSER,
   EAVE_BOARD,
   FLIGHT_RISE,
   FLIGHT_RUN,
@@ -1199,6 +1200,39 @@ function buildLantern(parts: GateParts, shadows: ShadowBuilder, light: GateLight
   walls.taper(x, z, y + LANTERN_CAP.ridge, LANTERN_CAP.knob, y + LANTERN_CAP.tip, 0, GRANITE_PALE);
 }
 
+/** How far in each step of the censer's plinth is bevelled along its top edges, metres. */
+const PLINTH_BEVEL = 0.03;
+
+/**
+ * The censer's plinth (CENSER in gate.ts): two steps of granite, each an octagon with a side facing each way along
+ * and across the plaza and its top edges bevelled, the upper standing on the lower. The bronze is gateCenser.ts's.
+ */
+function buildCenserPlinth(parts: GateParts): void {
+  const { walls } = parts;
+  // A corner of an octagon `apothem` from its middle to the middle of each side, at height y: the corners lie an
+  // eighth of a turn apart, half of that either side of each side's middle.
+  const at = (apothem: number, k: number, y: number): Point => {
+    const angle = Math.PI / 8 + (k * Math.PI) / 4;
+    const out = apothem / Math.cos(Math.PI / 8);
+    return [CENSER.x + out * Math.cos(angle), y, CENSER.z + out * Math.sin(angle)];
+  };
+  let foot = PLAZA.y;
+  CENSER.steps.forEach((step, i) => {
+    const top = PLAZA.y + step.top;
+    const above = CENSER.steps[i + 1];
+    const inner = step.apothem - PLINTH_BEVEL;
+    for (let k = 0; k < 8; k++) {
+      // Its side, then the bevel along the top of it, each going round anticlockwise as seen from outside.
+      walls.quad(at(step.apothem, k + 1, foot), at(step.apothem, k, foot), at(step.apothem, k, top - PLINTH_BEVEL), at(step.apothem, k + 1, top - PLINTH_BEVEL), GRANITE);
+      walls.quad(at(step.apothem, k + 1, top - PLINTH_BEVEL), at(step.apothem, k, top - PLINTH_BEVEL), at(inner, k, top), at(inner, k + 1, top), GRANITE);
+      // Its top: a ring out from the foot of the step above, or, on the top step, the whole octagon.
+      if (above) walls.quad(at(inner, k + 1, top), at(inner, k, top), at(above.apothem, k, top), at(above.apothem, k + 1, top), GRANITE);
+      else walls.triangle([CENSER.x, top, CENSER.z], at(inner, k + 1, top), at(inner, k, top), GRANITE);
+    }
+    foot = top;
+  });
+}
+
 /** Builds everything, lit from `light`. `posts` are the balustrades' posts in their straight runs, for what is tied to them. */
 export function buildGate(light: GateLight): Record<keyof GateParts, THREE.BufferGeometry> & { shadows: THREE.BufferGeometry; triangles: number; posts: RailPost[] } {
   const parts: GateParts = {
@@ -1217,6 +1251,7 @@ export function buildGate(light: GateLight): Record<keyof GateParts, THREE.Buffe
   const shadows = new ShadowBuilder();
   PAVILIONS.forEach((pavilion, i) => buildPavilion(parts, shadows, light, pavilion.x, pavilion.z, pavilion.half, PAVILION_ROOFS[i]));
   for (const lantern of LANTERNS) buildLantern(parts, shadows, light, lantern.x, lantern.z);
+  buildCenserPlinth(parts);
   const triangles = Object.values(parts).reduce((sum, part) => sum + part.triangles, 0);
   return {
     paving: parts.paving.build(),
