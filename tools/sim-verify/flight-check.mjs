@@ -829,9 +829,10 @@ function walkAlong(state, route, way, arrived, eyes, { run = false, seconds = 12
 
 /**
  * Goes straight ahead on `heading` from (x, z) for `seconds`, with W held and the view looking that way, and
- * with Space held as well if `jump`. Checks every step that the walker is over the floor or on top of something
- * standing on it (only in a jump: walking never climbs onto one), on it or no higher than a jump carries them,
- * and under whatever roof is over them. Returns the state it ends in.
+ * with Space held as well if `jump`, among the walk's seats as the walk goes (stepAmongSeats: walking into one sits
+ * the walker on it). Checks every step that the walker is over the floor or on top of something standing on it
+ * (only in a jump, or sitting: walking never climbs onto one), on it or no higher than a jump carries them, and
+ * under whatever roof is over them. Returns the state it ends in.
  */
 function walkInto(route, [x, z], heading, seconds = 6, { run = true, jump = false } = {}) {
   const ground = walkingGround(route);
@@ -839,22 +840,27 @@ function walkInto(route, [x, z], heading, seconds = 6, { run = true, jump = fals
   expect(y !== null, `there is no floor at ${fmt(x)}, ${fmt(z)} to start from`);
   const state = createWalkState({ position: [x, y, z], heading });
   const input = walkInput({ forward: 1, view: heading, run, jump });
+  const seats = new Seats(route.seats ?? []);
   const steps = Math.round(seconds / STEP);
   for (let i = 0; i < steps; i++) {
-    stepWalk(state, input, ground, STEP, route.headroom);
+    stepAmongSeats(seats, state, input, ground, STEP, route.headroom, true);
     const under = ground(state.x, state.z);
     expect(under !== null, `the walker left the floor at ${fmt(state.x)}, ${fmt(state.z)}`);
     const feet = state.y - under;
     if (jump) {
       expect(feet > -1e-6 && feet < HIGHEST_FEET, `the walker's feet are ${fmt(feet, 2)} m above the floor at ${fmt(state.x)}, ${fmt(state.z)}`);
-    } else {
+    } else if (seats.seated === null) {
       expect(Math.abs(feet) < 1e-6, `the walker is ${fmt(feet, 2)} m off the floor at ${fmt(state.x)}, ${fmt(state.z)}`);
       expect(route.floor(state.x, state.z) !== null, `walking, the walker climbed onto something at ${fmt(state.x)}, ${fmt(state.z)}`);
+    } else {
+      // Sitting: on the seat's top, which the world gives as a top there.
+      expect(Math.abs(feet) < 0.03, `sitting, the walker is ${fmt(feet, 2)} m off the seat's top at ${fmt(state.x)}, ${fmt(state.z)}`);
     }
     const roof = route.headroom?.(state.x, state.z) ?? null;
     if (roof !== null) expect(state.y + WALK.height <= under + roof + 0.03, `the walker's head is ${fmt(state.y + WALK.height - under - roof, 2)} m up through the roof at ${fmt(state.x)}, ${fmt(state.z)}`);
   }
-  return state;
+  // The way they came, for going back: sitting, they face the way the seat does.
+  return Object.assign(state, { came: heading });
 }
 
 /**
@@ -1092,7 +1098,7 @@ check("On foot, the walker cannot leave the floor: running and jumping every way
     const y = ground(end.x, end.z);
     expect(y !== null && end.y >= y - 1e-6, `the walker ended off the floor at ${fmt(end.x)}, ${fmt(end.z)}`);
     const back = { ...end };
-    placeWalker(back, [end.x, y, end.z], end.heading + Math.PI);
+    placeWalker(back, [end.x, y, end.z], (end.came ?? end.heading) + Math.PI);
     for (let i = 0; i < 2 / STEP; i++) stepWalk(back, walkInput({ forward: 1, view: back.heading }), ground, STEP, route.headroom);
     expect(Math.hypot(back.x - end.x, back.z - end.z) > 2, `the walker is stuck at ${fmt(end.x)}, ${fmt(end.z)}: turned round, they got ${fmt(Math.hypot(back.x - end.x, back.z - end.z))} m in 2 s`);
   }
