@@ -17,6 +17,7 @@ import { createGateMonkeys, type GatePlane } from "./gateMonkeys";
 import { createGateStone } from "./gateStone";
 import { createGateUndergrowth } from "./gateUndergrowth";
 import { createTreeSway, type TreeSway } from "./gateBreeze";
+import { GateSweeper, SWEEPER_HAND, SweeperBroom, sweeperHatGeometry, sweptTo } from "./gateSweeper";
 import { GateVisitors } from "./gateVisitors";
 import { buildGate } from "./gateMasonry";
 import { createFigureMaterial, createGrain, createMultiplyMaterial, createPavingMaterial, createRoofMaterial, createStepsMaterial, createTimberMaterial, createWallMaterial, offerStudy } from "./gateMaterials";
@@ -30,8 +31,9 @@ import type { SceneLight } from "./materials";
  * the plaza (gateLife.ts), the waterfall on the cliff left of the stairs (gateFalls.ts), the shrubs on the
  * banks beside the stairs (gateUndergrowth.ts), the butterflies over them (gateButterflies.ts), and the
  * bronze incense burner on the plaza and its smoke (gateCenser.ts; its plinth is part of the masonry), the
- * monkeys on the balustrades (gateMonkeys.ts), the paper lanterns that swing under the eaves (gateLanterns.ts), and the
- * fallen leaves the breeze blows about the plaza and down the stairs (gateLeaves.ts).
+ * monkeys on the balustrades (gateMonkeys.ts), the paper lanterns that swing under the eaves (gateLanterns.ts), the
+ * fallen leaves the breeze blows about the plaza and down the stairs (gateLeaves.ts), and the sweeper who sweeps them
+ * up on the plaza (gateSweeper.ts).
  * The mountain, its arch and the forested slope are baked with the rest of the scenery
  * (tools/worldgen/lib/gate.mjs).
  *
@@ -40,7 +42,7 @@ import type { SceneLight } from "./materials";
  *
  * The people are the walker's kind (sim/walk/figure.ts): a cone, a ball and two black dots, each drawn
  * once for all of them: those who stand about the gate (gate.ts, PEOPLE), and the visitors who walk its
- * round, up the stairs and down again (gateVisitors.ts). They breathe, sway, blink and look about, the small ones bounce, and whoever
+ * round, up the stairs and down again (gateVisitors.ts), and the sweeper (gateSweeper.ts). They breathe, sway, blink and look about, the small ones bounce, and whoever
  * the camera's view passes close to turns their head to look. Near the walker they join in when the
  * walker waves, cheers or dances (Roblox's chat emotes, sim/walk/emotes.ts). Their shadows are drawn the way the
  * walker's is (sim/walk/walker.ts): the scenery's sun draws shadows too coarsely for someone a metre
@@ -123,6 +125,8 @@ const BODY_FOLLOWS = 0.35;
 const JOIN_REACH = 8;
 const JOIN_LAG = 0.25;
 const JOIN_TIME = 0.3;
+/** The sweeper's broom is drawn only from nearer than this, metres: farther off its pole is thinner than a pixel. */
+const BROOM_SEEN = 60;
 
 export interface GateSceneOptions {
   /** Whether the world's sun casts shadows. */
@@ -237,6 +241,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   // --- The ribbons, the birds and the pigeons --------------------------------------------------
   // The visitors who walk the round are drawn with the people (below); the pigeons keep off their way.
   const visitors = new GateVisitors();
+  const sweeper = new GateSweeper();
   const life = createGateLife({ posts: built.posts, toLight: options.toLight, sun: options.sun, random: options.random, shadeTint, offRound: (x, z) => visitors.offRound(x, z, 2.5) });
   group.add(life.group);
   owned.push(life);
@@ -272,8 +277,8 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   const monkeys = createGateMonkeys({ posts: built.posts, random: options.random, shadeTint });
   group.add(monkeys.group);
   owned.push(monkeys);
-  // --- Fallen leaves blown about the plaza and the stairs (they take no random numbers of the scene's) ---
-  const leaves = createGateLeaves();
+  // --- Fallen leaves blown about the plaza and the stairs (they take no random numbers of the scene's), and swept ---
+  const leaves = createGateLeaves(sweptTo);
   group.add(leaves.mesh);
   owned.push(leaves);
   offerStudy("gate life", "hidden", [leaves.material]);
@@ -283,9 +288,10 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   };
 
   // --- The people ------------------------------------------------------------------------------
-  // Those who stand about, then the visitors who walk the round.
+  // Those who stand about, then the visitors who walk the round, then the sweeper.
   const standing = PEOPLE.length;
-  const count = standing + visitors.count;
+  const sweeping = standing + visitors.count;
+  const count = sweeping + sweeper.count;
   const people = new THREE.Group();
   people.name = "gate-people";
   group.add(people);
@@ -303,7 +309,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   const eyeMaterial = new THREE.MeshBasicNodeMaterial({ color: EYES });
   const eyes = new THREE.InstancedMesh(eyeGeometry, eyeMaterial, count * 2);
   for (let i = 0; i < count; i++) {
-    const body = i < standing ? PEOPLE[i].colour : visitors.colour[i - standing];
+    const body = i < standing ? PEOPLE[i].colour : i < sweeping ? visitors.colour[i - standing] : sweeper.colour[i - sweeping];
     bodies.setColorAt(i, colour.setRGB(body[0], body[1], body[2]));
     heads.setColorAt(i, colour.setHex(HEADS[(i * 3) % HEADS.length]));
   }
@@ -323,6 +329,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     feet[i] = feetOf(person);
   });
   sizes.set(visitors.size, standing);
+  sizes.set(sweeper.size, sweeping);
 
   // Their shadows: a sheet for each on the ground at their feet, pointing away from the light.
   const high = Math.max(light.y, 0.12);
@@ -453,6 +460,21 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   }
   flagPole.visible = pennant.visible = visitors.guide >= 0;
   owned.push(capGeometry, flagPole.geometry, pennantGeometry, gearMaterial);
+  // The sweeper's straw hat, placed as their head is, and their broom, laid out each frame from where its twigs are
+  // and where the sweeper holds it (gateSweeper.ts).
+  const hat = new THREE.InstancedMesh(sweeperHatGeometry(painted, joinedGeometry), gearMaterial, 1);
+  hat.name = "gate-sweeper-hat";
+  hat.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  const broom = new SweeperBroom(gearMaterial);
+  for (const mesh of [hat, broom.mesh]) {
+    mesh.frustumCulled = false;
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    people.add(mesh);
+  }
+  owned.push(hat.geometry, broom);
+  const hand = new THREE.Vector3();
+  const broomTips = new THREE.Vector3();
   const poleTop = new THREE.Vector3();
   const poleUp = new THREE.Vector3();
   const flagTurn = new THREE.Quaternion();
@@ -641,33 +663,47 @@ export function createGateScene(options: GateSceneOptions): GateScene {
       sunlit.setX(i, visitors.sunlit[j]);
       placeShadow(i);
     }
+    // The sweeper sweeps on, and stops for a walker who comes near or for an emote they join in with.
+    sweeper.update(time, feetAt ? { x: feetAt[0], z: feetAt[1] } : null, joined[sweeping] > 0.5);
+    placeX[sweeping] = sweeper.x[0];
+    placeZ[sweeping] = sweeper.z[0];
+    facing[sweeping] = sweeper.facing[0];
+    feet[sweeping] = sweeper.y[0];
+    sunlit.setX(sweeping, sweeper.sunlit[0]);
+    placeShadow(sweeping);
     // The ribbons, the birds and the pigeons, which the walker, the visitors walking past, the walker's cat and the
     // paper planes put up; and the monkeys on the balustrades, which bound off from the walker and the planes and
     // watch the cat.
     const around = { cat: catNow(onFoot), planes: planesNow(onFoot) };
-    life.update(time, cameraX, cameraZ, visitorFeet, visitors.passers(), around);
+    const passers = visitors.passers();
+    const passing = sweeper.passing();
+    if (passing) passers.push(passing);
+    life.update(time, cameraX, cameraZ, visitorFeet, passers, around);
     monkeys.update(time, cameraX, cameraZ, visitorFeet, around);
-    // The fallen leaves, which the walker running through scatters.
-    leaves.update(time, { x: cameraX, z: cameraZ }, visitorFeet);
+    // The fallen leaves, which the walker running through scatters and the sweeper's broom pushes along.
+    leaves.update(time, { x: cameraX, z: cameraZ }, visitorFeet, sweeper.broom);
 
     for (let i = 0; i < count; i++) {
-      // Which visitor this is, from 0: less than 0 for those who stand about.
+      // Which visitor this is, from 0: less than 0 for those who stand about. The visitors and the sweeper move about,
+      // and say how they hold themselves; those who stand about do not.
       const j = i - standing;
+      const crowd = j < 0 ? null : i < sweeping ? visitors : sweeper;
+      const m = i < sweeping ? j : i - sweeping;
       const x = placeX[i];
       const z = placeZ[i];
       const own = sizes[i];
       const phase = i * 1.7;
       const small = own < 0.8;
       // How far into their walk a visitor is: walking, their body keeps to the way they go.
-      const walking = j >= 0 ? visitors.walking[j] : 0;
+      const walking = crowd ? crowd.walking[m] : 0;
       // Looking about: slowly from side to side. Whoever the view passes near looks at it instead.
-      const idle = j >= 0 ? visitors.look[j] : 0.5 * Math.sin(time * 0.45 + phase * 2.3) + 0.18 * Math.sin(time * 1.3 + phase);
+      const idle = crowd ? crowd.look[m] : 0.5 * Math.sin(time * 0.45 + phase * 2.3) + 0.18 * Math.sin(time * 1.3 + phase);
       const dx = lookX - x;
       const dz = lookZ - z;
       const off = Math.hypot(dx, dz);
       const range = i === 0 || i === standing - 1 ? STAFF_NOTICE : NOTICE;
       // Nobody turns to look at a walker who has jumped up onto their head: nothing there to turn to.
-      const noticed = (1 - smooth(range * 0.55, range, off)) * (1 - smooth(4, 9, Math.abs(lookY - feet[i] - 1))) * (onFoot ? smooth(0.3, 0.6, off) : 1) * (j >= 0 ? visitors.heed[j] : 1);
+      const noticed = (1 - smooth(range * 0.55, range, off)) * (1 - smooth(4, 9, Math.abs(lookY - feet[i] - 1))) * (onFoot ? smooth(0.3, 0.6, off) : 1) * (crowd ? crowd.heed[m] : 1);
       // In the air, someone the middle of the view rests on has nothing beside them to turn to: they look back at the camera.
       const back = onFoot ? 0 : 1 - smooth(MEETS_EYES, LOOKS_PAST, off);
       const toLook = clamp(wrap(Math.atan2(-(dx + (cameraX - lookX) * back), -(dz + (cameraZ - lookZ) * back)) - facing[i]), -MOST_TURN, MOST_TURN);
@@ -680,21 +716,21 @@ export function createGateScene(options: GateSceneOptions): GateScene {
       // Breathing: a little taller and thinner, then shorter and wider; harder for a visitor resting on the landing.
       // Swaying. The small ones bounce on their toes, a visitor's child only where the party stops. A visitor walking
       // bobs, rocks and squashes at each step instead (gateVisitors.ts).
-      const breath = Math.sin(time * 2.1 + phase) * (1 - held[i]) * (j >= 0 ? visitors.breath[j] * (1 - walking) : 1);
-      const squash = j >= 0 ? visitors.squash[j] : 0;
+      const breath = Math.sin(time * 2.1 + phase) * (1 - held[i]) * (crowd ? crowd.breath[m] * (1 - walking) : 1);
+      const squash = crowd ? crowd.squash[m] : 0;
       const tall = 1 + 0.022 * breath - squash;
       const wide = 1 - 0.011 * breath + squash / 2;
-      const hop = small ? 0.09 * Math.max(0, Math.sin(time * 3.3 + phase)) ** 2 * (1 - held[i]) * (j >= 0 ? visitors.bounce[j] : 1) : 0;
+      const hop = small ? 0.09 * Math.max(0, Math.sin(time * 3.3 + phase)) ** 2 * (1 - held[i]) * (crowd ? crowd.bounce[m] : 1) : 0;
       const sway = 0.035 * Math.sin(time * 0.9 + phase * 1.3) * (1 - walking);
-      const roll = j >= 0 ? visitors.roll[j] : 0;
-      const lean = j >= 0 ? visitors.lean[j] : 0;
-      const nod = j >= 0 ? visitors.nod[j] : 0;
+      const roll = crowd ? crowd.roll[m] : 0;
+      const lean = crowd ? crowd.lean[m] : 0;
+      const nod = crowd ? crowd.nod[m] : 0;
       // Joining in with the walker's wave, cheer or dance: near them, not under them, a beat behind.
       const near = feetAt !== null && Math.hypot(feetAt[0] - x, feetAt[1] - z) < JOIN_REACH;
       joined[i] += ((emotes && near && held[i] < 0.5 ? 1 : 0) - joined[i]) * joinSettle;
       const join = emotes && joined[i] > 0.001 ? emotes.poseAt(emotes.clock - JOIN_LAG * (1 + (i % 3)), joinPose, true) : stillPose(joinPose);
       const along = joined[i] * own;
-      const y = feet[i] + hop + (j >= 0 ? visitors.bob[j] : 0) + join.rise * along;
+      const y = feet[i] + hop + (crowd ? crowd.bob[m] : 0) + join.rise * along;
       // Out of the camera's way: down to nothing where it would cut them open.
       const there = smooth(Math.max(cut * DUCK_TO, own * INSIDE_TO), Math.max(cut * DUCK_FROM, own * INSIDE_FROM), Math.hypot(x - cameraX, feet[i] + 0.6 * own - cameraY, z - cameraZ));
       if (present.getX(i) !== there) {
@@ -707,7 +743,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
       const stretch = join.stretch * joined[i];
       matrix.compose(position.set(x, y, z), quaternion, scale.set(size * (wide - stretch / 2), size * (tall + stretch), size * (wide - stretch / 2)));
       bodies.setMatrixAt(i, matrix);
-      if (j >= 0 && j === visitors.guide) {
+      if (crowd === visitors && j === visitors.guide) {
         // The guide's flag: held up at their side, waved a little as they talk to the group.
         flagTurn.copy(quaternion).multiply(flagWave.setFromAxisAngle(flagAxis, -0.1 * (1 - walking) * Math.sin(time * 1.7)));
         flagPole.setMatrixAt(0, matrix.compose(position.set(x, y, z), flagTurn, scale.setScalar(size)));
@@ -717,6 +753,17 @@ export function createGateScene(options: GateSceneOptions): GateScene {
         // The guide's own going, which the pennant streams back from.
         const going = visitors.speed[j];
         flyPennant(time, size, -Math.sin(facing[i]) * going, -Math.cos(facing[i]) * going);
+      }
+      if (i === sweeping) {
+        // The broom, held against their right side as their body turns and bobs, its twigs where the sweeper has them
+        // (and drawn in toward their feet as they shrink out of the camera's way).
+        // Far off it is too thin to see, and not laid out.
+        broom.mesh.visible = Math.hypot(x - cameraX, z - cameraZ) < BROOM_SEEN;
+        if (broom.mesh.visible) {
+          hand.set(SWEEPER_HAND.x, SWEEPER_HAND.y, SWEEPER_HAND.z).multiplyScalar(size).applyQuaternion(quaternion).add(position);
+          broomTips.set(x + (sweeper.tips.x - x) * there, feet[i] + (sweeper.tips.y - feet[i]) * there, z + (sweeper.tips.z - z) * there);
+          broom.lay(broomTips, hand, sweeper.face, sweeper.drag, size, feet[i]);
+        }
       }
       // The head rides on the body as it sways.
       // A visitor's head tips with their body as they lean, by half as much again, and rocks with it a little less, as
@@ -728,7 +775,8 @@ export function createGateScene(options: GateSceneOptions): GateScene {
       headTurn.setFromEuler(headEuler.set(-nod - lean * 0.5 - join.headNod * joined[i], facing[i] + turned[i] + join.yaw * joined[i], roll * 0.6 - join.headRoll * joined[i]));
       matrix.compose(position.set(headX, headY, headZ), headTurn, scale.setScalar(size));
       heads.setMatrixAt(i, matrix);
-      if (j >= 0 && capOf[j] >= 0) caps.setMatrixAt(capOf[j], matrix);
+      if (crowd === visitors && capOf[j] >= 0) caps.setMatrixAt(capOf[j], matrix);
+      if (i === sweeping) hat.setMatrixAt(0, matrix);
       // The eyes: two dots pressed flat on the front of the head, which close for a moment every few seconds.
       const every = 3.1 + 2.6 * ((i * 0.618) % 1);
       const since = (time + phase * 1.9) % every;
@@ -747,6 +795,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     heads.instanceMatrix.needsUpdate = true;
     eyes.instanceMatrix.needsUpdate = true;
     caps.instanceMatrix.needsUpdate = true;
+    hat.instanceMatrix.needsUpdate = true;
     shadows.instanceMatrix.needsUpdate = true;
     sunlit.needsUpdate = true;
     if (ducked) present.needsUpdate = true;
@@ -774,6 +823,12 @@ export function createGateScene(options: GateSceneOptions): GateScene {
         return sunlightAt(collision, centre.set(x, point.y, z), options.toLight, 1, ceiling);
       });
       visitors.light(Float32Array.from(along));
+      // And over the corner the sweeper works.
+      const swept = sweeper.sunPoints().map((point) => {
+        const [x, z] = toWorld(point.x, point.z);
+        return sunlightAt(collision, centre.set(x, point.y, z), options.toLight, 1, ceiling);
+      });
+      sweeper.light(Float32Array.from(swept));
       life.shade(collision, ceiling);
       falls.shade(collision);
     },

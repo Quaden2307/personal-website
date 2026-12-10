@@ -392,7 +392,8 @@ export const PERSON_RADIUS = 0.3;
  */
 export const PERSON_HEAD_TOP = 1.25;
 
-const UNIFORM = [0.07, 0.16, 0.42] as const;
+/** The staff's dark blue: the ticket seller's, the plane's attendant's and the sweeper's on the plaza (gateSweeper.ts). */
+export const UNIFORM = [0.07, 0.16, 0.42] as const;
 const QUEUE_X = BOOTH.x - BOOTH.halfWidth - 1.3;
 /** The middle of the tread of step `step` (from 1) of flight `flight` (1 the lower, 2 the upper), z in the gate's frame. */
 const onStep = (flight: number, step: number) => PLAZA.north - (flight - 1) * (FLIGHT_RUN + STAIRS.landing) - (step - 0.5) * STAIRS.run;

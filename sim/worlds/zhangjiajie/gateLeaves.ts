@@ -33,6 +33,7 @@ import {
   standingAt,
   treadAt,
 } from "./gate";
+import type { Broom } from "./gateSweeper";
 
 type Vec3Node = THREE.Node<"vec3">;
 
@@ -102,6 +103,12 @@ const HIGH = 3.2;
  * AIR.settle: up to the knee or so, where on its own it would rise no more than a hand's breadth.
  */
 const KICK = { reach: 0.55, speed: 1.6, loft: 0.35, ease: 1.6 } as const;
+/**
+ * The sweeper's broom (gateSweeper.ts) pushes along what lies or drifts low within `reach` of the line of its twigs'
+ * tips (metres), while it moves faster than `speed` (m/s), at `push` times its own speed or a little more; now and then
+ * (`flip`, a share) one tumbles over as it goes.
+ */
+const SWEEP = { reach: 0.1, speed: 0.25, push: [1.05, 1.4], flip: 0.2 } as const;
 /** Farther than this from the plaza's middle the leaves are too small to see and are neither moved nor drawn, metres. */
 const SEEN_WITHIN = 260;
 /**
@@ -349,13 +356,19 @@ export interface GateLeaves {
   readonly material: THREE.Material;
   /**
    * Moves every leaf on to `time` (the sim's clock, seconds) and draws it there. `camera` is where the camera stands
-   * and `walker` where the walker's feet are, in the gate's frame, or null when nobody walks.
+   * and `walker` where the walker's feet are, in the gate's frame, or null when nobody walks; `broom` the sweeper's
+   * broom, if they are about.
    */
-  update(time: number, camera: { x: number; z: number }, walker: { x: number; y: number; z: number } | null): void;
+  update(time: number, camera: { x: number; z: number }, walker: { x: number; y: number; z: number } | null, broom?: Broom | null): void;
   dispose(): void;
 }
 
-export function createGateLeaves(): GateLeaves {
+/**
+ * The leaves, `swept` saying where a leaf lying at (x, z) when the leaves are laid out afresh at the clock's `time` has
+ * been swept to by then (its new x, or null if it has not; `r` from 0 to 1 spreads the row it is swept into), as the
+ * sweeper's work has gone (gateSweeper.ts, sweptTo).
+ */
+export function createGateLeaves(swept?: (x: number, z: number, time: number, r: number) => number | null): GateLeaves {
   const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.8, metalness: 0, side: THREE.DoubleSide });
   // A leaf turns every way as it tumbles: its light comes from the face it shows.
   material.normalNode = cross(dFdx(positionView), dFdy(positionView)).normalize() as Vec3Node;
@@ -421,8 +434,8 @@ export function createGateLeaves(): GateLeaves {
   // Where the camera stands: a leaf goes only out of its sight, or far enough off not to be seen going.
   const seen = { x: 0, z: 0 };
 
-  /** A leaf put back on the ground where it began, or set waiting at a shrub or a tree for a gust. */
-  function begin(i: number): void {
+  /** A leaf put back on the ground where it began at the clock's `time`, or set waiting at a shrub or a tree for a gust. */
+  function begin(i: number, time: number): void {
     rounds[i] = 0;
     const next = draw(i, 0);
     heading[i] = next() * Math.PI * 2;
@@ -438,6 +451,13 @@ export function createGateLeaves(): GateLeaves {
     if (i % 6 !== 5) {
       for (let tries = 0; tries < 12; tries++) {
         if (!firstPlace(next, from)) continue;
+        // Swept on along the plaza by the sweeper, if their broom has been there.
+        const moved = swept?.(from[0], from[2], time, draw(i, 7919)());
+        const lies = moved === null || moved === undefined ? null : lieAt(moved, from[2]);
+        if (lies !== null) {
+          from[0] = moved!;
+          from[1] = lies;
+        }
         px[i] = from[0];
         py[i] = under[i] = from[1];
         pz[i] = from[2];
@@ -485,8 +505,8 @@ export function createGateLeaves(): GateLeaves {
     faceUp[i] = Math.abs(half) % 2 === 0 ? 1 : 0;
   }
 
-  /** Moves leaf `i` on by `dt` seconds at `time`; `kick` is the walker's feet and their velocity, or null. */
-  function step(i: number, time: number, dt: number, kick: { x: number; y: number; z: number; vx: number; vz: number } | null): void {
+  /** Moves leaf `i` on by `dt` seconds at `time`; `kick` is the walker's feet and their velocity, or null, and `broom` the sweeper's broom pushing, or null. */
+  function step(i: number, time: number, dt: number, kick: { x: number; y: number; z: number; vx: number; vz: number } | null, broom: Broom | null): void {
     since[i] += dt;
     torn[i] += dt;
     const blow = gust(px[i], pz[i], time);
@@ -520,6 +540,23 @@ export function createGateLeaves(): GateLeaves {
       mode[i] = FLYING;
       since[i] = 0;
       lofted[i] = KICK.loft;
+    }
+    // The broom pushes along what lies or drifts low in front of its twigs, a little faster than it moves.
+    if (broom && py[i] < PLAZA.y + 0.12) {
+      const rx = px[i] - broom.x;
+      const rz = pz[i] - broom.z;
+      const across = rx * broom.alongZ - rz * broom.alongX;
+      if (Math.abs(across) < SWEEP.reach && Math.abs(rx * broom.alongX + rz * broom.alongZ) < broom.half + 0.03 && rx * broom.vx + rz * broom.vz > -0.03 * Math.hypot(broom.vx, broom.vz)) {
+        const next = draw(i, rounds[i] * 37 + Math.floor(time * 12) * 17);
+        const push = SWEEP.push[0] + (SWEEP.push[1] - SWEEP.push[0]) * next();
+        vx[i] = broom.vx * push + (next() - 0.5) * 0.3;
+        vz[i] = broom.vz * push + (next() - 0.5) * 0.3;
+        since[i] = 0;
+        if (mode[i] === LYING && next() < SWEEP.flip * dt * 10) {
+          vy[i] = 0.3 + 0.4 * next();
+          mode[i] = FLYING;
+        }
+      }
     }
     if (mode[i] === LYING) {
       // Still until the wind is enough to move it; then sliding at a share of the wind's speed, and now and then, in a
@@ -652,7 +689,7 @@ export function createGateLeaves(): GateLeaves {
   return {
     mesh,
     material,
-    update(time, camera, walker) {
+    update(time, camera, walker, broom) {
       mesh.visible = Math.hypot(camera.x - middle.x, camera.z - middle.z) < SEEN_WITHIN;
       if (!mesh.visible) {
         clock = null;
@@ -660,7 +697,7 @@ export function createGateLeaves(): GateLeaves {
       }
       // A jump of the clock, or the first frame: every leaf where it began.
       if (clock === null || time < clock || time - clock > 0.5) {
-        for (let i = 0; i < COUNT; i++) begin(i);
+        for (let i = 0; i < COUNT; i++) begin(i, time);
         drawn.fill(NaN);
         clock = time;
         walkerWas = null;
@@ -676,6 +713,8 @@ export function createGateLeaves(): GateLeaves {
       walkerWas = walker ? { x: walker.x, z: walker.z } : null;
       seen.x = camera.x;
       seen.z = camera.z;
+      // The broom only while it pushes along the ground, fast enough to move what it meets.
+      const pushing = broom && broom.down && Math.hypot(broom.vx, broom.vz) > SWEEP.speed ? broom : null;
       // In steps of at most a sixtieth of a second.
       const steps = Math.ceil(span * 60 - 1e-6);
       for (let s = 0; s < steps; s++) {
@@ -684,10 +723,11 @@ export function createGateLeaves(): GateLeaves {
         tick++;
         for (let i = 0; i < COUNT; i++) {
           // A leaf lying still waits only for a gust strong enough to move it, or to go, which a fifteenth of a second
-          // late is as good: it is looked at every fourth step, four steps' worth at once, unless the walker is near.
+          // late is as good: it is looked at every fourth step, four steps' worth at once, unless the walker or the
+          // broom is near.
           const still = mode[i] === LYING && vx[i] === 0 && vz[i] === 0;
-          if (still && ((tick + i) & 3) !== 0 && !(kick && Math.abs(px[i] - kick.x) < 2 && Math.abs(pz[i] - kick.z) < 2)) continue;
-          step(i, at, still ? dt * 4 : dt, kick);
+          if (still && ((tick + i) & 3) !== 0 && !(kick && Math.abs(px[i] - kick.x) < 2 && Math.abs(pz[i] - kick.z) < 2) && !(pushing && Math.abs(px[i] - pushing.x) < 1 && Math.abs(pz[i] - pushing.z) < 1)) continue;
+          step(i, at, still ? dt * 4 : dt, kick, pushing);
         }
       }
       let changed = false;
