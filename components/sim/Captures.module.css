@@ -1,0 +1,355 @@
+/*
+  Captures, as Roblox has them (components/sim/Captures.tsx): the capture button at the right of the view, the flash
+  as one is taken, the gallery on the pause menu and the viewer that shows one capture at a time. The colours are
+  the HUD's own (--ink, --soft, --line, --cream), set on its layer.
+*/
+
+/* Roblox's capture button, at the right of the view halfway down, dark and half see-through as its buttons over the
+   view are, with a camera; with a mouse and keys, its key in a corner, as Roblox's hotbar names the keys of its slots. */
+.button {
+  position: absolute;
+  top: 50%;
+  right: max(0.8rem, env(safe-area-inset-right));
+  display: grid;
+  place-items: center;
+  inline-size: 2.9rem;
+  block-size: 2.9rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background-color: rgba(31, 31, 31, 0.5);
+  color: #fff;
+  cursor: pointer;
+  transform: translateY(-50%);
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color 120ms ease-out,
+    transform 120ms ease-out;
+}
+
+.button:hover {
+  background-color: rgba(31, 31, 31, 0.72);
+}
+
+.button:active {
+  background-color: rgba(70, 70, 70, 0.72);
+  transform: translateY(-50%) scale(0.92);
+}
+
+.buttonIcon {
+  inline-size: 1.45rem;
+  block-size: 1.45rem;
+}
+
+.buttonKey {
+  position: absolute;
+  top: -0.2rem;
+  left: -0.2rem;
+  min-inline-size: 1.05rem;
+  block-size: 1.05rem;
+  padding: 0 0.2rem;
+  box-sizing: border-box;
+  border-radius: 4px;
+  background-color: rgba(0, 0, 0, 0.62);
+  color: #fff;
+  font: 700 0.68rem/1.05rem ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  text-align: center;
+}
+
+/* On a touch screen the button is a little bigger, for a thumb, and stands over the round buttons at the bottom right
+   (jump on foot, faster and slower in the air), under the notifications, which would otherwise slide in over it. */
+@media (hover: none) and (pointer: coarse) {
+  .button {
+    top: auto;
+    right: calc(max(1.5rem, env(safe-area-inset-right)) + 0.65rem);
+    bottom: calc(max(1.4rem, env(safe-area-inset-bottom)) + 10.8rem);
+    inline-size: 3.3rem;
+    block-size: 3.3rem;
+    transform: none;
+  }
+
+  .button:active {
+    transform: scale(0.92);
+  }
+
+  .buttonIcon {
+    inline-size: 1.6rem;
+    block-size: 1.6rem;
+  }
+
+  .buttonKey {
+    display: none;
+  }
+}
+
+/* The view goes white for a moment and fades back, as a camera's flash; much fainter for those who ask for less motion. */
+.flash {
+  position: absolute;
+  inset: 0;
+  background-color: #fff;
+  opacity: 0;
+  pointer-events: none;
+  animation: flash 450ms ease-out both;
+}
+
+@keyframes flash {
+  0% {
+    opacity: 0;
+  }
+
+  7% {
+    opacity: 0.82;
+  }
+
+  100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flash {
+    animation-name: flash-soft;
+  }
+}
+
+@keyframes flash-soft {
+  0% {
+    opacity: 0;
+  }
+
+  10% {
+    opacity: 0.25;
+  }
+
+  100% {
+    opacity: 0;
+  }
+}
+
+/* ----- The gallery on the pause menu ----------------------------------------------------------------------------- */
+
+.empty {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.35rem 0 0.2rem;
+  color: var(--soft);
+  font-size: 0.85rem;
+}
+
+.emptyIcon {
+  flex: none;
+  inline-size: 1.6rem;
+  block-size: 1.6rem;
+  opacity: 0.75;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.45rem;
+  margin: 0.45rem 0 0.2rem;
+  padding: 0;
+  list-style: none;
+}
+
+.tile {
+  display: block;
+  inline-size: 100%;
+  aspect-ratio: 16 / 10;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  overflow: hidden;
+  background-color: rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+  transition: border-color 120ms ease-out;
+}
+
+.tile:hover {
+  border-color: rgba(232, 238, 242, 0.55);
+}
+
+.tile img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
+/* ----- The viewer: one capture at a time over the whole view, as Roblox's carousel ------------------------------- */
+
+.viewer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  background-color: #06090c;
+  animation: viewer-in 160ms ease-out;
+}
+
+@keyframes viewer-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: max(0.7rem, env(safe-area-inset-top)) max(0.9rem, env(safe-area-inset-right)) 0.5rem max(0.9rem, env(safe-area-inset-left));
+}
+
+.back {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0.35rem 0.85rem 0.35rem 0.45rem;
+  border: 1px solid rgba(232, 238, 242, 0.24);
+  border-radius: 999px;
+  background-color: rgba(232, 238, 242, 0.08);
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.back:hover,
+.tool:hover,
+.arrow:not(:disabled):hover {
+  background-color: rgba(232, 238, 242, 0.17);
+}
+
+.where {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: baseline;
+  column-gap: 0.8rem;
+  color: var(--soft);
+  font-size: 0.85rem;
+  text-align: end;
+}
+
+.count {
+  font-variant-numeric: tabular-nums;
+}
+
+.stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 0;
+  padding: 0.25rem clamp(0.5rem, 5vw, 4.5rem);
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.image {
+  display: block;
+  inline-size: auto;
+  block-size: auto;
+  min-inline-size: 0;
+  min-block-size: 0;
+  max-inline-size: 100%;
+  max-block-size: 100%;
+  border-radius: 6px;
+  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.55);
+  animation: image-in 180ms ease-out;
+}
+
+@keyframes image-in {
+  from {
+    opacity: 0.4;
+  }
+}
+
+.arrow {
+  position: absolute;
+  top: 50%;
+  display: grid;
+  place-items: center;
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
+  padding: 0;
+  border: 1px solid rgba(232, 238, 242, 0.24);
+  border-radius: 50%;
+  background-color: rgba(13, 18, 23, 0.62);
+  color: inherit;
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+
+.arrow:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.newer {
+  left: max(0.6rem, env(safe-area-inset-left));
+}
+
+.older {
+  right: max(0.6rem, env(safe-area-inset-right));
+}
+
+.chevron {
+  inline-size: 1.3rem;
+  block-size: 1.3rem;
+}
+
+.tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  padding: 0.6rem max(0.9rem, env(safe-area-inset-right)) max(0.9rem, env(safe-area-inset-bottom)) max(0.9rem, env(safe-area-inset-left));
+}
+
+.tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.5rem 1rem;
+  border: 1px solid rgba(232, 238, 242, 0.24);
+  border-radius: 9px;
+  background-color: rgba(232, 238, 242, 0.08);
+  color: inherit;
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.toolIcon {
+  inline-size: 1.15rem;
+  block-size: 1.15rem;
+}
+
+.danger {
+  border-color: rgba(229, 72, 77, 0.85);
+  background-color: rgba(229, 72, 77, 0.22);
+}
+
+.danger:hover {
+  background-color: rgba(229, 72, 77, 0.38);
+}
+
+.ask,
+.note {
+  flex-basis: 100%;
+  text-align: center;
+}
+
+.note {
+  color: var(--soft);
+  font-size: 0.85rem;
+}

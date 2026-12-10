@@ -384,6 +384,13 @@ const PET_PROMPT_RAISE = 0.32;
  */
 const PET_FACING = Math.cos((100 * Math.PI) / 180);
 const PET_NOTICE = 1.5;
+/**
+ * A capture wins "Wish You Were Here" with the gate's opening (WalkToPlane.landmark) in the picture: in front of the
+ * camera, no nearer the picture's edges than this share of the way out from its middle, and no further off than
+ * this (m), from where the opening is still more than a hole in the cliff.
+ */
+const POSTCARD_FRAME = 0.9;
+const POSTCARD_FARTHEST = 400;
 /** A meow is heard at full strength within this far of the camera, and half as loud for each this much further (m). */
 const MEOW_NEAR = 4;
 const MEOW_FADE = 8;
@@ -552,6 +559,8 @@ export class WalkSession implements Pilot {
   private readonly aimRight = new Vector3();
   private readonly aimHead = new Vector3();
   private readonly promptSpot = new Vector3();
+  /** Where the gate's opening falls in a capture (`captured`). */
+  private readonly captureSight = new Vector3();
   private readonly aimScreen = { x: 0, y: 0 };
   private readonly bumped: PlaneVector = { x: 0, y: 0, z: 0 };
 
@@ -671,6 +680,25 @@ export class WalkSession implements Pilot {
   /** Every badge there is (sim/walk/badges.ts), won or not, as the pause menu lists them. */
   badgeList(): BadgeView[] {
     return this.badges.list();
+  }
+
+  /**
+   * The page is taking a capture of the view as it is now, on foot or in the air (Roblox's Captures): with the
+   * gate's opening in the picture, that wins "Wish You Were Here".
+   */
+  captured(): void {
+    const landmark = this.route.landmark;
+    if (!landmark) return;
+    const camera = this.sim.camera;
+    camera.updateMatrixWorld();
+    const sight = this.captureSight.set(landmark[0], landmark[1], landmark[2]);
+    if (sight.distanceTo(camera.position) > POSTCARD_FARTHEST) return;
+    // Into the camera's own frame, where it looks along -z, and then onto the picture, -1 to 1 across and up it.
+    sight.applyMatrix4(camera.matrixWorldInverse);
+    if (sight.z >= -camera.near) return;
+    sight.applyMatrix4(camera.projectionMatrix);
+    if (Math.abs(sight.x) > POSTCARD_FRAME || Math.abs(sight.y) > POSTCARD_FRAME) return;
+    this.badges.award("postcard");
   }
 
   /** What the walker wears (sim/walk/avatar.ts). */

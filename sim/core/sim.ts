@@ -172,6 +172,8 @@ export class Sim {
   private readonly studyViews: StudyView[] = [];
   /** How near the camera draws from as the world set it up (m), to put back after a view that draws from nearer. */
   private worldNear = 1;
+  /** Pictures of the view asked for (capture), taken as the next frame is drawn. */
+  private readonly captures: { type: string; quality: number; done: (image: Blob | null) => void }[] = [];
 
   private constructor(parts: SimParts) {
     this.host = parts.host;
@@ -447,10 +449,10 @@ export class Sim {
     this.markReady();
   }
 
-  /** A running simulation draws every frame. A paused one draws while something has just changed, and now and then after that. */
+  /** A running simulation draws every frame. A paused one draws while something has just changed, and now and then after that, and when a picture of it is asked for. */
   private shouldDraw(now: number): boolean {
     if (this.idling) return false;
-    if (!this.paused || this.holding) return true;
+    if (!this.paused || this.holding || this.captures.length > 0) return true;
     if (this.stale) {
       this.stale = false;
       this.settleUntil = now + SETTLE_TIME;
@@ -465,6 +467,33 @@ export class Sim {
     else this.renderer.render(this.scene, this.camera);
     this.drawCalls = this.renderer.info.render.drawCalls;
     this.triangles = this.renderer.info.render.triangles;
+    if (this.captures.length > 0) this.takeCaptures();
+  }
+
+  /**
+   * A picture of the view as the next frame draws it, as an image file (a JPEG unless asked otherwise), for the
+   * page's captures as Roblox takes them: what the page draws over the canvas, its buttons, bubbles and prompts, is
+   * not in it. That frame is drawn whether the simulation is running or paused. Null if the browser could not make
+   * the file, or the simulator is gone before the frame is drawn.
+   */
+  capture(type = "image/jpeg", quality = 0.92): Promise<Blob | null> {
+    if (this.disposed) return Promise.resolve(null);
+    return new Promise((done) => this.captures.push({ type, quality, done }));
+  }
+
+  /**
+   * Reads the canvas for the pictures asked for, straight after a frame is drawn and in the same task: a WebGPU
+   * canvas, and a WebGL one that does not keep its drawing buffer, is cleared once the browser has shown the frame.
+   * The browser copies the picture here and makes the file from the copy later.
+   */
+  private takeCaptures(): void {
+    for (const { type, quality, done } of this.captures.splice(0)) {
+      try {
+        this.canvas.toBlob(done, type, quality);
+      } catch {
+        done(null);
+      }
+    }
   }
 
   /**
@@ -669,6 +698,7 @@ export class Sim {
     if (this.disposed) return;
     this.disposed = true;
     this.markReady();
+    for (const { done } of this.captures.splice(0)) done(null);
     this.resizeObserver.disconnect();
     void this.renderer.setAnimationLoop(null);
     this.uninstallDebug?.();

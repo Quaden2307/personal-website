@@ -20,6 +20,7 @@ export const BADGES = [
   { id: "petcat", name: "Purrfect Friends", description: "Pet your cat when it sits down beside you." },
   { id: "fortune", name: "Good Fortune", description: "Find every red envelope hidden round the gate." },
   { id: "kite", name: "High Flyer", description: "Fly your kite twenty metres above your hand." },
+  { id: "postcard", name: "Wish You Were Here", description: "Take a capture with Heaven's Gate in the picture." },
   { id: "aboard", name: "Cleared for Takeoff", description: "Board the plane at the top of the stairs." },
   { id: "speedrun", name: "Speedrunner", description: "Board the plane within 20 seconds of setting off." },
   { id: "dragon", name: "Dragon Rider", description: "Fly the dragon." },

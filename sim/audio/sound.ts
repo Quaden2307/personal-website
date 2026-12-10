@@ -19,7 +19,8 @@
  * recording), their head knocking on the stone as it bounces and their body
  * thumping down. A red envelope found rings a quick run of bells going up,
  * over the rustle of its paper. The kite's reel clicks as its line runs off
- * or is wound in, and a tug on the line twangs it.
+ * or is wound in, and a tug on the line twangs it. A capture of the view
+ * clicks like a camera's shutter.
  * In the air the plane's engine follows the throttle and the
  * speed, every vehicle has the wind, rising with the airspeed, and rock
  * scrapes or crashes.
@@ -50,10 +51,10 @@ interface Voice {
  * walker's head and body striking the floor as they fall apart, how loud, 0 to 1; for "reel", the kite's line
  * running off its reel or onto it, how long it runs, 0 to 1 (a second and a half). The others take none.
  */
-export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper" | "light" | "bowl" | "meow" | "purr" | "oof" | "bonk" | "thump" | "find" | "reel" | "tug";
+export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper" | "light" | "bowl" | "meow" | "purr" | "oof" | "bonk" | "thump" | "find" | "reel" | "tug" | "shutter";
 
 /** The one-off sounds, for a script to go through. */
-export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper", "light", "bowl", "meow", "purr", "oof", "bonk", "thump", "find", "reel", "tug"];
+export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper", "light", "bowl", "meow", "purr", "oof", "bonk", "thump", "find", "reel", "tug", "shutter"];
 
 /** What the steady sounds should be doing, as the walk and the flight say each frame. */
 export interface SoundScene {
@@ -502,6 +503,26 @@ function playTug(voice: Voice): void {
   noiseBand(voice, voice.out, 1800, 1.2, 0.14, 0.002, 0.06, 0.08);
 }
 
+/**
+ * A capture of the view: a camera's shutter, as a phone plays it for a photo. The blades snap open with a sharp,
+ * bright click over the knock of the body, a quick metal rattle runs on, and they snap shut a little lower a
+ * fifteenth of a second later.
+ */
+function playShutter(voice: Voice): void {
+  // Open: a bright snap, a ring of the metal and the knock of the body round it.
+  noiseBand(voice, voice.out, 4200, 1.6, 0.42, 0.0005, 0.018, 0.03);
+  tone(voice, envelope(voice, voice.out, 0.05, 0.0005, 0.03), "sine", 2700, 2300, 0.02, 0.04);
+  noiseBand(voice, voice.out, 1100, 1.2, 0.4, 0.001, 0.035, 0.05);
+  // The blades running across.
+  const run: Voice = { ...voice, at: voice.at + 0.012 };
+  noiseBand(run, voice.out, 6200, 0.9, 0.05, 0.004, 0.05, 0.055);
+  // Shut: a little lower and fuller.
+  const shut: Voice = { ...voice, at: voice.at + 0.068 };
+  noiseBand(shut, voice.out, 3100, 1.4, 0.36, 0.0005, 0.022, 0.035);
+  noiseBand(shut, voice.out, 800, 1.1, 0.5, 0.001, 0.05, 0.07);
+  tone(shut, envelope(shut, voice.out, 0.06, 0.001, 0.05), "sine", 210, 160, 0.04, 0.07);
+}
+
 /** Plays a one-off sound. Returns whether it made one: a soft landing makes none. */
 function play(name: SoundName, voice: Voice, value: number): boolean {
   if (name === "land") return playLand(voice, value);
@@ -522,6 +543,7 @@ function play(name: SoundName, voice: Voice, value: number): boolean {
   else if (name === "find") playFind(voice);
   else if (name === "reel") playReel(voice, value);
   else if (name === "tug") playTug(voice);
+  else if (name === "shutter") playShutter(voice);
   else playCrash(voice, value);
   return true;
 }

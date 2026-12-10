@@ -1101,6 +1101,16 @@
   block-size: 48px;
 }
 
+/* A capture just taken, small, where a badge's medal goes. */
+.toastShot {
+  flex: none;
+  inline-size: 72px;
+  block-size: 45px;
+  border-radius: 3px;
+  object-fit: cover;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+
 .toastWords {
   display: flex;
   flex-direction: column;
@@ -1739,10 +1749,16 @@
     display: none;
   }
 
-  /* Above the round buttons at the bottom right: jump on foot, faster and slower in the air. */
+  /* Above the round buttons at the bottom right (jump on foot, faster and slower in the air) and the capture button
+     over them (Captures.module.css). */
   .toasts,
   .hud[data-hotbar] .toasts {
-    bottom: max(8%, calc(max(1.4rem, env(safe-area-inset-bottom)) + 10.8rem));
+    bottom: max(8%, calc(max(1.4rem, env(safe-area-inset-bottom)) + 14.9rem));
+  }
+
+  /* Short, so as not to reach the buttons at the top of a phone held sideways: where a capture is kept is on the pause menu. */
+  .toastWhere {
+    display: none;
   }
 
   /* On a touch screen Roblox puts the choices narrower, down in the bottom left corner where the thumbstick is, and

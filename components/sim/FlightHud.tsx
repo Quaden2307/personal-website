@@ -15,6 +15,7 @@ import type { TalkView } from "@/sim/walk/talk";
 import { CHAT_LONGEST } from "@/sim/walk/voices";
 import type { Avatar } from "@/sim/walk/avatar";
 import AvatarEditor from "./AvatarEditor";
+import { CaptureButton, CaptureFlash, CaptureList, CaptureViewer, useCaptures, type CaptureView } from "./Captures";
 import TuningPanel from "./TuningPanel";
 import styles from "./FlightHud.module.css";
 
@@ -87,6 +88,9 @@ function huntLine(hunt: { found: number; total: number } | null): string {
 
 /** The most badge notifications up at once, as Roblox has it: a fourth pushes the oldest off. */
 const MOST_TOASTS = 3;
+
+/** A notification at the bottom right: a badge won, or a capture just taken and kept. */
+type Toast = { key: number; badge: Badge } | { key: number; capture: CaptureView };
 
 /**
  * Every badge there is, on the pause menu: folded to a line that counts those won, and opened to list each, as an
@@ -429,9 +433,12 @@ function TalkChoices({
 /** Things on a card whose tops (or bottoms) lie within this of each other are on the same row (CSS pixels). */
 const SAME_ROW = 8;
 
-/** The card that is up (the avatar editor counts as one), or null. */
+/** The card that is up (the avatar editor and the captures' viewer, over the pause menu, count as one), or null. */
 function openCard(): HTMLElement | null {
-  return document.querySelector<HTMLElement>("[data-sim-start], [data-sim-pause], [data-sim-avatar]");
+  return (
+    document.querySelector<HTMLElement>("[data-sim-capture-viewer]") ??
+    document.querySelector<HTMLElement>("[data-sim-start], [data-sim-pause], [data-sim-avatar]")
+  );
 }
 
 /** The arrow keys in the avatar editor, which move between its tiles as the D-pad does. */
@@ -564,6 +571,10 @@ function ControlsList({ hovers, paused = false }: { hovers: boolean; paused?: bo
         <dd>
           <Key>V</Key> switches between the plane, the magic carpet and the dragon
         </dd>
+        <dt>Capture</dt>
+        <dd>
+          <Key>C</Key> takes a screenshot of the view, kept in Captures on the pause menu
+        </dd>
         <dt>Also</dt>
         <dd>
           <Key>Esc</Key> pause, <Key>R</Key> start again, <Key>T</Key> tuning, <Key>M</Key> mute
@@ -574,6 +585,8 @@ function ControlsList({ hovers, paused = false }: { hovers: boolean; paused?: bo
         <dd>Drag a finger anywhere on the screen.</dd>
         <dt>Speed</dt>
         <dd>Hold Faster or Slower, at the bottom right{hovers && ". Slower comes all the way down to a hover"}.</dd>
+        <dt>Capture</dt>
+        <dd>The camera at the right of the screen takes a screenshot, kept in Captures on the pause menu.</dd>
         {!paused && (
           <>
             <dt>Also</dt>
@@ -659,6 +672,10 @@ function WalkControlsList({ paused = false, shiftLock = false }: { paused?: bool
         <dd>
           <Key>.</Key> for the wheel, then a number or a click; or in the chat, {EMOTES.map((emote) => `/e\u00a0${emote}`).join(", ")}
         </dd>
+        <dt>Capture</dt>
+        <dd>
+          <Key>C</Key> takes a screenshot of the view, kept in Captures on the pause menu
+        </dd>
         <dt>Also</dt>
         <dd>
           <Key>Esc</Key> pause, <Key>R</Key> respawn, back at the start, <Key>M</Key> mute
@@ -684,6 +701,8 @@ function WalkControlsList({ paused = false, shiftLock = false }: { paused?: bool
         <dd>Chat, at the top of the screen. People near you may answer a hello.</dd>
         <dt>Emotes</dt>
         <dd>Emotes, at the top of the screen: tap one to play it.</dd>
+        <dt>Capture</dt>
+        <dd>The camera at the right of the screen takes a screenshot, kept in Captures on the pause menu.</dd>
         {!paused && (
           <>
             <dt>Also</dt>
@@ -972,9 +991,19 @@ export default function FlightHud({
   // A conversation with someone on the walk, as with Roblox's NPC Dialog: what shows of it, which of the walker's
   // choices is pointed at, whom the prompt to talk names, and a note of Roblox's about it, as when the walker walks off.
   const [talk, setTalk] = useState<TalkView | null>(null);
-  // Badges just won, each announced at the bottom right for a while as Roblox does (MOST_TOASTS at once).
-  const [toasts, setToasts] = useState<{ key: number; badge: Badge }[]>([]);
+  // Badges just won, each announced at the bottom right for a while as Roblox does (MOST_TOASTS at once), and
+  // captures just taken, which say so there too.
+  const [toasts, setToasts] = useState<Toast[]>([]);
   const nextToast = useRef(0);
+  // Roblox's Captures: those kept, newest first; how many have been taken here (each flashes the view); whether one
+  // is being taken; and on the pause menu, whether their gallery is open and which one the viewer shows, if it is up.
+  const { captures, add: keepCapture, remove: dropCapture } = useCaptures(sim.world.id);
+  const [shutter, setShutter] = useState(0);
+  const capturingRef = useRef(false);
+  const [capturesOpen, setCapturesOpen] = useState(false);
+  const [viewing, setViewing] = useState<number | null>(null);
+  const viewingRef = useRef<number | null>(null);
+  viewingRef.current = viewing;
   // The hunt for red envelopes on foot (sim/walk/envelopes.ts): how many are found of how many are hidden, and the
   // card with the blessing in the one just found, up for a few seconds.
   const [hunt, setHunt] = useState(() => walk?.envelopeCount() ?? null);
@@ -1022,6 +1051,8 @@ export default function FlightHud({
       if (phaseRef.current === next) return;
       phaseRef.current = next;
       setRespawnAsked(false);
+      viewingRef.current = null;
+      setViewing(null);
       // The world goes on behind the start card and the avatar editor (the walker stands still there), and stops
       // behind the pause menu.
       if (next === "paused") sim.pause();
@@ -1241,6 +1272,60 @@ export default function FlightHud({
     [flight],
   );
 
+  /**
+   * Takes a capture of the view, as Roblox's capture button does: the next frame drawn, without what the page draws
+   * over it, kept in the gallery and announced at the bottom right, with a flash and a shutter's click. One at a
+   * time: a press while one is still being kept does nothing.
+   */
+  const takeCapture = useCallback(() => {
+    if (phaseRef.current !== "running" || capturingRef.current) return;
+    capturingRef.current = true;
+    // Whether the gate is in the picture is judged from the view as it is now, the frame before the one captured.
+    walk?.captured();
+    flight.sound.play("shutter");
+    setShutter((count) => count + 1);
+    void sim
+      .capture()
+      .then((image) => (image ? keepCapture(image) : null))
+      .then((view) => {
+        if (view) setToasts((up) => [...up.slice(-(MOST_TOASTS - 1)), { key: nextToast.current++, capture: view }]);
+      })
+      .catch(() => {})
+      .finally(() => {
+        capturingRef.current = false;
+      });
+  }, [sim, flight, walk, keepCapture]);
+
+  /** Closes the captures' viewer, back to the pause menu, with the capture it showed picked in the gallery. */
+  const closeViewer = useCallback(() => {
+    const shown = viewingRef.current;
+    if (shown === null) return;
+    viewingRef.current = null;
+    setViewing(null);
+    const id = captures[Math.min(shown, captures.length - 1)]?.capture.id;
+    // Once the pause menu takes the keys again.
+    window.requestAnimationFrame(() => {
+      const tile = id ? document.querySelector<HTMLElement>(`[data-sim-capture-tile="${id}"]`) : null;
+      tile?.focus();
+    });
+  }, [captures]);
+
+  /** Lets a capture go from the viewer: it shows the next older one, or the one before if that was the last, or closes with none left. */
+  const deleteCapture = useCallback(
+    (id: string) => {
+      setToasts((up) => up.filter((toast) => !("capture" in toast) || toast.capture.capture.id !== id));
+      void dropCapture(id);
+    },
+    [dropCapture],
+  );
+
+  // With fewer captures than the viewer's place, as after deleting the last, it shows the last there is, or closes.
+  useEffect(() => {
+    if (viewing === null || viewing < captures.length) return;
+    if (captures.length === 0) closeViewer();
+    else setViewing(captures.length - 1);
+  }, [viewing, captures.length, closeViewer]);
+
   // One-off keys, and news from the flight.
   useEffect(() => {
     flight.listen({
@@ -1261,7 +1346,18 @@ export default function FlightHud({
           else if (action === "mute") change({ sound: !flight.options.sound });
           return;
         }
+        if (phaseRef.current === "paused" && viewingRef.current !== null) {
+          // The captures' viewer is a card over the pause menu: Esc, B and Start go back to the menu, the D-pad
+          // moves between its buttons and A presses the one picked.
+          const card = openCard();
+          if (action === "pause" || action === "menu-back") closeViewer();
+          else if (action === "menu-select") (card && picked(card))?.click();
+          else if (action.startsWith("menu-") && card) moveOnCard(card, action as MenuAction);
+          else if (action === "mute") change({ sound: !flight.options.sound });
+          return;
+        }
         if (action === "pause") go(phaseRef.current === "running" ? "paused" : "running");
+        else if (action === "capture") takeCapture();
         else if (action === "menu-select") {
           // A presses what is picked on the card. With nothing picked it starts or resumes, as the card's first button would.
           const card = openCard();
@@ -1326,7 +1422,7 @@ export default function FlightHud({
       },
     });
     return () => flight.listen({});
-  }, [flight, walk, go, change, closeChat, openWheel, closeWheel, pickTalk, closeAvatar]);
+  }, [flight, walk, go, change, closeChat, openWheel, closeWheel, pickTalk, closeAvatar, takeCapture, closeViewer]);
 
   useEffect(() => {
     flight.controls.listenDevice((pad) => {
@@ -1924,8 +2020,14 @@ export default function FlightHud({
   const releaseFocus = (event: ReactPointerEvent) => {
     if (event.pointerType === "touch") return;
     const active = document.activeElement;
-    // The chat bar keeps the keys, and so does the avatar editor, whose arrows go on from the tile just clicked.
-    if (active instanceof HTMLElement && active !== document.body && !(active instanceof HTMLTextAreaElement) && !active.closest("[data-sim-chat], [data-sim-avatar]")) {
+    // The chat bar keeps the keys, and so do the avatar editor, whose arrows go on from the tile just clicked, and
+    // the captures' viewer, where Enter or A presses again what was just clicked.
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      !(active instanceof HTMLTextAreaElement) &&
+      !active.closest("[data-sim-chat], [data-sim-avatar], [data-sim-capture-viewer]")
+    ) {
       active.blur();
     }
   };
@@ -1936,6 +2038,28 @@ export default function FlightHud({
   // What the tool just taken out does goes over the hotbar, over what can be done here if that is up too, and in place
   // of the key hints.
   const toolNoteShown = hotbarShown && toolNote !== null;
+  // The captures on the pause menu, on foot and in the air, as Roblox's menu has them.
+  const captureList = (
+    <CaptureList
+      captures={captures}
+      open={capturesOpen}
+      onToggle={setCapturesOpen}
+      onPick={(n) => {
+        viewingRef.current = n;
+        setViewing(n);
+      }}
+      how={
+        <>
+          <span className={styles.pointerOnly}>
+            Press <Key>C</Key>, or click the camera at the right of the view, to take a screenshot without the buttons.
+          </span>
+          <span className={styles.touchOnly}>Tap the camera at the right of the view to take a screenshot without the buttons.</span>{" "}
+          They are kept here, in this browser.
+        </>
+      }
+      classes={{ details: styles.badges, summary: styles.badgesSummary, count: styles.badgesCount }}
+    />
+  );
 
   return (
     <div
@@ -1949,6 +2073,7 @@ export default function FlightHud({
     >
       <div ref={bubblesRef} className={styles.bubbles} aria-hidden="true" />
       <div ref={flashRef} className={styles.flash} aria-hidden="true" />
+      {shutter > 0 && <CaptureFlash key={shutter} />}
       <div ref={aimRef} className={styles.aim} data-on="false" data-sim-aim aria-hidden="true" />
       <div ref={lockRef} className={styles.shiftLock} data-on="false" data-sim-shift-lock aria-hidden="true">
         <ShiftLockCursor />
@@ -2039,20 +2164,34 @@ export default function FlightHud({
       {/* Badges just won, as Roblox announces them; held still and out of sight while paused. */}
       {toasts.length > 0 && (
         <div className={styles.toasts} data-paused={phase !== "running" ? "" : undefined} role="status">
-          {toasts.map(({ key, badge }) => (
+          {toasts.map((toast) => (
             <div
-              key={key}
+              key={toast.key}
               className={styles.toast}
-              data-sim-badge-toast={badge.id}
+              data-sim-badge-toast={"badge" in toast ? toast.badge.id : undefined}
+              data-sim-capture-toast={"capture" in toast ? toast.capture.capture.id : undefined}
               onAnimationEnd={(event) => {
-                if (event.target === event.currentTarget) setToasts((up) => up.filter((toast) => toast.key !== key));
+                if (event.target === event.currentTarget) setToasts((up) => up.filter((each) => each.key !== toast.key));
               }}
             >
-              <Medal won className={styles.toastMedal} />
-              <span className={styles.toastWords}>
-                <span className={styles.toastTitle}>Badge Awarded</span>
-                <span className={styles.toastText}>{awardText(badge)}</span>
-              </span>
+              {"badge" in toast ? (
+                <>
+                  <Medal won className={styles.toastMedal} />
+                  <span className={styles.toastWords}>
+                    <span className={styles.toastTitle}>Badge Awarded</span>
+                    <span className={styles.toastText}>{awardText(toast.badge)}</span>
+                  </span>
+                </>
+              ) : (
+                <>
+                  {/* eslint-disable-next-line @next/next/no-img-element -- a picture made in the browser, not a file the site serves */}
+                  <img className={styles.toastShot} src={toast.capture.thumb} alt="" />
+                  <span className={styles.toastWords}>
+                    <span className={styles.toastTitle}>Screenshot captured</span>
+                    <span className={`${styles.toastText} ${styles.toastWhere}`}>Kept in Captures, on the pause menu</span>
+                  </span>
+                </>
+              )}
             </div>
           ))}
         </div>
@@ -2193,6 +2332,8 @@ export default function FlightHud({
           Jump
         </button>
       )}
+
+      {phase === "running" && stage !== "boarding" && <CaptureButton onCapture={takeCapture} keyShown={!usingPad} />}
 
       {phase === "running" && flying && (
         <div className={`${styles.speed} ${styles.touchOnly}`} data-sim-ui>
@@ -2444,7 +2585,7 @@ export default function FlightHud({
       )}
 
       {phase === "paused" && !flying && !respawnAsked && (
-        <div className={styles.centre}>
+        <div className={styles.centre} inert={viewing !== null}>
           <section className={styles.card} data-sim-ui data-sim-pause role="dialog" aria-labelledby="fly-pause-title">
             <h1 id="fly-pause-title" className={styles.title}>
               Paused
@@ -2517,6 +2658,7 @@ export default function FlightHud({
               </div>
             )}
             {walk && <BadgeList badges={walk.badgeList()} />}
+            {captureList}
 
             {usingPad ? <PadControlsList walking hovers={false} /> : <WalkControlsList paused shiftLock={options.shiftLockSwitch} />}
 
@@ -2530,7 +2672,7 @@ export default function FlightHud({
       )}
 
       {phase === "paused" && flying && (
-        <div className={styles.centre}>
+        <div className={styles.centre} inert={viewing !== null}>
           <section className={styles.card} data-sim-ui data-sim-pause role="dialog" aria-labelledby="fly-pause-title">
             <h1 id="fly-pause-title" className={styles.title}>
               Paused
@@ -2587,6 +2729,7 @@ export default function FlightHud({
               Sound
             </label>
             {walk && <BadgeList badges={walk.badgeList()} />}
+            {captureList}
 
             {usingPad ? <PadControlsList walking={false} hovers={hovers} /> : <ControlsList hovers={hovers} paused />}
 
@@ -2600,6 +2743,20 @@ export default function FlightHud({
             </div>
           </section>
         </div>
+      )}
+
+      {phase === "paused" && viewing !== null && captures.length > 0 && (
+        <CaptureViewer
+          captures={captures}
+          index={viewing}
+          onIndex={(n) => {
+            viewingRef.current = n;
+            setViewing(n);
+          }}
+          onClose={closeViewer}
+          onDelete={deleteCapture}
+          title={sim.world.name}
+        />
       )}
     </div>
   );

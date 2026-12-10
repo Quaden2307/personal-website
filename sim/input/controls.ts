@@ -35,7 +35,8 @@ import type { WalkInput } from "../walk/motion";
  * around on foot (Esc does that, and so does leaving the window), which the page takes as a pause. The "menu-" ones
  * come from a game controller while a card is up (the start card or the pause menu): move to the next button on
  * the card, press the one picked (A), close the pause menu (B). "emotes" is "." (Roblox's key for its emote wheel),
- * or Y on a controller on foot.
+ * or Y on a controller on foot. "capture" is C, on foot and in the air: a picture of the view for the page's
+ * captures, as Roblox's capture button takes one.
  */
 export type ControlAction =
   | "pause"
@@ -51,6 +52,7 @@ export type ControlAction =
   | "mute"
   | "emotes"
   | "shift-lock"
+  | "capture"
   | MenuAction;
 /** A slot of the hotbar picked by its number key: "slot-0" is the first (key 1) and "slot-9" the tenth (key 0). */
 export type SlotAction = `slot-${0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`;
@@ -145,6 +147,7 @@ const ACTION_KEYS: Readonly<Record<string, ControlAction>> = {
   Enter: "use",
   NumpadEnter: "use",
   Period: "emotes",
+  KeyC: "capture",
 };
 /** E also means "use" on foot. In the air it is still held to slide sideways, so it is both. */
 const USE_KEY = "KeyE";
