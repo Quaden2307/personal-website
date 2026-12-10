@@ -33,6 +33,12 @@ const DRUM = { along: -0.4, front: 0, radius: 0.205, height: 0.5 } as const;
 const DOOR = { half: 0.5, low: 0.06, high: 0.2, out: 0.006 } as const;
 /** The chimney out of the drum's lid at its back, up to `top` over the plaza, and the little cap over it. */
 const CHIMNEY = { along: -0.5, front: -0.11, radius: 0.028, top: 1.72, cap: 0.066, gap: 0.035 } as const;
+
+/** Where the chimney's smoke comes out, under its cap, in the gate's frame (gateCartSmoke.ts), and the cap's radius. */
+export const chimneyMouth = (): { x: number; y: number; z: number; cap: number } => {
+  const [x, y, z] = at(CHIMNEY.along, CHIMNEY.front, CHIMNEY.top + CHIMNEY.gap / 2);
+  return { x, y, z, cap: CHIMNEY.cap };
+};
 /** The pole the straw is bound to, standing in a holder on the bed by its front. */
 const POLE = { along: 0.4, front: 0.2, radius: 0.018, top: 1.95 } as const;
 /** The straw: from `low` to `high` over the plaza, thickest (`waist`) in its middle and `ends` at its ends, in `strips`. */

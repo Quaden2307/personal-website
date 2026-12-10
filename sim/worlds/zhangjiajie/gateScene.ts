@@ -11,6 +11,7 @@ import { createGateBells } from "./gateBells";
 import { createBoothSigns } from "./gateBoothSign";
 import { butterfliesSeen, createButterflies } from "./gateButterflies";
 import { buildCart, createCartSigns } from "./gateCart";
+import { createCartSmoke } from "./gateCartSmoke";
 import { createGateCenser } from "./gateCenser";
 import { createGateChess } from "./gateChess";
 import { createGateFalls } from "./gateFalls";
@@ -257,9 +258,11 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   cartShadow.renderOrder = 1;
   cartShadow.visible = options.castShadow;
   const cartSigns = createCartSigns();
-  cart.add(cartBody, cartShadow, cartSigns.signs);
+  // And the thin wisp of smoke from its chimney (gateCartSmoke.ts).
+  const cartSmoke = createCartSmoke({ light: options.sun, toLight: options.toLight, ambient: options.ambient });
+  cart.add(cartBody, cartShadow, cartSigns.signs, cartSmoke.mesh);
   group.add(cart);
-  owned.push(cartBuilt.timber, cartBuilt.shadows, cartSigns);
+  owned.push(cartBuilt.timber, cartBuilt.shadows, cartSigns, cartSmoke);
 
   // The signpost at the foot of the stairs, its boards pointing the way through the arch, to the ticket office and
   // out (gateSignpost.ts). Its shadow is drawn on the paving too.
@@ -663,6 +666,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     undergrowth?.update(camera);
     people.visible = Math.hypot(cameraX, cameraZ - 60) < PEOPLE_SEEN;
     cart.visible = Math.hypot(cameraX - CART.x, cameraZ - CART.z) < CART_SEEN;
+    if (cart.visible) cartSmoke.update(time, { x: cameraX, y: cameraY, z: cameraZ });
     boothSigns?.update(time);
     signpost.visible = Math.hypot(cameraX - SIGNPOST.x, cameraZ - SIGNPOST.z) < SIGNPOST_SEEN;
     if (!people.visible) {
