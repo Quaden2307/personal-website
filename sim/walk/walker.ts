@@ -13,6 +13,12 @@
  * is still there, low in the view on the right. They wear what their player
  * chose for them, as a Roblox avatar does (avatar.ts): a hat (hats.ts), a face
  * painted on the front of the head (faces.ts), a skin tone and a shirt colour.
+ * Reset, they fall apart as a Roblox character does (wreck.ts): the head and
+ * the hat come off into the world as pieces of their own and the body lies
+ * where it toppled, each piece with a shadow of its own (wreckShadows.ts).
+ * Back at the start they stand inside a ForceField for a while, as a Roblox
+ * character does after spawning: a glow over them, brightest round their
+ * edges, with bands of light climbing them.
  *
  * Their shadow is drawn by hand on the ground under them. The scenery's sun
  * draws shadows far too coarsely for something a metre tall, so the walker's
@@ -26,7 +32,7 @@
  * shade takes on under the sky, so it looks like the scenery's own shadows.
  */
 import * as THREE from "three/webgpu";
-import { abs, dot, float, Fn, length, materialColor, mix, positionLocal, select, smoothstep, sqrt, uniform, vec2, vec3 } from "three/tsl";
+import { abs, dot, float, Fn, length, materialColor, mix, normalView, positionLocal, positionViewDirection, positionWorld, select, sin, smoothstep, sqrt, uniform, vec2, vec3 } from "three/tsl";
 import type { CollisionField, WalkLight, WalkToPlane } from "../core/types";
 import { sunlightAt } from "../flight/lighting";
 import { colourOf, DEFAULT_AVATAR, SHIRT_COLOURS, SKIN_TONES, type Avatar, type FaceId } from "./avatar";
@@ -37,6 +43,8 @@ import { createFigure, FIGURE, type FigureColours } from "./figure";
 import { createHat, type Hat } from "./hats";
 import { WALK } from "./motion";
 import { IncenseSmoke } from "./incenseSmoke";
+import type { WreckPose } from "./wreck";
+import { WreckShadows } from "./wreckShadows";
 import { createIncenseModel, createPaperPlaneGeometry, createTicketModel, INCENSE_STICK, PAPER_COLOUR, PAPER_ROUGHNESS } from "./toolModels";
 
 /** The walker's colours: a red body and a cream head, so they stand out among the people on the plaza. */
@@ -163,6 +171,15 @@ const RELOAD_GROW = 0.12;
 const PLANE_ON_HAND = { y: HAND_RADIUS + 0.012, z: 0.02, tilt: 0.12, tiltEyes: 0.3 } as const;
 const PLANE_TURN_EYES = -Math.atan2(HOLD_EYES.x, -(HOLD_EYES.z + PLANE_ON_HAND.z));
 
+/**
+ * The ForceField: its shells are this much larger than the cone and the head, it shows in this colour, and it comes
+ * up over SHIELD_RISE and goes over SHIELD_FADE (s), as the last of its time runs out.
+ */
+const SHIELD_SIZE = 1.13;
+const SHIELD_COLOUR = new THREE.Color(0.42, 0.74, 1);
+const SHIELD_RISE = 0.15;
+const SHIELD_FADE = 0.6;
+
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 
 function smoothstepJs(edge0: number, edge1: number, value: number): number {
@@ -273,6 +290,21 @@ export class Walker {
    * nothing is held, so that the renderer makes their shaders as the visit starts and not as the first is taken out.
    */
   private readonly unready = new Set<THREE.Object3D>();
+  /** The walker is in pieces (`fallApart`), the shadows of the pieces, and the hat that came off their head, if any. */
+  private wrecked = false;
+  private readonly wreckShadows: WreckShadows;
+  private hatOff: Hat | null = null;
+  /** How far the bottom of the hat worn is above the middle of the head (m): what it lands on, come off. */
+  private hatLowest = 0;
+  /** The ForceField (`shield`): how strongly it shows (0 to 1), the clock its light moves by, and its shells. */
+  private readonly shieldShown = uniform(0);
+  private readonly shieldClock = uniform(0);
+  private readonly shieldMaterial: THREE.MeshBasicNodeMaterial;
+  private readonly shieldParts: THREE.Mesh[] = [];
+  /** Seconds since the ForceField came up. */
+  private shieldAge = 0;
+  /** Drawn but not yet shown once, so that the renderer makes their shaders as the visit starts: the ForceField's shells and the pieces' shadows. */
+  private readonly warming = new Set<THREE.Object3D>();
 
   constructor(
     scene: THREE.Scene,
@@ -293,6 +325,24 @@ export class Walker {
     this.hand.visible = false;
     this.hand.receiveShadow = true;
     this.figure.object.add(this.hand);
+    // The ForceField's shells, over the cone and the head, which fade with the figure.
+    this.shieldMaterial = this.createShieldMaterial();
+    const shellHeight = FIGURE.bodyHeight * SHIELD_SIZE;
+    const shellCone = new THREE.ConeGeometry(FIGURE.bodyRadius * SHIELD_SIZE, shellHeight, 40, 1);
+    shellCone.translate(0, shellHeight / 2 - 0.03, 0);
+    const shellHead = new THREE.SphereGeometry(FIGURE.headRadius * SHIELD_SIZE, 32, 20);
+    const bodyShell = new THREE.Mesh(shellCone, this.shieldMaterial);
+    const headShell = new THREE.Mesh(shellHead, this.shieldMaterial);
+    bodyShell.name = "walker forcefield";
+    headShell.name = "walker forcefield";
+    this.figure.object.add(bodyShell);
+    this.figure.head.add(headShell);
+    for (const shell of [bodyShell, headShell]) {
+      shell.castShadow = false;
+      shell.receiveShadow = false;
+      shell.renderOrder = 2;
+      this.shieldParts.push(shell);
+    }
     // The figure can fade (see `fade`). Its materials are see-through kinds from the start, at full strength,
     // so that the first fade does not have the renderer build new shaders for them in the middle of a zoom.
     this.figure.object.traverse((part) => {
@@ -365,6 +415,18 @@ export class Walker {
     this.shadow.receiveShadow = false;
     this.shadow.renderOrder = 1;
     this.object.add(this.shadow);
+    this.wreckShadows = new WreckShadows(this.sunlit, this.shadeTint);
+    this.object.add(this.wreckShadows.object);
+    // The ForceField and the pieces' shadows are drawn once as the visit starts, showing nothing (the ForceField at no
+    // strength, the shadows as white, which leaves the ground as it is), so that their shaders are ready for later.
+    this.wreckShadows.visible = true;
+    for (const part of [...this.shieldParts, ...this.wreckShadows.object.children]) {
+      this.warming.add(part);
+      part.onAfterRender = () => {
+        this.warming.delete(part);
+        Reflect.deleteProperty(part, "onAfterRender");
+      };
+    }
     scene.add(this.object);
   }
 
@@ -473,6 +535,117 @@ export class Walker {
     for (const material of hat.materials) this.fadeWith(material);
     this.figure.head.add(hat.object);
     this.hat = hat;
+    this.hatLowest = lowestPoint(hat.object);
+  }
+
+  /** How far the bottom of the hat worn is above the middle of the head (m), or null with none: for it to come down on, come off. */
+  get hatLow(): number | null {
+    return this.hat ? this.hatLowest : null;
+  }
+
+  /**
+   * The walker falls apart, as a Roblox character does when reset (wreck.ts): the head comes off the body into the
+   * world, and the hat off the head; nothing is held any more. From now until `mend`, `drawWreck` places the pieces
+   * in place of `update`.
+   */
+  fallApart(): void {
+    if (this.wrecked) return;
+    this.wrecked = true;
+    this.emotes.clear();
+    this.hopping = null;
+    this.offering = null;
+    this.showing = null;
+    this.object.add(this.figure.head);
+    this.hatOff = this.hat;
+    if (this.hatOff) this.object.add(this.hatOff.object);
+    this.hand.visible = false;
+    this.tools.visible = false;
+    this.shadow.visible = false;
+    this.wreckShadows.visible = true;
+    this.figure.object.userData.emote = undefined;
+    this.showFigure();
+  }
+
+  /** The walker is whole again: the head back on the body and the hat back on the head. */
+  mend(): void {
+    if (!this.wrecked) return;
+    this.wrecked = false;
+    const head = this.figure.head;
+    this.figure.object.add(head);
+    head.position.set(0, FIGURE.headHeight, 0);
+    head.quaternion.identity();
+    if (this.hatOff && this.hatOff === this.hat) {
+      head.add(this.hatOff.object);
+      this.hatOff.object.position.set(0, 0, 0);
+      this.hatOff.object.rotation.set(0, 0, 0);
+      this.hatOff.object.visible = true;
+    }
+    this.hatOff = null;
+    this.shadow.visible = true;
+    this.wreckShadows.visible = this.warming.size > 0;
+    this.showFigure();
+    this.snap();
+  }
+
+  /** True while the walker is in pieces. */
+  get inPieces(): boolean {
+    return this.wrecked;
+  }
+
+  /**
+   * Draws the walker in pieces where `pose` has them (wreck.ts), each with its shadow on the floor it lies over,
+   * `ground` being the floor and what stands on it; `dt` seconds since the last frame.
+   */
+  drawWreck(pose: Readonly<WreckPose>, ground: Floor, dt: number): void {
+    if (!this.wrecked) return;
+    this.time += dt;
+    const body = this.figure.object;
+    body.position.set(pose.body.x, pose.body.y, pose.body.z);
+    body.quaternion.set(pose.body.q[0], pose.body.q[1], pose.body.q[2], pose.body.q[3]);
+    body.scale.set(1, 1, 1);
+    const head = this.figure.head;
+    head.position.set(pose.head.x, pose.head.y, pose.head.z);
+    head.quaternion.set(pose.head.q[0], pose.head.q[1], pose.head.q[2], pose.head.q[3]);
+    const hat = this.hatOff;
+    const hatHere = hat !== null && hat === this.hat && pose.hat !== null;
+    if (hatHere && pose.hat) {
+      hat.object.position.set(pose.hat.x, pose.hat.y, pose.hat.z);
+      hat.object.quaternion.set(pose.hat.q[0], pose.hat.q[1], pose.hat.q[2], pose.hat.q[3]);
+    }
+    this.hand.visible = false;
+    this.tools.visible = false;
+    this.smoke.update(this.tips, dt, false, this.sunlit.value, false);
+    // The sun as it falls where the body lies, and the pieces' shadows from it.
+    this.followSun(pose.body.x, pose.body.floor + 0.3, pose.body.z, dt);
+    this.wreckShadows.update(pose, { head: pose.head.floor, body: pose.body.floor, hat: pose.hat?.floor ?? 0 }, ground, this.toSun, this.along.value, hatHere ? (this.hat?.shadow ?? null) : null);
+  }
+
+  /**
+   * Shows the ForceField a walker stands inside after coming back (`left`: seconds of it left, 0 for none): a glow
+   * over them, brightest round their edges, with bands of light climbing them. Moves its light on by `dt` seconds.
+   */
+  shield(left: number, dt: number): void {
+    const time = this.shieldClock.value + Math.max(0, dt);
+    this.shieldClock.value = time % 1000;
+    const on = left > 0 ? smoothstepJs(0, SHIELD_FADE, left) * smoothstepJs(0, SHIELD_RISE, this.shieldAge) : 0;
+    this.shieldAge = left > 0 ? this.shieldAge + Math.max(0, dt) : 0;
+    this.shieldShown.value = on;
+    const show = on > 0 || this.warming.size > 0;
+    for (const part of this.shieldParts) part.visible = show;
+  }
+
+  /** The ForceField's own glow: brightest where its shells are seen edge on, with bands climbing it and a fine shimmer running round it. */
+  private createShieldMaterial(): THREE.MeshBasicNodeMaterial {
+    const material = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
+    material.blending = THREE.AdditiveBlending;
+    const clock = this.shieldClock;
+    const facing = abs(dot(normalView, positionViewDirection)).clamp(0, 1);
+    const rim = float(1).sub(facing).pow(2.4);
+    const bands = sin(positionWorld.y.mul(24).sub(clock.mul(5))).mul(0.5).add(0.5).pow(8);
+    const shimmer = sin(positionWorld.x.mul(43).add(positionWorld.z.mul(37)).add(positionWorld.y.mul(11)).add(clock.mul(8))).mul(0.5).add(0.5).pow(14);
+    const glow = rim.mul(1.15).add(bands.mul(rim.add(0.25)).mul(0.45)).add(shimmer.mul(0.3)).add(0.05);
+    material.colorNode = vec3(SHIELD_COLOUR.r, SHIELD_COLOUR.g, SHIELD_COLOUR.b).mul(glow).mul(this.shieldShown);
+    return material;
   }
 
   /**
@@ -489,8 +662,16 @@ export class Walker {
     if (dt > 0 && wanted > 0 && this.shown > UNSEEN) next = this.shown + clamp(wanted - this.shown, -FADE_RATE * dt, FADE_RATE * dt);
     if (next === this.shown) return;
     this.shown = next;
-    this.figure.object.visible = next > UNSEEN;
+    this.showFigure();
     for (const material of this.materials) material.opacity = next;
+  }
+
+  /** Shows the figure or hides it, as `shown` says: the head and a hat apart from it too, with the walker in pieces. */
+  private showFigure(): void {
+    const seen = this.shown > UNSEEN;
+    this.figure.object.visible = seen;
+    this.figure.head.visible = seen;
+    if (this.hatOff) this.hatOff.object.visible = seen;
   }
 
   /**
@@ -701,6 +882,8 @@ export class Walker {
     this.smoke.update(this.tips, dt, this.offering !== null, this.sunlit.value, this.warmingTools);
 
     this.placeShadow(pose, base, floor, dt);
+    // The pieces' shadows, drawn as the visit starts only to be made ready.
+    this.wreckShadows.visible = this.warming.size > 0;
   }
 
   /**
@@ -820,10 +1003,17 @@ export class Walker {
     this.smoke.dispose();
     this.shadowGeometry.dispose();
     this.shadowMaterial.dispose();
+    this.wreckShadows.dispose();
+    this.shieldMaterial.dispose();
+    for (const shell of this.shieldParts) shell.geometry.dispose();
   }
 
-  /** Lays the shadow sheet on the floor under the feet, at height `base`, pointing away from the sun, tilted with the floor. */
-  private placeShadow(pose: Readonly<WalkerPose>, base: number, floor: Floor, dt: number): void {
+  /**
+   * Where the sun is and how it falls at (x, y, z): the way toward it, the colour of shade, how far along the ground
+   * a shadow goes for each metre of height (`along`), and how much of the sun gets past the scenery's rock to there
+   * (`sunlit`), eased over `dt` seconds. Returns the sine of the sun's height, no lower than LOWEST_SUN.
+   */
+  private followSun(x: number, y: number, z: number, dt: number): number {
     const sun = this.sun;
     if (sun) {
       sun.updateMatrixWorld();
@@ -834,17 +1024,10 @@ export class Walker {
     }
     const toSun = this.toSun;
     const high = Math.max(toSun.y, LOWEST_SUN);
-    const along = Math.sqrt(1 - high * high) / high;
-    this.along.value = along;
-    // Far enough to hold the head's shadow at the top of a jump: its middle falls `along` metres away for each metre
-    // of the head's height, and it is stretched away from the sun by one over the sine of the sun's height.
-    const air = Math.max(HOP_HEIGHT, pose.y - base + (this.hopping === null ? 0 : HOP_HEIGHT));
-    const reach = (FIGURE.headHeight * (1 + HOP_STRETCH) + BOB + air) * along + FIGURE.headRadius / high + 0.15;
-    this.reach.value = reach;
-
+    this.along.value = Math.sqrt(1 - high * high) / high;
     // In the scenery's shade the sun casts nothing, so the walker's own cast shadow goes too.
     if (this.collision && sun && toSun.y > LOWEST_SUN) {
-      this.centre.set(pose.x, pose.y + 0.7, pose.z);
+      this.centre.set(x, y, z);
       const sunlit = sunlightAt(this.collision, this.centre, toSun, 1, this.ceiling);
       this.shade = this.shadeKnown ? this.shade + (sunlit - this.shade) * (dt > 0 ? 1 - Math.exp(-dt / SHADE_TIME) : 0) : sunlit;
       this.shadeKnown = true;
@@ -852,6 +1035,19 @@ export class Walker {
       this.shade = sun && toSun.y > LOWEST_SUN ? 1 : 0;
     }
     this.sunlit.value = this.shade;
+    return high;
+  }
+
+  /** Lays the shadow sheet on the floor under the feet, at height `base`, pointing away from the sun, tilted with the floor. */
+  private placeShadow(pose: Readonly<WalkerPose>, base: number, floor: Floor, dt: number): void {
+    const high = this.followSun(pose.x, pose.y + 0.7, pose.z, dt);
+    const toSun = this.toSun;
+    const along = this.along.value;
+    // Far enough to hold the head's shadow at the top of a jump: its middle falls `along` metres away for each metre
+    // of the head's height, and it is stretched away from the sun by one over the sine of the sun's height.
+    const air = Math.max(HOP_HEIGHT, pose.y - base + (this.hopping === null ? 0 : HOP_HEIGHT));
+    const reach = (FIGURE.headHeight * (1 + HOP_STRETCH) + BOB + air) * along + FIGURE.headRadius / high + 0.15;
+    this.reach.value = reach;
 
     // The slope of the ground under the feet, from the walkable floor around them.
     const here = base;
@@ -978,4 +1174,23 @@ export class Walker {
     material.opacityNode = float(1);
     return material;
   }
+}
+
+/** How low the lowest point of `object` goes in its own frame (m): the least height of any of its meshes' corners. */
+function lowestPoint(object: THREE.Object3D): number {
+  object.updateMatrixWorld(true);
+  const toObject = new THREE.Matrix4().copy(object.matrixWorld).invert();
+  const local = new THREE.Matrix4();
+  const box = new THREE.Box3();
+  const part = new THREE.Box3();
+  object.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+    const bounds = mesh.geometry.boundingBox;
+    if (!bounds) return;
+    part.copy(bounds).applyMatrix4(local.multiplyMatrices(toObject, mesh.matrixWorld));
+    box.union(part);
+  });
+  return box.isEmpty() ? 0 : box.min.y;
 }

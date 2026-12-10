@@ -356,6 +356,11 @@ export class Pet {
     this.placed = true;
   }
 
+  /** The cat meows, unless it did a moment ago (MEOW_WAIT): heard among the events of the step just taken. */
+  call(): void {
+    this.meow();
+  }
+
   /** Forgets the paper planes it has seen, as the visit starts again. */
   forgetPlanes(): void {
     this.seen.clear();

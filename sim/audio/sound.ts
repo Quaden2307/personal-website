@@ -14,7 +14,10 @@
  * the gate. A paper plane swishes from the hand and taps down on the stone.
  * Incense offered at the gate's burner catches with a breath of flame, and
  * as it is planted the burner rings like a bronze bowl struck softly. The
- * walker's cat meows now and then, and purrs when it is petted.
+ * walker's cat meows now and then, and purrs when it is petted. Reset, the
+ * walker falls apart with an "oof" (a grunt of our own, not Roblox's
+ * recording), their head knocking on the stone as it bounces and their body
+ * thumping down.
  * In the air the plane's engine follows the throttle and the
  * speed, every vehicle has the wind, rising with the airspeed, and rock
  * scrapes or crashes.
@@ -41,13 +44,13 @@ interface Voice {
 /**
  * The one-off sounds, by name, and what the number played with each means: for "step" how fast the walker goes,
  * 0 at a walk to 1 at a run; for "land" the speed they come down at (m/s); for "scrape" and "crash" the vehicle's
- * speed (m/s); for "paper", a paper plane coming down or striking something, and "meow", how loud, 0 to 1. The others
- * take none.
+ * speed (m/s); for "paper", a paper plane coming down or striking something, "meow", and "bonk" and "thump", the
+ * walker's head and body striking the floor as they fall apart, how loud, 0 to 1. The others take none.
  */
-export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper" | "light" | "bowl" | "meow" | "purr";
+export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper" | "light" | "bowl" | "meow" | "purr" | "oof" | "bonk" | "thump";
 
 /** The one-off sounds, for a script to go through. */
-export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper", "light", "bowl", "meow", "purr"];
+export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper", "light", "bowl", "meow", "purr", "oof", "bonk", "thump"];
 
 /** What the steady sounds should be doing, as the walk and the flight say each frame. */
 export interface SoundScene {
@@ -381,6 +384,78 @@ function playPurr(voice: Voice): void {
   noiseBurst(voice, filter(voice, upper, "bandpass", 520, 1.4), end);
 }
 
+/**
+ * The walker's "oof" as they fall apart: a short grunt, a buzzing voice (a sawtooth wave) dropping in pitch, sung
+ * through three bands that move as a mouth does from "uh" to "oo" (its formants), cut off at the throat and breathed
+ * out through the lips as an "f". OOF gives the voice's pitch from and to (Hz), the formants at the start and the end,
+ * and its times (s).
+ */
+const OOF = {
+  level: 0.9,
+  pitch: [235, 160],
+  first: [[640, 1190, 2390], [330, 860, 2240]],
+  q: [7, 9, 11],
+  gains: [1, 0.55, 0.16],
+  glide: 0.13,
+  voiced: 0.17,
+  end: 0.26,
+  breath: [0.16, 0.34],
+} as const;
+
+function playOof(voice: Voice): void {
+  const { context, at } = voice;
+  const pitch = 0.95 + Math.random() * 0.1;
+  const mouth = context.createGain();
+  mouth.gain.setValueAtTime(0, at);
+  mouth.gain.linearRampToValueAtTime(OOF.level, at + 0.012);
+  mouth.gain.setValueAtTime(OOF.level, at + OOF.voiced);
+  mouth.gain.linearRampToValueAtTime(0, at + OOF.end);
+  mouth.connect(voice.out);
+  const buzz = context.createOscillator();
+  buzz.type = "sawtooth";
+  buzz.frequency.setValueAtTime(OOF.pitch[0] * pitch, at);
+  buzz.frequency.exponentialRampToValueAtTime(OOF.pitch[1] * pitch, at + OOF.end);
+  OOF.first[0].forEach((from, i) => {
+    const gain = context.createGain();
+    gain.gain.setValueAtTime(OOF.gains[i], at);
+    gain.connect(mouth);
+    const band = filter(voice, gain, "bandpass", from, OOF.q[i]);
+    band.frequency.exponentialRampToValueAtTime(OOF.first[1][i], at + OOF.glide);
+    buzz.connect(band);
+  });
+  buzz.start(at);
+  buzz.stop(at + OOF.end + 0.02);
+  // The "f": breath through the lips as the voice stops, and a catch at the throat as it starts.
+  const breath: Voice = { ...voice, at: at + OOF.breath[0] };
+  noiseBand(breath, voice.out, 3200, 0.8, 0.07, 0.03, OOF.breath[1] - OOF.breath[0], OOF.breath[1] - OOF.breath[0] + 0.05);
+  noiseBand(voice, voice.out, 900, 1.2, 0.12, 0.002, 0.02, 0.03);
+}
+
+/**
+ * The walker's head striking the stone as it bounces: a hollow knock, as of a plastic ball, two quick notes over a
+ * click, higher and louder the harder it strikes (`strength` 0 to 1).
+ */
+function playBonk(voice: Voice, strength: number): void {
+  const loud = clamp(strength, 0, 1);
+  if (loud <= 0.01) return;
+  const pitch = (430 + 120 * loud) * (0.96 + Math.random() * 0.08);
+  tone(voice, envelope(voice, voice.out, 0.32 * loud, 0.002, 0.09), "sine", pitch * 1.25, pitch, 0.02, 0.12);
+  tone(voice, envelope(voice, voice.out, 0.1 * loud, 0.001, 0.045), "sine", pitch * 2.63, pitch * 2.5, 0.02, 0.06);
+  noiseBand(voice, voice.out, 1900, 1.1, 0.45 * loud, 0.001, 0.025, 0.035);
+  noiseBand(voice, voice.out, 380, 1, 0.5 * loud, 0.002, 0.06, 0.08);
+}
+
+/** The walker's body coming down on the floor, or a hat (softly): a dull thump and a scuff, `strength` 0 to 1. */
+function playThump(voice: Voice, strength: number): void {
+  const loud = clamp(strength, 0, 1);
+  if (loud <= 0.01) return;
+  tone(voice, envelope(voice, voice.out, 0.35 * loud, 0.003, 0.14), "sine", 150, 85, 0.1, 0.18);
+  noiseBand(voice, voice.out, 260, 0.9, 1.1 * loud, 0.003, 0.12, 0.15);
+  noiseBand(voice, voice.out, 900, 1, 0.3 * loud, 0.002, 0.06, 0.08);
+  const scuff = envelope(voice, voice.out, 0.12 * loud, 0.01, 0.12);
+  noiseBurst(voice, filter(voice, scuff, "bandpass", 1600, 0.8), 0.14);
+}
+
 /** Plays a one-off sound. Returns whether it made one: a soft landing makes none. */
 function play(name: SoundName, voice: Voice, value: number): boolean {
   if (name === "land") return playLand(voice, value);
@@ -395,6 +470,9 @@ function play(name: SoundName, voice: Voice, value: number): boolean {
   else if (name === "bowl") playBowl(voice);
   else if (name === "meow") playMeow(voice, value);
   else if (name === "purr") playPurr(voice);
+  else if (name === "oof") playOof(voice);
+  else if (name === "bonk") playBonk(voice, value);
+  else if (name === "thump") playThump(voice, value);
   else playCrash(voice, value);
   return true;
 }

@@ -573,7 +573,7 @@ function WalkControlsList({ paused = false }: { paused?: boolean }) {
         </dd>
         <dt>Also</dt>
         <dd>
-          <Key>Esc</Key> pause, <Key>R</Key> back to the start, <Key>M</Key> mute
+          <Key>Esc</Key> pause, <Key>R</Key> respawn, back at the start, <Key>M</Key> mute
         </dd>
       </dl>
       <dl className={`${styles.controls} ${styles.touchOnly}`}>
@@ -596,7 +596,7 @@ function WalkControlsList({ paused = false }: { paused?: boolean }) {
         {!paused && (
           <>
             <dt>Also</dt>
-            <dd>Pause, at the top of the screen, has the way back to the start.</dd>
+            <dd>Pause, at the top of the screen, has Respawn, which takes you back to the start.</dd>
           </>
         )}
       </dl>
@@ -643,7 +643,7 @@ function PadControlsList({ walking, hovers }: { walking: boolean; hovers: boolea
         </dd>
         <dt>Also</dt>
         <dd>
-          <Key>Start</Key> pause, <Key>Back</Key> back to the start
+          <Key>Start</Key> pause, <Key>Back</Key> respawn, back at the start
         </dd>
         <dt>Menus</dt>
         <dd>
@@ -851,6 +851,10 @@ export default function FlightHud({
   const [stage, setStage] = useState<WalkStage>(walk ? "walking" : "flying");
   const [prompt, setPrompt] = useState<WalkPrompt | null>(null);
   const [ticket, setTicket] = useState(false);
+  // The walker in pieces after R or Respawn, until they come back at the start (WalkSession.respawn); and Roblox's
+  // question before a respawn from the pause menu, up in place of the menu.
+  const [fallen, setFallen] = useState(false);
+  const [respawnAsked, setRespawnAsked] = useState(false);
   const [options, setOptions] = useState<FlightOptions>(() => ({ ...flight.options }));
   const [tuningOpen, setTuningOpen] = useState(false);
   const [hintsShown, setHintsShown] = useState(false);
@@ -900,6 +904,8 @@ export default function FlightHud({
   const talkClosedAt = useRef(-Infinity);
   const usingPadRef = useRef(usingPad);
   const phaseRef = useRef<Phase>("start");
+  const respawnAskedRef = useRef(false);
+  respawnAskedRef.current = respawnAsked;
   const stageRef = useRef<WalkStage>(stage);
   const chattingRef = useRef(false);
   const chatClosedAt = useRef(-Infinity);
@@ -919,6 +925,7 @@ export default function FlightHud({
     (next: Phase) => {
       if (phaseRef.current === next) return;
       phaseRef.current = next;
+      setRespawnAsked(false);
       // The world goes on behind the start card and the avatar editor (the walker stands still there), and stops
       // behind the pause menu.
       if (next === "paused") sim.pause();
@@ -1166,7 +1173,9 @@ export default function FlightHud({
           if (!item) go(phaseRef.current === "running" ? "paused" : "running");
           else if (!(item instanceof HTMLInputElement && item.type === "range")) item.click();
         } else if (action === "menu-back") {
-          if (phaseRef.current === "paused") go("running");
+          // B on Roblox's question before a respawn is "Don't Respawn": back to the menu.
+          if (phaseRef.current === "paused" && respawnAskedRef.current) setRespawnAsked(false);
+          else if (phaseRef.current === "paused") go("running");
         } else if (action.startsWith("menu-")) {
           const card = openCard();
           if (card) moveOnCard(card, action as MenuAction);
@@ -1194,8 +1203,11 @@ export default function FlightHud({
         } else if (action === "tools-back" || action === "tools-on") {
           if (phaseRef.current === "running") walk?.shoulder(action === "tools-on" ? 1 : -1);
         } else if (action === "reset") {
+          // In the air R starts the flight again. On foot it respawns the walker, as Roblox's reset does, and in the
+          // pause menu it asks first, as R in Roblox's menu does: Enter then respawns.
           if (aloft) flight.reset();
-          else walk?.restart();
+          else if (phaseRef.current === "running") walk?.respawn();
+          else if (phaseRef.current === "paused") setRespawnAsked(true);
         } else if (action === "mute") {
           // On the start card any key starts the visit, M too, and that is all it does there.
           if (phaseRef.current !== "start") change({ sound: !flight.options.sound });
@@ -1248,11 +1260,15 @@ export default function FlightHud({
           setSlots(next);
         }
         else if (event === "boarding") move("boarding");
-        else if (event === "boarded") move("flying");
+        else if (event === "boarded") {
+          move("flying");
+          setFallen(false);
+        } else if (event === "fallen") setFallen(true);
         else if (event === "restart") {
           move("walking");
           setTicket(false);
           setTuningOpen(false);
+          setFallen(false);
         }
       },
     });
@@ -1593,6 +1609,7 @@ export default function FlightHud({
       promptAt: { x: 0, y: 0, shown: false },
       hold: 0,
       holdPhase: "idle",
+      fallen: false,
     };
     const shown = {
       speed: "",
@@ -1804,7 +1821,7 @@ export default function FlightHud({
 
   const hovers = vehicles[options.vehicle]?.minSpeed === 0;
   // Not while the walker's choices are up: they take the number keys, and on a phone the corner the hotbar is near.
-  const hotbarShown = phase === "running" && stage === "walking" && !talk?.choices && slots.length > 0;
+  const hotbarShown = phase === "running" && stage === "walking" && !fallen && !talk?.choices && slots.length > 0;
   // What the tool just taken out does goes over the hotbar, over what can be done here if that is up too, and in place
   // of the key hints.
   const toolNoteShown = hotbarShown && toolNote !== null;
@@ -2229,7 +2246,37 @@ export default function FlightHud({
         />
       )}
 
-      {phase === "paused" && !flying && (
+      {phase === "paused" && !flying && respawnAsked && (
+        <div className={styles.centre}>
+          <section className={styles.card} data-sim-ui data-sim-respawn role="alertdialog" aria-labelledby="fly-respawn-title" aria-describedby="fly-respawn-ask">
+            <h1 id="fly-respawn-title" className={styles.title}>
+              Respawn
+            </h1>
+            <p id="fly-respawn-ask" className={styles.lead}>
+              Are you sure you want to respawn your character? You go back to the start without your ticket.
+            </p>
+            <div className={styles.actions}>
+              <button
+                type="button"
+                className={`${styles.button} ${styles.primary}`}
+                autoFocus
+                data-sim-respawn-yes
+                onClick={() => {
+                  walk?.respawn();
+                  go("running");
+                }}
+              >
+                Respawn
+              </button>
+              <button type="button" className={styles.button} data-sim-respawn-no onClick={() => setRespawnAsked(false)}>
+                Don&apos;t Respawn
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {phase === "paused" && !flying && !respawnAsked && (
         <div className={styles.centre}>
           <section className={styles.card} data-sim-ui data-sim-pause role="dialog" aria-labelledby="fly-pause-title">
             <h1 id="fly-pause-title" className={styles.title}>
@@ -2239,15 +2286,8 @@ export default function FlightHud({
               <button type="button" className={`${styles.button} ${styles.primary}`} autoFocus onClick={() => go("running")}>
                 Resume
               </button>
-              <button
-                type="button"
-                className={styles.button}
-                onClick={() => {
-                  walk?.restart();
-                  go("running");
-                }}
-              >
-                Back to the start
+              <button type="button" className={styles.button} data-sim-respawn-ask disabled={fallen} onClick={() => setRespawnAsked(true)}>
+                Respawn
               </button>
               {walk && (
                 <button type="button" className={styles.button} data-sim-avatar-open onClick={openAvatar}>

@@ -44,6 +44,7 @@ const { PaperPlanes, PAPER_PLANE, insideBox: insideSolid } = await load("sim/wal
 const { HATS, FACES, SKIN_TONES, SHIRT_COLOURS, CHARACTERS, PETS, DEFAULT_AVATAR, colourOf, sameAvatar, sameLook, readAvatar, loadAvatar, saveAvatar } = await load("sim/walk/avatar.ts");
 const { Pet, PET, CHASE, PETTING, CAT_REACTIONS, clearLine, jumpShape } = await load("sim/walk/pet.ts");
 const { FACE_BOX, FACE_PARTS } = await load("sim/walk/faces.ts");
+const { Wreck, WRECK, RESPAWN, BODY_DOWN, WRECK_REACTIONS, turnVector } = await load("sim/walk/wreck.ts");
 const gate = await load("sim/worlds/zhangjiajie/gate.ts");
 const { createWalk } = gate;
 
@@ -3085,6 +3086,217 @@ check("At Zhangjiajie's gate the cat follows the whole visit, walked and run: on
     results.push(`${run ? "run" : "walked"}: at most ${fmt(furthest, 2)} m behind, ${jumps} jumps`);
   }
   return results.join("; ");
+});
+
+/** (x, y, z) turned by the quaternion `q`, as [x, y, z]. */
+function turned(q, x, y, z) {
+  const out = { x: 0, y: 0, z: 0 };
+  turnVector(q, x, y, z, out);
+  return [out.x, out.y, out.z];
+}
+
+/**
+ * Points over the undersides of the pieces in `pose`, as they lie, each [x, y, z]: the lower half of the head out to
+ * `rings` of its radius; the body's cone along lines from round the rim of its base to its tip; and the bottom of a hat
+ * (`hatLow` over its middle) out most of the way to its brim, square to its own up.
+ */
+function undersides(pose, hatLow, rings = [0, 0.45, 0.8]) {
+  const R = WRECK.head.radius;
+  const { head, body, hat } = pose;
+  const heads = [];
+  for (const ring of rings) {
+    for (let k = 0; k < (ring === 0 ? 1 : 12); k++) {
+      const a = (k / 12) * Math.PI * 2;
+      const d = ring * R;
+      heads.push([head.x + Math.cos(a) * d, head.y - Math.sqrt(R * R - d * d), head.z + Math.sin(a) * d]);
+    }
+  }
+  const axis = turned(body.q, 0, 1, 0);
+  const rim = turned(body.q, 0, 0, 1);
+  const side = turned(body.q, 1, 0, 0);
+  const bodies = [];
+  for (let k = 0; k < 16; k++) {
+    const a = (k / 16) * Math.PI * 2;
+    const out = [0, 1, 2].map((i) => rim[i] * Math.cos(a) + side[i] * Math.sin(a));
+    for (const t of [0, 0.5, 0.95]) bodies.push([0, 1, 2].map((i) => [body.x, body.y, body.z][i] + out[i] * WRECK.body.radius * (1 - t) + axis[i] * WRECK.body.height * t));
+  }
+  const hats = [];
+  if (hat && hatLow !== null) {
+    const up = turned(hat.q, 0, 1, 0);
+    const u = turned(hat.q, 1, 0, 0);
+    const v = turned(hat.q, 0, 0, 1);
+    const middle = [hat.x + up[0] * hatLow, hat.y + up[1] * hatLow, hat.z + up[2] * hatLow];
+    hats.push(middle);
+    for (let k = 0; k < 12; k++) {
+      const a = (k / 12) * Math.PI * 2;
+      hats.push([0, 1, 2].map((i) => middle[i] + (u[i] * Math.cos(a) + v[i] * Math.sin(a)) * WRECK.hat.reach * 0.8));
+    }
+  }
+  return { heads, bodies, hats };
+}
+
+/**
+ * The least height of `points` over `ground` under each (m, negative is under it), and how many have no floor under
+ * them. With `besides` (the height of the floor under a piece's middle), points over anything more than 0.3 m above
+ * that are left out: the top of something standing beside the piece, which a piece that comes down onto its edge
+ * slides off.
+ */
+function clearance(points, ground, besides = null) {
+  let least = Infinity;
+  let missing = 0;
+  for (const [x, y, z] of points) {
+    const there = ground(x, z);
+    if (there === null) missing++;
+    else if (besides === null || there <= besides + 0.3) least = Math.min(least, y - there);
+  }
+  return { least, missing };
+}
+
+/**
+ * Runs a walker falling apart at `start` over `ground` for RESPAWN.wait seconds and says what became of the pieces: the
+ * worst any piece went under the floor it was over (m, positive is under), when they all lay still, the sounds they
+ * made, and where they ended. The body is measured from how far into the floor it was as the walker stood (on a
+ * slope the walker's base goes into it on the uphill side, as it does walking).
+ */
+function fallApart(start, ground, seed, hatLow) {
+  const wreck = new Wreck(start, ground, seed, hatLow);
+  let under = -Infinity;
+  let deepest = "";
+  let settled = null;
+  const events = [];
+  const standing = Math.max(0, -clearance(undersides(wreck.pose(1), hatLow).bodies, ground).least);
+  for (let i = 0; i < RESPAWN.wait / STEP; i++) {
+    wreck.step(STEP);
+    for (const event of wreck.events) events.push(event);
+    if (settled === null || i % 6 === 0) {
+      const pose = wreck.pose(1);
+      const { heads, bodies, hats } = undersides(pose, hatLow, [0, 0.6]);
+      for (const [what, points, middle] of [["head", heads, pose.head], ["body", bodies, null], ["hat", hats, pose.hat]]) {
+        const depth = -clearance(points, ground, middle && ground(middle.x, middle.z)).least - (what === "body" ? standing : 0);
+        if (depth > under) {
+          under = depth;
+          deepest = `the ${what}, ${fmt(wreck.time, 2)} s in`;
+        }
+      }
+    }
+    if (settled === null && wreck.settled) settled = wreck.time;
+  }
+  return { wreck, under, deepest, settled, events, pose: wreck.pose(1) };
+}
+
+/**
+ * Whether the pieces in `pose` lie on `ground` as they should: the head and a hat resting on the floor under them and
+ * clear of any wall by most of their size, and the body on its side, resting on the floor and over floor along all its
+ * length (it may hang over a lower step, as at the foot of a stair). Returns what is wrong, or null.
+ */
+function piecesAtRest(pose, ground, hatLow) {
+  const { head, body, hat } = pose;
+  const { heads, bodies, hats } = undersides(pose, hatLow);
+  const onHead = clearance(heads, ground);
+  if (onHead.missing > 0) return `the head lies against a wall at ${fmt(head.x, 2)}, ${fmt(head.z, 2)}`;
+  if (onHead.least < -0.01 || onHead.least > 0.04) return `the head lies ${fmt(onHead.least * 100, 1)} cm over the floor at ${fmt(head.x, 2)}, ${fmt(head.z, 2)}`;
+  if (Math.abs(body.tilt - BODY_DOWN) > 1e-9) return `the body ended tipped ${fmt(body.tilt * DEG)}°, not on its side`;
+  const onBody = clearance(bodies, ground);
+  if (onBody.least < -0.015 || onBody.least > 0.04) return `the body lies ${fmt(onBody.least * 100, 1)} cm over the floor at ${fmt(body.x, 2)}, ${fmt(body.z, 2)}`;
+  // Floor all along it and either side of its base, none of it far below the side it lies on.
+  const axis = turned(body.q, 0, 1, 0);
+  const rim = turned(body.q, 0, 0, 1);
+  const side = turned(body.q, 1, 0, 0);
+  const r = WRECK.body.radius;
+  for (const [along, across] of [[0, 0.25], [0, -0.25], [0.3, 0], [0.6, 0], [0.84, 0]]) {
+    const width = r * (1 - along / WRECK.body.height);
+    const x = body.x + axis[0] * along + side[0] * across - rim[0] * width;
+    const y = body.y + axis[1] * along + side[1] * across - rim[1] * width;
+    const z = body.z + axis[2] * along + side[2] * across - rim[2] * width;
+    const there = ground(x, z);
+    if (there === null || y - there > WRECK.overhang + 0.05) return `the body lies over ${there === null ? "no floor" : `a drop of ${fmt(y - there, 2)} m`} at ${fmt(x, 2)}, ${fmt(z, 2)}`;
+  }
+  if (hat) {
+    const onHat = clearance(hats.slice(0, 1), ground);
+    const brim = clearance(hats, ground);
+    if (onHat.missing > 0 || onHat.least < -0.01 || onHat.least > 0.03) return `the hat rests ${onHat.missing > 0 ? "over no floor" : `${fmt(onHat.least * 100, 1)} cm over the floor`} at ${fmt(hat.x, 2)}, ${fmt(hat.z, 2)}`;
+    if (brim.least < -0.03) return `the hat's brim goes ${fmt(-brim.least * 100, 1)} cm into the floor at ${fmt(hat.x, 2)}, ${fmt(hat.z, 2)}`;
+  }
+  return null;
+}
+
+check("Reset, the walker falls apart as a Roblox character does: the head knocked off bounces and rolls, the body topples onto its side, a hat comes down on its brim, all within a second and never into the floor; going, they fall the way they went; the same fall goes the same way every time; and they come back Roblox's 5 s later, in a ForceField for 10 s", () => {
+  expect(RESPAWN.wait === 5 && RESPAWN.forceField === 10, `the respawn takes ${RESPAWN.wait} s and the ForceField lasts ${RESPAWN.forceField} s, not Roblox's 5 and 10`);
+  const flat = (x, z) => (Math.abs(x) > 30 || Math.abs(z) > 30 ? null : 0);
+  let slowest = 0;
+  let nearest = Infinity;
+  for (let seed = 1; seed <= 60; seed++) {
+    const start = { x: 0, y: 0, z: 0, heading: seed * 0.7 };
+    const fell = fallApart(start, flat, seed, 0.06);
+    expect(fell.under < 1e-6, `seed ${seed}: a piece went ${fmt(fell.under * 100, 1)} cm into the floor`);
+    expect(fell.settled !== null && fell.settled < 1.5, `seed ${seed}: the pieces ${fell.settled === null ? "never lay still" : `took ${fmt(fell.settled, 2)} s to lie still`}`);
+    const wrong = piecesAtRest(fell.pose, flat, 0.06);
+    expect(wrong === null, `seed ${seed}: ${wrong}`);
+    // Clear of each other: the head and the hat apart, and neither within the cone lying there.
+    const { head, body, hat } = fell.pose;
+    const axis = turned(body.q, 0, 1, 0);
+    const gap = (x, y, z, size) => {
+      const d = [x - body.x, y - body.y, z - body.z];
+      const along = Math.max(0, Math.min(0.86, d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2]));
+      return Math.hypot(d[0] - axis[0] * along, d[1] - axis[1] * along, d[2] - axis[2] * along) - size - 0.3 * (1 - along / 0.86);
+    };
+    nearest = Math.min(nearest, gap(head.x, head.y, head.z, WRECK.head.radius), gap(hat.x, hat.y + 0.06, hat.z, 0.3), Math.hypot(hat.x - head.x, hat.z - head.z) - WRECK.head.radius - 0.3);
+    const heads = fell.events.filter((event) => event.what === "head").length;
+    expect(heads >= 1 && fell.events.filter((event) => event.what === "body").length === 1, `seed ${seed}: ${heads} knocks of the head and ${fell.events.filter((event) => event.what === "body").length} of the body coming down`);
+    slowest = Math.max(slowest, fell.settled);
+  }
+  expect(nearest > 0.05, `standing still, the pieces came to rest within ${fmt(nearest, 3)} m of each other`);
+  // Running north, the body falls that way and skids on; the head and hat carry on with some of the speed.
+  const running = fallApart({ x: 0, y: 0, z: 0, heading: 0, vx: 0, vy: 0, vz: -WALK.run }, flat, 3, 0.06);
+  expect(Math.abs(running.pose.body.heading) < 1e-9 && running.pose.body.z < -0.6, `running north, the body fell ${fmt(running.pose.body.heading * DEG)}° round and ended ${fmt(-running.pose.body.z, 2)} m on`);
+  // In a jump, everything comes down to the floor first.
+  const jumping = fallApart({ x: 0, y: 0.9, z: 0, heading: 0, vx: 0, vy: 4, vz: 0 }, flat, 4, null);
+  expect(jumping.under < 1e-6 && piecesAtRest(jumping.pose, flat, 0) === null, `fallen apart in a jump: ${piecesAtRest(jumping.pose, flat, 0) ?? `a piece went ${fmt(jumping.under * 100, 1)} cm into the floor`}`);
+  // Beside a wall (a corridor 1.2 m wide), the body falls along it and nothing goes into it.
+  const corridor = (x, z) => (Math.abs(x) > 0.6 || Math.abs(z) > 30 ? null : 0);
+  for (let seed = 1; seed <= 20; seed++) {
+    const fell = fallApart({ x: 0, y: 0, z: 0, heading: seed }, corridor, seed, 0.06);
+    const wrong = piecesAtRest(fell.pose, corridor, 0.06);
+    expect(wrong === null, `in a corridor, seed ${seed}: ${wrong}`);
+  }
+  // The same fall goes the same way.
+  const a = fallApart({ x: 1, y: 0, z: 2, heading: 0.3, vx: 1, vy: 0, vz: -2 }, flat, 9, 0.06).pose;
+  const b = fallApart({ x: 1, y: 0, z: 2, heading: 0.3, vx: 1, vy: 0, vz: -2 }, flat, 9, 0.06).pose;
+  expect(JSON.stringify(a) === JSON.stringify(b), "the same fall went two different ways");
+  expect(WRECK_REACTIONS.lines.length >= 3 && WRECK_REACTIONS.lines.every((line) => line.length > 0 && line.length <= 40), "the people's reactions to a fall are missing or too long for a bubble");
+  return `60 falls on open ground all lay still within ${fmt(slowest, 2)} s, at least ${fmt(nearest, 2)} m apart; running, the body skidded ${fmt(-running.pose.body.z, 2)} m on`;
+});
+
+check("At Zhangjiajie's gate the walker can fall apart anywhere along the visit, walked or run, on the stairs too: the pieces come down on the floor or on top of what stands there, never into it or into a wall, and lie still within the wait", () => {
+  const route = createWalk();
+  const ground = walkingGround(route);
+  let falls = 0;
+  let slowest = 0;
+  let worst = -Infinity;
+  let worstAt = "";
+  const problems = [];
+  for (const run of [false, true]) {
+    let since = 0;
+    walkTheVisit(route, run, 4, {
+      each: (state) => {
+        since += STEP;
+        if (since < 0.35) return;
+        since = 0;
+        falls++;
+        const fell = fallApart({ x: state.x, y: state.y, z: state.z, heading: state.heading, vx: state.vx, vy: state.vy, vz: state.vz }, ground, falls, 0.06);
+        if (fell.under > worst) {
+          worst = fell.under;
+          worstAt = `${run ? "running" : "walking"} at ${fmt(state.x, 2)}, ${fmt(state.y, 2)}, ${fmt(state.z, 2)} (fall ${falls}), ${fell.deepest}`;
+        }
+        if (fell.settled === null || fell.settled > RESPAWN.wait - 1) problems.push(`at ${fmt(state.x)}, ${fmt(state.z)} the pieces ${fell.settled === null ? "never lay still" : `took ${fmt(fell.settled, 2)} s`}`);
+        else slowest = Math.max(slowest, fell.settled);
+        const wrong = piecesAtRest(fell.pose, ground, 0.06);
+        if (wrong) problems.push(`${run ? "running" : "walking"} at ${fmt(state.x, 2)}, ${fmt(state.y, 2)}, ${fmt(state.z, 2)}: ${wrong}`);
+      },
+    });
+  }
+  expect(worst < 0.02 && problems.length === 0, [worst < 0.02 ? "" : `a piece went ${fmt(worst * 100, 1)} cm into the floor: ${worstAt}`, problems.length === 0 ? "" : `${problems.length} of ${falls} falls went wrong; ${problems.slice(0, 4).join("; ")}`].filter(Boolean).join(". "));
+  return `${falls} falls along the visit, walked and run: all lay still within ${fmt(slowest, 2)} s`;
 });
 
 check("The same keys give exactly the same walk", () => {

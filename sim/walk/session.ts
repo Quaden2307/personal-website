@@ -19,6 +19,12 @@
  * prompt over the burner that is held down, as a Roblox ProximityPrompt with
  * a HoldDuration is (hold.ts); then the walker raises three lit sticks,
  * turns to the burner and bows three times, and the sticks are planted.
+ *
+ * R, or Respawn in the pause menu, resets the walker as Roblox resets a
+ * character (wreck.ts): they fall apart with an "oof", the camera following
+ * their head as Roblox's does a dead character's; their cat comes over and
+ * whoever is near says something; and Players.RespawnTime later they are
+ * back at the start, inside a ForceField for SpawnLocation.Duration.
  */
 import type { SoundScene } from "../audio/sound";
 import type { Pilot, Sim } from "../core/sim";
@@ -41,6 +47,7 @@ import { PROMPT_REACH, PromptHold, ROOT_HEIGHT, type HoldPhase } from "./hold";
 import { bubbleLook, Voices, WALKER } from "./voices";
 import { Talk, type TalkView } from "./talk";
 import { Walker, type WalkerPose } from "./walker";
+import { RESPAWN, Wreck, WRECK_REACTIONS, type WreckPose } from "./wreck";
 
 /** On foot; boarding, while the view fades out; in the air. */
 export type WalkStage = "walking" | "boarding" | "flying";
@@ -52,12 +59,13 @@ export type WalkStage = "walking" | "boarding" | "flying";
 export type WalkPrompt = "ticket" | "board" | "incense" | "talk" | "pet" | "needTicket";
 
 /**
- * What happens on the walk that the page tells of. Besides the ticket, boarding and starting again: someone was
+ * What happens on the walk that the page tells of. Besides the ticket, boarding, starting again and the walker falling
+ * apart as they are reset (`respawn`, after which they come back with "restart"): someone was
  * clicked on to talk to from too far away, and a conversation ended because the walker walked away or did not reply
  * (sim/walk/talk.ts), each of which Roblox says in a note; and the backpack changed (a tool taken out, put away or
  * given), for the page to draw its hotbar again (WalkSession.backpackView).
  */
-export type WalkEvent = "ticket" | "boarding" | "boarded" | "restart" | "tooFarToTalk" | "walkedAway" | "noReply" | "backpack";
+export type WalkEvent = "ticket" | "boarding" | "boarded" | "restart" | "fallen" | "tooFarToTalk" | "walkedAway" | "noReply" | "backpack";
 
 export interface WalkListener {
   onEvent?(event: WalkEvent): void;
@@ -93,6 +101,8 @@ export interface WalkReadout {
    */
   hold: number;
   holdPhase: HoldPhase;
+  /** The walker is in pieces, reset, until they come back at the start (WalkSession.respawn). */
+  fallen: boolean;
 }
 
 /**
@@ -170,6 +180,13 @@ export interface WalkDebugHandle {
   board(): void;
   /** Back to the plaza, on foot, without a ticket. */
   restart(): void;
+  /** What R does on foot (WalkSession.respawn): the walker falls apart and comes back at the start RESPAWN.wait seconds later. */
+  respawn(): boolean;
+  /**
+   * The walker in pieces, or null while whole: seconds since they fell apart, whether every piece lies still, and where
+   * the head, the body and a hat are (wreck.ts).
+   */
+  pieces(): { time: number; settled: boolean; pose: WreckPose } | null;
   /** The walker's little jump for joy, as on taking the ticket. */
   hop(): void;
   /**
@@ -353,6 +370,15 @@ const PAPER_NEAR = 3;
 const PAPER_FADE = 5;
 /** Someone struck by a paper plane is someone whose head is within this distance of it across the ground (m). */
 const STRUCK_NEAR = 0.7;
+/**
+ * After the walker falls apart: the cat looks at their head this high over the floor it lies on (m), the middle of
+ * it, and meows once it has sat by it CAT_CALL seconds; whoever is nearest says something WRECK_REACTIONS.after seconds
+ * in. A bump of a piece is heard at full strength within MEOW_NEAR of the camera, as a meow is.
+ */
+const CAT_LOOK = 0.25;
+const CAT_CALL = 0.6;
+/** How far down at least the view looks while the walker is in pieces (radians), so that the camera stays above the head lying on the floor. */
+const WRECK_TILT = (20 * Math.PI) / 180;
 
 export class WalkSession implements Pilot {
   private readonly walker: Walker;
@@ -416,6 +442,19 @@ export class WalkSession implements Pilot {
   private readonly catRemarks = new Map<number, number>();
   private lastCatRemark = -Infinity;
   private catRemarkCount = 0;
+  /**
+   * The walker in pieces after being reset (wreck.ts), or null; where the pieces are drawn this frame; how many times
+   * it has happened (which picks the ways the pieces go); whether the cat has meowed at them and someone has said
+   * something yet; and seconds left of the ForceField they come back inside.
+   */
+  private wreck: Wreck | null = null;
+  private readonly wreckPose: WreckPose = { head: { x: 0, y: 0, z: 0, q: [0, 0, 0, 1], floor: 0 }, body: { x: 0, y: 0, z: 0, q: [0, 0, 0, 1], heading: 0, tilt: 0, floor: 0 }, hat: null };
+  private wrecks = 0;
+  private catCalled = false;
+  private wreckRemarked = false;
+  private forceField = 0;
+  /** What the camera follows while the walker is in pieces: their head, as Roblox's camera does a dead character's. */
+  private readonly headView = { x: 0, y: 0, z: 0, ground: 0 };
   /** Seconds walked since the visit began or began again, and when in them the walker first moved (null until then): the clock for "Speedrunner". */
   private walkClock = 0;
   private setOffAt: number | null = null;
@@ -495,7 +534,7 @@ export class WalkSession implements Pilot {
    * from the emote wheel does. Only on foot; false if it was not played.
    */
   emote(emote: ChatEmote): boolean {
-    if (this.stage !== "walking") return false;
+    if (this.stage !== "walking" || this.wreck) return false;
     this.walker.emote(emote);
     this.badges.played(emote, EMOTES.length);
     this.sim.requestFrame();
@@ -527,7 +566,7 @@ export class WalkSession implements Pilot {
    * Roblox. From too far away the page is told so instead ("tooFarToTalk"). Only on foot; true if it started.
    */
   talkTo(voice: number): boolean {
-    if (this.stage !== "walking") return false;
+    if (this.stage !== "walking" || this.wreck) return false;
     const started = this.talk.start(voice, this.headNow());
     if (started === "far") this.listener.onEvent?.("tooFarToTalk");
     if (started !== "started") return false;
@@ -591,6 +630,8 @@ export class WalkSession implements Pilot {
     const camera = this.camera;
     if (frame) {
       if (this.stage !== "walking") return;
+      // A walker in pieces is put back together at the start at once, to be dressed.
+      if (this.wreck) this.comeBack();
       if (!this.dressing) {
         this.dressing = { heading: camera.heading, tilt: camera.tiltDown, distance: camera.wanted };
         this.walker.emote(null);
@@ -624,14 +665,14 @@ export class WalkSession implements Pilot {
 
   /** Slot `slot` of the hotbar picked (0 is the first), by its number key or a click or a tap on it: its tool comes out, or goes away if held. Only on foot. */
   selectSlot(slot: number): void {
-    if (this.stage !== "walking") return;
+    if (this.stage !== "walking" || this.wreck) return;
     this.backpack.select(slot);
     this.backpackChanged();
   }
 
   /** A shoulder button on a controller: LB (`way` -1) or RB (1) steps along the hotbar, and both at once put the tool away, as in Roblox. Only on foot. */
   shoulder(way: 1 | -1): void {
-    if (this.stage !== "walking") return;
+    if (this.stage !== "walking" || this.wreck) return;
     this.backpack.shoulder(way, performance.now() / 1000);
     this.sim.requestFrame();
   }
@@ -643,7 +684,7 @@ export class WalkSession implements Pilot {
    * a tap nothing. Only on foot, and not while the walker is offering incense, with the sticks in their hand.
    */
   activate(at: { x: number; y: number } | null = null): void {
-    if (this.stage !== "walking" || this.dressing || this.offering) return;
+    if (this.stage !== "walking" || this.dressing || this.offering || this.wreck) return;
     const held = this.backpack.held;
     if (held === "paperPlane") this.throwPlane(at);
     else if (held === "ticket") this.showTicket();
@@ -666,6 +707,11 @@ export class WalkSession implements Pilot {
   step(dt: number): void {
     if (this.stage === "flying") {
       this.flight.step(dt);
+      return;
+    }
+    if (this.forceField > 0) this.forceField = Math.max(0, this.forceField - dt);
+    if (this.wreck) {
+      this.stepWreck(dt);
       return;
     }
     this.copyState(this.previous);
@@ -714,6 +760,10 @@ export class WalkSession implements Pilot {
       return;
     }
     this.flight.frameParked(frameSeconds);
+    if (this.wreck) {
+      this.drawWreck(blend, frameSeconds);
+      return;
+    }
     if (this.jumped) {
       this.copyState(this.previous);
       this.walker.snap();
@@ -749,6 +799,7 @@ export class WalkSession implements Pilot {
     this.backpack.tick(performance.now() / 1000);
     if (this.backpack.turn !== this.backpackSeen) this.backpackChanged();
     this.walker.update(pose, this.route.floor, frameSeconds);
+    this.walker.shield(this.forceField, frameSeconds);
     // The sticks are planted once the bows are done, or as soon as they stop (the walker moving or jumping, say).
     if (this.offering && this.walker.emoteNow !== "bow") this.plantIncense(true);
     this.flyPlanes(frameSeconds);
@@ -783,12 +834,13 @@ export class WalkSession implements Pilot {
     // A world may only place its sun as it first draws: the plane's light and the walker's shadow follow it.
     if (this.flight.relight()) changed = true;
     if (this.walker.sunMoved()) {
-      this.walker.update(this.pose, this.route.floor, 0);
+      if (this.wreck) this.walker.drawWreck(this.wreckPose, this.ground, 0);
+      else this.walker.update(this.pose, this.route.floor, 0);
       changed = true;
     }
     const moved = this.turnView(frameSeconds);
     if (!moved && !this.camera.settling && !this.walker.fading) return changed;
-    this.camera.update(this.pose, frameSeconds);
+    this.camera.update(this.wreck ? this.headView : this.pose, frameSeconds);
     this.walker.fade(this.camera.walkerShown, frameSeconds);
     this.passBubbles();
     return true;
@@ -802,6 +854,7 @@ export class WalkSession implements Pilot {
       `on foot at ${s.x.toFixed(1)}, ${s.y.toFixed(1)}, ${s.z.toFixed(1)}   heading ${Math.round((((-s.heading * DEG) % 360) + 360) % 360)}°   ${s.speed.toFixed(1)} m/s${s.grounded ? "" : "   in the air"}`,
       `view ${camera.firstPerson ? "through their eyes" : `${camera.arm.toFixed(1)} m back`}   tilted ${Math.round(camera.tiltDown * DEG)}° down   ${this.flight.controls.mouseCaptured ? "mouse held" : "mouse free"}`,
       `${this.stage}   ticket ${this.ticket ? "yes" : "no"}   ${this.prompt() ?? "nothing to do here"}${this.talk.with === null ? "" : `   talking with voice ${this.talk.with}`}`,
+      ...(this.wreck ? [`in pieces: back at the start in ${Math.max(0, RESPAWN.wait - this.wreck.time).toFixed(1)} s`] : this.forceField > 0 ? [`ForceField for ${this.forceField.toFixed(1)} s`] : []),
     ];
   }
 
@@ -837,6 +890,7 @@ export class WalkSession implements Pilot {
     this.promptPoint(out.prompt, out.promptAt);
     out.hold = this.incenseHold.ring;
     out.holdPhase = this.incenseHold.phase;
+    out.fallen = this.wreck !== null;
     return out;
   }
 
@@ -844,10 +898,11 @@ export class WalkSession implements Pilot {
    * What E, Enter or a tap on the prompt does: takes the ticket at the booth, boards at the plane, talks to whoever is
    * near. At an incense burner it begins the hold that offers incense, which goes on while what pressed it is held
    * (Controls.useHeld); `instant` offers it at once, as Enter on the prompt's button does where there is no holding it.
-   * Nothing while an offering is under way: the walker is bowing, and none of this should cut in.
+   * Nothing while an offering is under way: the walker is bowing, and none of this should cut in; nor while they are in
+   * pieces.
    */
   use(instant = false): void {
-    if (this.stage !== "walking" || this.dressing || this.offering) return;
+    if (this.stage !== "walking" || this.dressing || this.offering || this.wreck) return;
     const prompt = this.prompt();
     if (prompt === "incense") {
       if (instant) this.offerIncense();
@@ -888,6 +943,12 @@ export class WalkSession implements Pilot {
 
   /** Back to the plaza, on foot and without a ticket, with the plane waiting at the gate again. */
   restart(): void {
+    // In pieces, put back together.
+    if (this.wreck) {
+      this.wreck = null;
+      this.walker.mend();
+    }
+    this.forceField = 0;
     if (this.dressing) {
       // Straight back to the visit's own first view, not to the one before the avatar editor opened.
       this.dressing = null;
@@ -926,6 +987,120 @@ export class WalkSession implements Pilot {
     this.flight.controls.setOnFoot(true);
     this.refresh();
     this.listener.onEvent?.("restart");
+  }
+
+  /**
+   * Resets the walker as Roblox resets a character from its menu (Humanoid.Health set to 0): they fall apart where
+   * they stand with an "oof", their head knocked off and their hat with it (wreck.ts), dropping whatever they held and
+   * leaving any conversation or offering; the camera follows the head, as Roblox's follows a dead character's. Their
+   * cat comes over to the head and meows at it, and whoever is near says something. RESPAWN.wait seconds later
+   * (Players.RespawnTime) they are back at the start (`restart`), with no fade, inside a ForceField for
+   * RESPAWN.forceField seconds (SpawnLocation.Duration). Only on foot and not while boarding, already in pieces or
+   * being dressed in the avatar editor. True if it happened.
+   */
+  respawn(): boolean {
+    if (this.stage !== "walking" || this.wreck || this.dressing) return false;
+    const s = this.state;
+    this.walker.emote(null);
+    this.plantIncense(false);
+    this.incenseHold.clear();
+    this.talk.stop();
+    this.petTurn = null;
+    this.backpack.putAway();
+    this.backpackChanged();
+    this.wrecks++;
+    this.wreck = new Wreck({ x: s.x, y: s.y, z: s.z, heading: s.heading, vx: s.vx, vy: s.vy, vz: s.vz }, this.ground, 0x5eed + this.wrecks * 7919, this.walker.hatLow);
+    this.wreck.pose(1, this.wreckPose);
+    // The camera follows the head down to the floor; looking level or up at it, it would go under the floor and be
+    // pulled into the head, so it swings up to look down on the pieces.
+    if (!this.camera.firstPerson && this.camera.tiltDown < WRECK_TILT) this.camera.swingTo(this.camera.heading, WRECK_TILT);
+    this.walker.fallApart();
+    this.forceField = 0;
+    this.catCalled = false;
+    this.wreckRemarked = false;
+    this.flight.sound.play("oof");
+    this.passBubbles();
+    this.listener.onEvent?.("fallen");
+    this.sim.requestFrame();
+    return true;
+  }
+
+  /** The walker is back at the start after falling apart, whole again, inside a ForceField; the view cuts straight there, as Roblox's does. */
+  private comeBack(): void {
+    this.restart();
+    this.arriving = 0;
+    this.forceField = RESPAWN.forceField;
+    this.walker.shield(this.forceField, 0);
+  }
+
+  /** Moves the pieces on by `dt` seconds, with their sounds, and the cat after the head; once RESPAWN.wait is up, back to the start. */
+  private stepWreck(dt: number): void {
+    const wreck = this.wreck;
+    if (!wreck) return;
+    wreck.step(dt);
+    const pieces = wreck.pose(1, this.wreckPose);
+    for (const event of wreck.events) {
+      const at = event.what === "head" ? pieces.head : event.what === "hat" && pieces.hat ? pieces.hat : pieces.body;
+      const camera = this.sim.camera.position;
+      const away = Math.hypot(at.x - camera.x, at.y - camera.y, at.z - camera.z);
+      const near = 0.5 ** (Math.max(0, away - MEOW_NEAR) / MEOW_FADE);
+      if (event.what === "head") this.flight.sound.play("bonk", event.strength * near);
+      else this.flight.sound.play("thump", event.strength * near * (event.what === "hat" ? 0.35 : 1));
+    }
+    if (this.cat.visible) this.stepPet(dt);
+    if (wreck.time >= RESPAWN.wait) this.comeBack();
+  }
+
+  /** Draws the walker in pieces between the last two steps, the camera following their head; the paper planes and the cat go on as ever. */
+  private drawWreck(blend: number, frameSeconds: number): void {
+    const wreck = this.wreck;
+    if (!wreck) return;
+    const pieces = wreck.pose(blend, this.wreckPose);
+    const view = this.headView;
+    view.x = pieces.head.x;
+    view.y = pieces.head.y - HEAD_MIDDLE;
+    view.z = pieces.head.z;
+    view.ground = pieces.head.floor;
+    this.turnView(frameSeconds);
+    this.camera.follow = this.flight.controls.byFinger;
+    this.camera.update(view, frameSeconds);
+    this.walker.fade(this.camera.walkerShown, frameSeconds);
+    if (this.route.light) this.walker.light(this.route.light(pieces.body.x, pieces.body.floor + 0.3, pieces.body.z, this.lightHere));
+    this.walker.drawWreck(pieces, this.ground, frameSeconds);
+    this.walker.shield(0, frameSeconds);
+    this.backpack.tick(performance.now() / 1000);
+    if (this.backpack.turn !== this.backpackSeen) this.backpackChanged();
+    this.flyPlanes(frameSeconds);
+    if (this.cat.visible) this.drawPet(blend, frameSeconds);
+    this.flight.sound.setScene(this.walkingSound);
+    if (this.stage === "walking") {
+      this.voices.update(this.state.x, this.state.z, this.ticket, frameSeconds);
+      this.remarkOnWreck();
+    }
+    this.passBubbles();
+  }
+
+  /** Whoever is nearest where the walker fell apart, within WRECK_REACTIONS.near, says something, once, a moment after. */
+  private remarkOnWreck(): void {
+    const wreck = this.wreck;
+    if (!wreck || this.wreckRemarked || wreck.time < WRECK_REACTIONS.after) return;
+    this.wreckRemarked = true;
+    const voices = this.route.voices ?? [];
+    const body = this.wreckPose.body;
+    let nearest = -1;
+    let best: number = WRECK_REACTIONS.near;
+    for (let i = 0; i < voices.length; i++) {
+      const head = voices[i].head;
+      const away = Math.hypot(head[0] - body.x, head[2] - body.z);
+      if (away < best) {
+        best = away;
+        nearest = i;
+      }
+    }
+    if (nearest < 0) return;
+    const lines = WRECK_REACTIONS.lines;
+    this.voices.speak(nearest, lines[(this.wrecks - 1) % lines.length]);
+    this.passBubbles();
   }
 
   // ----- Inside -----------------------------------------------------------------
@@ -1200,7 +1375,7 @@ export class WalkSession implements Pilot {
    * a ticket is always told why they cannot board.
    */
   private prompt(): WalkPrompt | null {
-    if (this.stage !== "walking") return null;
+    if (this.stage !== "walking" || this.wreck) return null;
     const { ticket, plane } = this.route;
     if (!this.ticket && within(this.state, ticket.position, ticket.reach)) return "ticket";
     const atPlane = within(this.state, plane.position, plane.reach);
@@ -1211,14 +1386,15 @@ export class WalkSession implements Pilot {
     return this.nearPet() ? "pet" : null;
   }
 
-  /** The walker as the cat sees them. */
+  /** The walker as the cat sees them: in pieces, their head, which it goes to. */
   private petSees(): PetWalker {
     const s = this.state;
     const seen = this.petWalker;
-    seen.x = s.x;
-    seen.z = s.z;
-    seen.ground = s.ground;
-    seen.speed = s.speed;
+    const head = this.wreck ? this.wreckPose.head : null;
+    seen.x = head ? head.x : s.x;
+    seen.z = head ? head.z : s.z;
+    seen.ground = head ? head.floor : s.ground;
+    seen.speed = head ? 0 : s.speed;
     seen.heading = s.heading;
     return seen;
   }
@@ -1238,7 +1414,12 @@ export class WalkSession implements Pilot {
       seen.still = plane.still;
       planes.push(seen);
     }
-    this.pet.step(dt, this.petSees(), this.ground, planes, WALK.height);
+    this.pet.step(dt, this.petSees(), this.ground, planes, this.wreck ? CAT_LOOK : WALK.height);
+    // Sat by the head of a walker in pieces, it meows at it, once.
+    if (this.wreck && !this.catCalled && this.pet.settled && this.wreck.time >= CAT_CALL) {
+      this.catCalled = true;
+      this.pet.call();
+    }
     for (const event of this.pet.events) this.petEvent(event);
   }
 
@@ -1392,6 +1573,12 @@ export class WalkSession implements Pilot {
    * at once.
    */
   private takeOff(run: boolean): void {
+    if (this.wreck) {
+      this.wreck = null;
+      this.walker.mend();
+    }
+    this.forceField = 0;
+    this.walker.shield(0, 0);
     this.talk.stop();
     this.walker.visible = false;
     this.planeView.object.visible = false;
@@ -1422,10 +1609,13 @@ export class WalkSession implements Pilot {
       for (let i = 0; i < bubbles.length; i++) {
         const bubble = bubbles[i];
         // The walker's own bubbles keep over their head as drawn, wherever they have gone since.
+        const piece = this.wreck ? this.wreckPose.head : null;
         const at =
-          bubble.voice === WALKER
-            ? this.bubbleAt.set(this.pose.x, this.pose.y + WALK.height + BUBBLE_ABOVE, this.pose.z)
-            : this.bubbleAt.set(bubble.head[0], bubble.head[1] + BUBBLE_ABOVE, bubble.head[2]);
+          bubble.voice !== WALKER
+            ? this.bubbleAt.set(bubble.head[0], bubble.head[1] + BUBBLE_ABOVE, bubble.head[2])
+            : piece
+              ? this.bubbleAt.set(piece.x, piece.y + WALK.headRadius + BUBBLE_ABOVE, piece.z)
+              : this.bubbleAt.set(this.pose.x, this.pose.y + WALK.height + BUBBLE_ABOVE, this.pose.z);
         at.applyMatrix4(camera.matrixWorldInverse);
         // Not behind the camera, nor with the camera all but inside the speaker, nor too far off.
         const depth = -at.z;
@@ -1548,13 +1738,16 @@ export class WalkSession implements Pilot {
           offering: this.offering !== null,
           hold: this.incenseHold.ring,
           holdPhase: this.incenseHold.phase,
+          fallen: this.wreck !== null,
+          respawnIn: this.wreck ? Math.max(0, RESPAWN.wait - this.wreck.time) : null,
+          forceField: this.forceField,
         };
       },
       setInput: (input) => this.flight.controls.setScriptedWalk(input),
       place: (x, z, heading) => {
         const y = this.ground(x, z);
         if (y === null) throw new Error(`There is no floor to stand on at ${x}, ${z}.`);
-        if (this.stage !== "walking") this.restart();
+        if (this.stage !== "walking" || this.wreck) this.restart();
         placeWalker(this.state, [x, y, z], heading);
         this.camera.reset(this.state, this.state.heading);
         this.jumped = true;
@@ -1569,6 +1762,13 @@ export class WalkSession implements Pilot {
         this.takeOff(false);
       },
       restart: () => this.restart(),
+      respawn: () => this.respawn(),
+      pieces: () => {
+        const wreck = this.wreck;
+        if (!wreck) return null;
+        const pose = wreck.pose(1);
+        return { time: wreck.time, settled: wreck.settled, pose };
+      },
       hop: () => this.walker.hop(),
       setLook: (angles) => {
         if (angles === null) this.camera.reset(this.state, this.state.heading);
