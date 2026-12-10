@@ -3,6 +3,9 @@ import { FLIGHT_RUN, FLOOR, PLAZA, STAIRS, STAIR_WALL, BALUSTRADE, wallTopAt } f
 import { createPatchMaterial, joined, painted } from "./gateLife";
 import { RAIL, type RailPost } from "./gateMasonry";
 import { offerStudy } from "./gateMaterials";
+import type { WalkTreat } from "../../core/types";
+import { createSweetPotatoModel, createTanghuluModel } from "../../walk/toolModels";
+import { TREAT_KINDS, TREATS } from "../../walk/treats";
 
 /**
  * A troop of rhesus macaques, the monkeys of Zhangjiajie's forests, that keeps to the gate's balustrades as such
@@ -18,6 +21,12 @@ import { offerStudy } from "./gateMaterials";
  * same rail go too, and it sits and watches the walker from there. With nowhere left to go it leaps off the far side
  * of the balustrade. Once the walker has kept away for a while it climbs back and goes back to its round. Those
  * near the walker watch them; the others look about, as monkeys do.
+ *
+ * Food is another matter, as every visitor to Zhangjiajie is warned: the macaques there snatch it from people's hands.
+ * When the walker holds out a tanghulu or a sweet potato from the seller's cart (sim/walk/treats.ts) near a rail, the
+ * monkeys near it stare at it, and the nearest along that rail comes up to it, no longer minding a walker who does
+ * not run at it. Let the treat stay within its reach a moment and it lunges, snatches it out of the walker's hand,
+ * bolts off along the rail with it in its mouth, and sits down out of reach to eat it, a bite at a time.
  *
  * They are drawn as the pigeons are (gateLife.ts): rounded shapes in their own colours, each part drawn once for
  * all of them. Grey-brown shoulders and arms, the tawny back and legs a rhesus has, a paler belly, a bare pink face
@@ -124,7 +133,31 @@ const PLANE = { near: 0.9, ahead: 0.3, hit: 0.3, landed: 1.4, settling: 0.35 } a
 const CAT = { watch: 6, peer: 2.4 } as const;
 /** With nobody about, a monkey stares at a paper plane come to rest this near it, metres. */
 const PLANE_LOOK = 3;
+/** The "eat" act's round, seconds: the hand goes up to the mouth and back over the first EAT_UP of it, and it chews the rest. */
+const EAT_ROUND = 2.6;
+const EAT_UP = 0.35;
 const NO_PLANES: readonly GatePlane[] = [];
+/**
+ * Food held out (GateTreat): the monkeys within `notice` metres of it stare at it, and the one nearest along its rail
+ * comes up to it if it is within `come` metres of the rail, walking at `pace` times its walk. Coming for it, it minds
+ * the walker only as they come within its fear running (faster than `bolder` metres a second, more than a walk) or
+ * jumping, or come nearer than `bump`. Once the treat has stayed within its reach, with the walker standing (slower
+ * than `still` m/s), for `wait` seconds, it lunges: its body springs as much as `lunge` metres out toward the treat and
+ * its arm goes the rest of the way, so its reach is that and its arm's (ARM_REACH). The lunge takes `grab` seconds;
+ * `take` of the way through, it has the treat if its hand is within `grip` metres of it, and misses if the walker has
+ * pulled it away. Then it bolts along its rail, and with the treat sits to eat it: `settle` seconds to sit down, then
+ * a bite every `bite` seconds (as the "eat" act's hand goes to its mouth), taken `bitten` of the way into each. It gives
+ * up once the treat is put away or `beyond` metres from its rail.
+ */
+const FOOD = { notice: 4, come: 3, pace: 1.6, bolder: 6, bump: 0.3, still: 0.9, wait: 1.4, lunge: 0.55, grab: 0.55, take: 0.42, grip: 0.18, settle: 0.7, bite: EAT_ROUND, bitten: 0.1, beyond: 3.6 } as const;
+/** How far a monkey's arm reaches for its size (`k`): most of its two bones' length, as an arm reaching out is never quite straight. */
+const ARM_REACH = 0.85 * (BODY.upperArm + BODY.forearm);
+/**
+ * How big a snatched treat is drawn against how the walker's is (sim/walk/toolModels.ts: larger than life, for the
+ * cone-and-ball figure): the same for every monkey, as it is the same treat, and near enough the walker's that it
+ * does not visibly shrink as it changes hands.
+ */
+const TREAT_SCALE = 0.75;
 
 // --- The rails they sit on ---------------------------------------------------------------------------
 
@@ -555,8 +588,8 @@ function sitPose(out: Pose, act: Act, into: number, left: number, time: number, 
     // Food held in the left hand before its chest; the right hand takes it to the mouth now and again, and it chews.
     out.wrist[0].set(0.03, chestY - 0.07, chestZ + 0.1);
     out.hand[0].set(-0.4, 0.5, 0.6).normalize();
-    const u = frac(into / 2.6 + own);
-    const w = u < 0.35 ? Math.sin((Math.PI * u) / 0.35) : 0;
+    const u = frac(into / EAT_ROUND + own);
+    const w = u < EAT_UP ? Math.sin((Math.PI * u) / EAT_UP) : 0;
     out.wrist[1].lerp(reachTo.set(-0.014, out.head.y - 0.04, out.head.z + 0.055), w * easeIn);
     out.hand[1].lerp(reachTo.set(0.3, 0.7, 0.4), w * easeIn).normalize();
   } else if (act === "play") {
@@ -843,7 +876,7 @@ const BABY = 4;
 /** How much bigger a baby's head is for its size than a grown monkey's. */
 const BABY_HEAD = 1.45;
 
-type Mode = "round" | "flee" | "wary" | "back" | "drop" | "gone" | "climb";
+type Mode = "round" | "flee" | "wary" | "back" | "drop" | "gone" | "climb" | "bold" | "grab" | "feast";
 
 interface Monkey {
   member: Member;
@@ -876,6 +909,15 @@ interface Monkey {
   headRoll: number;
   /** How far it leans down to peer at the walker's cat below it, 0 to 1. */
   peer: number;
+  /** Coming for food held out: whether it is still on its way along the rail, and how long the food has been within its reach. */
+  coming: boolean;
+  eager: number;
+  /** Whether it has made its snatch in this lunge, the walker's hand it lunges at, and where its own right hand was last drawn, which grabs (gate frame). */
+  snatched: boolean;
+  readonly lunge: THREE.Vector3;
+  readonly paw: THREE.Vector3;
+  /** A treat it has snatched: which, how many bites were left and of how many, how many it has eaten, and how many before it last sat down to eat. */
+  holding: { kind: WalkTreat; left: number; bites: number; eaten: number; before: number } | null;
   // Where it was last drawn, in the gate's frame: its torso's frame, for the one grooming it and for its baby.
   readonly at: THREE.Vector3;
   readonly torsoX: THREE.Vector3;
@@ -906,10 +948,26 @@ export interface GatePlane {
   still: number;
 }
 
-/** What else on the walk the monkeys mind, in the gate's frame: the walker's cat (its feet, or null while it is not out) and the paper planes thrown. */
+/**
+ * A treat the walker holds out (sim/walk/treats.ts), as the walk puts it on the walker's hand ("walker hand",
+ * `userData.treat`): where the hand is, in the gate's frame; which treat; how many bites are left of how many; and
+ * `snatch`, which takes it out of the walker's hand and backpack, false if it is gone already.
+ */
+export interface GateTreat {
+  x: number;
+  y: number;
+  z: number;
+  kind: WalkTreat;
+  left: number;
+  bites: number;
+  snatch(): boolean;
+}
+
+/** What else on the walk the monkeys mind, in the gate's frame: the walker's cat (its feet, or null while it is not out), the paper planes thrown, and a treat the walker holds out, or null. */
 export interface MonkeyNeighbours {
   cat: { x: number; y: number; z: number } | null;
   planes: readonly GatePlane[];
+  treat?: GateTreat | null;
 }
 
 export interface GateMonkeys {
@@ -964,6 +1022,12 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
       yaw: 0,
       turn: 0,
       peer: 0,
+      coming: false,
+      eager: 0,
+      snatched: false,
+      lunge: new THREE.Vector3(),
+      paw: new THREE.Vector3(),
+      holding: null,
       headYaw: 0,
       headPitch: 0,
       headRoll: 0,
@@ -1163,6 +1227,9 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
   const lastFeet = { x: 0, y: 0, z: 0, time: 0 };
   let walkerSpeed = 0;
   let walkerRising = 0;
+  /** A treat the walker holds out this frame, or null; and the one monkey coming for it, or null. */
+  let treatNow: GateTreat | null = null;
+  let boldOne: Monkey | null = null;
 
   /** Where along its rail a point is. */
   const alongRail = (rail: Rail, x: number, z: number) => (x - rail.ax) * rail.dx + (z - rail.az) * rail.dz;
@@ -1252,9 +1319,11 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
         if (dir !== 0) monkey.dir = dir;
         if (monkey.mode === "flee") {
           if (left - step < 0.01) {
-            monkey.mode = "wary";
+            // Somewhere to sit: with a snatched treat, to eat it.
+            monkey.mode = monkey.holding ? "feast" : "wary";
             monkey.since = time;
             monkey.calm = 0;
+            if (monkey.holding) monkey.holding.before = monkey.holding.eaten;
           }
         } else {
           if (frightened && walker) startle(monkey, time, walker.x, walker.z, touching);
@@ -1280,6 +1349,8 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
         }
         break;
       case "gone":
+        // Whatever it took with it is eaten out of sight.
+        monkey.holding = null;
         monkey.calm = settled ? monkey.calm + dt : 0;
         if (monkey.calm > CALM.wait * 1.5) {
           monkey.mode = "climb";
@@ -1293,6 +1364,130 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
           monkey.travelled = 0;
         }
         break;
+      case "bold": {
+        // Coming along its rail to the treat held out, and sitting there to stare at it.
+        const food = treatNow;
+        if (walker && frightened && (walkerSpeed > FOOD.bolder || walkerRising > 0.8 || near < FOOD.bump)) {
+          boldOne = null;
+          monkey.coming = false;
+          startle(monkey, time, walker.x, walker.z, near < FOOD.bump);
+          break;
+        }
+        const target = food ? foodSpot(monkey, food) : null;
+        if (!food || target === null || boldOne !== monkey) {
+          // Put away, or out of reach: back to its round.
+          if (boldOne === monkey) boldOne = null;
+          monkey.coming = false;
+          monkey.mode = "back";
+          monkey.travelled = 0;
+          break;
+        }
+        const dir = Math.sign(target - monkey.s);
+        const left = Math.abs(target - monkey.s);
+        const step = Math.min(left, speedAt(rail, monkey.s, WALK, WALK.speed * FOOD.pace * (0.85 + 0.15 * monkey.member.size), Math.max(left, 0.4)) * dt);
+        monkey.s += dir * step;
+        monkey.travelled += step;
+        monkey.gait = WALK;
+        if (dir !== 0) monkey.dir = dir;
+        monkey.coming = left - step > 0.03;
+        // The treat within its reach, the walker standing: a moment, and it goes for it.
+        const within = Math.hypot(food.x - monkey.at.x, food.y - monkey.at.y, food.z - monkey.at.z) < FOOD.lunge + ARM_REACH * monkey.k;
+        monkey.eager = !monkey.coming && within && walkerSpeed < FOOD.still ? monkey.eager + dt : Math.max(0, monkey.eager - 0.5 * dt);
+        if (monkey.eager > FOOD.wait) {
+          monkey.mode = "grab";
+          monkey.since = time;
+          monkey.snatched = false;
+          monkey.lunge.set(food.x, food.y, food.z);
+        }
+        break;
+      }
+      case "grab": {
+        // The lunge: the treat taken part of the way through, if its hand closes on it there; pulled away, it misses.
+        const u = (time - monkey.since) / FOOD.grab;
+        const food = treatNow;
+        if (food && u < FOOD.take) monkey.lunge.set(food.x, food.y, food.z);
+        if (!monkey.snatched && u >= FOOD.take) {
+          monkey.snatched = true;
+          if (food && Math.hypot(food.x - monkey.paw.x, food.y - monkey.paw.y, food.z - monkey.paw.z) < FOOD.grip) {
+            // What it is, read before it is taken: once taken, the walker's hand no longer says.
+            const { kind, left, bites } = food;
+            if (food.snatch()) monkey.holding = { kind, left, bites, eaten: 0, before: 0 };
+          }
+        }
+        if (u >= 1) {
+          boldOne = null;
+          monkey.coming = false;
+          // Off along its rail, away from the walker, with the treat or without it.
+          startle(monkey, time, walker ? walker.x : monkey.lunge.x, walker ? walker.z : monkey.lunge.z);
+        }
+        break;
+      }
+      case "feast": {
+        // Sitting out of reach, eating it a bite at a time; off again if the walker comes after it.
+        const holding = monkey.holding;
+        if (frightened && walker) {
+          startle(monkey, time, walker.x, walker.z, touching);
+          break;
+        }
+        if (!holding) {
+          monkey.mode = "wary";
+          monkey.since = time;
+          break;
+        }
+        // A bite each time its hand comes up from the food, once it has sat down.
+        const chew = time - monkey.since - FOOD.settle;
+        holding.eaten = Math.min(holding.left, holding.before + Math.max(0, Math.floor((chew - FOOD.bite * FOOD.bitten) / FOOD.bite) + 1));
+        // The last bite taken and its hand back down from its mouth, it is done, and drops what is left.
+        if (holding.eaten >= holding.left && chew > (holding.left - holding.before - 1 + EAT_UP) * FOOD.bite + 0.4) {
+          monkey.holding = null;
+          monkey.mode = "wary";
+          monkey.since = time;
+          monkey.calm = 0;
+        }
+        break;
+      }
+    }
+  };
+
+  /**
+   * Where along its rail a monkey sits to reach a treat held out: the point of the rail nearest it, short of the rail's
+   * ends, of the posts, and of any other monkey between; or null if the treat is too far from the rail.
+   */
+  const foodSpot = (monkey: Monkey, food: GateTreat): number | null => {
+    const rail = monkey.rail;
+    let s = clamp(alongRail(rail, food.x, food.z), 0.3, rail.length - 0.3);
+    railPoint(rail, s, v1);
+    if (Math.hypot(food.x - v1.x, food.z - v1.z) > FOOD.beyond || Math.abs(food.y - v1.y) > 2) return null;
+    for (const other of monkeys) {
+      if (other === monkey || other.rail !== rail || other.index === BABY || other.hidden) continue;
+      if ((other.s - monkey.s) * (s - monkey.s) > 0 && Math.abs(other.s - monkey.s) < Math.abs(s - monkey.s) + FLEE.gap) s = other.s - Math.sign(s - monkey.s) * FLEE.gap;
+    }
+    return clearOfPosts(rail, s, monkey.s, POST_ROOM * monkey.member.size * 0.75);
+  };
+
+  /** The monkey that comes for a treat just held out: of those sitting or about their round, not the mother, the nearest along its rail to where it would sit to reach it. */
+  const chooseBold = (food: GateTreat) => {
+    let best: Monkey | null = null;
+    let nearest = Infinity;
+    for (const monkey of monkeys) {
+      if (monkey.index === BABY || monkey.member.carries !== undefined || monkey.hidden || monkey.holding) continue;
+      if (monkey.mode !== "round" && monkey.mode !== "wary" && monkey.mode !== "back") continue;
+      const rail = monkey.rail;
+      const s = clamp(alongRail(rail, food.x, food.z), 0.3, rail.length - 0.3);
+      railPoint(rail, s, v1);
+      if (Math.hypot(food.x - v1.x, food.y - v1.y - 0.3, food.z - v1.z) > FOOD.come) continue;
+      const off = Math.abs(monkey.s - s);
+      if (off < FOOD.notice + 2 && off < nearest) {
+        nearest = off;
+        best = monkey;
+      }
+    }
+    if (best) {
+      boldOne = best;
+      best.mode = "bold";
+      best.eager = 0;
+      best.coming = true;
+      best.travelled = 0;
     }
   };
 
@@ -1304,6 +1499,7 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
   const petAt = new THREE.Vector3();
   let planesNow: readonly GatePlane[] = NO_PLANES;
   const planeAt = new THREE.Vector3();
+  const foodAt = new THREE.Vector3();
   const looked: [number, number, number] = [0, 0, 0];
 
   /** A paper plane flying at a monkey, or coming down beside it, sends it off along its rail as the walker does; one that hits it, off the rail. */
@@ -1336,9 +1532,10 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
     }
   };
 
-  /** The head's turn toward where it would look: at the walker when near, or about it as monkeys look about. */
+  /** The head's turn toward where it would look: at food held out, at the walker when near, or about it as monkeys look about. */
   const lookTargets = (monkey: Monkey, time: number, sittingNow: boolean): [number, number, number] => {
-    const act = monkey.mode === "round" ? monkey.plan.act : "wary";
+    const feasting = monkey.mode === "feast";
+    const act = monkey.mode === "round" ? monkey.plan.act : feasting ? "eat" : "wary";
     const seed = monkey.index + 0.37;
     // Looking about: a quick turn to somewhere new every few seconds, then still.
     const period = 2.2 + 1.6 * hash(monkey.index, 3.1);
@@ -1367,17 +1564,23 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
         pitch = 0.62;
       }
     } else if (act === "scratch") roll = -0.25;
-    else if (act === "eat") pitch += 0.04 * Math.sin(time * 13) * (frac(monkey.plan.into / 2.6 + monkey.own) > 0.35 ? 1 : 0);
+    else if (act === "eat") {
+      // Chewing, between the times its hand goes up to its mouth: a snatched treat once it has sat down with it.
+      const into = feasting ? time - monkey.since - FOOD.settle : monkey.plan.into;
+      if ((!feasting || into > 0) && frac(into / EAT_ROUND + (feasting ? 0 : monkey.own)) > EAT_UP) pitch += 0.04 * Math.sin(time * 13);
+    }
     if (!sittingNow) {
       yaw *= 0.3;
       pitch = -0.1;
       roll = 0;
     }
-    // Whom it watches: the walker when near (from farther while it runs or is wary), or the walker's cat if that is
-    // nearer; with neither about, a paper plane come to rest beside it.
+    // Whom it watches: food held out near it, the walker when near (from farther while it runs or is wary), or the
+    // walker's cat if that is nearer; with none of them about, a paper plane come to rest beside it. The one coming for
+    // the food, or lunging at it, looks at nothing else.
     let target: THREE.Vector3 | null = null;
     let range = 0;
     let distance = Infinity;
+    let fixed = false;
     if (watched) {
       const d = Math.hypot(watched.x - monkey.at.x, watched.z - monkey.at.z);
       const r = monkey.mode === "round" ? WATCH : WATCH * 1.6;
@@ -1395,6 +1598,18 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
         distance = d;
       }
     }
+    if (treatNow && (monkey.mode === "round" || monkey.mode === "wary" || monkey.mode === "back")) {
+      const d = Math.hypot(treatNow.x - monkey.at.x, treatNow.z - monkey.at.z);
+      if (d < FOOD.notice) {
+        target = foodAt.set(treatNow.x, treatNow.y, treatNow.z);
+        range = FOOD.notice;
+        distance = d;
+      }
+    }
+    if (monkey.mode === "bold" || monkey.mode === "grab") {
+      target = monkey.mode === "grab" || !treatNow ? monkey.lunge : foodAt.set(treatNow.x, treatNow.y, treatNow.z);
+      fixed = true;
+    }
     if (!target) {
       for (const plane of planesNow) {
         const d = Math.hypot(plane.x - monkey.at.x, plane.z - monkey.at.z);
@@ -1411,7 +1626,7 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
       const z = v1.dot(forward);
       const wantYaw = Math.atan2(x, z);
       const wantPitch = -Math.atan2(v1.y, Math.max(0.1, Math.hypot(x, z)));
-      const share = 1 - smooth(range * 0.7, range, distance);
+      const share = fixed ? 1 : 1 - smooth(range * 0.7, range, distance);
       yaw += (clamp(wantYaw, -1.45, 1.45) - yaw) * share;
       pitch += (clamp(wantPitch, -0.6, 0.6 + 0.3 * monkey.peer) - pitch) * share;
       // Its seat turns toward them, leaving its head the rest of the turn; leaning down to peer, it turns to face them.
@@ -1422,6 +1637,100 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
     looked[1] = clamp(pitch, -0.6, 0.7 + 0.2 * monkey.peer);
     looked[2] = roll;
     return looked;
+  };
+
+  // --- Treats snatched ---
+  // A snatched treat is drawn as the walker's is (sim/walk/toolModels.ts): a tanghulu losing its hawthorns from the
+  // top, or a sweet potato eaten down. One of each is made with the troop and drawn once as soon as the troop is,
+  // shrunk to nothing out of sight under the plaza, so that its shaders are ready before the first snatch rather than
+  // holding up the frame it comes in; another is made only if two monkeys hold the same at once.
+  interface TreatModel {
+    kind: WalkTreat;
+    bites: number;
+    model: THREE.Group;
+    /** Shows it with `n` bites of it left. */
+    left(n: number): void;
+    /** Whether a monkey holds it this frame. */
+    held: boolean;
+  }
+  const headAt = new THREE.Vector3();
+  const headQuaternion = new THREE.Quaternion();
+  const treatWay = new THREE.Vector3();
+  const treatSide = new THREE.Vector3();
+  const treatFront = new THREE.Vector3();
+  const treatsOwned: { dispose(): void }[] = [];
+  const treatModels: TreatModel[] = [];
+  /** The parts of the first treats made that have not yet been drawn once. */
+  const unready = new Set<THREE.Object3D>();
+  const makeTreat = (kind: WalkTreat, bites: number): TreatModel => {
+    let made: TreatModel;
+    if (kind === "tanghulu") {
+      const { model, berries } = createTanghuluModel(treatsOwned);
+      // Eaten from the top: the lowest `n` are left.
+      made = { kind, bites, model, left: (n) => berries.forEach((berry, j) => (berry.visible = j < n)), held: false };
+    } else {
+      const { model, bitten } = createSweetPotatoModel(treatsOwned, bites);
+      made = { kind, bites, model, left: bitten, held: false };
+    }
+    made.model.matrixAutoUpdate = false;
+    made.model.visible = false;
+    group.add(made.model);
+    treatModels.push(made);
+    return made;
+  };
+  for (const kind of TREAT_KINDS) {
+    // Each part shown as it is made (a sweet potato's flesh shows only once bitten, drawn as a tanghulu's hawthorns are).
+    for (const part of makeTreat(kind, TREATS[kind].bites).model.children) {
+      if (!(part instanceof THREE.Mesh) || !part.visible) continue;
+      unready.add(part);
+      part.frustumCulled = false;
+      part.onAfterRender = () => {
+        unready.delete(part);
+        part.frustumCulled = true;
+        Reflect.deleteProperty(part, "onAfterRender");
+      };
+    }
+  }
+  const treatFor = (kind: WalkTreat, bites: number): TreatModel => {
+    for (const made of treatModels) if (!made.held && made.kind === kind && made.bites === bites) return made;
+    return makeTreat(kind, bites);
+  };
+  /** Where a monkey's mouth is, as its head was last drawn. */
+  const mouthOf = (monkey: Monkey, out: THREE.Vector3) => out.set(0, -0.03, 0.06).multiplyScalar(monkey.k).applyQuaternion(headQuaternion).add(headAt);
+  /**
+   * Draws the treat a monkey holds: in its right hand as it brings it back from the walker's to its mouth, in its
+   * teeth as it runs or leaps, the stick or the sleeve across its mouth and the rest out to its right, and in its left
+   * hand, the stick or the sleeve upright, as it sits and eats it.
+   */
+  const holdTreat = (monkey: Monkey, time: number) => {
+    const holding = monkey.holding!;
+    const made = treatFor(holding.kind, holding.bites);
+    made.held = true;
+    made.left(holding.left - holding.eaten);
+    made.model.visible = true;
+    // In its teeth.
+    const at = mouthOf(monkey, v3);
+    treatWay.set(-1, 0, 0).applyQuaternion(headQuaternion);
+    treatFront.set(0, 0, 1).applyQuaternion(headQuaternion);
+    if (monkey.mode === "grab") {
+      // In its hand, on the way to its mouth.
+      const back = smooth(FOOD.take + 0.12, 1, clamp((time - monkey.since) / FOOD.grab, 0, 1));
+      at.copy(wrists[1]);
+      v1.copy(handWays[1]).multiplyScalar(0.5).add(up).normalize();
+      treatWay.lerp(v1, 1 - back).normalize();
+      treatFront.lerp(forward, 1 - back).normalize();
+    } else if (monkey.mode === "feast") {
+      // Taken from its mouth into its left hand as it sits down to eat.
+      const s = smooth(0, FOOD.settle * 0.8, time - monkey.since);
+      at.lerp(wrists[0], s);
+      v1.copy(handWays[0]).multiplyScalar(0.3).add(up).normalize();
+      treatWay.lerp(v1, s).normalize();
+      treatFront.lerp(forward, s).normalize();
+    }
+    treatSide.crossVectors(treatWay, treatFront).normalize();
+    treatFront.crossVectors(treatSide, treatWay);
+    made.model.matrix.makeBasis(treatSide.multiplyScalar(TREAT_SCALE), treatWay.multiplyScalar(TREAT_SCALE), treatFront.multiplyScalar(TREAT_SCALE)).setPosition(at);
+    made.model.matrixWorldNeedsUpdate = true;
   };
 
   /** Places a monkey, works out its limbs, and draws it. */
@@ -1443,7 +1752,16 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
       return;
     }
     const plan = monkey.plan;
-    const moving = monkey.mode === "flee" || monkey.mode === "back" ? true : monkey.mode === "round" ? plan.moving : monkey.mode === "wary" ? false : true;
+    const moving =
+      monkey.mode === "flee" || monkey.mode === "back"
+        ? true
+        : monkey.mode === "round"
+          ? plan.moving
+          : monkey.mode === "bold"
+            ? monkey.coming
+            : monkey.mode === "wary" || monkey.mode === "grab" || monkey.mode === "feast"
+              ? false
+              : true;
     monkey.up += ((moving ? 1 : 0) - monkey.up) * settle;
     const q = monkey.up;
 
@@ -1452,7 +1770,13 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
     if (monkey.mode === "drop") yaw = Math.atan2(-rail.outX, -rail.outZ);
     else if (monkey.mode === "climb") yaw = time - monkey.since < CLIMB_TIME * 0.75 ? Math.atan2(rail.outX, rail.outZ) : yawFor(rail, plan.face);
     else if (moving) yaw = yawFor(rail, [monkey.dir || 1, 0]);
-    else if (monkey.mode === "wary") yaw = yawFor(rail, [-monkey.dir || -1, 0.5]);
+    else if (monkey.mode === "bold" || monkey.mode === "grab") {
+      // Square on to the treat it means to take.
+      railPoint(rail, monkey.s, v1);
+      const food = monkey.mode === "grab" ? monkey.lunge : treatNow ?? monkey.lunge;
+      yaw = Math.atan2(-(food.x - v1.x), -(food.z - v1.z));
+      monkey.turn = 0;
+    } else if (monkey.mode === "wary" || monkey.mode === "feast") yaw = yawFor(rail, [-monkey.dir || -1, 0.5]);
     else yaw = yawFor(rail, plan.face);
     if (!moving) yaw += monkey.turn;
     monkey.yaw = snap ? yaw : monkey.yaw + wrap(yaw - monkey.yaw) * quick;
@@ -1486,15 +1810,26 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
       const hop = hopAt(rail, monkey.s);
       lift = hop.lift;
       tuck = hop.tuck;
+    } else if (monkey.mode === "grab") {
+      // The lunge: out over the rail's edge toward the walker's hand, nose first, as far as its arm (from about its
+      // shoulders) needs to reach it, and back.
+      const w = Math.sin(Math.PI * clamp((time - monkey.since) / FOOD.grab, 0, 1));
+      v1.subVectors(monkey.lunge, origin);
+      v1.y -= 0.3 * k;
+      const out = clamp(v1.length() - ARM_REACH * k, 0, FOOD.lunge);
+      origin.addScaledVector(v1.normalize(), out * w);
+      framePitch = 0.45 * w;
     }
 
     // Its pose: sitting and on all fours, blended as it gets up or sits down.
-    const act = monkey.mode === "round" ? plan.act : "wary";
+    const act = monkey.mode === "round" ? plan.act : monkey.mode === "feast" ? "eat" : "wary";
     // The young lean down to peer at the walker's cat when it comes below them.
     const peering =
       pet !== null && monkey.member.plays !== undefined && !moving && (monkey.mode === "round" || monkey.mode === "wary") && Math.hypot(pet.x - monkey.at.x, pet.z - monkey.at.z) < CAT.peer;
     monkey.peer += ((peering ? 1 : 0) - monkey.peer) * (snap ? 1 : 1 - Math.exp(-dt / 0.45));
-    sitPose(sitting, act, monkey.mode === "round" ? plan.into : 10, monkey.mode === "round" ? plan.left : 10, time, monkey.own, monkey.peer);
+    // Eating what it snatched, it starts once it has sat down, and its hand goes up to its mouth for each bite as the bites are counted (think).
+    const into = monkey.mode === "round" ? plan.into : monkey.mode === "feast" ? time - monkey.since - FOOD.settle : 10;
+    sitPose(sitting, act, into, monkey.mode === "round" ? plan.left : 10, time, monkey.mode === "feast" ? 0 : monkey.own, monkey.peer);
     const phase = monkey.mode === "climb" ? time * 2.2 : monkey.travelled / (monkey.gait.cycle * k);
     walkPose(walking, monkey.mode === "climb" || monkey.mode === "drop" ? WALK : monkey.gait, phase);
     if (tuck > 0 || lift > 0) hopPose(walking, tuck, lift / k);
@@ -1528,6 +1863,8 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
     quaternion.multiply(headTurn.setFromEuler(euler));
     matrix.compose(head, quaternion, scale.setScalar(k));
     heads.setMatrixAt(i, matrix);
+    headAt.copy(head);
+    headQuaternion.copy(quaternion);
 
     // Shoulders and hips, on the torso.
     for (let s = 0; s < 2; s++) {
@@ -1581,6 +1918,21 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
       }
     }
 
+    // Lunging: the right hand out to the walker's (as far as the arm reaches: see bend), and back; with what it took,
+    // back up to its mouth, to carry it off in its teeth.
+    if (monkey.mode === "grab") {
+      const u = clamp((time - monkey.since) / FOOD.grab, 0, 1);
+      const back = smooth(FOOD.take + 0.12, 1, u);
+      if (monkey.holding) {
+        wrists[1].copy(v2.copy(monkey.lunge).lerp(mouthOf(monkey, v3), back));
+        handWays[1].lerp(v1.subVectors(monkey.lunge, shoulders[1]).normalize(), 1 - back).normalize();
+      } else {
+        const w = smooth(0, FOOD.take, u) * (1 - back);
+        wrists[1].lerp(monkey.lunge, w);
+        handWays[1].lerp(v1.subVectors(monkey.lunge, shoulders[1]).normalize(), w).normalize();
+      }
+    }
+
     // Elbows and knees.
     for (let s = 0; s < 2; s++) {
       bend(shoulders[s], wrists[s], BODY.upperArm * k, BODY.forearm * k, turnWay(pose.elbowPole[s], v1), elbows[s]);
@@ -1592,6 +1944,10 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
       drawPaw(i * PAWS + s, wrists[s], handWays[s], BODY.hand, k);
       drawPaw(i * PAWS + 2 + s, ankles[s], footWays[s], BODY.foot, k);
     }
+    // Its right hand, which grabs, where it reached to.
+    monkey.paw.copy(wrists[1]);
+
+    if (monkey.holding) holdTreat(monkey, time);
 
     // The tail: hanging down off the side of the rail while it sits, carried out behind as it walks.
     tail[0].copy(pelvis).addScaledVector(spine, -0.075 * k).addScaledVector(belly, -0.035 * k);
@@ -1723,18 +2079,39 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
       watched = walker ? watchedAt.set(walker.x, walker.y + 1.0, walker.z) : null;
       pet = around?.cat ? petAt.set(around.cat.x, around.cat.y + 0.2, around.cat.z) : null;
       planesNow = around?.planes ?? NO_PLANES;
+      treatNow = around?.treat ?? null;
       if (snap) {
-        // Starting afresh, or after a jump in the clock: everyone goes back to their round.
+        // Starting afresh, or after a jump in the clock: everyone goes back to their round, with nothing in hand.
         for (const monkey of monkeys) {
           monkey.mode = "round";
+          monkey.holding = null;
+          monkey.coming = false;
+          monkey.eager = 0;
         }
+        boldOne = null;
       }
+      // A treat held out near a rail, and none coming for it yet: the nearest that dares comes.
+      if (boldOne && boldOne.mode !== "bold" && boldOne.mode !== "grab") boldOne = null;
+      if (treatNow && !boldOne && walker) chooseBold(treatNow);
       for (const monkey of monkeys) {
         if (monkey.index === BABY) continue;
         if (!snap) scareByPlanes(monkey, time);
         think(monkey, time, dt, walker, fear);
       }
+      for (const made of treatModels) {
+        made.held = false;
+        made.model.visible = false;
+      }
       for (const monkey of monkeys) if (monkey.index !== BABY) draw(monkey, time, dt, snap);
+      // The treats not yet drawn once are drawn now, shrunk to nothing under the plaza, until they have been.
+      if (unready.size > 0) {
+        for (const made of treatModels) {
+          if (made.held) continue;
+          made.model.visible = true;
+          made.model.matrix.makeScale(1e-4, 1e-4, 1e-4).setPosition(SEEN_FROM.x, PLAZA.y - 3, SEEN_FROM.z);
+          made.model.matrixWorldNeedsUpdate = true;
+        }
+      }
       for (const mesh of meshes) mesh.instanceMatrix.needsUpdate = true;
       dark.needsUpdate = true;
     },
@@ -1747,6 +2124,7 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
       patchGeometry.dispose();
       furMaterial.dispose();
       patchMaterial.dispose();
+      for (const thing of treatsOwned) thing.dispose();
     },
   };
 }

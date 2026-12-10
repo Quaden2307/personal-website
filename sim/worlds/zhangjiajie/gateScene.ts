@@ -6,6 +6,7 @@ import { sunlightAt } from "../../flight/lighting";
 import { stillPose, type EmoteTrack } from "../../walk/emotes";
 import { FIGURE } from "../../walk/figure";
 import type { PaperPlane } from "../../walk/paperPlane";
+import { TREAT_HAND, type HeldTreat } from "../../walk/treats";
 import { BOOTH, CART, CENTRE, feetOf, FLOOR, gust, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, SIGNPOST, STAIRS, stairHeight, STOOL, toLocal, toWorld, WIND } from "./gate";
 import { createGateBells } from "./gateBells";
 import { createBoothSigns } from "./gateBoothSign";
@@ -18,7 +19,7 @@ import { createGateFalls } from "./gateFalls";
 import { createGateLanterns } from "./gateLanterns";
 import { createGateLeaves } from "./gateLeaves";
 import { createGateLife, joined as joinedGeometry, painted } from "./gateLife";
-import { createGateMonkeys, type GatePlane } from "./gateMonkeys";
+import { createGateMonkeys, type GatePlane, type GateTreat } from "./gateMonkeys";
 import { createGateSignpost } from "./gateSignpost";
 import { createGateStone } from "./gateStone";
 import { createGateUndergrowth } from "./gateUndergrowth";
@@ -644,6 +645,32 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     }
     return planesAt;
   };
+  // A treat the walker holds out (sim/walk/treats.ts), which the monkeys may snatch: what the walker's hand carries,
+  // and where the hand is, in the gate's frame. Taking it goes through to whatever the hand carries at the time.
+  let walkerHand: THREE.Object3D | null = null;
+  let walkerHandOf: THREE.Object3D | null = null;
+  let heldOut: HeldTreat | null = null;
+  const handWorld = new THREE.Vector3();
+  const treatAt: GateTreat = { x: 0, y: 0, z: 0, kind: "tanghulu", left: 0, bites: 0, snatch: () => heldOut?.snatch() ?? false };
+  const treatNow = (onFoot: boolean): GateTreat | null => {
+    heldOut = null;
+    if (!onFoot || !walker?.parent) return null;
+    if (walkerHandOf !== walker) {
+      walkerHand = walker.getObjectByName(TREAT_HAND) ?? null;
+      walkerHandOf = walker;
+    }
+    heldOut = (walkerHand?.userData.treat as HeldTreat | undefined) ?? null;
+    if (!walkerHand || !heldOut) return null;
+    const at = walkerHand.getWorldPosition(handWorld);
+    const [x, z] = toLocal(at.x, at.z);
+    treatAt.x = x;
+    treatAt.y = at.y;
+    treatAt.z = z;
+    treatAt.kind = heldOut.kind;
+    treatAt.left = heldOut.left;
+    treatAt.bites = heldOut.bites;
+    return treatAt;
+  };
   // Whether something is shown: it and all it hangs from.
   const shown = (object: THREE.Object3D): boolean => {
     for (let each: THREE.Object3D | null = object; each; each = each.parent) if (!each.visible) return false;
@@ -747,8 +774,8 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     placeShadow(chasing);
     // The ribbons, the birds and the pigeons, which the walker, the visitors walking past, the walker's cat, the paper
     // planes and the child who chases them put up; and the monkeys on the balustrades, which bound off from the walker
-    // and the planes and watch the cat.
-    const around = { cat: catNow(onFoot), planes: planesNow(onFoot), child: chaser.passing() };
+    // and the planes, watch the cat, and snatch a treat the walker holds out near them.
+    const around = { cat: catNow(onFoot), planes: planesNow(onFoot), child: chaser.passing(), treat: treatNow(onFoot) };
     const passers = visitors.passers();
     const passing = sweeper.passing();
     if (passing) passers.push(passing);
