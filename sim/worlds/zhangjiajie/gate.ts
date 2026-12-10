@@ -121,6 +121,14 @@ export function gust(x: number, z: number, time: number): number {
   return smooth(-0.6, 0.9, front) * (flurry * 0.35 + 0.65);
 }
 
+/**
+ * The breeze along WIND for what the walker flies (WalkToPlane.breeze), m/s: between gusts and what a full gust adds,
+ * `height` metres over the ground, where a kite flies. Nearer the ground the wind is slower, as over rough ground it
+ * is, growing with the logarithm of the height (`rough`, metres, how rough the ground is to the wind), but no less
+ * than `least` of that and no more than `most` higher up.
+ */
+const ALOFT = { still: 2.5, gust: 4.5, height: 15, rough: 0.3, least: 0.35, most: 1.15 } as const;
+
 /** The paved floor at the top of the stairs and through the arch: its height and its edges. Flat, so the plane stands level on it. */
 export const FLOOR = { y: 362, halfWidth: 10, north: -24, south: 44 } as const;
 
@@ -909,6 +917,16 @@ export function createWalk(offer: () => void = () => {}): WalkToPlane {
     },
     // Red envelopes hidden about the gate for the visitor to find.
     hidingSpots: hidingSpots(),
+    // The breeze for what the walker flies, in the gusts that lift the ribbons and blow the leaves about.
+    breeze(x, y, z, time, out) {
+      const [lx, lz] = toLocal(x, z);
+      const above = Math.max(0, y - standingAt(lx, lz));
+      const speed = (ALOFT.still + ALOFT.gust * gust(lx, lz, time)) * Math.min(ALOFT.most, Math.max(ALOFT.least, Math.log(1 + above / ALOFT.rough) / Math.log(1 + ALOFT.height / ALOFT.rough)));
+      out.x = (WIND[0] * cosH + WIND[1] * sinH) * speed;
+      out.y = 0;
+      out.z = (WIND[1] * cosH - WIND[0] * sinH) * speed;
+      return out;
+    },
     // In the passage the walker, the plane and whatever flies through take its gold light as the people there do:
     // between its walls and under its roof, beyond which (in the air beside or above the mountain) is the open sky.
     light(x, y, z, out) {
