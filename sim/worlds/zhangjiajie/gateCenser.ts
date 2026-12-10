@@ -138,6 +138,8 @@ interface BronzeCorner {
   /** How much hands have rubbed it bright, 0 to 1, and how black the smoke has made it. */
   wear: number;
   soot: number;
+  /** Where on the legs' part of the patterns' canvas (u, v as the shader reads it), on a leg; left out, off it. */
+  leg?: readonly [number, number];
 }
 
 /** Collects corners and triangles for one mesh with the bronze's numbers. */
@@ -148,6 +150,7 @@ class BronzeBuilder {
   readonly ups: number[] = [];
   readonly wears: number[] = [];
   readonly soots: number[] = [];
+  readonly legs: number[] = [];
   readonly indices: number[] = [];
 
   corner(p: Point, n: Point, extra: BronzeCorner): number {
@@ -158,6 +161,7 @@ class BronzeBuilder {
     this.ups.push(extra.up);
     this.wears.push(extra.wear);
     this.soots.push(extra.soot);
+    this.legs.push(...(extra.leg ?? [-1, -1]));
     return index;
   }
 
@@ -189,6 +193,7 @@ class BronzeBuilder {
     geometry.setAttribute("up", new THREE.Float32BufferAttribute(this.ups, 1));
     geometry.setAttribute("wear", new THREE.Float32BufferAttribute(this.wears, 1));
     geometry.setAttribute("soot", new THREE.Float32BufferAttribute(this.soots, 1));
+    geometry.setAttribute("leg", new THREE.Float32BufferAttribute(this.legs, 2));
     geometry.setIndex(this.indices);
     return geometry;
   }
@@ -198,8 +203,8 @@ class BronzeBuilder {
 function bodyFinish(j: number): { wear: number; soot: number } {
   const [, up] = BODY[j];
   if (j >= INSIDE_FIRST) return { wear: j === INSIDE_FIRST ? 0.55 : 0.04, soot: j === INSIDE_FIRST ? 0.35 : 1 };
-  if (j > OUTSIDE_LAST) return { wear: 0.85, soot: 0 };
-  if (up > 0.6) return { wear: 0.75, soot: 0 };
+  if (j > OUTSIDE_LAST) return { wear: 0.64, soot: 0 };
+  if (up > 0.6) return { wear: 0.56, soot: 0 };
   if (j >= 13 && j <= 16) return { wear: 0.42, soot: 0 };
   if (up > 0.24 && up < 0.36) return { wear: 0.22, soot: 0 };
   return { wear: 0.04, soot: 0 };
@@ -241,27 +246,36 @@ function buildBody(builder: BronzeBuilder): void {
 }
 
 /**
- * A tube through rings of points, each `sides` points round, joined ring to ring and closed round each ring. Its
- * normals point out from the line through the rings' middles; `finish` gives each ring's wear.
+ * A tube through rings of points, joined ring to ring and closed round each ring. Its normals point out from the line
+ * through the rings' middles; `finish` gives each ring's wear. Given `leg`, where each point lies on the legs' part of
+ * the canvas, each ring's last point must lie on its first: the two carry the two ends of the canvas's span round it.
  */
-function buildTube(builder: BronzeBuilder, rings: readonly (readonly Point[])[], middles: readonly Point[], finish: (ring: number) => { wear: number; soot: number }): void {
-  const sides = rings[0].length;
+function buildTube(
+  builder: BronzeBuilder,
+  rings: readonly (readonly Point[])[],
+  middles: readonly Point[],
+  finish: (ring: number) => { wear: number; soot: number },
+  leg?: (ring: number, point: number) => readonly [number, number],
+): void {
+  const count = rings[0].length;
   const first = builder.positions.length / 3;
   rings.forEach((ring, k) => {
     const [mx, my, mz] = middles[k];
-    for (const p of ring) {
+    ring.forEach((p, i) => {
       const nx = p[0] - mx;
       const ny = p[1] - my;
       const nz = p[2] - mz;
       const length = Math.hypot(nx, ny, nz) || 1;
-      builder.corner(p, [nx / length, ny / length, nz / length], { around: -1, up: 0, ...finish(k) });
-    }
+      builder.corner(p, [nx / length, ny / length, nz / length], { around: -1, up: 0, ...finish(k), leg: leg?.(k, i) });
+    });
   });
+  // With a seam the last point is the first again, and is not joined back round to it.
+  const sides = leg ? count - 1 : count;
   for (let k = 0; k + 1 < rings.length; k++) {
     for (let i = 0; i < sides; i++) {
-      const a = first + k * sides + i;
-      const b = first + k * sides + ((i + 1) % sides);
-      builder.quad(a, b, b + sides, a + sides);
+      const a = first + k * count + i;
+      const b = first + k * count + ((i + 1) % count);
+      builder.quad(a, b, b + count, a + count);
     }
   }
 }
@@ -272,6 +286,8 @@ function buildLeg(builder: BronzeBuilder, angle: number): void {
   // Across the leg, level: the way round the body there.
   const side: Point = [oz, 0, -ox];
   const middles: Point[] = LEG.map(([out, up]) => [CENSER.x + out * ox, FOOT + up, CENSER.z + out * oz]);
+  // From the inside of the leg (toward the bowl's middle) round by its outside and back, the last point on the first:
+  // the seam of the canvas's span round the leg lies on its inside, out of sight, and its outside is in the middle.
   const rings = LEG.map(([, , radius], k) => {
     const before = LEG[Math.max(0, k - 1)];
     const after = LEG[Math.min(LEG.length - 1, k + 1)];
@@ -282,8 +298,8 @@ function buildLeg(builder: BronzeBuilder, angle: number): void {
     const across: Point = [(-dUp / length) * ox, dOut / length, (-dUp / length) * oz];
     const [mx, my, mz] = middles[k];
     const ring: Point[] = [];
-    for (let i = 0; i < LEG_SIDES; i++) {
-      const theta = (i / LEG_SIDES) * Math.PI * 2;
+    for (let i = 0; i <= LEG_SIDES; i++) {
+      const theta = Math.PI + (i / LEG_SIDES) * Math.PI * 2;
       // The paw's toes: four lobes round its front, low down.
       const paw = k >= 8 ? 1 + 0.16 * Math.max(0, Math.cos(4 * theta)) * Math.max(0, Math.cos(theta)) : 1;
       // The knee is a little flattened across, as a cast face is.
@@ -296,8 +312,21 @@ function buildLeg(builder: BronzeBuilder, angle: number): void {
     }
     return ring;
   });
+  // Down the leg on the canvas: as far along its line as each ring is, from inside the belly, the paw squeezed into
+  // the last few rows (nothing is painted there).
+  let along = 0;
+  const down = LEG.map(([out, up], k) => {
+    if (k > 0) along += Math.hypot(out - LEG[k - 1][0], up - LEG[k - 1][1]);
+    return Math.min(along * LEGS.scale, LEGS.rows - 8);
+  });
   // Rubbed bright on the knee and the toes, where hands and feet touch it.
-  buildTube(builder, rings, middles, (k) => ({ wear: k >= 1 && k <= 3 ? 0.3 : k >= 9 ? 0.32 : 0.04, soot: 0 }));
+  buildTube(
+    builder,
+    rings,
+    middles,
+    (k) => ({ wear: k >= 1 && k <= 3 ? 0.3 : k >= 9 ? 0.32 : 0.04, soot: 0 }),
+    (k, i) => [((i / LEG_SIDES) * LEGS.width) / CANVAS.width, 1 - (CANVAS.height + down[k]) / (CANVAS.height + LEGS.rows)],
+  );
 }
 
 /** A handle on the lip at an angle round the body (radians from the front). */
@@ -365,6 +394,12 @@ const smooth = (edge0: number, edge1: number, x: number): number => {
 
 /** The patterns' canvas: pixels round the body and up it (its top row is the top of the lip). */
 const CANVAS = { width: 2048, height: 352 } as const;
+/**
+ * Under the body's rows, the legs' part of the canvas: `width` pixels round a leg (from its inside round by its
+ * outside, which is in the middle), `rows` down it from inside the belly, `scale` pixels to a metre along it. The three
+ * legs share it.
+ */
+const LEGS = { width: 256, rows: 160, scale: 400 } as const;
 /** The panels with 天门 in them, front and back: their middle's height, half their height and half their width (metres at the belly), and the characters' size. */
 const PANEL = { up: 0.3, half: 0.13, halfWide: 0.26, em: 0.19 } as const;
 
@@ -376,7 +411,7 @@ function paintPatterns(): HTMLCanvasElement | null {
   if (typeof document === "undefined") return null;
   const canvas = document.createElement("canvas");
   canvas.width = CANVAS.width;
-  canvas.height = CANVAS.height;
+  canvas.height = CANVAS.height + LEGS.rows;
   const context = canvas.getContext("2d", { willReadFrequently: true });
   if (!context) return null;
   const W = CANVAS.width;
@@ -386,7 +421,7 @@ function paintPatterns(): HTMLCanvasElement | null {
   const roundScale = W / (2 * Math.PI * 0.64);
   const toY = (up: number) => (1 - up / BODY_TOP) * H;
   context.fillStyle = "#000";
-  context.fillRect(0, 0, W, H);
+  context.fillRect(0, 0, W, H + LEGS.rows);
   // Each pattern adds into its own colour, so that they stay apart where they meet.
   context.globalCompositeOperation = "lighter";
   context.strokeStyle = "#f00";
@@ -553,11 +588,84 @@ function paintPatterns(): HTMLCanvasElement | null {
     }
   }
 
-  const image = context.getImageData(0, 0, W, H);
-  blurChannel(image.data, W, H, 0, 1);
-  blurChannel(image.data, W, H, 1, 1);
+  paintLegMask(context, H);
+
+  const image = context.getImageData(0, 0, W, H + LEGS.rows);
+  blurChannel(image.data, W, H + LEGS.rows, 0, 1);
+  blurChannel(image.data, W, H + LEGS.rows, 1, 1);
   context.putImageData(image, 0, 0);
   return canvas;
+}
+
+/**
+ * The beast's mask cast on each leg's knee, as on the legs of old bronze vessels (a taotie): a ridge down its middle
+ * ending in a snout, two staring eyes, brows sweeping out over them into curls, the jaw's curls under them and coils
+ * at its sides, between a raised band where the leg leaves the belly and another under the mask. Into the red, the
+ * relief, of the legs' part of the canvas, which starts `top` pixels down.
+ */
+function paintLegMask(context: CanvasRenderingContext2D, top: number): void {
+  context.save();
+  context.translate(0, top);
+  context.globalCompositeOperation = "lighter";
+  context.strokeStyle = "#f00";
+  context.fillStyle = "#f00";
+  context.lineCap = "round";
+  context.lineJoin = "round";
+  const middle = LEGS.width / 2;
+  // The bands round the leg.
+  context.fillRect(0, 38, LEGS.width, 6);
+  context.fillRect(0, 126, LEGS.width, 5);
+  /** A coil from (x, y) turning in `turns` times from radius r, starting at angle `start`, either way. */
+  const coil = (x: number, y: number, r: number, start: number, turns: number, clockwise: boolean) => {
+    context.beginPath();
+    const steps = 40;
+    for (let k = 0; k <= steps; k++) {
+      const t = k / steps;
+      const a = start + (clockwise ? 1 : -1) * turns * Math.PI * 2 * t;
+      const rr = r * (1 - 0.72 * t);
+      if (k === 0) context.moveTo(x + rr * Math.cos(a), y + rr * Math.sin(a));
+      else context.lineTo(x + rr * Math.cos(a), y + rr * Math.sin(a));
+    }
+    context.stroke();
+  };
+  // The ridge down the middle, and the snout it ends in.
+  context.lineWidth = 5;
+  context.beginPath();
+  context.moveTo(middle, 52);
+  context.lineTo(middle, 104);
+  context.stroke();
+  context.beginPath();
+  context.ellipse(middle, 110, 9, 6, 0, 0, Math.PI * 2);
+  context.fill();
+  for (const side of [-1, 1]) {
+    const x = (dx: number) => middle + side * dx;
+    // The eye: a ring round a round pupil, a little slanted.
+    context.lineWidth = 3;
+    context.beginPath();
+    context.ellipse(x(24), 74, 11, 7.5, side * 0.18, 0, Math.PI * 2);
+    context.stroke();
+    context.beginPath();
+    context.arc(x(24), 74, 4, 0, Math.PI * 2);
+    context.fill();
+    // The brow, from beside the ridge out over the eye, rolling down into a curl.
+    context.lineWidth = 4;
+    context.beginPath();
+    context.moveTo(x(7), 63);
+    context.bezierCurveTo(x(18), 52, x(36), 50, x(46), 56);
+    context.stroke();
+    coil(x(44), 64, 8, -Math.PI / 2, 1.1, side > 0);
+    // The jaw under the eye, out to a curl turning up.
+    context.beginPath();
+    context.moveTo(x(9), 96);
+    context.bezierCurveTo(x(20), 102, x(34), 103, x(42), 96);
+    context.stroke();
+    coil(x(42), 89, 7, Math.PI / 2, 1.05, side < 0);
+    // Coils at its sides, a hollow between them.
+    context.lineWidth = 3;
+    coil(x(62), 70, 9, side > 0 ? Math.PI : 0, 1.3, side > 0);
+    coil(x(62), 104, 8, side > 0 ? Math.PI : 0, 1.3, side < 0);
+  }
+  context.restore();
 }
 
 // --- The bronze's look -----------------------------------------------------------------------------
@@ -580,6 +688,7 @@ function createBronzeMaterial(sky: Sky, patterns: THREE.CanvasTexture<HTMLCanvas
   const up = attribute<"float">("up", "float");
   const wear = attribute<"float">("wear", "float");
   const soot = attribute<"float">("soot", "float");
+  const leg = attribute<"vec2">("leg", "vec2");
   const pixel = max(fwidth(p.x), max(fwidth(p.y), fwidth(p.z)));
   const fineFade = float(1).sub(smoothstep(0.002, 0.008, pixel));
 
@@ -589,11 +698,15 @@ function createBronzeMaterial(sky: Sky, patterns: THREE.CanvasTexture<HTMLCanvas
   let gilt: FloatNode = float(0);
   let hollow: FloatNode = float(0);
   if (patterns) {
-    const onCanvas = step(0, around);
-    const uv = vec2(around, up.div(BODY_TOP));
+    // The body's rows are the canvas's top ones (read upside down: v runs up from its bottom); a leg reads its own part.
+    const onLeg = step(0, leg.x);
+    const onCanvas = max(step(0, around), onLeg);
+    const rows = CANVAS.height + LEGS.rows;
+    const body = vec2(around, float(1).sub(float(1).sub(up.div(BODY_TOP)).mul(CANVAS.height / rows)));
+    const uv = mix(body, leg, onLeg);
     const painted = texture(patterns, uv);
     const blurred = texture(patterns, uv).level(float(3.5));
-    const texels = max(fwidth(uv.x).mul(CANVAS.width), fwidth(uv.y).mul(CANVAS.height));
+    const texels = max(fwidth(uv.x).mul(CANVAS.width), fwidth(uv.y).mul(rows));
     const sharpen = (value: FloatNode): FloatNode => {
       const edge = max(fwidth(value).mul(0.75), 0.002);
       return mix(smoothstep(float(0.5).sub(edge), float(0.5).add(edge), value), clamp(value.mul(1.1), 0, 1), smoothstep(1.0, 4.0, texels));
