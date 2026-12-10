@@ -10,9 +10,13 @@
  * (tools/sim-verify/flight-check.mjs): it imports nothing at run time.
  */
 
-/** The tools there are: a paper plane to throw, which every walker has (Roblox's StarterPack), and the ticket once taken. */
+/**
+ * The tools there are: a paper plane to throw and a kite to fly, which every walker has (Roblox's StarterPack), and
+ * the ticket once taken.
+ */
 export const TOOLS = [
   { id: "paperPlane", name: "Paper Plane", tip: "Throw it and watch it glide" },
+  { id: "kite", name: "Kite", tip: "Fly it on the breeze; click to tug the line" },
   { id: "ticket", name: "Ticket", tip: "One seat on the plane at the gate" },
 ] as const;
 

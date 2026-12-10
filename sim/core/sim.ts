@@ -366,6 +366,11 @@ export class Sim {
     this.governor?.restart(performance.now());
   }
 
+  /** The world's clock now (s): the time the world's update is given, running or frozen (`t=`). */
+  get worldClock(): number {
+    return this.fixedTime ?? this.worldTime;
+  }
+
   get isPaused(): boolean {
     return this.paused;
   }

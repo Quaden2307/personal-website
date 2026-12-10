@@ -45,7 +45,7 @@ import { WALK } from "./motion";
 import { IncenseSmoke } from "./incenseSmoke";
 import type { WreckPose } from "./wreck";
 import { WreckShadows } from "./wreckShadows";
-import { createIncenseModel, createPaperPlaneGeometry, createTicketModel, INCENSE_STICK, PAPER_COLOUR, PAPER_ROUGHNESS } from "./toolModels";
+import { createIncenseModel, createKiteReelModel, createPaperPlaneGeometry, createTicketModel, INCENSE_STICK, KITE_REEL, PAPER_COLOUR, PAPER_ROUGHNESS } from "./toolModels";
 
 /** The walker's colours: a red body and a cream head, so they stand out among the people on the plaza. */
 export const WALKER_COLOURS: FigureColours = { body: 0xd4503a, head: 0xf5e6d0 };
@@ -179,6 +179,14 @@ const RELOAD_GROW = 0.12;
  * would be held pointing the way the walker faces or away from the eyes, it shows only as a pale wedge.
  */
 const PLANE_ON_HAND = { y: HAND_RADIUS + 0.012, z: 0.02, tilt: 0.12, tiltEyes: 0.25, bankEyes: 0.5 } as const;
+/** Where the kite's reel sits on the hand: its spool beside the hand toward the walker's middle, the hand on the end of its axle. */
+const REEL_ON_HAND = { x: -0.06, y: 0.005, z: -0.01 } as const;
+/**
+ * The head turned to watch something (`watch`, the kite): at most this far round either side of the way the body
+ * faces and this far up or down (radians), easing there by 1/e every LOOK_EASE seconds.
+ */
+const LOOK = { round: 1.0, up: 0.55, down: 0.25 } as const;
+const LOOK_EASE = 0.3;
 
 /**
  * The ForceField: its shells are this much larger than the cone and the head, it shows in this colour, and it comes
@@ -272,7 +280,15 @@ export class Walker {
   private readonly heldPlane: THREE.Mesh;
   private readonly heldTicket: THREE.Group;
   private readonly heldIncense: THREE.Group;
+  /** The kite's reel, and its spool, which turns as the line runs off it or onto it. */
+  private readonly heldReel: THREE.Group;
+  private readonly reelSpool: THREE.Group;
   private readonly toolsOwned: { dispose(): void }[] = [];
+  /** What the head turns to watch, if anything (`watch`), and how far round and up it is turned (radians). */
+  private watching = false;
+  private readonly watchAt = new THREE.Vector3();
+  private lookRound = 0;
+  private lookUp = 0;
   private holding: ToolId | null = null;
   /** Seconds since sticks of incense were raised to offer (`offer`), or null with none in the hand; and seconds since the last were planted. */
   private offering: number | null = null;
@@ -388,7 +404,11 @@ export class Walker {
     this.tools.name = "walker tools";
     this.tools.matrixAutoUpdate = false;
     this.tools.visible = false;
-    this.tools.add(this.heldPlane, this.heldTicket, this.heldIncense);
+    const { reel, spool } = createKiteReelModel(this.toolsOwned);
+    this.heldReel = reel;
+    this.reelSpool = spool;
+    this.heldReel.position.set(REEL_ON_HAND.x, REEL_ON_HAND.y, REEL_ON_HAND.z);
+    this.tools.add(this.heldPlane, this.heldTicket, this.heldIncense, this.heldReel);
     this.tools.traverse((part) => {
       const lit = (part as THREE.Mesh).material as THREE.MeshStandardNodeMaterial | undefined;
       if (!lit?.isMeshStandardNodeMaterial) return;
@@ -402,7 +422,11 @@ export class Walker {
       if ((part as THREE.Mesh).isMesh) sticks.push(part);
     });
     this.object.add(this.smoke.mesh);
-    for (const part of [this.hand, this.heldPlane, ...this.heldTicket.children, ...sticks, this.smoke.mesh]) {
+    const reelParts: THREE.Object3D[] = [];
+    this.heldReel.traverse((part) => {
+      if ((part as THREE.Mesh).isMesh) reelParts.push(part);
+    });
+    for (const part of [this.hand, this.heldPlane, ...this.heldTicket.children, ...sticks, ...reelParts, this.smoke.mesh]) {
       this.unready.add(part);
       part.onAfterRender = () => {
         this.unready.delete(part);
@@ -815,6 +839,32 @@ export class Walker {
     return out.set(x + hold.x * cos + along * sin, y + hold.y + PLANE_ON_HAND.y, z - hold.x * sin + along * cos);
   }
 
+  /**
+   * Where the kite's line leaves the reel in the walker's hand (m, world space), as the hand was last placed: the top
+   * of the line wound on it. Writes into `out` and returns it.
+   */
+  reelPoint(out: THREE.Vector3): THREE.Vector3 {
+    out.set(this.heldReel.position.x, this.heldReel.position.y + KITE_REEL.wound, this.heldReel.position.z);
+    if (!this.tools.visible) {
+      // No tool in the hand: where it would be, out in front of the body.
+      const body = this.figure.object;
+      body.updateMatrix();
+      return out.add(this.handLocal.set(HOLD.x, HOLD.y, HOLD.z)).applyMatrix4(body.matrix);
+    }
+    return out.applyMatrix4(this.tools.matrix);
+  }
+
+  /** Turns the reel's spool as `metres` of line run off it (or onto it, less than 0). */
+  spinReel(metres: number): void {
+    this.reelSpool.rotation.x = (this.reelSpool.rotation.x - metres / KITE_REEL.wound) % (Math.PI * 2);
+  }
+
+  /** The head turns to watch the point (x, y, z) (m, world space), as far as a neck goes; with null, it turns back to the front. */
+  watch(at: { x: number; y: number; z: number } | null): void {
+    this.watching = at !== null;
+    if (at) this.watchAt.set(at.x, at.y, at.z);
+  }
+
   /** Toward the sun from the walker (a unit vector), as their shadow was last laid out: for the shadows of what they throw. */
   get sunDirection(): Readonly<THREE.Vector3> {
     return this.toSun;
@@ -902,8 +952,10 @@ export class Walker {
     const tall = 1 - squash + breathing + stretch + emoted.stretch;
     const wide = 1 + squash * 0.5 - (stretch + emoted.stretch) * 0.5;
     body.scale.set(wide, tall, wide);
-    // The head rocks a little less than the body, as if balancing.
-    this.figure.head.rotation.set(-emoted.headNod, 0, -0.4 * WADDLE * Math.sin(phase) * swing - emoted.headRoll);
+    // The head rocks a little less than the body, as if balancing, and turns to watch what it is asked to: round
+    // first, then up (the order the head's turn is put together in).
+    this.lookAt(pose, dt);
+    this.figure.head.rotation.set(-emoted.headNod + this.lookUp, this.lookRound, -0.4 * WADDLE * Math.sin(phase) * swing - emoted.headRoll, "YXZ");
     this.headHeight.value = (FIGURE.headHeight + BOB * lift * swing) * body.scale.y + emoted.rise;
     const spinner = this.hat?.spinner;
     if (spinner) {
@@ -940,6 +992,7 @@ export class Walker {
     if (!busy) {
       this.heldPlane.visible = warming;
       this.heldTicket.visible = warming;
+      this.heldReel.visible = warming;
       if (warming) this.hand.position.set(HOLD.x, HOLD.y, HOLD.z);
       return 0;
     }
@@ -979,6 +1032,7 @@ export class Walker {
     if (eyes) this.heldPlane.rotation.set(PLANE_ON_HAND.tiltEyes, this.eyesTurn, PLANE_ON_HAND.bankEyes);
     else this.heldPlane.rotation.set(PLANE_ON_HAND.tilt, 0, 0);
     this.heldTicket.visible = !offering && holding === "ticket";
+    this.heldReel.visible = !offering && holding === "kite";
     return lean;
   }
 
@@ -995,6 +1049,24 @@ export class Walker {
     // Drawn only to be made ready (`unready`): shrunk to nothing.
     if (this.holding === null && this.offering === null) this.tools.matrix.scale(this.offsetScale.setScalar(1e-4));
     this.tools.matrixWorldNeedsUpdate = true;
+  }
+
+  /** Eases the head round and up toward what it watches (`watch`), as far as LOOK lets it, or back to the front. */
+  private lookAt(pose: Readonly<WalkerPose>, dt: number): void {
+    let round = 0;
+    let up = 0;
+    if (this.watching) {
+      const dx = this.watchAt.x - pose.x;
+      const dz = this.watchAt.z - pose.z;
+      const dy = this.watchAt.y - (pose.y + FIGURE.headHeight);
+      let off = Math.atan2(-dx, -dz) - pose.heading;
+      off -= Math.PI * 2 * Math.round(off / (Math.PI * 2));
+      round = clamp(off, -LOOK.round, LOOK.round);
+      up = clamp(Math.atan2(dy, Math.hypot(dx, dz)), -LOOK.down, LOOK.up);
+    }
+    const k = dt > 0 ? 1 - Math.exp(-dt / LOOK_EASE) : 0;
+    this.lookRound += (round - this.lookRound) * k;
+    this.lookUp += (up - this.lookUp) * k;
   }
 
   /** Moves the emotes on by `dt` seconds and says where they have the figure. */

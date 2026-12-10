@@ -19,6 +19,7 @@ export const BADGES = [
   { id: "incense", name: "Incense Offering", description: "Offer incense at the bronze burner on the plaza." },
   { id: "petcat", name: "Purrfect Friends", description: "Pet your cat when it sits down beside you." },
   { id: "fortune", name: "Good Fortune", description: "Find every red envelope hidden round the gate." },
+  { id: "kite", name: "High Flyer", description: "Fly your kite twenty metres above your hand." },
   { id: "aboard", name: "Cleared for Takeoff", description: "Board the plane at the top of the stairs." },
   { id: "speedrun", name: "Speedrunner", description: "Board the plane within 20 seconds of setting off." },
   { id: "dragon", name: "Dragon Rider", description: "Fly the dragon." },

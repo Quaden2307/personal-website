@@ -46,6 +46,7 @@ const { Pet, PET, CHASE, PETTING, CAT_REACTIONS, clearLine, jumpShape } = await 
 const { FACE_BOX, FACE_PARTS } = await load("sim/walk/faces.ts");
 const { Wreck, WRECK, RESPAWN, BODY_DOWN, WRECK_REACTIONS, turnVector } = await load("sim/walk/wreck.ts");
 const { EnvelopeHunt, ENVELOPE, BLESSINGS, FIND_REACTIONS } = await load("sim/walk/envelopes.ts");
+const { Kite, KITE } = await load("sim/walk/kite.ts");
 const gate = await load("sim/worlds/zhangjiajie/gate.ts");
 const { createWalk } = gate;
 
@@ -3504,6 +3505,404 @@ check("At Zhangjiajie's gate every red envelope can be found: each hangs clear o
   }
   expect(full.count === full.total, `${full.count} of ${full.total} found`);
   return `${spots.length} envelopes, each clear of everything round it: ${how.walking} found by walking to them from the start and ${how.jumping} by a jump`;
+});
+
+/** An open field for a kite: a floor at 0 everywhere and the air blowing `speed` m/s toward `way` (radians round from +z toward +x), with `more` added. */
+function kiteField(speed, way = 0, more = {}) {
+  const ax = Math.sin(way) * speed;
+  const az = Math.cos(way) * speed;
+  return {
+    floor: () => 0,
+    air: (x, y, z, out) => {
+      out.x = ax;
+      out.y = 0;
+      out.z = az;
+      return out;
+    },
+    ...more,
+  };
+}
+
+/**
+ * Flies `kite` in `world` for `seconds` from time `from`, the walker's hand where `hand(t)` puts it ([x, y, z]) and
+ * going at the speed that moves it there, calling `each(t, events, hand)` after every step. Returns every event, in order.
+ */
+function flyKite(kite, world, seconds, hand, each = () => {}, from = 0) {
+  const at = { x: 0, y: 0, z: 0 };
+  const moving = { x: 0, y: 0, z: 0 };
+  const events = [];
+  const all = [];
+  let [bx, by, bz] = hand(from);
+  for (let i = 1; i <= Math.round(seconds / STEP); i++) {
+    const t = from + i * STEP;
+    const [x, y, z] = hand(t);
+    at.x = x;
+    at.y = y;
+    at.z = z;
+    moving.x = (x - bx) / STEP;
+    moving.y = (y - by) / STEP;
+    moving.z = (z - bz) / STEP;
+    bx = x;
+    by = y;
+    bz = z;
+    events.length = 0;
+    kite.step(STEP, at, moving, world, events);
+    all.push(...events);
+    each(t, events, at);
+  }
+  return all;
+}
+
+/** How high the kite is over the level from `hand` (radians), how far round from the way `way` (radians, signed), and how far off. */
+function kiteSeen(kite, hand, way = 0) {
+  const dx = kite.at.x - hand.x;
+  const dy = kite.at.y - hand.y;
+  const dz = kite.at.z - hand.z;
+  return { high: Math.atan2(dy, Math.hypot(dx, dz)), round: wrapAngle(Math.atan2(dx, dz) - way), reach: Math.hypot(dx, dy, dz) };
+}
+
+const smoothstep = (low, high, value) => {
+  const t = Math.min(1, Math.max(0, (value - low) / (high - low)));
+  return t * t * (3 - 2 * t);
+};
+/** How high over the level a kite should ride with the air going past it this fast (radians), as KITE says. */
+const ridesAt = (speed) => KITE.lowest + (KITE.highest - KITE.lowest) * smoothstep(KITE.light, KITE.strong, speed);
+
+check("A kite flies as one on a line does: taken out it leaves the hand and climbs away downwind as the line runs off the reel, never ahead of it; on all of it, the harder the air goes past the higher it rides, higher with the walker running into the wind and lower running with it, never further round than its window; a tug takes it up and the line runs out again; put away it comes straight back into the hand; its line caught, it comes back and waits for a clear way up; parted, it drifts off on the breeze, climbing, and is gone", () => {
+  const still = () => [0, 1, 0];
+  const rides = {};
+  const found = [];
+  for (const speed of [2, 4, 7]) {
+    const kite = new Kite();
+    kite.hold(true);
+    let launched = null;
+    let full = null;
+    let beyond = 0;
+    let sagMost = 0;
+    let lowest = Infinity;
+    let highest = -Infinity;
+    let round = 0;
+    let sum = 0;
+    let count = 0;
+    let overHand = 0;
+    let shortened = 0;
+    let lineBefore = 0;
+    flyKite(kite, kiteField(speed), 40, still, (t, events, hand) => {
+      if (events.includes("launched")) launched ??= t;
+      if (kite.line >= KITE.line) full ??= t;
+      shortened = Math.max(shortened, lineBefore - kite.line);
+      lineBefore = kite.line;
+      if (!kite.flying) return;
+      const seen = kiteSeen(kite, hand);
+      beyond = Math.max(beyond, seen.reach - kite.line);
+      sagMost = Math.max(sagMost, kite.sag / Math.max(1, seen.reach));
+      expect(kite.at.y >= KITE.floorClear - 1e-9, `in ${speed} m/s the kite came down to ${fmt(kite.at.y, 2)} m over the ground`);
+      if (t < 25) return;
+      lowest = Math.min(lowest, seen.high);
+      highest = Math.max(highest, seen.high);
+      round = Math.max(round, Math.abs(seen.round));
+      sum += seen.high;
+      count++;
+      overHand = Math.max(overHand, kite.at.y - hand.y);
+    });
+    expect(launched !== null && launched <= KITE.clearTime + 2 * STEP, `in ${speed} m/s the kite ${launched === null ? "never left the hand" : `left the hand ${fmt(launched, 2)} s after it was taken out`}`);
+    expect(full !== null, `in ${speed} m/s the line never ran all the way out`);
+    expect(beyond < 1e-6, `in ${speed} m/s the kite went ${fmt(beyond, 3)} m further from the hand than the line is long`);
+    expect(shortened < 1e-9, `in ${speed} m/s the line was taken in by ${fmt(shortened, 3)} m with nobody tugging it`);
+    const lift = smoothstep(KITE.light, KITE.strong, speed);
+    const meant = ridesAt(speed);
+    const mean = sum / count;
+    expect(Math.abs(mean - meant) < 0.04, `in ${speed} m/s the kite rides ${fmt(mean * DEG)}° up, not about ${fmt(meant * DEG)}°`);
+    expect(highest - lowest > KITE.bob && highest - lowest < 4 * KITE.bob, `in ${speed} m/s the kite bobs between ${fmt(lowest * DEG)}° and ${fmt(highest * DEG)}° up`);
+    const swing = KITE.swing * (0.5 + 0.8 * lift);
+    expect(round > swing * 0.6 && round < swing + 0.03, `in ${speed} m/s the kite weaves ${fmt(round * DEG)}° either side of the wind, not about ${fmt(swing * DEG)}°`);
+    expect(sagMost < 0.06, `in ${speed} m/s the line sagged ${fmt(sagMost * 100)}% of its length`);
+    rides[speed] = { mean, overHand };
+    found.push(`${speed} m/s ${fmt(mean * DEG, 0)}° up, all the line out ${fmt(full - launched)} s after leaving the hand`);
+  }
+  expect(rides[2].mean < rides[4].mean && rides[4].mean < rides[7].mean, "the kite does not ride higher in a stronger wind");
+  expect(rides[4].overHand > KITE.highFlyer && rides[2].overHand < KITE.highFlyer, `High Flyer is ${rides[4].overHand > KITE.highFlyer ? "" : "not "}won in 4 m/s (${fmt(rides[4].overHand)} m over the hand), and ${rides[2].overHand < KITE.highFlyer ? "not " : ""}in 2 m/s (${fmt(rides[2].overHand)} m)`);
+
+  // Riding in 2.5 m/s, the walker runs: into the wind, with it, and (as fast as nobody runs) across it.
+  const ridden = (field) => {
+    const kite = new Kite();
+    kite.hold(true);
+    flyKite(kite, field, 25, still);
+    return kite;
+  };
+  const runs = {};
+  for (const [name, vx, vz] of [["into the wind", 0, -4], ["with the wind", 0, 2], ["across it", 15, 0]]) {
+    const field = kiteField(2.5);
+    const kite = ridden(field);
+    const before = kiteSeen(kite, { x: 0, y: 1, z: 0 }).high;
+    let round = 0;
+    let high = 0;
+    flyKite(kite, field, 8, (t) => [vx * (t - 25), 1, vz * (t - 25)], (t, events, hand) => {
+      const seen = kiteSeen(kite, hand);
+      expect(kite.flying && seen.reach <= kite.line + 1e-6, `running ${name}, the kite ${kite.flying ? "got further away than its line is long" : "came down"}`);
+      round = Math.max(round, Math.abs(seen.round));
+      high = seen.high;
+    }, 25);
+    runs[name] = { before, high, round };
+  }
+  const into = runs["into the wind"];
+  const along = runs["with the wind"];
+  expect(into.high > into.before + 0.2 && Math.abs(into.high - ridesAt(6.5)) < 0.06, `running into the wind the kite went from ${fmt(into.before * DEG)}° up to ${fmt(into.high * DEG)}°, not about ${fmt(ridesAt(6.5) * DEG)}°`);
+  expect(along.high < along.before - 0.1 && Math.abs(along.high - ridesAt(0.5)) < 0.06, `running with the wind the kite went from ${fmt(along.before * DEG)}° up to ${fmt(along.high * DEG)}°, not about ${fmt(ridesAt(0.5) * DEG)}°`);
+  const weave = KITE.swing * 1.3;
+  expect(runs["across it"].round > KITE.window - weave - 0.05 && runs["across it"].round < KITE.window + weave + 0.05, `run across the wind the kite went ${fmt(runs["across it"].round * DEG)}° round from it, not up to ${fmt(KITE.window * DEG)}° and its weave`);
+
+  // A tug, then put away.
+  const field = kiteField(4);
+  const kite = ridden(field);
+  const hand = { x: 0, y: 1, z: 0 };
+  const before = kiteSeen(kite, hand).high;
+  const events = [];
+  expect(kite.tug(events) && events.join() === "tugged", "a kite riding on all its line could not be tugged");
+  expect(!kite.tug(), "a kite was tugged twice at once");
+  let top = before;
+  let most = 0;
+  let least = Infinity;
+  let lineBefore = kite.line;
+  flyKite(kite, field, 4, still, (t, events, at) => {
+    top = Math.max(top, kiteSeen(kite, at).high);
+    most = Math.max(most, lineBefore - kite.line);
+    least = Math.min(least, kite.line);
+    lineBefore = kite.line;
+  }, 25);
+  expect(Math.abs(least - (KITE.line - KITE.tugLine)) < 1e-6, `a tug took the line in to ${fmt(least, 2)} m`);
+  expect(most <= KITE.tugRate * STEP + 1e-9, `a tug took in ${fmt(most, 3)} m of line at once`);
+  expect(top > before + 0.1, `a tug took the kite from ${fmt(before * DEG)}° up to only ${fmt(top * DEG)}°`);
+  expect(kite.line === KITE.line, "after a tug the line did not run out again");
+  kite.hold(false);
+  let reeled = false;
+  let home = null;
+  let nearer = true;
+  let last = Infinity;
+  flyKite(kite, field, 2, still, (t, events, at) => {
+    if (events.includes("reeled")) reeled = true;
+    if (events.includes("home")) home ??= t;
+    const reach = kiteSeen(kite, at).reach;
+    if (reach > last + 1e-9) nearer = false;
+    last = reach;
+  }, 29);
+  expect(reeled && home !== null && home - 29 <= KITE.comeBack + 2 * STEP, `put away, the kite ${home === null ? "never came back into the hand" : `took ${fmt(home - 29, 2)} s to come back`}`);
+  expect(nearer && kite.state === "packed" && kite.line === 0 && kite.shown === 0, "put away, the kite did not come straight back and fold away into the backpack");
+
+  // Its line caught on a roof put up under it: back into the hand, waiting while the roof is there, up again once it is gone.
+  let roof = false;
+  const roofed = kiteField(4, 0, {
+    solid: (x, y, z, margin, out) => {
+      if (!roof || y < 2.5 - margin || y > 3 + margin || Math.abs(x) > 40 || Math.abs(z) > 40) return false;
+      out.x = 0;
+      out.y = y > 2.75 ? 1 : -1;
+      out.z = 0;
+      return true;
+    },
+  });
+  const caught = ridden(roofed);
+  roof = true;
+  let snagged = null;
+  let back = null;
+  let again = null;
+  flyKite(caught, roofed, 6, still, (t, events) => {
+    if (events.includes("snagged")) snagged ??= t;
+    if (events.includes("home")) back ??= t;
+    if (events.includes("launched")) again ??= t;
+  }, 25);
+  expect(snagged !== null && snagged - 25 <= KITE.snagAfter + 2 * STEP, `with a roof across its line the kite ${snagged === null ? "flew on" : `came back only ${fmt(snagged - 25, 2)} s later`}`);
+  expect(back !== null && back - snagged <= KITE.comeBack + 2 * STEP, "its line caught, the kite did not come back into the hand");
+  expect(again === null && caught.state === "waiting", "under a roof the kite went up again");
+  roof = false;
+  flyKite(caught, roofed, 2, still, (t, events) => {
+    if (events.includes("launched")) again ??= t;
+  }, 31);
+  expect(again !== null && again - 31 <= KITE.clearTime + 2 * STEP, "with the roof gone the kite did not go up again");
+
+  // Parted from its line.
+  const loose = ridden(field);
+  const from = { ...loose.at };
+  const parting = [];
+  loose.part(parting);
+  expect(parting.join() === "parted" && loose.state === "loose", "the line parted, but the kite did not drift off");
+  let gone = null;
+  let rose = 0;
+  let went = 0;
+  flyKite(loose, field, KITE.looseTime + 1, still, (t) => {
+    if (loose.state === "packed") gone ??= t;
+    else {
+      rose = loose.at.y - from.y;
+      went = loose.at.z - from.z;
+    }
+  }, 25);
+  expect(gone !== null && Math.abs(gone - 25 - KITE.looseTime) < 2 * STEP && loose.shown === 0, "parted from its line, the kite was not gone in its time");
+  expect(rose > KITE.looseRise * (KITE.looseTime - 2) && went > 4 * (KITE.looseTime - 2), `parted from its line, the kite drifted ${fmt(went)} m downwind and climbed ${fmt(rose)} m`);
+
+  // Its streamers: a step apart from where they are tied, blown out downwind and hanging under their own weight.
+  const tied = ridden(field);
+  for (const side of [0, 1]) {
+    const tail = tied.tails[side];
+    const tie = tied.tiePoint(side, { x: 0, y: 0, z: 0 });
+    expect(Math.hypot(tail[0].x - tie.x, tail[0].y - tie.y, tail[0].z - tie.z) < 1e-9, "a streamer is not tied to the tail");
+    for (let i = 1; i < tail.length; i++) {
+      const gap = Math.hypot(tail[i].x - tail[i - 1].x, tail[i].y - tail[i - 1].y, tail[i].z - tail[i - 1].z);
+      expect(Math.abs(gap - KITE.tailStep) < 1e-6, `a streamer stretched to ${fmt(gap, 3)} m between two of its points`);
+    }
+    const end = tail[tail.length - 1];
+    expect(end.z > tie.z + 1 && end.y < tie.y, `a streamer's end is ${fmt(end.z - tie.z, 2)} m downwind of where it is tied and ${fmt(end.y - tie.y, 2)} m above it`);
+  }
+
+  // The same flight twice goes the same way.
+  const twice = [0, 1].map(() => {
+    const kite = new Kite();
+    kite.hold(true);
+    flyKite(kite, kiteField(5, 0.7), 20, (t) => [3 * Math.sin(t), 1, 0.5 * t]);
+    return [kite.at.x, kite.at.y, kite.at.z, kite.line, kite.sag];
+  });
+  expect(twice[0].every((value, i) => value === twice[1][i]), "the same flight twice ended differently");
+  return `${found.join("; ")}; running into the wind ${fmt(runs["into the wind"].high * DEG, 0)}°, with it ${fmt(runs["with the wind"].high * DEG, 0)}°, across it ${fmt(runs["across it"].round * DEG, 0)}° round; a tug ${fmt(before * DEG, 0)}° to ${fmt(top * DEG, 0)}°; put away, home in ${fmt(home - 29, 2)} s; parted, it drifted ${fmt(went, 0)} m and climbed ${fmt(rose, 0)} m`;
+});
+
+/** How high the reel is held over the walker's feet (m), near enough: where WalkerView.reelPoint puts it. */
+const KITE_HAND = 0.6;
+
+check("At Zhangjiajie's gate a kite flown all through the visit, walked and run, in the gate's breeze and whichever way a wind blows, never goes into anything built, the rock, the floor or what stands on it, and its line passes through none of them for longer than it takes to catch; walked in under a pavilion's roof it comes back into the hand, waits there, and goes up again out from under it", () => {
+  const route = createWalk();
+  const collision = zhangjiajie.collision;
+  const solids = route.solids ?? [];
+  const normal = { x: 0, y: 0, z: 0 };
+  let clock = 0;
+  // As the walk builds what the kite flies in and through (WalkSession.createKiteWorld), without the waiting plane.
+  const world = (air) => ({
+    floor: route.floor,
+    top: route.top,
+    walls: route.walls,
+    solid: (x, y, z, margin, out) => solids.some((box) => insideSolid(box, x, y, z, margin, out)),
+    rock: (x, y, z, out) => {
+      const distance = collision.distance(x, y, z);
+      if (distance < KITE.rockClear * 3) {
+        collision.normal(x, y, z, normal);
+        out.x = normal.x;
+        out.y = normal.y;
+        out.z = normal.z;
+      }
+      return distance;
+    },
+    air,
+  });
+  const winds = [];
+  if (route.breeze) winds.push({ name: "in the gate's breeze", air: (x, y, z, out) => route.breeze(x, y, z, clock, out) });
+  const [sx, , sz] = route.start.position;
+  const [px, , pz] = route.plane.position;
+  const down = Math.atan2(sx - px, sz - pz);
+  for (const [turn, speed, name] of [[0, 6, "down the stairs"], [Math.PI / 2, 4.5, "across"], [Math.PI, 4.5, "up the stairs"], [-Math.PI / 2, 4.5, "across the other way"]]) {
+    const ax = Math.sin(down + turn) * speed;
+    const az = Math.cos(down + turn) * speed;
+    winds.push({
+      name: `in ${speed} m/s blowing ${name}`,
+      air: (x, y, z, out) => {
+        out.x = ax;
+        out.y = 0;
+        out.z = az;
+        return out;
+      },
+    });
+  }
+  const tally = { steps: 0, flying: 0, launched: 0, snagged: 0 };
+  let closest = Infinity;
+  for (const wind of winds) {
+    for (const run of [false, true]) {
+      const where = `${run ? "running" : "walking"} ${wind.name}`;
+      const kite = new Kite();
+      kite.hold(true);
+      const air = world(wind.air);
+      const hand = { x: 0, y: 0, z: 0 };
+      const before = { x: 0, y: 0, z: 0 };
+      const moving = { x: 0, y: 0, z: 0 };
+      const events = [];
+      let first = true;
+      let blocked = 0;
+      clock = 0;
+      walkTheVisit(route, run, 4, {
+        each: (state) => {
+          clock += STEP;
+          hand.x = state.x;
+          hand.y = state.y + KITE_HAND;
+          hand.z = state.z;
+          if (first) Object.assign(before, hand);
+          first = false;
+          moving.x = (hand.x - before.x) / STEP;
+          moving.y = (hand.y - before.y) / STEP;
+          moving.z = (hand.z - before.z) / STEP;
+          Object.assign(before, hand);
+          events.length = 0;
+          kite.step(STEP, hand, moving, air, events);
+          tally.steps++;
+          for (const event of events) if (event in tally) tally[event]++;
+          if (kite.state === "waiting") expect(kite.at.x === hand.x && kite.at.y === hand.y && kite.at.z === hand.z, `${where}, the kite waiting to go up was not in the hand`);
+          if (!kite.flying) {
+            blocked = 0;
+            return;
+          }
+          tally.flying++;
+          const { x, y, z } = kite.at;
+          const at = `${fmt(x)}, ${fmt(y)}, ${fmt(z)}`;
+          expect(!solids.some((box) => insideBox(box, x, y, z, 0.3)), `${where}, the kite flew into something built at ${at}`);
+          const under = route.floor(x, z) ?? route.top?.(x, z) ?? null;
+          expect(under === null || y >= under + KITE.floorClear - 1e-6, `${where}, the kite came down to ${fmt(y - under, 2)} m over the floor at ${at}`);
+          const wall = route.walls?.(x, z) ?? null;
+          expect(wall === null || y >= wall + KITE.floorClear - 1e-6, `${where}, the kite came down onto a wall at ${at}`);
+          if (under === null || y > under + KITE.floorTruth) {
+            const distance = collision.distance(x, y, z);
+            closest = Math.min(closest, distance);
+            expect(distance > 0.5, `${where}, the kite flew ${fmt(distance, 2)} m from the rock at ${at}`);
+          }
+          blocked = kite.lineBlocked(hand, kite.at, air) ? blocked + STEP : 0;
+          expect(blocked <= KITE.snagAfter + STEP + 1e-9, `${where}, the kite's line passed through something for ${fmt(blocked, 2)} s, at ${at}`);
+        },
+      });
+      expect(tally.launched > 0, `${where}, the kite never went up`);
+    }
+  }
+
+  // Walked in under a pavilion's roof from out on the plaza, waiting there, and out again.
+  const pavilion = gate.PAVILIONS[0];
+  const [ox, oz] = gate.toWorld(pavilion.x, pavilion.z + 12);
+  const [ix, iz] = gate.toWorld(pavilion.x + 1.2, pavilion.z);
+  const apart = Math.hypot(ix - ox, iz - oz);
+  const goes = apart / 2;
+  const handAt = (t) => {
+    // Out on the plaza 25 s, in at 2 m/s, 4 s under the roof, back out, and 4 s more.
+    const k = t < 25 ? 0 : t < 25 + goes ? (t - 25) / goes : t < 29 + goes ? 1 : t < 29 + 2 * goes ? 1 - (t - 29 - goes) / goes : 0;
+    const x = ox + (ix - ox) * k;
+    const z = oz + (iz - oz) * k;
+    return [x, route.floor(x, z) + KITE_HAND, z];
+  };
+  expect(route.headroom?.(ix, iz) != null && route.headroom?.(ox, oz) == null, "the way into the pavilion does not go from the open plaza in under its roof");
+  const kite = new Kite();
+  kite.hold(true);
+  const breeze = winds[0].air;
+  clock = 0;
+  let caught = null;
+  let home = null;
+  let upUnder = false;
+  let upAgain = null;
+  flyKite(kite, world((x, y, z, out) => breeze(x, y, z, out)), 33 + 2 * goes, handAt, (t, events, at) => {
+    clock = t;
+    if (kite.flying) expect(!solids.some((box) => insideBox(box, kite.at.x, kite.at.y, kite.at.z, 0.3)), `walked in under a pavilion's roof, the kite flew into something built at ${fmt(kite.at.x)}, ${fmt(kite.at.y)}, ${fmt(kite.at.z)}`);
+    if (t > 25 && events.includes("snagged")) caught ??= t;
+    if (caught !== null && events.includes("home")) home ??= t;
+    // Under the edge of the roof it may go up, its line out from under the eave; from the middle it may not.
+    if (events.includes("launched") && t > 25) {
+      if (t > 25 + goes && t < 29 + goes) upUnder = true;
+      else if (t > 29 + goes) upAgain ??= t;
+    }
+  });
+  expect(caught !== null && caught < 25 + goes + 4, "walked in under a pavilion's roof, the kite's line never caught on it");
+  expect(home !== null, "its line caught on the pavilion's roof, the kite never came back into the hand");
+  expect(!upUnder, "standing in the middle of a pavilion, under its roof, the kite went up again");
+  expect(upAgain !== null, "out from under the pavilion's roof the kite never went up again");
+  return `${winds.length * 2} visits ${winds.map((wind) => wind.name).join(", ")}, walked and run: the kite in the air ${fmt((100 * tally.flying) / tally.steps, 0)}% of the time, up ${tally.launched} times, its line caught ${tally.snagged} time${tally.snagged === 1 ? "" : "s"}, at the closest ${fmt(closest, 2)} m from the rock; walked in under a pavilion's roof, its line caught ${fmt(caught - 25)} s after setting off and it was back in the hand ${fmt(home - caught, 2)} s later, and up again ${fmt(upAgain - 29 - goes)} s after setting off back out`;
 });
 
 check("The same keys give exactly the same walk", () => {

@@ -18,7 +18,8 @@
  * walker falls apart with an "oof" (a grunt of our own, not Roblox's
  * recording), their head knocking on the stone as it bounces and their body
  * thumping down. A red envelope found rings a quick run of bells going up,
- * over the rustle of its paper.
+ * over the rustle of its paper. The kite's reel clicks as its line runs off
+ * or is wound in, and a tug on the line twangs it.
  * In the air the plane's engine follows the throttle and the
  * speed, every vehicle has the wind, rising with the airspeed, and rock
  * scrapes or crashes.
@@ -46,12 +47,13 @@ interface Voice {
  * The one-off sounds, by name, and what the number played with each means: for "step" how fast the walker goes,
  * 0 at a walk to 1 at a run; for "land" the speed they come down at (m/s); for "scrape" and "crash" the vehicle's
  * speed (m/s); for "paper", a paper plane coming down or striking something, "meow", and "bonk" and "thump", the
- * walker's head and body striking the floor as they fall apart, how loud, 0 to 1. The others take none.
+ * walker's head and body striking the floor as they fall apart, how loud, 0 to 1; for "reel", the kite's line
+ * running off its reel or onto it, how long it runs, 0 to 1 (a second and a half). The others take none.
  */
-export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper" | "light" | "bowl" | "meow" | "purr" | "oof" | "bonk" | "thump" | "find";
+export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper" | "light" | "bowl" | "meow" | "purr" | "oof" | "bonk" | "thump" | "find" | "reel" | "tug";
 
 /** The one-off sounds, for a script to go through. */
-export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper", "light", "bowl", "meow", "purr", "oof", "bonk", "thump", "find"];
+export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper", "light", "bowl", "meow", "purr", "oof", "bonk", "thump", "find", "reel", "tug"];
 
 /** What the steady sounds should be doing, as the walk and the flight say each frame. */
 export interface SoundScene {
@@ -473,6 +475,33 @@ function playThump(voice: Voice, strength: number): void {
   noiseBurst(voice, filter(voice, scuff, "bandpass", 1600, 0.8), 0.14);
 }
 
+/**
+ * The kite's reel as its line runs off it or is wound in: the click of its pawl on the spool's teeth, quick at first
+ * and slowing, for `length` (0 to 1) of a second and a half, with the hiss of the line going.
+ */
+function playReel(voice: Voice, length: number): void {
+  const seconds = 0.25 + 1.25 * clamp(length, 0, 1);
+  let t = 0;
+  let gap = 0.028;
+  for (let i = 0; t < seconds && i < 60; i++) {
+    const click: Voice = { ...voice, at: voice.at + t };
+    const fade = 1 - (t / seconds) * 0.6;
+    noiseBand(click, voice.out, 3400 + (i % 2) * 500, 3, 0.09 * fade, 0.0005, 0.012, 0.02);
+    noiseBand(click, voice.out, 1100, 2, 0.05 * fade, 0.0005, 0.015, 0.02);
+    t += gap;
+    gap *= 1.045;
+  }
+  const hiss = noiseBand(voice, voice.out, 5200, 0.8, 0.025, 0.05, seconds, seconds);
+  hiss.frequency.exponentialRampToValueAtTime(3800, voice.at + seconds);
+}
+
+/** A tug on the kite's line: the line twanging taut, low and quick, and the snap of it in the air. */
+function playTug(voice: Voice): void {
+  tone(voice, envelope(voice, voice.out, 0.12, 0.004, 0.22), "triangle", 196, 165, 0.18, 0.25);
+  tone(voice, envelope(voice, voice.out, 0.05, 0.003, 0.12), "sine", 392, 330, 0.12, 0.15);
+  noiseBand(voice, voice.out, 1800, 1.2, 0.14, 0.002, 0.06, 0.08);
+}
+
 /** Plays a one-off sound. Returns whether it made one: a soft landing makes none. */
 function play(name: SoundName, voice: Voice, value: number): boolean {
   if (name === "land") return playLand(voice, value);
@@ -491,6 +520,8 @@ function play(name: SoundName, voice: Voice, value: number): boolean {
   else if (name === "bonk") playBonk(voice, value);
   else if (name === "thump") playThump(voice, value);
   else if (name === "find") playFind(voice);
+  else if (name === "reel") playReel(voice, value);
+  else if (name === "tug") playTug(voice);
   else playCrash(voice, value);
   return true;
 }

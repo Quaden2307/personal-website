@@ -106,3 +106,44 @@ export function createIncenseModel(owned: { dispose(): void }[]): THREE.Group {
   }
   return group;
 }
+
+/**
+ * The kite's reel, as kite flyers in China wind their line on: a wooden spool between two rims lacquered red, its
+ * axle across the hand that holds it, the line wound round it in cream. The line leaves it from the top of the wound
+ * line, KITE_REEL.wound above its middle; turning the spool (`spool`) about its axle winds the line on or off.
+ */
+export const KITE_REEL = { rim: 0.058, wound: 0.04, hub: 0.014, width: 0.075, rimThick: 0.009 } as const;
+
+export function createKiteReelModel(owned: { dispose(): void }[]): { reel: THREE.Group; spool: THREE.Group } {
+  const keep = <T extends { dispose(): void }>(thing: T): T => {
+    owned.push(thing);
+    return thing;
+  };
+  const { rim, wound, hub, width, rimThick } = KITE_REEL;
+  const lacquer = keep(new THREE.MeshStandardNodeMaterial({ color: 0x9e1f1a, roughness: 0.45, metalness: 0 }));
+  const wood = keep(new THREE.MeshStandardNodeMaterial({ color: 0x8a6239, roughness: 0.7, metalness: 0 }));
+  const thread = keep(new THREE.MeshStandardNodeMaterial({ color: 0xe6dccb, roughness: 1, metalness: 0 }));
+  // Cylinders stand along +Y: laid along X, the axle across the hand.
+  const along = (geometry: THREE.CylinderGeometry) => keep(geometry.rotateZ(Math.PI / 2));
+  const reel = new THREE.Group();
+  reel.name = "kite reel";
+  const spool = new THREE.Group();
+  spool.name = "kite reel spool";
+  const rimShape = along(new THREE.CylinderGeometry(rim, rim, rimThick, 20));
+  for (const side of [-1, 1]) {
+    const disc = new THREE.Mesh(rimShape, lacquer);
+    disc.position.x = (side * (width - rimThick)) / 2;
+    spool.add(disc);
+  }
+  spool.add(new THREE.Mesh(along(new THREE.CylinderGeometry(wound, wound, width - rimThick * 2, 18)), thread));
+  // A bar across the rims, so that the spool is seen to turn.
+  const bar = new THREE.Mesh(keep(new THREE.BoxGeometry(width - rimThick * 2, 0.008, 0.008)), wood);
+  bar.position.y = (rim + wound) / 2;
+  spool.add(bar);
+  reel.add(spool);
+  // The axle, out through the rims to the hand.
+  const axle = new THREE.Mesh(along(new THREE.CylinderGeometry(hub / 2, hub / 2, width + 0.05, 8)), wood);
+  axle.position.x = 0.025;
+  reel.add(axle);
+  return { reel, spool };
+}

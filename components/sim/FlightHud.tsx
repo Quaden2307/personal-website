@@ -237,11 +237,37 @@ const TOOL_NOTE_TIME = 3500;
 /** What doing something with each tool takes, with the mouse, with a finger and on a controller. */
 const TOOL_USES: Record<ToolId, { pointer: string; touch: string; pad: string }> = {
   paperPlane: { pointer: "Click to throw it", touch: "Tap where to throw it", pad: "throws it" },
+  kite: { pointer: "Click to tug the line", touch: "Tap the view to tug the line", pad: "tugs the line" },
   ticket: { pointer: "Click to show it", touch: "Tap the view to show it", pad: "shows it" },
 };
 
-/** A tool's picture in its slot, as a Roblox tool's TextureId: a white paper dart, and the ticket with its red stub. */
+/** A tool's picture in its slot, as a Roblox tool's TextureId: a white paper dart, the swallow kite, and the ticket with its red stub. */
 function ToolIcon({ id }: { id: ToolId }) {
+  if (id === "kite") {
+    // The swallow (sim/walk/kiteView.ts paints it): a black-capped head, wings with a blue sweep and a red tip, a
+    // pink peach on the belly, a forked tail banded in colour, and its line trailing off to the corner.
+    const outline = { stroke: "#15110f", strokeWidth: 1.2, strokeLinejoin: "round" as const };
+    return (
+      <svg className={styles.slotIcon} viewBox="0 0 48 48" aria-hidden="true">
+        <path d="M24 27 Q31 38 44 44" fill="none" stroke="#e6dccb" strokeWidth="1.1" />
+        <path d="M21.6 23 L16.5 41 Q21 37 24 35 Q27 37 31.5 41 L26.4 23 Z" fill="#f3ecdd" {...outline} />
+        <path d="M20.2 29.5 H27.8 M19.4 33 H28.6" stroke="#c4282a" strokeWidth="2" />
+        {[1, -1].map((side) => (
+          <g key={side} transform={side < 0 ? "matrix(-1 0 0 1 48 0)" : undefined}>
+            <path d="M26 14.5 Q35 9.5 44 13.5 Q45.5 16 43.5 17.5 Q36 20.5 28.5 26 Z" fill="#f3ecdd" {...outline} />
+            <path d="M26.5 15 Q35 10.6 43.6 14 Q39 15.6 28 18.4 Z" fill="#25529e" />
+            <circle cx="40.2" cy="17.6" r="2.6" fill="#c4282a" {...outline} strokeWidth={0.8} />
+            <path d="M26 14.5 Q35 9.5 44 13.5" fill="none" stroke="#15110f" strokeWidth="2.4" strokeLinecap="round" />
+          </g>
+        ))}
+        <ellipse cx="24" cy="20.5" rx="5.6" ry="6.6" fill="#ee7f86" {...outline} />
+        <circle cx="24" cy="11.5" r="4.6" fill="#f3ecdd" {...outline} />
+        <path d="M19.6 11 Q24 6.2 28.4 11 Q28 7 24 6.9 Q20 7 19.6 11 Z" fill="#15110f" />
+        <circle cx="22.2" cy="11.6" r="1.3" fill="#15110f" />
+        <circle cx="25.8" cy="11.6" r="1.3" fill="#15110f" />
+      </svg>
+    );
+  }
   if (id === "paperPlane") {
     return (
       <svg className={styles.slotIcon} viewBox="0 0 48 48" aria-hidden="true">
@@ -622,8 +648,8 @@ function WalkControlsList({ paused = false, shiftLock = false }: { paused?: bool
         </dd>
         <dt>Tools</dt>
         <dd>
-          <Key>1</Key> takes out the paper plane and a click throws it; <Key>2</Key> the ticket, once you have it. The same key
-          puts it away.
+          <Key>1</Key> takes out the paper plane and a click throws it; <Key>2</Key> the kite, which the breeze takes up,
+          and a click tugs its line; <Key>3</Key> the ticket, once you have it. The same key puts it away.
         </dd>
         <dt>Chat</dt>
         <dd>
@@ -650,7 +676,10 @@ function WalkControlsList({ paused = false, shiftLock = false }: { paused?: bool
         <dt>Use</dt>
         <dd>Tap the button that appears at the ticket booth and at the plane.</dd>
         <dt>Tools</dt>
-        <dd>Tap the paper plane at the bottom of the screen, then tap where to throw it. Tap it again to put it away.</dd>
+        <dd>
+          Tap the paper plane at the bottom of the screen, then tap where to throw it; or the kite, then tap the view to tug its line. Tap it again to
+          put it away.
+        </dd>
         <dt>Chat</dt>
         <dd>Chat, at the top of the screen. People near you may answer a hello.</dd>
         <dt>Emotes</dt>
@@ -696,8 +725,8 @@ function PadControlsList({ walking, hovers }: { walking: boolean; hovers: boolea
         </dd>
         <dt>Tools</dt>
         <dd>
-          <Key>LB</Key> <Key>RB</Key> take out the paper plane or the ticket, and past the end put it away; <Key>R2</Key>{" "}
-          throws the plane
+          <Key>LB</Key> <Key>RB</Key> take out the paper plane, the kite or the ticket, and past the end put it away; <Key>R2</Key>{" "}
+          throws the plane or tugs the kite's line
         </dd>
         <dt>Emotes</dt>
         <dd>
@@ -2311,6 +2340,9 @@ export default function FlightHud({
           </span>
           <span className={styles.pointerOnly}>
             <Key>1</Key> paper plane
+          </span>
+          <span className={styles.pointerOnly}>
+            <Key>2</Key> kite
           </span>
           <span className={styles.pointerOnly}>
             <Key>/</Key> chat

@@ -36,6 +36,8 @@ import { Vector3 } from "three/webgpu";
 import { Backpack, type SlotView } from "./backpack";
 import { insideBox, PaperPlanes, PLANE_REACTIONS, type PaperPlaneWorld, type PlaneEvent, type PlaneFlight, type PlaneVector } from "./paperPlane";
 import { PaperPlaneView } from "./paperPlaneView";
+import { Kite, KITE, type KiteEvent, type KiteState, type KiteWorld } from "./kite";
+import { KiteView } from "./kiteView";
 import { EnvelopeHunt, FIND_REACTIONS, type EnvelopeFind, type EnvelopeView as EnvelopeListing } from "./envelopes";
 import { EnvelopeView } from "./envelopeView";
 import { createFloorPreview, type FloorPreview } from "./floor-preview";
@@ -252,6 +254,12 @@ export interface WalkDebugHandle {
    * gliding, falling or resting, how long since it was thrown (s), and how much of it shows (1, fading to 0).
    */
   planes(): { id: number; x: number; y: number; z: number; speed: number; flight: PlaneFlight; age: number; shown: number; from: PlaneVector }[];
+  /**
+   * The kite (sim/walk/kite.ts): where it is (packed, waiting, flying, returning or loose), its middle (m), how much
+   * line is out (m), the wind it rides in (m/s) and how far that is toward a strong one (0 to 1), how high it is over
+   * the reel (m), how far the line sags (m), and how much of it shows (0 to 1).
+   */
+  kite(): { state: KiteState; x: number; y: number; z: number; line: number; wind: number; lift: number; high: number; sag: number; shown: number };
   /** What the walker wears (sim/walk/avatar.ts). */
   avatar(): Avatar;
   /** Dresses the walker, changing what is given and keeping the rest, as the avatar editor does (WalkSession.setAvatar). */
@@ -393,6 +401,22 @@ const CAT_LOOK = 0.25;
 const CAT_CALL = 0.6;
 /** How far down at least the view looks while the walker is in pieces (radians), so that the camera stays above the head lying on the floor. */
 const WRECK_TILT = (20 * Math.PI) / 180;
+/** Standing still this long with their kite up (s), the walker turns to face it, as someone flying a kite does. */
+const KITE_FACING = 0.6;
+/**
+ * What someone near says of the kite, once for each time it goes up: whoever's head is within `near` of the walker
+ * across the ground (m), once the kite has `line` metres of its line out.
+ */
+const KITE_REACTIONS = {
+  lines: ["What a lovely kite!", "A swallow kite! My grandfather made those.", "Look how high it flies!", "Hold on tight, it's pulling!"],
+  near: 14,
+  line: 15,
+} as const;
+/**
+ * Where the world says nothing of its breeze (WalkToPlane.breeze), a kite flies in one of the walk's own: from the
+ * plane toward the start, `speed` m/s and up to `gust` more, coming and going slowly.
+ */
+const KITE_BREEZE = { speed: 3.5, gust: 2.5 } as const;
 
 export class WalkSession implements Pilot {
   private readonly walker: Walker;
@@ -506,6 +530,18 @@ export class WalkSession implements Pilot {
   private shoulderAsked = 0;
   private readonly planeEvents: PlaneEvent[] = [];
   private readonly planeRandom: () => number;
+  /** The walker's kite (kite.ts), what it flies in and through, how it is drawn, and what happened to it this frame. */
+  private readonly kite = new Kite();
+  private readonly kiteWorld: KiteWorld;
+  private readonly kiteView: KiteView;
+  private readonly kiteEvents: KiteEvent[] = [];
+  private readonly reelAt = new Vector3();
+  private readonly handMoving: PlaneVector = { x: 0, y: 0, z: 0 };
+  /** How long the walker has stood still with the kite up (s), whether someone has said something of it since it last went up, and the clock its streamers ripple by. */
+  private kiteStill = 0;
+  private kiteRemarked = false;
+  private kiteRemarks = 0;
+  private kiteClock = 0;
   /** Planes thrown out through the arch already, for "Paper Pilot". */
   private readonly planesOut = new Set<number>();
   /** Who has cried out at a paper plane: when (on the walk's clock), and how many times. */
@@ -536,9 +572,12 @@ export class WalkSession implements Pilot {
     this.talkers = (route.voices ?? []).filter((voice) => voice.dialog && voice.dialog.prompt.trim().length > 0).length;
     this.badges = new Badges(browserStore(BADGES_KEY), (badge) => this.listener.onBadge?.(badge));
     this.backpack.add("paperPlane");
+    this.backpack.add("kite");
     this.planeRandom = sim.ctx.rng("paper planes");
     this.planeWorld = this.createPlaneWorld();
     this.planeView = new PaperPlaneView(sim.scene, route);
+    this.kiteWorld = this.createKiteWorld();
+    this.kiteView = new KiteView(sim.scene, route);
     this.hunt = new EnvelopeHunt(route.hidingSpots ?? [], browserStore(ENVELOPES_KEY));
     this.envelopeView = new EnvelopeView(sim.scene, route, this.hunt);
     this.camera = new WalkCamera(sim.camera, world.collision, route, HEAD_MIDDLE);
@@ -718,13 +757,15 @@ export class WalkSession implements Pilot {
   /**
    * What a click of the held mouse, a tap on the view or R2 does, as with a Roblox tool: with the paper plane held
    * it is thrown, at whatever is in the middle of the view or where the finger tapped (`at`: x and y from -1 to 1
-   * across and up the view); with the ticket held it is shown. With nothing held a click is what E does (`use`), and
-   * a tap nothing. Only on foot, and not while the walker is offering incense, with the sticks in their hand.
+   * across and up the view); with the kite held its line is tugged; with the ticket held it is shown. With nothing
+   * held a click is what E does (`use`), and a tap nothing. Only on foot, and not while the walker is offering
+   * incense, with the sticks in their hand.
    */
   activate(at: { x: number; y: number } | null = null): void {
     if (this.stage !== "walking" || this.dressing || this.offering || this.wreck) return;
     const held = this.backpack.held;
     if (held === "paperPlane") this.throwPlane(at);
+    else if (held === "kite") this.tugKite();
     else if (held === "ticket") this.showTicket();
     else if (at === null) this.use();
   }
@@ -775,7 +816,9 @@ export class WalkSession implements Pilot {
     // Offering, and standing still, the walker turns to face the burner (through their own eyes they face the view);
     // petting the cat, to face the cat.
     if (this.petTurn !== null && (this.pet.state.petting <= 0 || input.forward !== 0 || input.right !== 0)) this.petTurn = null;
-    const facing = this.offering?.heading ?? this.petTurn;
+    // Standing still a moment with the kite up, to face the kite.
+    this.kiteStill = this.kite.flying && input.forward === 0 && input.right === 0 && !input.jump ? this.kiteStill + dt : 0;
+    const facing = this.offering?.heading ?? this.petTurn ?? (this.kiteStill >= KITE_FACING ? Math.atan2(-(this.kite.at.x - s.x), -(this.kite.at.z - s.z)) : null);
     if (facing !== null && input !== this.still && !input.faceView && input.forward === 0 && input.right === 0) {
       const off = wrapHeading(facing - s.heading);
       const most = OFFER_TURN_MOST * dt;
@@ -845,6 +888,7 @@ export class WalkSession implements Pilot {
     this.walker.shield(this.forceField, frameSeconds);
     // The sticks are planted once the bows are done, or as soon as they stop (the walker moving or jumping, say).
     if (this.offering && this.walker.emoteNow !== "bow") this.plantIncense(true);
+    this.flyKite(frameSeconds);
     this.flyPlanes(frameSeconds);
     this.drawEnvelopes(frameSeconds);
     if (this.cat.visible) this.drawPet(blend, frameSeconds);
@@ -887,6 +931,8 @@ export class WalkSession implements Pilot {
     this.camera.update(this.wreck ? this.headView : this.pose, frameSeconds);
     this.walker.fade(this.camera.walkerShown, frameSeconds);
     this.envelopeView.update(this.huntClock, this.sim.camera);
+    // The kite's line and streamers are laid out facing the camera, which has moved.
+    this.kiteView.update(this.kite, this.walker.reelPoint(this.reelAt), this.sim.camera, this.pageHeight(), this.kiteClock);
     this.passBubbles();
     return true;
   }
@@ -900,6 +946,7 @@ export class WalkSession implements Pilot {
       `view ${camera.firstPerson ? "through their eyes" : `${camera.arm.toFixed(1)} m back`}   tilted ${Math.round(camera.tiltDown * DEG)}° down   ${this.flight.controls.mouseCaptured ? "mouse held" : "mouse free"}`,
       `${this.stage}   ticket ${this.ticket ? "yes" : "no"}   ${this.prompt() ?? "nothing to do here"}${this.talk.with === null ? "" : `   talking with voice ${this.talk.with}`}`,
       ...(this.wreck ? [`in pieces: back at the start in ${Math.max(0, RESPAWN.wait - this.wreck.time).toFixed(1)} s`] : this.forceField > 0 ? [`ForceField for ${this.forceField.toFixed(1)} s`] : []),
+      ...(this.kite.out ? [`kite ${this.kite.state}   ${this.kite.line.toFixed(1)} m of line out   in ${this.kite.wind.toFixed(1)} m/s of wind`] : []),
     ];
   }
 
@@ -1004,6 +1051,8 @@ export class WalkSession implements Pilot {
       this.stage = "boarding";
       this.boarding = 0;
       this.arriving = 0;
+      // The kite comes down: there is no flying it from a seat in the plane.
+      this.kite.pack();
       this.walker.hop();
       this.walker.emote(null);
       this.flight.sound.play("rush");
@@ -1052,6 +1101,9 @@ export class WalkSession implements Pilot {
     this.paperPlanes.clear();
     this.planesOut.clear();
     this.planeView.object.visible = true;
+    // A kite still drifting off from a fall stays gone; a new one is in the backpack.
+    this.kite.pack();
+    this.kiteRemarked = false;
     this.envelopeView.object.visible = true;
     this.findRemark = null;
     this.pet.forgetPlanes();
@@ -1084,6 +1136,8 @@ export class WalkSession implements Pilot {
     this.incenseHold.clear();
     this.talk.stop();
     this.petTurn = null;
+    // A kite in the air flies off as the line parts.
+    this.kite.part(this.kiteEvents);
     this.backpack.putAway();
     this.backpackChanged();
     this.wrecks++;
@@ -1148,6 +1202,7 @@ export class WalkSession implements Pilot {
     this.walker.shield(0, frameSeconds);
     this.backpack.tick(performance.now() / 1000);
     if (this.backpack.turn !== this.backpackSeen) this.backpackChanged();
+    this.flyKite(frameSeconds);
     this.flyPlanes(frameSeconds);
     this.drawEnvelopes(frameSeconds);
     if (this.cat.visible) this.drawPet(blend, frameSeconds);
@@ -1281,6 +1336,7 @@ export class WalkSession implements Pilot {
     this.backpackSeen = this.backpack.turn;
     const held = this.backpack.held;
     this.walker.hold(held);
+    this.kite.hold(held === "kite" && this.stage === "walking" && !this.wreck);
     this.flight.controls.setHolding(held !== null);
     this.listener.onEvent?.("backpack");
     this.sim.requestFrame();
@@ -1402,6 +1458,123 @@ export class WalkSession implements Pilot {
       if (collision && (ground === null || y > ground + 2) && collision.distance(x, y, z) < 0.1) break;
     }
     return out.multiplyScalar(Math.min(along, AIM_FAR)).add(from);
+  }
+
+  /**
+   * What the kite flies in and through: the world's breeze, or else one of the walk's own; the walk's floor and what
+   * stands on it, its walls, roofs and booth, the waiting plane, and the world's rock.
+   */
+  private createKiteWorld(): KiteWorld {
+    const route = this.route;
+    const collision = this.sim.world.collision;
+    const solids: readonly SolidBox[] = route.solids ?? [];
+    const normal = new Vector3();
+    const breeze = route.breeze?.bind(route);
+    const [startX, , startZ] = route.start.position;
+    const [planeX, , planeZ] = route.plane.position;
+    const apart = Math.hypot(startX - planeX, startZ - planeZ) || 1;
+    const wayX = (startX - planeX) / apart;
+    const wayZ = (startZ - planeZ) / apart;
+    return {
+      floor: route.floor,
+      top: route.top,
+      walls: route.walls,
+      solid: (x, y, z, margin, out) => {
+        for (const box of solids) if (insideBox(box, x, y, z, margin, out)) return true;
+        const plane = this.flight.parkedPlane;
+        if (!plane || !insideBox(plane, x, y, z, margin + 0.05, out)) return false;
+        for (const part of this.flight.parkedParts) if (insideBox(part, x, y, z, margin, out)) return true;
+        return false;
+      },
+      rock: collision
+        ? (x, y, z, out) => {
+            const distance = collision.distance(x, y, z);
+            if (distance < KITE.rockClear * 3) {
+              collision.normal(x, y, z, normal);
+              out.x = normal.x;
+              out.y = normal.y;
+              out.z = normal.z;
+            }
+            return distance;
+          }
+        : undefined,
+      air: (x, y, z, out) => {
+        const time = this.sim.worldClock;
+        if (breeze) return breeze(x, y, z, time, out);
+        const speed = KITE_BREEZE.speed + KITE_BREEZE.gust * (0.5 + 0.5 * Math.sin(time * 0.37) * Math.sin(time * 0.11 + 1.3));
+        out.x = wayX * speed;
+        out.y = 0;
+        out.z = wayZ * speed;
+        return out;
+      },
+    };
+  }
+
+  /**
+   * Flies the kite on by a frame from the reel in the walker's hand, and draws it: the reel turns as its line runs,
+   * what happens to it is heard, the walker's head turns up to watch it, it wins "High Flyer" riding high enough over
+   * the hand, and someone near says something of it.
+   */
+  private flyKite(frameSeconds: number): void {
+    const reel = this.walker.reelPoint(this.reelAt);
+    const s = this.state;
+    this.handMoving.x = s.vx;
+    this.handMoving.y = s.grounded ? 0 : s.vy;
+    this.handMoving.z = s.vz;
+    const events = this.kiteEvents;
+    if (frameSeconds > 0) this.kite.step(Math.min(frameSeconds, 0.1), reel, this.handMoving, this.kiteWorld, events);
+    this.walker.spinReel(this.kite.reeling * frameSeconds);
+    for (const event of events) this.kiteEvent(event);
+    events.length = 0;
+    const kite = this.kite;
+    this.walker.watch(kite.flying && !this.wreck ? kite.at : null);
+    if (kite.flying && !this.wreck && this.stage === "walking") {
+      if (kite.at.y - reel.y >= KITE.highFlyer) this.badges.award("kite");
+      if (!this.kiteRemarked && kite.line >= KITE_REACTIONS.line) this.remarkOnKite();
+    }
+    this.kiteClock += frameSeconds;
+    this.kiteView.update(kite, reel, this.sim.camera, this.pageHeight(), this.kiteClock);
+  }
+
+  /** A tug on the kite's line, as a click with the kite held does: heard as the line twangs. */
+  private tugKite(): void {
+    if (this.kite.tug(this.kiteEvents)) this.sim.requestFrame();
+  }
+
+  /** What happened to the kite, heard: the reel's clicks as the line runs off or is wound in, the line's twang at a tug or as it parts. */
+  private kiteEvent(event: KiteEvent): void {
+    if (event === "launched") {
+      this.flight.sound.play("reel", 1);
+      this.kiteRemarked = false;
+    } else if (event === "reeled" || event === "snagged") this.flight.sound.play("reel", 0.2);
+    else if (event === "tugged" || event === "parted") this.flight.sound.play("tug");
+  }
+
+  /** Whoever is nearest the walker, within KITE_REACTIONS.near, says something of the kite, once for each time it goes up. */
+  private remarkOnKite(): void {
+    this.kiteRemarked = true;
+    const voices = this.route.voices ?? [];
+    const s = this.state;
+    let nearest = -1;
+    let best: number = KITE_REACTIONS.near;
+    for (let i = 0; i < voices.length; i++) {
+      if (this.talk.with === i) continue;
+      const head = voices[i].head;
+      const away = Math.hypot(head[0] - s.x, head[2] - s.z);
+      if (away < best) {
+        best = away;
+        nearest = i;
+      }
+    }
+    if (nearest < 0) return;
+    const lines = KITE_REACTIONS.lines;
+    this.voices.speak(nearest, lines[this.kiteRemarks++ % lines.length]);
+    this.passBubbles();
+  }
+
+  /** The page's height (CSS pixels), for what is drawn a few pixels wide. */
+  private pageHeight(): number {
+    return this.sim.renderer.domElement.clientHeight || window.innerHeight;
   }
 
   /** What the paper planes fly through: the walk's floor and what stands on it, its walls and roofs, the booth and the waiting plane, and the world's rock. */
@@ -1704,6 +1877,8 @@ export class WalkSession implements Pilot {
     this.walker.visible = false;
     this.planeView.object.visible = false;
     this.envelopeView.object.visible = false;
+    this.kite.pack();
+    this.kiteView.object.visible = false;
     this.cat.visible = false;
     this.stage = "flying";
     this.flight.controls.setOnFoot(false);
@@ -1954,6 +2129,11 @@ export class WalkSession implements Pilot {
           shown,
           from: { ...from },
         })),
+      kite: () => {
+        const { state, at, line, wind, lift, sag, shown } = this.kite;
+        const reel = this.walker.reelPoint(this.reelAt);
+        return { state, x: at.x, y: at.y, z: at.z, line, wind, lift, high: at.y - reel.y, sag, shown };
+      },
       avatar: () => ({ ...this.walker.avatar }),
       setAvatar: (avatar) => this.setAvatar({ ...this.walker.avatar, ...avatar }),
       dress: (frame) => this.dress(frame),
