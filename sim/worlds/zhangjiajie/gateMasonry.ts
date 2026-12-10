@@ -26,6 +26,7 @@ import {
   ROOF_DEPTH,
   STAIRS,
   STAIR_WALL,
+  PEOPLE,
   STOOL,
   STOOLS,
   TABLE_HEIGHT,
@@ -1435,12 +1436,12 @@ function buildPavilion(parts: GateParts, shadows: ShadowBuilder, light: GateLigh
   // (see ROOF_SCAN).
   const stools = STOOLS.filter((seat) => Math.abs(seat.x - x) < half && Math.abs(seat.z - z) < half);
   for (const seat of stools) stool(walls, seat.x, base, seat.z);
-  const roofShades = (px: number, pz: number): boolean => {
+  const roofShades = (px: number, pz: number, ground = base): boolean => {
     // Where the map reads the point from, `depth` along the way toward the light, and on toward the light from there:
     // as the biases stand that is above the eaves and the beams, so that wherever it is under the tiles, the roof is
     // between it and the sun.
     const fromX = px + light.x * sunShadow.depth;
-    const fromY = base + sunShadow.lift + light.y * sunShadow.depth;
+    const fromY = ground + sunShadow.lift + light.y * sunShadow.depth;
     const fromZ = pz + light.z * sunShadow.depth;
     for (let t = 0; t <= ROOF_SCAN.reach; t += ROOF_SCAN.step) {
       const tiles = roofHeight(shape, fromX + light.x * t, fromZ + light.z * t);
@@ -1482,6 +1483,217 @@ function buildPavilion(parts: GateParts, shadows: ShadowBuilder, light: GateLigh
         { x: seat.x, z: seat.z, low: 0, high: STOOL.height, radius: STOOL.radius + 0.004 },
         { x: seat.x, z: seat.z, low: 0.1, high: 0.26, radius: STOOL.bulge - 0.006 },
       ]),
+    ],
+    sunlit,
+  );
+  // At the table where someone sits over tea, a tea set; its shadows on the table's top are kept out of the roof's
+  // there as on the base, looked for from the table's top.
+  const drinker = PEOPLE.find((person) => person.sits !== undefined && Math.abs(person.x - x) < half && Math.abs(person.z - z) < half);
+  if (drinker) {
+    const top = base + TABLE_HEIGHT;
+    const sunlitOnTable = (px: number, pz: number) => {
+      let shaded = 0;
+      for (const [oi, oj] of ROOF_SCAN.looks) if (roofShades(px + oi * ROOF_SCAN.lattice, pz + oj * ROOF_SCAN.lattice, top)) shaded++;
+      return 1 - shaded / ROOF_SCAN.looks.length;
+    };
+    teaSet(parts.timber, shadows, light, x, z, top, Math.atan2(drinker.z - z, drinker.x - x), sunlitOnTable);
+  }
+}
+
+/**
+ * The tea set on a pavilion's table, as for gongfu tea, sizes in metres: a dark wooden tray (`tray`, half its length
+ * and its depth, and its height) with three little cups and a round purple-clay teapot on it, and a fourth cup,
+ * poured, at the table's edge before the one sitting there. Real ones are this small; the cone-and-ball people do
+ * not hold them.
+ */
+const TEA = {
+  tray: { half: 0.17, depth: 0.105, height: 0.022, out: 0.2 },
+  /** The teapot on the tray: how far along the tray from its middle, and how its body is turned on the lathe. */
+  pot: { along: -0.06, rim: 0.03 },
+  /** The cups: how far along the tray, how far out from the table's middle the poured one stands, and how full it is. */
+  cups: [0.045, 0.095, 0.14],
+  poured: { out: 0.43, aside: 0.07, fill: 0.024 },
+} as const;
+/** The colours of the tea set: purple clay, white porcelain, tea and dark rosewood (linear RGB). */
+const ZISHA: Colour = [0.1, 0.042, 0.032];
+const PORCELAIN: Colour = [0.72, 0.73, 0.7];
+const TEA_COLOUR: Colour = [0.2, 0.085, 0.018];
+const ROSEWOOD: Colour = [0.07, 0.035, 0.02];
+/** How rough each is: fired clay a little burnished, glazed porcelain, the tea, oiled wood. */
+const TEA_ROUGH = { clay: 0.5, porcelain: 0.22, tea: 0.08, wood: 0.55 } as const;
+
+/** A teacup's shape on the lathe, outside up from its foot ring, over its lip and down inside it, metres. */
+const CUP: readonly (readonly [number, number])[] = [
+  [0, 0],
+  [0.013, 0],
+  [0.014, 0.005],
+  [0.012, 0.006],
+  [0.015, 0.008],
+  [0.021, 0.02],
+  [0.025, 0.031],
+  [0.0255, 0.034],
+  [0.0238, 0.0345],
+  [0.0225, 0.03],
+  [0.0185, 0.018],
+  [0.011, 0.01],
+  [0, 0.009],
+];
+
+/** The cup's radius inside it at a height over its foot, for the tea's surface. */
+function cupInside(up: number): number {
+  // Down the inside of the lip: the last points of CUP from the lip inward.
+  const inside = CUP.slice(8);
+  for (let k = 1; k < inside.length; k++) {
+    const [r0, h0] = inside[k - 1];
+    const [r1, h1] = inside[k];
+    if (up <= h0 && up >= h1) return r1 + ((r0 - r1) * (up - h1)) / Math.max(h0 - h1, 1e-6);
+  }
+  return 0;
+}
+
+/**
+ * A tube of `sides` round a path that lies in one upright plane, for a teapot's spout and handle: `along(t)` is the
+ * middle of the tube at t from 0 to 1, `side` the level way square to the plane, and `radius(t)` how thick the tube is
+ * there, along `side` and in the plane (a handle can be flatter one way than the other). The end at t = 1 is closed
+ * with `end`'s colour, as the dark inside of a spout seen down it.
+ */
+function tube(
+  builder: Builder,
+  along: (t: number) => Point,
+  side: Point,
+  radius: (t: number) => readonly [number, number],
+  steps: number,
+  sides: number,
+  tone: Colour,
+  finish: Finish,
+  end?: Colour,
+): void {
+  const ahead = (t: number): Point => {
+    const a = along(Math.max(0, t - 0.01));
+    const b = along(Math.min(1, t + 0.01));
+    const length = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) || 1;
+    return [(b[0] - a[0]) / length, (b[1] - a[1]) / length, (b[2] - a[2]) / length];
+  };
+  // Square to the path in its plane.
+  const inPlane = (t: number): Point => {
+    const f = ahead(t);
+    return [side[1] * f[2] - side[2] * f[1], side[2] * f[0] - side[0] * f[2], side[0] * f[1] - side[1] * f[0]];
+  };
+  const ring = (t: number, i: number, scale = 1): { p: Point; n: Point } => {
+    const centre = along(t);
+    const up = inPlane(t);
+    const angle = (i / sides) * Math.PI * 2;
+    const [across, high] = radius(t);
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    return {
+      p: [centre[0] + (side[0] * c * across + up[0] * s * high) * scale, centre[1] + (side[1] * c * across + up[1] * s * high) * scale, centre[2] + (side[2] * c * across + up[2] * s * high) * scale],
+      n: [side[0] * c + up[0] * s, side[1] * c + up[1] * s, side[2] * c + up[2] * s],
+    };
+  };
+  builder.grid(sides, steps, (i, j) => ({ ...ring(j / steps, i), finish }), tone);
+  if (end) {
+    const n = ahead(1);
+    builder.grid(sides, 1, (i, j) => ({ p: ring(1, i, j).p, n, finish }), end);
+  }
+}
+
+/**
+ * The tea set (see TEA) on the table at (x, z) whose top is at height `top`, laid out toward the one sitting at it,
+ * who is `toward` round from the table's middle (radians from +x toward +z), with its shadows on the table.
+ * `sunlit` keeps them out of where the roof already shades the table.
+ */
+function teaSet(timber: Builder, shadows: ShadowBuilder, light: GateLight, x: number, z: number, top: number, toward: number, sunlit: (x: number, z: number) => number): void {
+  const ox = Math.cos(toward);
+  const oz = Math.sin(toward);
+  // Along the tray: square to the way out toward the sitter.
+  const ax = -oz;
+  const az = ox;
+  const trayX = x + ox * TEA.tray.out;
+  const trayZ = z + oz * TEA.tray.out;
+  const on = (along: number, out = 0): [number, number] => [trayX + ax * along + ox * out, trayZ + az * along + oz * out];
+  const wood: Finish = [TIMBER.plain, 0, 0, TEA_ROUGH.wood];
+  const { half, depth, height } = TEA.tray;
+  timber.beam([trayX - ax * half, top, trayZ - az * half], [trayX + ax * half, top, trayZ + az * half], depth, 0, height, ROSEWOOD, { skin: () => wood, bottom: false });
+  // Its rim, a little proud of the slatted top it drains through.
+  for (const side of [-1, 1]) {
+    const [rx, rz] = on(0, side * (depth - 0.008));
+    timber.beam([rx - ax * half, top, rz - az * half], [rx + ax * half, top, rz + az * half], 0.008, height, height + 0.006, ROSEWOOD, { skin: () => wood });
+  }
+  for (let k = -3; k <= 3; k++) {
+    const [sx, sz] = on((k * (half - 0.02)) / 3.5);
+    timber.beam([sx - ox * (depth - 0.016), top, sz - oz * (depth - 0.016)], [sx + ox * (depth - 0.016), top, sz + oz * (depth - 0.016)], 0.0035, height, height + 0.0025, ROSEWOOD, { skin: () => wood });
+  }
+  const trayTop = top + height + 0.0025;
+
+  // The teapot: a round body of purple clay on a low foot, its lid and knob, a spout that rises toward the cups and a
+  // loop of a handle behind.
+  const clay: Finish = [TIMBER.plain, 0, 0, TEA_ROUGH.clay];
+  const [px, pz] = on(TEA.pot.along);
+  timber.lathe(
+    px,
+    trayTop,
+    pz,
+    [
+      [0, 0],
+      [0.03, 0],
+      [0.032, 0.004],
+      [0.047, 0.009],
+      [0.058, 0.019],
+      [0.063, 0.032],
+      [0.061, 0.045],
+      [0.053, 0.057],
+      [0.04, 0.066],
+      [TEA.pot.rim + 0.003, 0.07],
+      [TEA.pot.rim, 0.071],
+      [TEA.pot.rim - 0.001, 0.073],
+      [0.022, 0.078],
+      [0.012, 0.081],
+      [0.008, 0.082],
+      [0.009, 0.087],
+      [0.007, 0.092],
+      [0, 0.093],
+    ],
+    24,
+    ZISHA,
+    () => clay,
+  );
+  // The spout leaves the body toward the cups, along the tray, and turns up.
+  const spoutAt = (t: number): Point => {
+    const reach = 0.052 + 0.058 * t;
+    const rise = 0.03 + 0.045 * t * t;
+    return [px + ax * reach, trayTop + rise, pz + az * reach];
+  };
+  const square: Point = [ox, 0, oz];
+  tube(timber, spoutAt, square, (t) => [0.0125 - 0.0075 * t, 0.0125 - 0.0075 * t], 8, 8, ZISHA, clay, [ZISHA[0] * 0.25, ZISHA[1] * 0.25, ZISHA[2] * 0.25]);
+  // The handle: a loop from the shoulder round to low on the body, its ends inside it.
+  const handleAt = (t: number): Point => {
+    const angle = Math.PI * (0.02 + 0.96 * t);
+    const reach = 0.045 + 0.045 * Math.sin(angle);
+    return [px - ax * reach, trayTop + 0.036 + 0.022 * Math.cos(angle), pz - az * reach];
+  };
+  tube(timber, handleAt, square, () => [0.0055, 0.0065], 12, 6, ZISHA, clay);
+
+  // The cups, three upturned on the tray and one poured at the table's edge.
+  const porcelain: Finish = [TIMBER.plain, 0, 0, TEA_ROUGH.porcelain];
+  const cups: [number, number, number][] = TEA.cups.map((along) => [...on(along), trayTop] as [number, number, number]);
+  const poured: [number, number] = [x + ox * TEA.poured.out + ax * TEA.poured.aside, z + oz * TEA.poured.out + az * TEA.poured.aside];
+  cups.push([...poured, top]);
+  for (const [cx, cz, cy] of cups) timber.lathe(cx, cy, cz, CUP, 20, PORCELAIN, () => porcelain);
+  const fill = cupInside(TEA.poured.fill);
+  timber.lathe(poured[0], top, poured[1], [[fill, TEA.poured.fill], [0, TEA.poured.fill]], 20, TEA_COLOUR, () => [TIMBER.plain, 0, 0, TEA_ROUGH.tea]);
+
+  // Their shadows on the table: the tray's, and the pot's and cups' on the tray as if on the table's top (they stand
+  // a little over it, too little to tell).
+  groundShadow(
+    shadows,
+    light,
+    top,
+    [
+      { x: trayX, z: trayZ, low: 0, high: height + 0.006, along: [ax, az], half, depth },
+      { x: px, z: pz, low: height, high: height + 0.07, radius: 0.058 },
+      { x: px, z: pz, low: height + 0.07, high: height + 0.09, radius: 0.012 },
+      ...cups.map(([cx, cz, cy]): Caster => ({ x: cx, z: cz, low: cy - top, high: cy - top + 0.034, radius: 0.022 })),
     ],
     sunlit,
   );
