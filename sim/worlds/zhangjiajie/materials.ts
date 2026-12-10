@@ -241,6 +241,39 @@ export interface SceneLight {
   sun?: THREE.Vector3;
   /** Toward where the direct light on leaves comes from, where that differs (see foliageAzimuth in the settings). */
   foliage?: THREE.Vector3;
+  /**
+   * Where something the shadows do not catch hides the sun from leaves, as a function of a point in the world: 0
+   * there, 1 in the open. Leaves in such shade keep IN_SHADE of the direct light and none of the sun's glow through
+   * them, and are a cooler green (SKY_GREEN). At the gate, the mountain (gateShade.ts).
+   */
+  shade?: (position: Vec3Node) => FloatNode;
+}
+
+/**
+ * The share of the direct light that leaves keep in shade from SceneLight.shade. The light on surfaces stands for the
+ * sun and the brightest of the sky together, and out of the sun the sky still lights them, if more softly.
+ */
+const IN_SHADE = 0.3;
+
+/** The shade from the light's `shade` at what is drawn, worked out at its corners; null where the light gives none. */
+export function foliageShade(light: SceneLight): FloatNode | null {
+  return light.shade ? vertexStage(light.shade(positionWorld)) : null;
+}
+
+/** The share of the direct light that reaches leaves in `shade` (see foliageShade). */
+export function directShare(shade: FloatNode): FloatNode {
+  return mix(float(IN_SHADE), float(1), shade);
+}
+
+/**
+ * What leaves' colour is multiplied by in shade from SceneLight.shade, linear RGB. Out of the sun and lit by the blue
+ * sky they lose the sun's yellow and turn the cooler, deeper green of the slopes in the photo of Tianmen's gate.
+ */
+const SKY_GREEN = [0.52, 1, 1.25] as const;
+
+/** Leaves' colour in `shade` (see foliageShade): as it is in the open, cooler and greener in the shade. */
+export function shadedLeaves(color: Vec3Node, shade: FloatNode | null): Vec3Node {
+  return shade ? color.mul(mix(vec3(...SKY_GREEN), vec3(1, 1, 1), shade)) : color;
 }
 
 type DirectInput = Parameters<THREE.PhysicalLightingModel["direct"]>[0];
@@ -267,18 +300,23 @@ const VALLEY_HIGH = 280;
 export class FoliageLighting extends THREE.PhysicalLightingModel {
   private readonly key: Vec3Node | null;
   private readonly through: Vec3Node | null;
+  private readonly shade: FloatNode | null;
 
-  constructor(key: Vec3Node | null, through: Vec3Node | null = null) {
+  constructor(key: Vec3Node | null, through: Vec3Node | null = null, shade: FloatNode | null = null) {
     super();
     this.key = key;
     this.through = through;
+    this.shade = shade;
   }
 
   direct(input: DirectInput, builder: Builder) {
-    const shade = mix(float(VALLEY_SHADE), float(1), smoothstep(VALLEY_LOW, VALLEY_HIGH, positionWorld.y));
-    const lightColor = (input.lightColor as Vec3Node).mul(shade);
+    const valley = mix(float(VALLEY_SHADE), float(1), smoothstep(VALLEY_LOW, VALLEY_HIGH, positionWorld.y));
+    const arriving = (input.lightColor as Vec3Node).mul(valley);
+    // Where the sun is hidden from the leaves (see SceneLight.shade) a share of the direct light still reaches them,
+    // and none of the sun's light through them.
+    const lightColor = this.shade ? arriving.mul(directShare(this.shade)) : arriving;
     super.direct({ ...input, lightColor, ...(this.key ? { lightDirection: this.key } : {}) }, builder);
-    if (this.through) (input.reflectedLight.directDiffuse as Vec3Node).addAssign(lightColor.mul(this.through));
+    if (this.through) (input.reflectedLight.directDiffuse as Vec3Node).addAssign((this.shade ? arriving.mul(this.shade) : arriving).mul(this.through));
   }
 }
 
@@ -1176,7 +1214,8 @@ export function createCanopyMaterial(
   const volume = noise.volume;
   const canopyDetail = canopyDetailFor(volume, procedural);
   const key = foliageKey(light);
-  if (key) material.setupLightingModel = () => new FoliageLighting(key);
+  const shade = foliageShade(light);
+  if (key) material.setupLightingModel = () => new FoliageLighting(key, null, shade);
   const p = positionWorld;
   const sky = baked.g;
   const footprint = pixelFootprint();
@@ -1364,6 +1403,7 @@ export function createCanopyMaterial(
     const patches = mountains.y;
     color = mix(color, vec3(grey).mul(vec3(0.82, 1.0, 0.74)).mul(mix(float(0.24), float(0.9), sunward)).mul(patches.mul(0.32).add(1)), far.mul(0.9));
   }
+  color = shadedLeaves(color, shade);
   material.colorNode = color;
   material.aoNode = mix(float(0.3), float(1), occlusion).mul(mix(float(0.5), float(1), sky));
   // Leaves are waxy: where they face between the sun and the eye they shine, and those
@@ -1387,11 +1427,13 @@ export function createCanopyMaterial(
   const through = pow(clamp(dot(toCamera.negate(), sun), 0, 1), 2).mul(options.ground ? float(1).sub(smoothstep(1.5, 6, along)) : float(1));
   const rim = float(1).sub(clamp(dot(normalWorld, toCamera), 0, 1));
   const lit = smoothstep(0.2, 0.8, sky);
-  material.emissiveNode = rgb(palette.leafLight)
+  const glow = rgb(palette.leafLight)
     .mul(sunTint)
-    .mul(through.mul(rim.mul(0.8).add(0.2)).mul(lit).mul(options.ground ? float(0.5).mul(float(1).sub(far)) : float(options.glow ?? 1.6)).mul(float(1).sub(inner.mul(0.7))))
-    .add(leafTransmission(color, normalWorld, light, lit.mul(smoothstep(0.2, 0.8, occlusion))))
-    .mul(float(1).sub(under));
+    .mul(through.mul(rim.mul(0.8).add(0.2)).mul(lit).mul(options.ground ? float(0.5).mul(float(1).sub(far)) : float(options.glow ?? 1.6)).mul(float(1).sub(inner.mul(0.7))));
+  const transmitted = leafTransmission(color, normalWorld, light, lit.mul(smoothstep(0.2, 0.8, occlusion)));
+  // Where the sun is hidden from the leaves (see SceneLight.shade) they do not glow with it, and let through only
+  // what of the direct light reaches them.
+  material.emissiveNode = (shade ? glow.mul(shade).add(transmitted.mul(directShare(shade))) : glow.add(transmitted)).mul(float(1).sub(under));
 
   // Other ways to draw it, for the frame study to time parts of it (see CanopyOptions): made
   // when first asked for, kept, and freed with it.

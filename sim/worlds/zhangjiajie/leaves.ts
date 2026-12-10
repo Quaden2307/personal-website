@@ -28,7 +28,7 @@ import {
   vec3,
 } from "three/tsl";
 import { palette } from "./look";
-import { CUT_OUT_ORDER, FoliageLighting, canopyClumpsAt, foliageKey, forestShadeAt, leafTransmission, type SceneLight } from "./materials";
+import { CUT_OUT_ORDER, FoliageLighting, canopyClumpsAt, directShare, foliageKey, foliageShade, forestShadeAt, leafTransmission, shadedLeaves, type SceneLight } from "./materials";
 
 /**
  * Sprays of leaves on the crowns near the camera.
@@ -280,6 +280,8 @@ export function createCardMaterial(card: CardNodes, view: { right: Vec3Node; up:
   // read as blossom. The glow of the sun through the leaves is what makes them bright.
   const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.85, metalness: 0 });
   const key = foliageKey(light);
+  // Where the sun is hidden from the leaves (see SceneLight.shade): they get a share of the direct light and do not glow.
+  const shade = foliageShade(light);
   const corner = positionGeometry.xy;
   const turned = vec2(corner.x.mul(cos(card.spin)).sub(corner.y.mul(sin(card.spin))), corner.x.mul(sin(card.spin)).add(corner.y.mul(cos(card.spin))));
   material.positionNode = card.centre.add(view.right.mul(turned.x).add(view.up.mul(turned.y)).mul(card.width));
@@ -303,10 +305,11 @@ export function createCardMaterial(card: CardNodes, view: { right: Vec3Node; up:
   // separates one tree from the next.
   const occlusion = varying(clumps ? card.occlusion.mul(mix(float(0.4), float(1), smoothstep(0.1, 0.6, clumps))) : card.occlusion);
   const leaf = texture(leafTexture, uv());
-  const color = mix(rgb(palette.sprayShade), rgb(palette.sprayLit), smoothstep(0.15, 0.9, tone)).mul(leaf.r);
+  const color = shadedLeaves(mix(rgb(palette.sprayShade), rgb(palette.sprayLit), smoothstep(0.15, 0.9, tone)), shade).mul(leaf.r);
   material.colorNode = color.mul(mix(float(0.25), float(1), occlusion));
   material.aoNode = mix(float(0.25), float(1), occlusion);
-  material.emissiveNode = leafTransmission(color, leaning, light, occlusion);
+  const transmitted = leafTransmission(color, leaning, light, occlusion);
+  material.emissiveNode = shade ? transmitted.mul(directShare(shade)) : transmitted;
   if (light.sun) {
     // Toward the low sun the leaves glow yellow-green with the light through them, as the
     // crowns do (see createCanopyMaterial): the brightest foliage in the photo is there.
@@ -326,9 +329,9 @@ export function createCardMaterial(card: CardNodes, view: { right: Vec3Node; up:
     // Added to the direct light, which the sun's shadows have already dimmed, rather than as
     // emitted light: leaves on the shaded side of a pillar, or down in the shadow of a crown,
     // get no sun to let through and must not glow.
-    material.setupLightingModel = () => new FoliageLighting(key, through);
+    material.setupLightingModel = () => new FoliageLighting(key, through, shade);
   } else if (key) {
-    material.setupLightingModel = () => new FoliageLighting(key);
+    material.setupLightingModel = () => new FoliageLighting(key, null, shade);
   }
   // The leaves' outline. With multisampling each pixel on an edge is covered in proportion
   // to the soft edge of the picture, so the edges stay smooth as the cards move instead of

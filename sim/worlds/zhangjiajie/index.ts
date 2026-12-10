@@ -16,6 +16,7 @@ import { CrownField } from "./crowns";
 import { createWalk, forest as gateForest } from "./gate";
 import { SHAFT_COLOUR, createGateGlow } from "./gateGlow";
 import { createGateScene, type GateScene } from "./gateScene";
+import { createGateShade } from "./gateShade";
 import { LeafCards, type LeafSource, type NearCover } from "./leaves";
 import { atmosphere } from "./look";
 import { createCanopyMaterial, createRockMaterial } from "./materials";
@@ -233,7 +234,8 @@ const createWorld: WorldFactory = () => {
       const sceneryNoise = { volume: await createNoise3Volume(), worley: await createWorleyVolume() };
       owned.push(sceneryNoise.volume, sceneryNoise.worley);
       const rock = createRockMaterial(sceneryNoise);
-      const light = { direction: lightVector, color: sunColor, intensity: atmosphere.sun.intensity, sun: sunVector, foliage: foliageVector };
+      // At the gate the mountain hides the low sun from the leaves round about, but for the beam through the arch.
+      const light = { direction: lightVector, color: sunColor, intensity: atmosphere.sun.intensity, sun: sunVector, foliage: foliageVector, shade: createGateShade(sunVector) };
       const canopy = createCanopyMaterial(sceneryNoise, sunVector, sunColor, light, { study: "pillar plants" });
       // The same again for pillars part way through changing detail level, drawn in a share of the pixels.
       const fading = { rock: createRockMaterial(sceneryNoise), canopy: createCanopyMaterial(sceneryNoise, sunVector, sunColor, light, { study: "pillar plants" }) };
