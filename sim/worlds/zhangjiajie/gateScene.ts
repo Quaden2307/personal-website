@@ -6,7 +6,7 @@ import { sunlightAt } from "../../flight/lighting";
 import { stillPose, type EmoteTrack } from "../../walk/emotes";
 import { FIGURE } from "../../walk/figure";
 import type { PaperPlane } from "../../walk/paperPlane";
-import { BOOTH, CENTRE, feetOf, FLOOR, gust, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, STAIRS, stairHeight, toLocal, toWorld, WIND } from "./gate";
+import { BOOTH, CENTRE, feetOf, FLOOR, gust, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, STAIRS, stairHeight, STOOL, toLocal, toWorld, WIND } from "./gate";
 import { createGateBells } from "./gateBells";
 import { butterfliesSeen, createButterflies } from "./gateButterflies";
 import { createGateCenser } from "./gateCenser";
@@ -189,7 +189,10 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   const light = new THREE.Vector3(options.toLight.x * cosH - options.toLight.z * sinH, options.toLight.y, options.toLight.x * sinH + options.toLight.z * cosH).normalize();
 
   // --- The masonry -----------------------------------------------------------------------------
-  const built = buildGate(light);
+  // How the sun's shadow map reads what it shades (see SunShadow): its normal bias, and its depth bias in metres
+  // across the shadow camera's depth.
+  const shadowCamera = options.sun.shadow.camera as THREE.OrthographicCamera;
+  const built = buildGate(light, { lift: options.sun.shadow.normalBias, depth: Math.abs(options.sun.shadow.bias) * (shadowCamera.far - shadowCamera.near) });
   const grain = createGrain(options.random);
   const stone = createWallMaterial(grain);
   const materials = { paving: createPavingMaterial(options.sky, grain), steps: createStepsMaterial(options.sky, grain), walls: stone, rails: stone, timber: createTimberMaterial(grain), roofs: createRoofMaterial(options.sky) };
@@ -326,12 +329,15 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   const facing = new Float32Array(count);
   const sizes = new Float32Array(count);
   const feet = new Float32Array(count);
+  // How far over the ground under them their feet are: on a stool, its height (their shadow lies on the ground).
+  const seated = new Float32Array(count);
   PEOPLE.forEach((person, i) => {
     placeX[i] = person.x;
     placeZ[i] = person.z;
     facing[i] = person.facing;
     sizes[i] = person.size;
     feet[i] = feetOf(person);
+    if (person.sits !== undefined) seated[i] = STOOL.height;
   });
   sizes.set(visitors.size, standing);
   sizes.set(sweeper.size, sweeping);
@@ -366,7 +372,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
       // On a flight of the stairs the sheet lies along the line of the steps' edges, as the walker's does.
       const onStairs = z > FLOOR.south && z < PLAZA.north;
       const slope = onStairs ? (stairHeight(z + 0.3) - stairHeight(z - 0.3)) / 0.6 : 0;
-      const ground = onStairs && Math.abs(slope) > 0.05 ? stairHeight(z) : feet[i];
+      const ground = onStairs && Math.abs(slope) > 0.05 ? stairHeight(z) : feet[i] - seated[i];
       normal.set(0, 1, -slope).normalize();
       const awayX = -light.x / level;
       const awayZ = -light.z / level;

@@ -1,4 +1,4 @@
-import type { SolidBox, WalkDialogChoice, WalkHidingSpot, WalkToPlane, WalkVoice } from "../../core/types";
+import type { SolidBox, WalkDialogChoice, WalkHidingSpot, WalkSeat, WalkToPlane, WalkVoice } from "../../core/types";
 
 /**
  * The gate where the visit starts: Heaven's Gate, a great arch through a mountain of rock on the
@@ -178,6 +178,33 @@ export const PAVILION_BASE = { height: 0.3, margin: 0.3 } as const;
 /** Radius of the round stone table in the middle of each pavilion, and how high its top stands on the pavilion's base, metres. */
 export const TABLE_RADIUS = 0.55;
 export const TABLE_HEIGHT = 0.62;
+
+/** Turned toward (x, z) from (fromX, fromZ): a heading in the gate's frame (0 out through the arch). */
+const headingToward = (fromX: number, fromZ: number, x: number, z: number) => Math.atan2(-(x - fromX), -(z - fromZ));
+
+/**
+ * Stone drum stools round each pavilion's table, four to a table, as Chinese park pavilions have them: on the
+ * diagonals between the columns, so that the ways in from the middle of each side stay clear, `out` metres from the
+ * table's middle. A stool is `radius` round at its top and foot and `bulge` round at its middle, and its top stands
+ * `height` over the pavilion's base: low, as a cone-shaped figure sits with its foot on it. Each is somewhere to sit
+ * (WalkToPlane.seats), facing the table. Their middles, in the gate's frame, and the way someone on one faces.
+ */
+export const STOOL = { radius: 0.165, bulge: 0.2, height: 0.36, out: 0.97 } as const;
+export const STOOLS: readonly { x: number; z: number; facing: number }[] = PAVILIONS.flatMap((pavilion) =>
+  [1, 3, 5, 7].map((eighth) => {
+    const angle = (eighth * Math.PI) / 4;
+    const x = pavilion.x + Math.cos(angle) * STOOL.out;
+    const z = pavilion.z + Math.sin(angle) * STOOL.out;
+    return { x, z, facing: headingToward(x, z, pavilion.x, pavilion.z) };
+  }),
+);
+/**
+ * Two stone benches at the back of the plaza, either side of where the walker starts, facing the arch: to sit and
+ * watch the sun in it. A slab `halfLength` either side of its middle and `halfDepth` deep, its top `height` over the
+ * paving, `back` metres in front of the balustrade's kerb behind it. Each is two places to sit, its two halves.
+ */
+export const BENCH = { halfLength: 0.85, halfDepth: 0.21, height: 0.38, back: 0.55 } as const;
+export const BENCHES: readonly { x: number; z: number; facing: number }[] = [-12, 12].map((x) => ({ x, z: PLAZA.south - 0.3 - 0.1 - BENCH.back - BENCH.halfDepth, facing: 0 }));
 
 /** How high the booth's walls stand above the plaza, and a pavilion's columns above its base, metres. */
 export const BOOTH_HEIGHT = 2.95;
@@ -400,6 +427,8 @@ export interface Person {
   size: number;
   colour: readonly [number, number, number];
   says?: Omit<WalkVoice, "head">;
+  /** The stool (STOOLS) they sit on, whose middle is their (x, z): their foot rests on its top. */
+  sits?: number;
 }
 
 /** How high the booth's floor stands over the plaza, metres: the ticket seller stands on it. */
@@ -420,6 +449,8 @@ const QUEUE_X = BOOTH.x - BOOTH.halfWidth - 1.3;
 /** The middle of the tread of step `step` (from 1) of flight `flight` (1 the lower, 2 the upper), z in the gate's frame. */
 const onStep = (flight: number, step: number) => PLAZA.north - (flight - 1) * (FLIGHT_RUN + STAIRS.landing) - (step - 0.5) * STAIRS.run;
 const LANDING_Z = PLAZA.north - FLIGHT_RUN - STAIRS.landing / 2;
+/** The stool the tea-drinker at the left pavilion's table sits on (STOOLS): its outer corner on the plaza's side. */
+const TEA_STOOL = 1;
 
 /**
  * Questions that may be asked in any order: each answer offers those not yet asked, and the last ends the
@@ -526,11 +557,12 @@ export const PEOPLE: readonly Person[] = [
       },
     },
   },
-  // At the stone table in the left pavilion.
+  // At the stone table in the left pavilion, on the stool on its far side from the stairs.
   {
-    x: PAVILIONS[0].x - 1.0,
-    z: PAVILIONS[0].z + 0.25,
-    facing: -Math.PI / 2,
+    x: STOOLS[TEA_STOOL].x,
+    z: STOOLS[TEA_STOOL].z,
+    facing: STOOLS[TEA_STOOL].facing,
+    sits: TEA_STOOL,
     size: 0.98,
     colour: [0.3, 0.7, 0.75],
     says: {
@@ -590,6 +622,7 @@ export const PEOPLE: readonly Person[] = [
 
 /** Height of a person's feet in the gate's frame: what they stand on, and in the booth its floor. */
 export function feetOf(person: Person): number {
+  if (person.sits !== undefined) return standingAt(person.x, person.z) + STOOL.height;
   const inBooth = Math.abs(person.x - BOOTH.x) < BOOTH.halfWidth && Math.abs(person.z - BOOTH.z) < BOOTH.halfDepth;
   return standingAt(person.x, person.z) + (inBooth ? BOOTH_FLOOR : 0);
 }
@@ -713,11 +746,18 @@ function standing(x: number, z: number): number | null {
     for (const cx of [-1, 1]) for (const cz of [-1, 1]) if (Math.hypot(x - (p.x + cx * (p.half - 0.25)), z - (p.z + cz * (p.half - 0.25))) < 0.45) return Infinity;
     if (Math.hypot(x - p.x, z - p.z) < TABLE_RADIUS + 0.1) reach(PLAZA.y + PAVILION_BASE.height + TABLE_HEIGHT);
   }
+  // A seat is taken out of the floor only a hair wider than it is, so that a walker coming up to it touches it and sits.
+  for (const stool of STOOLS) {
+    if (Math.hypot(x - stool.x, z - stool.z) < STOOL.bulge + SEAT_EDGE) reach(PLAZA.y + PAVILION_BASE.height + STOOL.height);
+  }
+  for (const bench of BENCHES) {
+    if (Math.abs(x - bench.x) < BENCH.halfLength + SEAT_EDGE && Math.abs(z - bench.z) < BENCH.halfDepth + SEAT_EDGE) reach(PLAZA.y + BENCH.height);
+  }
   for (const lantern of LANTERNS) {
     if (Math.abs(x - lantern.x) < LANTERN_HALF + 0.1 && Math.abs(z - lantern.z) < LANTERN_HALF + 0.1) reach(standingAt(lantern.x, lantern.z) + LANTERN_CAP.tip);
   }
   for (const person of PEOPLE) {
-    if (Math.hypot(x - person.x, z - person.z) < PERSON_RADIUS * person.size + 0.12) reach(standingAt(person.x, person.z) + PERSON_HEAD_TOP * person.size);
+    if (Math.hypot(x - person.x, z - person.z) < PERSON_RADIUS * person.size + 0.12) reach(feetOf(person) + PERSON_HEAD_TOP * person.size);
   }
   return top;
 }
@@ -878,6 +918,29 @@ const HIDDEN: readonly { name: string; x: number; z: number; top?: boolean }[] =
   { name: "On a lantern in the arch", x: FLOOR.halfWidth - 1.3, z: FLOOR.north + 1.3, top: true },
 ];
 
+/** How much wider than a seat it is taken out of the floor, metres (see standing). */
+const SEAT_EDGE = 0.02;
+
+/** The places to sit in the world (see STOOLS and BENCHES): the stools no one of PEOPLE sits on, and each bench's two halves. */
+function seats(): WalkSeat[] {
+  const taken = new Set(PEOPLE.flatMap((person) => (person.sits === undefined ? [] : [person.sits])));
+  const stools = STOOLS.flatMap((stool, i): WalkSeat[] =>
+    taken.has(i)
+      ? []
+      : [{ position: worldPoint(stool.x, standingAt(stool.x, stool.z) + STOOL.height, stool.z), heading: HEADING + stool.facing, halfWidth: STOOL.bulge, halfDepth: STOOL.bulge }],
+  );
+  const benches = BENCHES.flatMap((bench) =>
+    [-1, 1].map((side): WalkSeat => {
+      // Along the bench is across the way it faces.
+      const along = (side * BENCH.halfLength) / 2;
+      const x = bench.x + along * Math.cos(bench.facing);
+      const z = bench.z - along * Math.sin(bench.facing);
+      return { position: worldPoint(x, PLAZA.y + BENCH.height, z), heading: HEADING + bench.facing, halfWidth: BENCH.halfLength / 2, halfDepth: BENCH.halfDepth };
+    }),
+  );
+  return [...stools, ...benches];
+}
+
 /** The hidden envelopes' places in the world (see HIDDEN). */
 function hidingSpots(): WalkHidingSpot[] {
   return HIDDEN.map(({ name, x, z, top }) => {
@@ -949,6 +1012,8 @@ export function createWalk(offer: () => void = () => {}, around: (x: number, z: 
     },
     // Red envelopes hidden about the gate for the visitor to find.
     hidingSpots: hidingSpots(),
+    // The stools round the pavilions' tables, but the one the tea-drinker sits on, and the benches facing the arch.
+    seats: seats(),
     // The breeze for what the walker flies, in the gusts that lift the ribbons and blow the leaves about.
     breeze(x, y, z, time, out) {
       const [lx, lz] = toLocal(x, z);

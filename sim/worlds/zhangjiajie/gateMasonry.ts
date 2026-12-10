@@ -1,6 +1,8 @@
 import * as THREE from "three/webgpu";
 import {
   BALUSTRADE,
+  BENCH,
+  BENCHES,
   BOOTH,
   BOOTH_HEIGHT,
   BOOTH_ROOF,
@@ -24,6 +26,8 @@ import {
   ROOF_DEPTH,
   STAIRS,
   STAIR_WALL,
+  STOOL,
+  STOOLS,
   TABLE_HEIGHT,
   TABLE_RADIUS,
   roofHeight,
@@ -98,6 +102,17 @@ export interface GateLight {
   x: number;
   y: number;
   z: number;
+}
+
+/**
+ * How the sun's shadow map (see index.ts) reads a point to shade it: `lift` metres up from it along the way it faces
+ * (its normal bias), and only what stands more than `depth` metres nearer the light than that shades it (its depth
+ * bias). Both keep the map's coarse texels off what they should not shade, and both shrink the shadow of what
+ * stands close over the ground, as a pavilion's roof does over its base.
+ */
+export interface SunShadow {
+  lift: number;
+  depth: number;
 }
 
 /** The balustrades: half-widths and heights above what they stand on, metres. */
@@ -385,6 +400,34 @@ class ShadowBuilder {
     this.indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
   }
 
+  /**
+   * A sheet over a grid of `columns` by `rows` cells, `point(i, j)` the corner at column i and row j and `shade` the
+   * shade at each corner, row by row. Only the cells with some shade are laid, and they share their corners.
+   */
+  grid(columns: number, rows: number, point: (i: number, j: number) => Point, shade: ArrayLike<number>): void {
+    const index = new Map<number, number>();
+    const corner = (i: number, j: number) => {
+      const at = j * (columns + 1) + i;
+      let found = index.get(at);
+      if (found === undefined) {
+        found = this.positions.length / 3;
+        const p = point(i, j);
+        this.positions.push(p[0], p[1], p[2]);
+        this.shades.push(shade[at]);
+        index.set(at, found);
+      }
+      return found;
+    };
+    for (let j = 0; j < rows; j++) {
+      for (let i = 0; i < columns; i++) {
+        const a = j * (columns + 1) + i;
+        if (Math.max(shade[a], shade[a + 1], shade[a + columns + 1], shade[a + columns + 2]) < 0.004) continue;
+        const corners = [corner(i, j), corner(i + 1, j), corner(i + 1, j + 1), corner(i, j + 1)];
+        this.indices.push(corners[0], corners[1], corners[2], corners[0], corners[2], corners[3]);
+      }
+    }
+  }
+
   build(): THREE.BufferGeometry {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.Float32BufferAttribute(this.positions, 3));
@@ -426,6 +469,112 @@ function castShadow(shadows: ShadowBuilder, light: GateLight, x: number, z: numb
     const b = rows[i + 1];
     for (let k = 0; k < 3; k++) shadows.quad(a.points[k], a.points[k + 1], b.points[k + 1], b.points[k], [a.shades[k], a.shades[k + 1], b.shades[k + 1], b.shades[k]]);
   }
+}
+
+/**
+ * Something whose shadow groundShadow draws, standing on level ground at (x, z) through the heights `low` to `high`
+ * over it: round, `radius` round, or a box whose length runs along `along` (a unit vector on the ground), `half`
+ * either side of its middle, and `depth` either side across that.
+ */
+type Caster = { x: number; z: number; low: number; high: number } & ({ radius: number } | { along: readonly [number, number]; half: number; depth: number });
+
+/** How far apart groundShadow works out the shade on the ground, metres. */
+const SHADOW_STEP = 0.03;
+
+/** The smallest outline round points on the ground, going round them anticlockwise (x across, z up the page). */
+function hull(points: readonly (readonly [number, number])[]): [number, number][] {
+  const sorted = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const turn = (o: readonly [number, number], a: readonly [number, number], b: readonly [number, number]) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const half = (from: readonly (readonly [number, number])[]) => {
+    const kept: (readonly [number, number])[] = [];
+    for (const p of from) {
+      while (kept.length >= 2 && turn(kept[kept.length - 2], kept[kept.length - 1], p) <= 0) kept.pop();
+      kept.push(p);
+    }
+    return kept.slice(0, -1);
+  };
+  return [...half(sorted), ...half([...sorted].reverse())].map(([x, z]) => [x, z]);
+}
+
+/**
+ * The shadows on level ground at height `ground` of things too low for the sun's own (see castShadow) that stand
+ * close together, as one sheet, so that where two shadows overlap the ground is no darker. The shade is worked out
+ * on a grid SHADOW_STEP apart from how far inside the shadow of each caster each point lies: the shadow of the
+ * caster's outline at every height it stands through, cast away from the light. Its edge is soft, the softer the
+ * higher the caster. `keep` (0 to 1) takes it out where something else already shades the ground.
+ */
+function groundShadow(shadows: ShadowBuilder, light: GateLight, ground: number, casters: readonly Caster[], keep: (x: number, z: number) => number = () => 1): void {
+  const level = Math.hypot(light.x, light.z);
+  if (level < 1e-4 || light.y < 0.05 || casters.length === 0) return;
+  // Where on the ground the shadow of a point a metre up falls, from under it.
+  const shiftX = (-light.x / level) * (level / light.y);
+  const shiftZ = (-light.z / level) * (level / light.y);
+  // Each caster's shadow: how soft its edge is, the box on the ground it and its edge lie in, and for a box, the
+  // outline of its shadow: round the corners of the box's shadow at the lowest and the highest it stands through.
+  const cast = casters.map((caster) => {
+    const soft = 0.03 + 0.035 * caster.high;
+    const size = ("radius" in caster ? caster.radius : Math.hypot(caster.half, caster.depth)) + soft;
+    const xs = [caster.x + shiftX * caster.low, caster.x + shiftX * caster.high];
+    const zs = [caster.z + shiftZ * caster.low, caster.z + shiftZ * caster.high];
+    const outline =
+      "radius" in caster
+        ? []
+        : hull(
+            [caster.low, caster.high].flatMap((height) =>
+              [
+                [-1, -1],
+                [1, -1],
+                [1, 1],
+                [-1, 1],
+              ].map(([u, v]): [number, number] => {
+                const [ux, uz] = caster.along;
+                return [caster.x + shiftX * height + ux * u * caster.half - uz * v * caster.depth, caster.z + shiftZ * height + uz * u * caster.half + ux * v * caster.depth];
+              }),
+            ),
+          );
+    return { caster, soft, outline, x0: Math.min(...xs) - size, x1: Math.max(...xs) + size, z0: Math.min(...zs) - size, z1: Math.max(...zs) + size };
+  });
+  // How far a point lies outside a caster's shadow (negative inside). A round caster's is the line its middle's
+  // shadow runs along, widened by its radius; a box's, its outline.
+  const outsideShadow = ({ caster, outline }: (typeof cast)[number], x: number, z: number): number => {
+    if ("radius" in caster) {
+      const ax = caster.x + shiftX * caster.low;
+      const az = caster.z + shiftZ * caster.low;
+      const bx = shiftX * (caster.high - caster.low);
+      const bz = shiftZ * (caster.high - caster.low);
+      const along = Math.min(1, Math.max(0, ((x - ax) * bx + (z - az) * bz) / Math.max(bx * bx + bz * bz, 1e-9)));
+      return Math.hypot(x - ax - bx * along, z - az - bz * along) - caster.radius;
+    }
+    let inside = true;
+    let nearest = Infinity;
+    for (let k = 0; k < outline.length; k++) {
+      const [ax, az] = outline[k];
+      const [bx, bz] = outline[(k + 1) % outline.length];
+      const ex = bx - ax;
+      const ez = bz - az;
+      // The outline goes round anticlockwise: inside is to the left of every edge.
+      if (ex * (z - az) - ez * (x - ax) < 0) inside = false;
+      const along = Math.min(1, Math.max(0, ((x - ax) * ex + (z - az) * ez) / Math.max(ex * ex + ez * ez, 1e-12)));
+      nearest = Math.min(nearest, Math.hypot(x - ax - ex * along, z - az - ez * along));
+    }
+    return inside ? -nearest : nearest;
+  };
+  const shadeAt = (x: number, z: number): number => {
+    let shade = 0;
+    for (const each of cast) {
+      if (x < each.x0 || x > each.x1 || z < each.z0 || z > each.z1) continue;
+      const t = Math.min(1, Math.max(0, (outsideShadow(each, x, z) + each.soft / 2) / each.soft));
+      shade = Math.max(shade, 1 - t * t * (3 - 2 * t));
+    }
+    return shade > 0 ? shade * keep(x, z) : 0;
+  };
+  const x0 = Math.min(...cast.map((each) => each.x0));
+  const z0 = Math.min(...cast.map((each) => each.z0));
+  const columns = Math.ceil((Math.max(...cast.map((each) => each.x1)) - x0) / SHADOW_STEP);
+  const rows = Math.ceil((Math.max(...cast.map((each) => each.z1)) - z0) / SHADOW_STEP);
+  const shade = new Float32Array((columns + 1) * (rows + 1));
+  for (let j = 0; j <= rows; j++) for (let i = 0; i <= columns; i++) shade[j * (columns + 1) + i] = shadeAt(x0 + i * SHADOW_STEP, z0 + j * SHADOW_STEP);
+  shadows.grid(columns, rows, (i, j) => [x0 + i * SHADOW_STEP, ground + SHADOW_LIFT, z0 + j * SHADOW_STEP], shade);
 }
 
 const coursed: Skin = (along, y, top) => [WALL.coursed, along, y, top];
@@ -1056,8 +1205,115 @@ function table(walls: Builder, x: number, y: number, z: number): void {
   );
 }
 
+/**
+ * The round studs on a drum stool, as the nails round a drum's skin: how many in a ring, how far over its foot and
+ * under its top the two rings are, and each one's radius where it meets the drum and how far it stands out, metres.
+ */
+const STUDS = { count: 16, inset: 0.075, radius: 0.013, rise: 0.008 } as const;
+
+/**
+ * A stone drum stool (see STOOL in gate.ts) standing at (x, z) on what is at height y: a drum that bulges at its middle,
+ * with a band cut round it near its top and its foot and a ring of round studs inside each band, as on the drums such
+ * stools are carved after.
+ */
+function stool(walls: Builder, x: number, y: number, z: number): void {
+  const { radius, bulge, height } = STOOL;
+  const profile: readonly (readonly [number, number])[] = [
+    [radius - 0.01, 0],
+    [radius, 0.02],
+    [radius - 0.006, 0.03],
+    [radius + 0.008, 0.045],
+    [bulge - 0.012, 0.1],
+    [bulge, 0.18],
+    [bulge - 0.012, 0.26],
+    [radius + 0.008, height - 0.045],
+    [radius - 0.006, height - 0.03],
+    [radius, height - 0.02],
+    [radius, height - 0.008],
+    [radius - 0.008, height],
+    [0, height],
+  ];
+  walls.lathe(x, y, z, profile, 24, MARBLE);
+  // The drum's radius at a height over its foot.
+  const radiusAt = (up: number) => {
+    for (let k = 1; k < profile.length; k++) {
+      const [r0, h0] = profile[k - 1];
+      const [r1, h1] = profile[k];
+      if (up <= h1) return r0 + ((r1 - r0) * (up - h0)) / Math.max(h1 - h0, 1e-6);
+    }
+    return radius;
+  };
+  // Each stud is the cap of a ball standing `rise` out of the drum and `radius` round where it meets it.
+  const ball = (STUDS.radius ** 2 + STUDS.rise ** 2) / (2 * STUDS.rise);
+  const spread = Math.acos((ball - STUDS.rise) / ball);
+  for (const up of [STUDS.inset, height - STUDS.inset]) {
+    const drum = radiusAt(up);
+    for (let k = 0; k < STUDS.count; k++) {
+      const around = (k / STUDS.count) * Math.PI * 2;
+      const ox = Math.cos(around);
+      const oz = Math.sin(around);
+      // The ball's middle, inside the drum.
+      const cx = x + ox * (drum + STUDS.rise - ball);
+      const cz = z + oz * (drum + STUDS.rise - ball);
+      walls.grid(
+        8,
+        2,
+        (i, j) => {
+          const turn = (i / 8) * Math.PI * 2;
+          const tilt = (j / 2) * spread;
+          // Out from the drum, tilted toward a point round it: along the drum's ring (-oz, ox) and up.
+          const side = Math.sin(tilt);
+          const n: Point = [Math.cos(tilt) * ox - side * Math.cos(turn) * oz, side * Math.sin(turn), Math.cos(tilt) * oz + side * Math.cos(turn) * ox];
+          return { p: [cx + n[0] * ball, y + up + n[1] * ball, cz + n[2] * ball], n };
+        },
+        MARBLE,
+      );
+    }
+  }
+}
+
+/**
+ * A stone bench on the plaza (see BENCH in gate.ts): a slab on two blocks, its length across the way it faces, and its
+ * shadow on the paving.
+ */
+function bench(walls: Builder, shadows: ShadowBuilder, light: GateLight, x: number, z: number, facing: number): void {
+  const { halfLength, halfDepth, height } = BENCH;
+  const y = PLAZA.y;
+  const slab = 0.09;
+  // Along the bench: square to the way someone on it faces, which is (-sin, -cos) of `facing`.
+  const ax = Math.cos(facing);
+  const az = -Math.sin(facing);
+  const at = (along: number): Point => [x + ax * along, y, z + az * along];
+  walls.beam(at(-halfLength), at(halfLength), halfDepth, height - slab, height, GRANITE_PALE, { bottom: true });
+  const legs = [-1, 1].map((side) => side * (halfLength - 0.27));
+  for (const middle of legs) walls.beam(at(middle - 0.08), at(middle + 0.08), halfDepth - 0.04, -0.02, height - slab, GRANITE_PALE, { top: false });
+  groundShadow(shadows, light, y, [
+    { x, z, low: height - slab, high: height, along: [ax, az], half: halfLength, depth: halfDepth },
+    ...legs.map((middle): Caster => ({ x: x + ax * middle, z: z + az * middle, low: 0, high: height - slab, along: [ax, az], half: 0.08, depth: halfDepth - 0.04 })),
+  ]);
+}
+
+/**
+ * How the roof's shadow on a pavilion's base is found (see buildPavilion): how far on toward the light to look for the
+ * roof and in what steps, metres, past the highest a roof's tiles stand over where the look starts; how far apart
+ * the lattice it is worked out on is, metres; and where round a point the five looks are taken, in lattice steps,
+ * for the map's soft edge.
+ */
+const ROOF_SCAN = {
+  reach: 2.5,
+  step: 0.05,
+  lattice: 0.125,
+  looks: [
+    [0, 0],
+    [2, 0],
+    [-2, 0],
+    [0, 2],
+    [0, -2],
+  ],
+} as const;
+
 /** An open pavilion: four red columns on a stone base under a tiled roof that comes to a gilded point, with a stone table in the middle. */
-function buildPavilion(parts: GateParts, shadows: ShadowBuilder, light: GateLight, x: number, z: number, half: number, shape: Roof): void {
+function buildPavilion(parts: GateParts, shadows: ShadowBuilder, light: GateLight, sunShadow: SunShadow, x: number, z: number, half: number, shape: Roof): void {
   const { timber, walls } = parts;
   const ground = PLAZA.y;
   const base = ground + PAVILION_BASE.height;
@@ -1172,6 +1428,63 @@ function buildPavilion(parts: GateParts, shadows: ShadowBuilder, light: GateLigh
     () => plainTimber(ROUGH.gold),
   );
   table(walls, x, base, z);
+  // The stools round it, and the shadows of the table and the stools across the base where the roof's does not
+  // already fall. The sun's shadow map draws that one, softly, and smaller than the eaves' outline cast down, by
+  // how it reads the base (see SunShadow): from `lift` over it, and only where the roof stands more than `depth`
+  // nearer the light than that. Each point is shaded as the map's filter takes it, from five looks a little apart
+  // (see ROOF_SCAN).
+  const stools = STOOLS.filter((seat) => Math.abs(seat.x - x) < half && Math.abs(seat.z - z) < half);
+  for (const seat of stools) stool(walls, seat.x, base, seat.z);
+  const roofShades = (px: number, pz: number): boolean => {
+    // Where the map reads the point from, `depth` along the way toward the light, and on toward the light from there:
+    // as the biases stand that is above the eaves and the beams, so that wherever it is under the tiles, the roof is
+    // between it and the sun.
+    const fromX = px + light.x * sunShadow.depth;
+    const fromY = base + sunShadow.lift + light.y * sunShadow.depth;
+    const fromZ = pz + light.z * sunShadow.depth;
+    for (let t = 0; t <= ROOF_SCAN.reach; t += ROOF_SCAN.step) {
+      const tiles = roofHeight(shape, fromX + light.x * t, fromZ + light.z * t);
+      if (tiles !== null && fromY + light.y * t <= tiles) return true;
+    }
+    return false;
+  };
+  // Worked out on a lattice over the base and its margin, then taken from the four lattice points round a point.
+  const span = half + PAVILION_BASE.margin;
+  const cells = Math.ceil((2 * span) / ROOF_SCAN.lattice);
+  const shaded = new Float32Array((cells + 1) * (cells + 1));
+  for (let j = 0; j <= cells; j++) for (let i = 0; i <= cells; i++) shaded[j * (cells + 1) + i] = roofShades(x - span + i * ROOF_SCAN.lattice, z - span + j * ROOF_SCAN.lattice) ? 1 : 0;
+  const lattice = (i: number, j: number) => shaded[Math.min(cells, Math.max(0, j)) * (cells + 1) + Math.min(cells, Math.max(0, i))];
+  const sunlit = (px: number, pz: number): number => {
+    const u = (px - x + span) / ROOF_SCAN.lattice;
+    const v = (pz - z + span) / ROOF_SCAN.lattice;
+    const i = Math.floor(u);
+    const j = Math.floor(v);
+    const fu = u - i;
+    const fv = v - j;
+    let shade = 0;
+    for (const [oi, oj] of ROOF_SCAN.looks) {
+      const a = lattice(i + oi, j + oj) * (1 - fu) + lattice(i + oi + 1, j + oj) * fu;
+      const b = lattice(i + oi, j + oj + 1) * (1 - fu) + lattice(i + oi + 1, j + oj + 1) * fu;
+      shade += a * (1 - fv) + b * fv;
+    }
+    return 1 - shade / ROOF_SCAN.looks.length;
+  };
+  groundShadow(
+    shadows,
+    light,
+    base,
+    [
+      { x, z, low: 0, high: 0.05, radius: 0.34 },
+      { x, z, low: 0.05, high: 0.46, radius: 0.24 },
+      { x, z, low: 0.46, high: TABLE_HEIGHT - 0.1, radius: 0.42 },
+      { x, z, low: TABLE_HEIGHT - 0.1, high: TABLE_HEIGHT, radius: TABLE_RADIUS },
+      ...stools.flatMap((seat): Caster[] => [
+        { x: seat.x, z: seat.z, low: 0, high: STOOL.height, radius: STOOL.radius + 0.004 },
+        { x: seat.x, z: seat.z, low: 0.1, high: 0.26, radius: STOOL.bulge - 0.006 },
+      ]),
+    ],
+    sunlit,
+  );
 }
 
 /** A stone lantern on a post, as tall as a person: a lamp of lit paper between four little posts under a cap that comes to a point. */
@@ -1250,7 +1563,7 @@ function buildCenserPlinth(parts: GateParts): void {
 }
 
 /** Builds everything, lit from `light`. `posts` are the balustrades' posts in their straight runs, for what is tied to them. */
-export function buildGate(light: GateLight): Record<keyof GateParts, THREE.BufferGeometry> & { shadows: THREE.BufferGeometry; triangles: number; posts: RailPost[] } {
+export function buildGate(light: GateLight, sunShadow: SunShadow): Record<keyof GateParts, THREE.BufferGeometry> & { shadows: THREE.BufferGeometry; triangles: number; posts: RailPost[] } {
   const parts: GateParts = {
     paving: new Builder(),
     steps: new Builder(),
@@ -1267,8 +1580,10 @@ export function buildGate(light: GateLight): Record<keyof GateParts, THREE.Buffe
   buildFloor(parts, posts);
   buildBooth(parts);
   const shadows = new ShadowBuilder();
-  PAVILIONS.forEach((pavilion, i) => buildPavilion(parts, shadows, light, pavilion.x, pavilion.z, pavilion.half, PAVILION_ROOFS[i]));
+  PAVILIONS.forEach((pavilion, i) => buildPavilion(parts, shadows, light, sunShadow, pavilion.x, pavilion.z, pavilion.half, PAVILION_ROOFS[i]));
   for (const lantern of LANTERNS) buildLantern(parts, shadows, light, lantern.x, lantern.z);
+  // The benches at the back of the plaza (the stools are the pavilions').
+  for (const seat of BENCHES) bench(parts.walls, shadows, light, seat.x, seat.z, seat.facing);
   buildCenserPlinth(parts);
   const triangles = Object.values(parts).reduce((sum, part) => sum + part.triangles, 0);
   return {
