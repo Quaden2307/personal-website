@@ -38,6 +38,8 @@ const { Voices, VOICE_REACH, VOICE_LEAVE, VOICE_QUIET, BUBBLE_TIME, MOST_TALKING
 const { EMOTES, EMOTE_NAMES, CATCHING, EMOTE_LENGTH, EMOTE_EASE, EMOTE_KEPT, EMOTE_TURN_BACK, EmoteTrack, WHEEL, wheelSlot, emoteCommand, emoteDone, emotePose, stillPose } = await load("sim/walk/emotes.ts");
 const { Talk, TALK_REACH, TALK_NEAR, MOST_CHOICES, GOODBYE, ANSWER_WAIT, REPLY_WAIT, TALK_AGAIN, readingTime, dialogProblems } = await load("sim/walk/talk.ts");
 const { Badges, BADGES, SPEEDRUN_TIME, CREATOR, awardText } = await load("sim/walk/badges.ts");
+const { Backpack, HOTBAR_SLOTS, BOTH_SHOULDERS, slotKey } = await load("sim/walk/backpack.ts");
+const { PaperPlanes, PAPER_PLANE, insideBox: insideSolid } = await load("sim/walk/paperPlane.ts");
 const gate = await load("sim/worlds/zhangjiajie/gate.ts");
 const { createWalk } = gate;
 
@@ -2163,6 +2165,279 @@ check("Badges are won once each and kept for the next visit, as Roblox's are, an
   const run = times[0] + times[1];
   expect(run <= SPEEDRUN_TIME - 3, `at a run the visit takes ${fmt(run)} s, too near the ${SPEEDRUN_TIME} s Speedrunner allows`);
   return `${BADGES.length} badges, each won once, announced once and kept, odd storage shrugged off; at a run the gate's visit takes ${fmt(run)} s of the ${SPEEDRUN_TIME} s Speedrunner allows`;
+});
+
+check("The backpack is Roblox's: a tool comes into the lowest empty slot, its key takes it out and puts it away, and a controller's shoulder buttons step along the hotbar, past either end putting it away, as both pressed at once do", () => {
+  expect(slotKey(0) === "1" && slotKey(8) === "9" && slotKey(9) === "0", "the slots' keys are not 1 to 9 and then 0");
+  const pack = new Backpack();
+  const shows = (backpack = pack) => backpack.views().map((view) => `${view.key}:${view.tool.id}${view.held ? "*" : ""}`).join(" ");
+  expect(pack.size === HOTBAR_SLOTS && pack.views().length === 0, "a new backpack is not ten empty slots");
+  expect(pack.add("paperPlane") && pack.add("ticket") && !pack.add("ticket"), "a tool did not go in, or went in twice");
+  expect(shows() === "1:paperPlane 2:ticket", `the hotbar shows ${shows()}`);
+  // A slot's key takes its tool out, again puts it away, another slot's key swaps; an empty slot's key does nothing.
+  pack.select(0);
+  const first = pack.held;
+  pack.select(1);
+  const swapped = pack.held;
+  pack.select(1);
+  expect(first === "paperPlane" && swapped === "ticket" && pack.held === null, `the keys held ${first}, then ${swapped}, then ${pack.held}`);
+  const turn = pack.turn;
+  expect(!pack.select(4) && pack.turn === turn && pack.held === null, "an empty slot's key changed something");
+  // A tool taken from the backpack goes from the hand too, and one given comes into the lowest empty slot.
+  pack.select(0);
+  pack.remove("paperPlane");
+  const after = shows();
+  pack.add("paperPlane");
+  expect(after === "2:ticket" && pack.held === null && shows() === "1:paperPlane 2:ticket", `with the plane taken out the hotbar shows ${after}, given again ${shows()}`);
+  // The shoulder buttons, as Roblox's changeToolFunc: RB from nothing held takes out the first tool and steps on, and
+  // past the end puts it away; LB from nothing held takes out the last and steps back; the tool held last comes out
+  // again first.
+  const fresh = () => {
+    const backpack = new Backpack();
+    backpack.add("paperPlane");
+    backpack.add("ticket");
+    return backpack;
+  };
+  const stepping = (backpack, way, times) => Array.from({ length: times }, () => (backpack.step(way), backpack.held ?? "none")).join(" ");
+  const on = stepping(fresh(), 1, 4);
+  const back = stepping(fresh(), -1, 4);
+  expect(on === "paperPlane ticket none paperPlane", `RB again and again holds ${on}`);
+  expect(back === "ticket paperPlane none ticket", `LB again and again holds ${back}`);
+  const again = fresh();
+  again.select(1);
+  again.putAway();
+  expect(stepping(again, 1, 1) === "ticket", "the tool held last did not come out again first");
+  const alone = fresh();
+  alone.remove("paperPlane");
+  expect(stepping(alone, 1, 2) === "ticket none", "with one tool, a step past it did not put it away");
+  // A press is acted on BOTH_SHOULDERS after it unless the other comes first, when the two put the tool away.
+  const timed = fresh();
+  timed.shoulder(1, 10);
+  timed.tick(10 + BOTH_SHOULDERS / 2);
+  const early = timed.held;
+  timed.tick(10 + BOTH_SHOULDERS);
+  expect(early === null && timed.held === "paperPlane", `RB held ${early} before its time and ${timed.held} after`);
+  timed.shoulder(1, 20);
+  timed.shoulder(-1, 20 + BOTH_SHOULDERS * 0.8);
+  timed.tick(30);
+  expect(timed.held === null, `RB and LB pressed together left ${timed.held} held`);
+  const late = fresh();
+  late.shoulder(1, 40);
+  late.shoulder(-1, 40 + BOTH_SHOULDERS * 1.5);
+  const between = late.held;
+  late.tick(41);
+  expect(between === "paperPlane" && late.held === null, `RB then LB a moment apart held ${between}, then ${late.held}`);
+  const twice = fresh();
+  twice.shoulder(1, 50);
+  twice.shoulder(1, 50.02);
+  twice.tick(51);
+  expect(twice.held === "ticket", `RB pressed twice quickly holds ${twice.held}`);
+  return `slots 1 to 10 keyed 1 to 9 and 0; RB steps ${on}, LB ${back}; both within ${BOTH_SHOULDERS * 1000} ms put the tool away`;
+});
+
+/** Throws a paper plane with the checks' own random numbers, and flies it through `world` for `seconds`, calling `each` after every frame. */
+function flyPaper(world, from, aim, seed, seconds, each = () => {}, frame = 1 / 60) {
+  const planes = new PaperPlanes();
+  const plane = planes.throw(from, aim, { x: 0, y: 0, z: 0 }, createRng(seed, "paper plane check"));
+  const events = [];
+  for (let t = 0; t < seconds && planes.planes.length > 0; t += frame) {
+    planes.step(frame, world, events);
+    each(plane, t);
+  }
+  return { planes, plane, events };
+}
+
+check("A paper plane glides as a paper dart does: a metre down for every six along, at the speed its wings hold it up at; thrown, it keeps near the line it was thrown along, then wanders; it comes down on the floor, slides to a stop and lies on a wing tip, and fades away", () => {
+  const flat = { floor: (x, z) => (Math.abs(x) < 400 && Math.abs(z) < 400 ? 0 : null) };
+  // Thrown level from a walker's hand, it lands some way off near the line it was thrown along, on the floor, never in it.
+  let side = 0;
+  let near = Infinity;
+  let far = 0;
+  for (let seed = 1; seed <= 24; seed++) {
+    const { plane, events } = flyPaper(flat, { x: 0, y: 1.4, z: 0 }, { x: 0, y: 0, z: -1 }, seed, 8, (each) => {
+      expect(each.y >= PAPER_PLANE.restHigh - 1e-9, `throw ${seed}: the plane went ${fmt(PAPER_PLANE.restHigh - each.y, 3)} m into the floor`);
+    });
+    expect(events.length === 1 && events[0].what === "landed" && events[0].on === "floor", `throw ${seed}: ${events.map((event) => `${event.what} on ${event.on}`).join(", ")}`);
+    expect(plane.flight === "resting" && plane.vx === 0 && plane.vz === 0, `throw ${seed}: still sliding after 8 s`);
+    expect(Math.abs(plane.y - PAPER_PLANE.restHigh) < 1e-3 && Math.abs(Math.abs(plane.roll) - PAPER_PLANE.restRoll) < 0.01 && Math.abs(plane.pitch - PAPER_PLANE.restPitch) < 0.01, `throw ${seed}: it does not lie on its nose and a wing tip`);
+    side = Math.max(side, Math.abs(plane.x));
+    near = Math.min(near, -plane.z);
+    far = Math.max(far, -plane.z);
+  }
+  expect(near > 9 && far < 18, `level throws from 1.4 m went from ${fmt(near)} to ${fmt(far)} m`);
+  expect(side < 2.5, `a level throw strayed ${fmt(side)} m to the side`);
+  // Thrown from high up, after its first swoops it glides at its own pace and its own glide, and wanders more.
+  const glides = [];
+  const turns = [];
+  for (let seed = 1; seed <= 6; seed++) {
+    const path = [];
+    flyPaper(flat, { x: 0, y: 120, z: 0 }, { x: 0, y: 0, z: -1 }, seed, 14, (each, t) => path.push({ t, x: each.x, y: each.y, z: each.z, speed: Math.hypot(each.vx, each.vy, each.vz) }));
+    const settled = path.filter((point) => point.t >= 5);
+    let along = 0;
+    for (let i = 1; i < settled.length; i++) along += Math.hypot(settled[i].x - settled[i - 1].x, settled[i].z - settled[i - 1].z);
+    const glide = along / (settled[0].y - settled[settled.length - 1].y);
+    const slowest = Math.min(...settled.map((point) => point.speed));
+    const fastest = Math.max(...settled.map((point) => point.speed));
+    expect(Math.abs(glide - PAPER_PLANE.glide) < 0.6, `from high up, throw ${seed} glided ${fmt(glide, 2)} m along for each metre down, not about ${PAPER_PLANE.glide}`);
+    expect(slowest > PAPER_PLANE.trim * 0.85 && fastest < PAPER_PLANE.trim * 1.15, `from high up, throw ${seed} flew at ${fmt(slowest, 2)} to ${fmt(fastest, 2)} m/s`);
+    glides.push(glide);
+    turns.push(Math.abs(Math.atan2(settled[settled.length - 1].x - settled[0].x, -(settled[settled.length - 1].z - settled[0].z))) * DEG);
+  }
+  expect(Math.max(...turns) > 3, `from high up none of the planes wandered off its line: ${turns.map((turn) => fmt(turn, 0)).join(", ")} degrees`);
+  // The same throw flies the same way; another throw has its own way of wandering.
+  const a = flyPaper(flat, { x: 0, y: 1.4, z: 0 }, { x: 0.3, y: 0.1, z: -1 }, 9, 6).plane;
+  const b = flyPaper(flat, { x: 0, y: 1.4, z: 0 }, { x: 0.3, y: 0.1, z: -1 }, 9, 6).plane;
+  const c = flyPaper(flat, { x: 0, y: 1.4, z: 0 }, { x: 0.3, y: 0.1, z: -1 }, 10, 6).plane;
+  expect(a.x === b.x && a.z === b.z && a.roll === b.roll, "the same throw flew two ways");
+  expect(a.x !== c.x || a.z !== c.z, "two throws flew exactly alike");
+  // Lying where it came down, it fades away after PAPER_PLANE.restTime; one up too long fades as well.
+  const lying = flyPaper(flat, { x: 0, y: 1.4, z: 0 }, { x: 0, y: 0, z: -1 }, 3, 3);
+  const landedAt = 3 - lying.plane.still;
+  lying.planes.step(PAPER_PLANE.restTime - 3 + landedAt + PAPER_PLANE.fadeTime / 2, flat);
+  const half = lying.plane.shown;
+  lying.planes.step(PAPER_PLANE.fadeTime, flat);
+  expect(Math.abs(half - 0.5) < 0.02 && lying.planes.planes.length === 0, `lying ${PAPER_PLANE.restTime} s and half the fade, it showed ${fmt(half, 2)}; after the fade ${lying.planes.planes.length} planes were left`);
+  const endless = flyPaper({ floor: () => null }, { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -1 }, 4, PAPER_PLANE.longestFlight + PAPER_PLANE.fadeTime + 0.1, () => {}, 0.1);
+  expect(endless.planes.planes.length === 0, "a plane with nothing to come down on never went");
+  // A thirteenth plane thrown takes the place of the oldest.
+  const many = new PaperPlanes();
+  const random = createRng(1, "paper plane check");
+  for (let i = 0; i < PAPER_PLANE.most + 3; i++) many.throw({ x: 0, y: 1, z: 0 }, { x: 0, y: 0, z: -1 }, { x: 0, y: 0, z: 0 }, random);
+  expect(many.planes.length === PAPER_PLANE.most && many.planes[0].id === 4, `after ${PAPER_PLANE.most + 3} throws there are ${many.planes.length} planes, the oldest number ${many.planes[0].id}`);
+  return `from 1.4 m a level throw lands ${fmt(near)} to ${fmt(far)} m off and at most ${fmt(side)} m to the side; from high up it glides ${fmt(Math.min(...glides), 2)} to ${fmt(Math.max(...glides), 2)} to 1 and wanders up to ${fmt(Math.max(...turns), 0)} degrees in 9 s`;
+});
+
+check("A paper plane strikes what stands in its way and flops down short of it (a wall, the side of something standing, a roof, a booth), comes down on top of what it drops onto from above, and slides no further than the floor goes", () => {
+  const floorAll = (x, z) => (Math.abs(x) < 100 && Math.abs(z) < 100 ? 0 : null);
+  const level = { x: 0, y: 0, z: -1 };
+  const short = (label, world, from, aim, before, struck) => {
+    for (let seed = 1; seed <= 6; seed++) {
+      const { plane, events } = flyPaper(world, from, aim, seed, 10);
+      const hit = events.find((event) => event.what === "struck");
+      expect(hit && hit.on === struck, `${label}, throw ${seed}: ${events.map((event) => `${event.what} on ${event.on}`).join(", ") || "nothing happened"}`);
+      expect(plane.flight === "resting" && plane.z > before && Math.abs(plane.y - (world.floor(plane.x, plane.z) ?? NaN) - PAPER_PLANE.restHigh) < 1e-3, `${label}, throw ${seed}: it ended at z ${fmt(plane.z, 2)}, ${fmt(plane.y, 3)} m up, ${plane.flight}`);
+    }
+  };
+  // A wall across the way 4 m ahead, too high to fly over (a thrown plane swoops up nearly a metre).
+  const rail = (x, z) => (z <= -4 && z >= -4.3 ? 2.5 : null);
+  short("at a wall", { floor: floorAll, walls: rail }, { x: 0, y: 1, z: 0 }, level, -4, "wall");
+  // The side of something standing on the floor 4 m ahead, as tall (no floor under it, its top a place to stand).
+  const table = (x, z) => Math.abs(x) <= 1 && z <= -4 && z >= -5;
+  const tableWorld = { floor: (x, z) => (table(x, z) ? null : floorAll(x, z)), top: (x, z) => (table(x, z) ? 2.5 : null) };
+  short("at the side of something standing", tableWorld, { x: 0, y: 1, z: 0 }, level, -4, "top");
+  // A booth: a box turned a little, 5 m ahead.
+  const booth = { x: 0, y: 0, z: -5.5, heading: 0.4, min: [-1.2, 0, -0.5], max: [1.2, 2.5, 0.5] };
+  short("at a booth", { floor: floorAll, solid: (x, y, z, out) => insideSolid(booth, x, y, z, 0.02, out) }, { x: 0, y: 1, z: 0 }, level, -5.5 + 0.5, "solid");
+  // A roof 1.6 m over the floor: thrown up under it, it strikes it and never goes through.
+  const roofed = { floor: floorAll, headroom: (x, z) => (z < 1 && z > -30 ? 1.6 : null) };
+  let highest = 0;
+  for (let seed = 1; seed <= 6; seed++) {
+    const { plane, events } = flyPaper(roofed, { x: 0, y: 1.2, z: 0 }, { x: 0, y: 0.7, z: -1 }, seed, 10, (each) => {
+      highest = Math.max(highest, each.y);
+    });
+    expect(events[0]?.what === "struck" && events[0].on === "roof" && plane.flight === "resting", `under a roof, throw ${seed}: ${events.map((event) => `${event.what} on ${event.on}`).join(", ")}`);
+  }
+  expect(highest <= 1.6 - 0.03 + 1e-9, `under a roof 1.6 m up a plane got to ${fmt(highest, 3)} m`);
+  // Dropped onto it from above, it lies on top of it.
+  const dropped = new PaperPlanes();
+  const onTop = dropped.throw({ x: 0, y: 2.8, z: -4.5 }, level, { x: 0, y: 0, z: 0 }, createRng(1, "paper plane check"));
+  onTop.vx = 0;
+  onTop.vy = -1;
+  onTop.vz = 0;
+  const events = [];
+  dropped.step(2, tableWorld, events);
+  expect(events.length === 1 && events[0].what === "landed" && events[0].on === "top" && Math.abs(onTop.y - 2.5 - PAPER_PLANE.restHigh) < 1e-3, `dropped onto something standing: ${events.map((event) => `${event.what} on ${event.on}`).join(", ")}, ${fmt(onTop.y, 3)} m up`);
+  // Sliding fast toward the floor's edge, it stops on the floor.
+  const ledge = { floor: (x, z) => (z > -3 ? 0 : null) };
+  const sliding = new PaperPlanes();
+  const slider = sliding.throw({ x: 0, y: 0.03, z: -1 }, level, { x: 0, y: 0, z: 0 }, createRng(1, "paper plane check"));
+  slider.vx = 0;
+  slider.vy = -3;
+  slider.vz = -9;
+  sliding.step(4, ledge);
+  expect(slider.flight === "resting" && slider.z > -3 && slider.z < -2.7 && Math.abs(slider.y - PAPER_PLANE.restHigh) < 1e-3, `sliding to the floor's edge it ended at z ${fmt(slider.z, 2)}, ${fmt(slider.y, 3)} m up, ${slider.flight}`);
+  // The way out of a box is through its nearest face, turned with it.
+  const out = { x: 0, y: 0, z: 0 };
+  const turned = { x: 10, y: 0, z: 10, heading: Math.PI / 2, min: [-1, 0, -2], max: [1, 2, 2] };
+  const inside = insideSolid(turned, 10, 1, 10 - 0.9, 0, out);
+  expect(inside && Math.abs(out.x) < 1e-9 && Math.abs(out.z + 1) < 1e-9, `the way out of a box turned a quarter, through its right side, is ${fmt(out.x, 2)}, ${fmt(out.y, 2)}, ${fmt(out.z, 2)}`);
+  expect(!insideSolid(turned, 10, 1, 10 - 1.2, 0, out) && insideSolid(turned, 10, 1, 10 - 1.2, 0.25, out), "a box's margin does not count as in it");
+  return "struck a wall, the side of something standing, a booth and a roof and came down short of each; dropped onto something standing it lay there; it slid to a stop at the floor's edge";
+});
+
+check("At Zhangjiajie's gate a paper plane thrown out of the arch from the end of the floor comes down on the arch's rock short of its lip, and thrown in a jump it sails out past where the plane takes off (Paper Pilot); thrown anywhere along the walk it never goes into the floor or the rock", () => {
+  const route = createWalk();
+  const collision = zhangjiajie.collision;
+  const normal = { x: 0, y: 0, z: 0 };
+  // As the walk builds what paper planes fly through (WalkSession.createPlaneWorld), without the waiting plane.
+  const world = {
+    floor: route.floor,
+    top: route.top,
+    walls: route.walls,
+    headroom: route.headroom,
+    solid: (x, y, z, out) => (route.solids ?? []).some((box) => insideSolid(box, x, y, z, 0.02, out)),
+    rock: (x, y, z, out) => {
+      if (collision.distance(x, y, z) > 0.04) return false;
+      collision.normal(x, y, z, normal);
+      out.x = normal.x;
+      out.y = normal.y;
+      out.z = normal.z;
+      return true;
+    },
+  };
+  const heading = route.takeoff.heading;
+  const outX = -Math.sin(heading);
+  const outZ = -Math.cos(heading);
+  const [px, , pz] = route.plane.position;
+  const [tx, , tz] = route.takeoff.position;
+  const along = (x, z) => (x - px) * outX + (z - pz) * outZ;
+  // The end of the floor on the way out: how far it goes from the waiting plane toward the takeoff point.
+  let end = 0;
+  for (let d = 0; d < 100; d += 0.1) if (route.floor(px + outX * d, pz + outZ * d) !== null) end = d;
+  const fromEnd = (lift, seed) => {
+    const x = px + outX * (end - 0.4);
+    const z = pz + outZ * (end - 0.4);
+    let past = false;
+    const flown = flyPaper(world, { x, y: route.floor(x, z) + 0.67 + lift, z }, { x: outX, y: 0, z: outZ }, seed, 30, (plane) => {
+      if ((plane.x - tx) * outX + (plane.z - tz) * outZ > 0) past = true;
+    });
+    return { ...flown, past };
+  };
+  let standing = 0;
+  let jumping = 0;
+  for (let seed = 1; seed <= 6; seed++) {
+    const stood = fromEnd(0, seed);
+    expect(!stood.past && stood.plane.flight === "resting", `thrown standing at the end of the floor, throw ${seed} went past the takeoff point, or never came down`);
+    standing = Math.max(standing, along(stood.plane.x, stood.plane.z) - end);
+    const jumped = fromEnd(1, seed);
+    expect(jumped.past, `thrown a metre up in a jump at the end of the floor, throw ${seed} came down ${fmt(along(jumped.plane.x, jumped.plane.z) - end)} m beyond it`);
+    jumping = Math.min(jumping === 0 ? Infinity : jumping, along(jumped.plane.x, jumped.plane.z) - end);
+  }
+  // Thrown every way from all along the walk at hand height, a plane never ends in the floor or in rock.
+  const visit = walkTheVisit(route, false, 3);
+  let throws = 0;
+  let onFloor = 0;
+  for (const [x, z] of visit.stops) {
+    const ground = route.floor(x, z) ?? route.top?.(x, z);
+    if (ground === null || ground === undefined) continue;
+    for (let turn = 0; turn < 8; turn++) {
+      const angle = (turn / 8) * Math.PI * 2;
+      const { plane } = flyPaper(world, { x, y: ground + 0.67, z }, { x: Math.sin(angle), y: 0.05, z: Math.cos(angle) }, throws + 1, 12, (each) => {
+        const under = route.floor(each.x, each.z);
+        expect(under === null || each.y >= under + PAPER_PLANE.restHigh - 1e-6, `a plane thrown at ${fmt(x)}, ${fmt(z)} went into the floor at ${fmt(each.x)}, ${fmt(each.z)}`);
+      });
+      throws++;
+      if (plane.flight !== "resting") continue;
+      const under = route.floor(plane.x, plane.z) ?? route.top?.(plane.x, plane.z) ?? null;
+      if (under !== null) {
+        onFloor++;
+        expect(Math.abs(plane.y - under - PAPER_PLANE.restHigh) < 0.02, `a plane thrown at ${fmt(x)}, ${fmt(z)} lies ${fmt(plane.y - under, 3)} m over the floor at ${fmt(plane.x)}, ${fmt(plane.z)}`);
+      } else {
+        expect(collision.distance(plane.x, plane.y, plane.z) > -0.05, `a plane thrown at ${fmt(x)}, ${fmt(z)} lies inside rock at ${fmt(plane.x)}, ${fmt(plane.y)}, ${fmt(plane.z)}`);
+      }
+    }
+  }
+  return `from the end of the floor a plane comes down at most ${fmt(standing)} m on, and thrown a metre up at least ${fmt(jumping)} m on, past the takeoff point; ${throws} throws along the walk, ${onFloor} lying on its floor, none in it or in rock`;
 });
 
 check("Roblox's chat emotes: /e and a name plays one, the one-offs play once and end still, the dances go on, and none jolts the figure or sinks it into the floor", () => {

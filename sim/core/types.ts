@@ -230,6 +230,13 @@ export interface WalkToPlane {
    */
   headroom?(x: number, z: number): number | null;
   /**
+   * The height of the top of a low wall at (x, z), in metres: a balustrade, the wall beside a flight of stairs. Null
+   * where there is none, at the open edge of a floor too. The walker is kept off it by `floor`; what the walker
+   * throws (a paper plane, sim/walk/paperPlane.ts) strikes it lower down and passes over it higher up. Left out,
+   * what is thrown passes over every edge of the floor.
+   */
+  walls?(x: number, z: number): number | null;
+  /**
    * How what stands or passes at (x, y, z) is lit, where the sun and the sky are not all there is to it: in a
    * passage under a mountain, say, that the sky hardly reaches and lit air fills. The walker is lit by it, and so
    * are the plane waiting at the gate and any vehicle flown through, so it must say the sun and the sky are the

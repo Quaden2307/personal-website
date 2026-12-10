@@ -25,14 +25,33 @@ import type { ControlInput } from "../flight/model";
 import type { WalkInput } from "../walk/motion";
 
 /**
- * One-off commands, as opposed to held controls. "use" is E or Enter, or on foot a click while the page holds the
- * mouse: take the ticket, board the plane. "mute" is M: sound off or on. "freed" is not a key of ours: the browser
- * gave the mouse back while it was looking around on foot (Esc does that, and so does leaving the window), which
- * the page takes as a pause. The "menu-" ones come from a game controller while a card is up (the start card or
- * the pause menu): move to the next button on the card, press the one picked (A), close the pause menu (B).
- * "emotes" is "." (Roblox's key for its emote wheel), or Y on a controller on foot.
+ * One-off commands, as opposed to held controls. "use" is E or Enter: take the ticket, board the plane, talk.
+ * "activate" uses the tool in the walker's hand, as Roblox's Tool.Activated: on foot a click while the page holds
+ * the mouse, a tap on the view (where it tapped: `takeTap`), or R2 with a tool held; with no tool held the page
+ * takes a click for "use". "slot-0" to "slot-9" are the number keys 1 to 9 and 0 on foot, which pick a slot of the
+ * backpack's hotbar, and "tools-back" and "tools-on" the shoulder buttons LB and RB on foot, which step along it.
+ * "mute" is M: sound off or on. "freed" is not a key of ours: the browser gave the mouse back while it was looking
+ * around on foot (Esc does that, and so does leaving the window), which the page takes as a pause. The "menu-" ones
+ * come from a game controller while a card is up (the start card or the pause menu): move to the next button on
+ * the card, press the one picked (A), close the pause menu (B). "emotes" is "." (Roblox's key for its emote wheel),
+ * or Y on a controller on foot.
  */
-export type ControlAction = "pause" | "reset" | "vehicle" | "tuning" | "use" | "freed" | "mute" | "emotes" | MenuAction;
+export type ControlAction =
+  | "pause"
+  | "reset"
+  | "vehicle"
+  | "tuning"
+  | "use"
+  | "activate"
+  | SlotAction
+  | "tools-back"
+  | "tools-on"
+  | "freed"
+  | "mute"
+  | "emotes"
+  | MenuAction;
+/** A slot of the hotbar picked by its number key: "slot-0" is the first (key 1) and "slot-9" the tenth (key 0). */
+export type SlotAction = `slot-${0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`;
 export type MenuAction = MenuWay | "menu-select" | "menu-back";
 /** The way the D-pad or the left stick of a controller is pushed while a card or a menu is up. */
 type MenuWay = "menu-up" | "menu-down" | "menu-left" | "menu-right";
@@ -169,6 +188,12 @@ const RING = 0.12;
 const CURVE = 1.5;
 /** A finger's stick pushed further out than this share of its travel runs. */
 const RUN_FROM = 0.92;
+/**
+ * A finger on the view that comes up within this long (ms) and has moved less than this (px) is a tap, which uses the
+ * tool held; so is such a click where the browser cannot hold the mouse, and the mouse looks around by dragging.
+ */
+const TAP_TIME = 300;
+const TAP_SLOP = 10;
 
 /**
  * A game controller, read in the browser's standard layout: the number of each button. A is the bottom face button
@@ -291,6 +316,13 @@ export class Controls {
   private reach = 1;
   /** On foot: the fingers that look around, each with where it was last (client pixels). Two of them pinch. */
   private readonly lookFingers = new Map<number, { x: number; y: number }>();
+  /** Each finger looking around: when it came down and how far it has moved since (px), to tell a tap from a drag. */
+  private readonly fingerDown = new Map<number, { at: number; moved: number }>();
+  /** The walker holds a tool (`setHolding`), and where the last tap that used it was, until taken (`takeTap`). */
+  private holding = false;
+  private tap: { x: number; y: number } | null = null;
+  /** A press of the mouse on the view on foot that the browser does not hold: when, and how far it has moved since (px), to tell a click from a drag. */
+  private clickDown: { at: number; moved: number } | null = null;
 
   // A game controller, read once a frame while one is connected (`pollPad`).
   private padFrame: number | null = null;
@@ -303,6 +335,8 @@ export class Controls {
   private padFaster = 0;
   private padSlower = 0;
   private padSlide = 0;
+  /** On foot, L2: it runs, as R2 does while the walker holds no tool. */
+  private padRunLeft = 0;
   private padJump = false;
   /** A held while a menu was closed with it: it jumps only once let go and pressed again. */
   private padJumpSpent = false;
@@ -365,6 +399,24 @@ export class Controls {
       this.padJumpSpent = true;
       this.menuFresh = true;
     }
+  }
+
+  /**
+   * Says whether the walker holds a tool (sim/walk/backpack.ts): then R2 uses it rather than running (L2 still
+   * runs), as Roblox's R2 does, and a tap on the view uses it.
+   */
+  setHolding(holding: boolean): void {
+    this.holding = holding;
+  }
+
+  /**
+   * Where on the view the tap behind the last "activate" was (x and y from -1 to 1, across and up), once; null for a
+   * click of the held mouse or R2, which aim at the middle of the view.
+   */
+  takeTap(): { x: number; y: number } | null {
+    const tap = this.tap;
+    this.tap = null;
+    return tap;
   }
 
   /** Replaces the keys and the finger with fixed values, for scripted checks. Null hands control back. */
@@ -480,8 +532,8 @@ export class Controls {
     }
     out.right = right;
     out.forward = forward;
-    // On a controller R2 runs: full tilt of the stick is Roblox's walk.
-    out.run = run || this.padFaster > PAD_TRIGGER;
+    // On a controller R2 runs, unless a tool is held, when it is the tool's (L2 runs as well): full tilt of the stick is Roblox's walk.
+    out.run = run || (this.holding ? 0 : this.padFaster) > PAD_TRIGGER || this.padRunLeft > PAD_TRIGGER;
     out.jump = held.has("Space") || this.jumpButton || this.padJump;
     return out;
   }
@@ -613,6 +665,14 @@ export class Controls {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (keyBelongsToPage(event)) return;
     this.usePad(false);
+    // On foot the number keys pick slots of the backpack's hotbar, 1 to 9 and then 0, as in Roblox.
+    const digit = /^Digit([0-9])$/.exec(event.code);
+    if (digit && this.onFoot) {
+      event.preventDefault();
+      const key = Number(digit[1]);
+      if (!event.repeat) this.onAction(`slot-${key === 0 ? 9 : key - 1}` as SlotAction);
+      return;
+    }
     const action = ACTION_KEYS[event.code];
     if (action) {
       event.preventDefault();
@@ -768,6 +828,7 @@ export class Controls {
     this.stickX = 0;
     this.stickY = 0;
     this.lookFingers.clear();
+    this.fingerDown.clear();
   }
 
   /** How far apart the two fingers that look around are (pixels), or 0 unless there are exactly two. */
@@ -791,6 +852,8 @@ export class Controls {
       const dy = event.clientY - finger.y;
       finger.x = event.clientX;
       finger.y = event.clientY;
+      const down = this.fingerDown.get(event.pointerId);
+      if (down) down.moved += Math.hypot(dx, dy);
       if (this.lookFingers.size === 1) {
         // One finger drags the view round, the way the mouse does.
         this.lookYaw -= dx * FINGER_TURN * this.options.lookSpeed;
@@ -807,6 +870,7 @@ export class Controls {
     this.lookX = event.clientX;
     this.lookY = event.clientY;
     if (dx === 0 && dy === 0) return;
+    if (this.clickDown) this.clickDown.moved += Math.hypot(dx, dy);
     // Moving the mouse right turns the view right (a negative yaw); moving it down tilts the view down.
     if (this.onFoot) {
       this.lookYaw -= dx * MOUSE_TURN * this.options.lookSpeed;
@@ -834,6 +898,9 @@ export class Controls {
           this.moveStick(at.x, at.y);
         } else if (this.lookFingers.size < 2) {
           this.lookFingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+          this.fingerDown.set(event.pointerId, { at: performance.now(), moved: 0 });
+          // Two fingers pinch: neither is a tap.
+          if (this.lookFingers.size === 2) for (const finger of this.fingerDown.values()) finger.moved = Infinity;
         }
         return;
       }
@@ -847,18 +914,24 @@ export class Controls {
       return;
     }
     if (this.mouseHeld) {
-      // With the mouse held there is no arrow to press the prompt's button with, so a click anywhere is that press,
-      // or picks what the pointer points at in a menu that is open.
+      // With the mouse held there is no arrow to press the prompt's button with, so a click anywhere uses the tool
+      // held, as in Roblox, or else is that press; or picks what the pointer points at in a menu that is open.
       if (this.onFoot && event.button === 0) {
         if (this.menu) this.menu.pick();
-        else this.onAction("use");
+        else {
+          this.tap = null;
+          this.onAction("activate");
+        }
       }
       return;
     }
     // A click on the view takes hold of the mouse where the walk wants it held and the browser has not yet agreed.
-    if (this.wantsMouse()) this.askForMouse();
+    const asking = this.wantsMouse();
+    if (asking) this.askForMouse();
     // Until it does, or in the air, a drag with the button held looks around: the left button, and on foot the right as well, as in Roblox.
     if ((event.button !== 0 && !(this.onFoot && event.button === 2)) || this.lookPointer !== null) return;
+    // Where the browser will not hold the mouse, a click on foot uses the tool held there, as a tap does.
+    this.clickDown = this.onFoot && event.button === 0 && !asking ? { at: performance.now(), moved: 0 } : null;
     this.lookPointer = event.pointerId;
     this.lookX = event.clientX;
     this.lookY = event.clientY;
@@ -879,10 +952,29 @@ export class Controls {
         this.stickX = 0;
         this.stickY = 0;
       }
+      // A finger that came down on the view and up again without dragging is a tap: it uses the tool held, there.
+      const down = this.fingerDown.get(event.pointerId);
+      this.fingerDown.delete(event.pointerId);
+      const tapped = down && event.type === "pointerup" && performance.now() - down.at < TAP_TIME && down.moved < TAP_SLOP;
+      if (tapped && this.lookFingers.size === 1 && this.onFoot && this.active && this.holding && this.menu === null) {
+        const box = this.host.getBoundingClientRect();
+        this.tap = { x: ((event.clientX - box.left) / box.width) * 2 - 1, y: 1 - ((event.clientY - box.top) / box.height) * 2 };
+        this.onAction("activate");
+      }
       this.lookFingers.delete(event.pointerId);
       return;
     }
-    if (event.pointerId === this.lookPointer && (event.type !== "pointerup" || event.button === 0 || event.button === 2)) this.endLook();
+    if (event.pointerId === this.lookPointer && (event.type !== "pointerup" || event.button === 0 || event.button === 2)) {
+      const down = this.clickDown;
+      this.clickDown = null;
+      const clicked = down && event.type === "pointerup" && event.button === 0 && performance.now() - down.at < TAP_TIME && down.moved < TAP_SLOP;
+      if (clicked && this.onFoot && this.active && this.holding && this.menu === null) {
+        const box = this.host.getBoundingClientRect();
+        this.tap = { x: ((event.clientX - box.left) / box.width) * 2 - 1, y: 1 - ((event.clientY - box.top) / box.height) * 2 };
+        this.onAction("activate");
+      }
+      this.endLook();
+    }
   };
 
   // ----- A game controller -------------------------------------------------------------
@@ -915,6 +1007,7 @@ export class Controls {
     this.padFaster = 0;
     this.padSlower = 0;
     this.padSlide = 0;
+    this.padRunLeft = 0;
     this.padJump = false;
     this.padLooking = false;
     this.padDown = [];
@@ -932,7 +1025,8 @@ export class Controls {
    * Reads the controller once a frame for as long as one is connected: its sticks and triggers into what `read`,
    * `readWalk` and `takeLook` hand over, and its presses as one-off actions. On foot as in Roblox: the left stick
    * walks, the right stick turns the view, A jumps, X uses what is in reach (Roblox's button for a prompt), R3
-   * moves the zoom on, Y opens the emote wheel (where the left stick points, A picks and B closes it); and R2 runs.
+   * moves the zoom on, Y opens the emote wheel (where the left stick points, A picks and B closes it), LB and RB
+   * step along the backpack's hotbar and R2 uses the tool held (Roblox's); and R2 runs while none is held, L2 always.
    * In the air the left stick steers, the right stick looks round the vehicle, R2 and L2 are faster and slower, R1
    * and L1 slide, and Y changes the vehicle. Start pauses and Back starts again.
    * While a card is up (the start card or the pause menu) the D-pad and the left stick move between its buttons, A
@@ -989,6 +1083,7 @@ export class Controls {
     }
     this.padFaster = button(PAD.r2);
     this.padSlower = this.onFoot ? 0 : button(PAD.l2);
+    this.padRunLeft = this.onFoot ? button(PAD.l2) : 0;
     this.padSlide = this.onFoot ? 0 : (down[PAD.r1] ? 1 : 0) - (down[PAD.l1] ? 1 : 0);
     if (!down[PAD.a]) this.padJumpSpent = false;
     this.padJump = this.onFoot && this.active && this.menu === null && (down[PAD.a] ?? false) && !this.padJumpSpent;
@@ -1044,6 +1139,15 @@ export class Controls {
       this.onAction(this.onFoot ? "emotes" : "vehicle");
     }
     if (pressed(PAD.x)) this.onAction("use");
+    if (this.onFoot && this.active && this.menu === null) {
+      // The backpack, as Roblox's: the shoulder buttons step along the hotbar, and R2 uses the tool held.
+      if (pressed(PAD.l1)) this.onAction("tools-back");
+      if (pressed(PAD.r1)) this.onAction("tools-on");
+      if (pressed(PAD.r2) && this.holding) {
+        this.tap = null;
+        this.onAction("activate");
+      }
+    }
     if (pressed(PAD.back)) this.onAction("reset");
     if (pressed(PAD.r3) && this.onFoot) this.padZoomPresses++;
     this.schedulePad();

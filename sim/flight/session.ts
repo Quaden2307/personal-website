@@ -7,7 +7,7 @@ import { Box3, Sphere, Vector3, type Material, type Mesh, type Object3D } from "
 import { ChaseCamera, type VehiclePose } from "../camera/chase";
 import { LookAround } from "../camera/look";
 import type { Pilot, Sim } from "../core/sim";
-import type { SpawnPoint, Vec3Tuple } from "../core/types";
+import type { SolidBox, SpawnPoint, Vec3Tuple } from "../core/types";
 import { Controls, LOOK_SPEEDS, type ControlAction, type ControlOptions, type LookInput, type TouchStick } from "../input/controls";
 import { PATH_LENGTH } from "./dragon/body";
 import {
@@ -240,6 +240,32 @@ function standingBox(object: Object3D): Box3 {
   return box;
 }
 
+/** The box around each solid part of a vehicle (see standingBox), in its own frame: a closer outline of it than one box round the whole. */
+function partBoxes(object: Object3D): Box3[] {
+  const position = object.position.clone();
+  const quaternion = object.quaternion.clone();
+  const scale = object.scale.clone();
+  object.position.set(0, 0, 0);
+  object.quaternion.identity();
+  object.scale.setScalar(1);
+  object.updateMatrixWorld(true);
+  const boxes: Box3[] = [];
+  object.traverse((child) => {
+    const solid = child as Mesh;
+    if (!solid.isMesh) return;
+    const materials = Array.isArray(solid.material) ? solid.material : [solid.material];
+    if (materials.some((material) => material.transparent)) return;
+    solid.geometry.computeBoundingBox();
+    const part = solid.geometry.boundingBox;
+    if (part && !part.isEmpty()) boxes.push(part.clone().applyMatrix4(solid.matrixWorld));
+  });
+  object.position.copy(position);
+  object.quaternion.copy(quaternion);
+  object.scale.copy(scale);
+  object.updateMatrixWorld(true);
+  return boxes;
+}
+
 /** The plane waiting on the ground, for whatever must keep clear of it: where it stands and the box around it. */
 export interface ParkedPlane {
   /** The plane's origin (m) and its heading (radians: 0 north, positive left). */
@@ -319,6 +345,9 @@ export class FlightSession implements Pilot {
   private parkedTime = 0;
   /** The box around the plane's solid parts in its own frame, worked out once: its underside is where the wheels stand. */
   private planeBox: Box3 | null = null;
+  /** The boxes round each of its solid parts, in its own frame, and where they stand while it waits (`parkedParts`). */
+  private planeParts: Box3[] | null = null;
+  private parkedBoxes: SolidBox[] = [];
   /** Seconds until rock may scrape and shake the controller again (BUMP_EVERY). */
   private bumpWait = 0;
   /** What the engine and the wind should sound like this frame, in the air and while the plane waits. */
@@ -615,6 +644,15 @@ export class FlightSession implements Pilot {
   }
 
   /**
+   * The boxes round each solid part of the waiting plane (its body, each wing, the tail, each wheel), standing where
+   * it stands: a closer outline of it than `parkedPlane`'s one box, for what the walker throws (sim/walk/paperPlane.ts).
+   * Empty while flying.
+   */
+  get parkedParts(): readonly SolidBox[] {
+    return this.parked ? this.parkedBoxes : [];
+  }
+
+  /**
    * Puts the plane on the ground to wait for the walker (sim/walk/session.ts): at `at.position` with its wheels on
    * the ground there, facing `at.heading`, its engine idling. Nothing flies it until `depart`; the walk draws it
    * each frame with `frameParked`. Whatever was flown last, the gate's is the plane, though the vehicle saved in
@@ -630,10 +668,12 @@ export class FlightSession implements Pilot {
       this.listener.onEvent?.("vehicle");
     }
     this.planeBox ??= standingBox(this.mesh.object);
+    this.planeParts ??= partBoxes(this.mesh.object);
     this.endRun();
     const [x, ground, z] = at.position;
     const y = ground + Math.max(0, -this.planeBox.min.y);
     this.parked = { x, y, z, heading: at.heading, ground };
+    this.parkedBoxes = this.planeParts.map((part) => ({ x, y, z, heading: at.heading, min: [part.min.x, part.min.y, part.min.z], max: [part.max.x, part.max.y, part.max.z] }));
     resetFlight(this.state, { x, y, z, yaw: at.heading }, this.currentProfile);
     const s = this.state;
     s.speed = 0;

@@ -8,6 +8,7 @@ import type { FlightOptions, FlightReadout, FlightSession, FlightSettings } from
 import { LOOK_SPEEDS, type Controls, type MenuAction, type PointingMenu } from "@/sim/input/controls";
 import type { BubbleView, MarkView, WalkPrompt, WalkReadout, WalkSession, WalkStage } from "@/sim/walk/session";
 import { awardText, type Badge, type BadgeView } from "@/sim/walk/badges";
+import { PHONE_HOTBAR_SLOTS, type SlotView, type ToolId } from "@/sim/walk/backpack";
 import { EMOTE_NAMES, EMOTES, WHEEL, wheelSlot as slotPointedAt } from "@/sim/walk/emotes";
 import type { TalkView } from "@/sim/walk/talk";
 import { CHAT_LONGEST } from "@/sim/walk/voices";
@@ -189,6 +190,92 @@ function EmoteWheel({
         )}
         <circle ref={dotRef} className={styles.wheelDot} r={3.5} cx={0} cy={0} visibility="hidden" />
       </svg>
+    </div>
+  );
+}
+
+// ----- The backpack's hotbar, as Roblox's ------------------------------------------------------------------------
+
+/** How long the line over the hotbar that says what a tool just taken out does stays up (ms). */
+const TOOL_NOTE_TIME = 3500;
+
+/** What doing something with each tool takes, with the mouse, with a finger and on a controller. */
+const TOOL_USES: Record<ToolId, { pointer: string; touch: string; pad: string }> = {
+  paperPlane: { pointer: "Click to throw it", touch: "Tap where to throw it", pad: "throws it" },
+  ticket: { pointer: "Click to show it", touch: "Tap the view to show it", pad: "shows it" },
+};
+
+/** A tool's picture in its slot, as a Roblox tool's TextureId: a white paper dart, and the ticket with its red stub. */
+function ToolIcon({ id }: { id: ToolId }) {
+  if (id === "paperPlane") {
+    return (
+      <svg className={styles.slotIcon} viewBox="0 0 48 48" aria-hidden="true">
+        <path d="M43 6 L4 23.5 L19.5 28.5 Z" fill="#f4f1e9" stroke="#2b2e31" strokeWidth="1.2" strokeLinejoin="round" />
+        <path d="M43 6 L19.5 28.5 L28.5 42 Z" fill="#d9d4ca" stroke="#2b2e31" strokeWidth="1.2" strokeLinejoin="round" />
+        <path d="M19.5 28.5 L24 35.2 L17.5 39 Z" fill="#b8b2a6" stroke="#2b2e31" strokeWidth="1.2" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  return (
+    <svg className={styles.slotIcon} viewBox="0 0 48 48" aria-hidden="true">
+      <g transform="rotate(-16 24 24)">
+        <rect x="4.5" y="14" width="39" height="20" rx="2.5" fill="#f3e7cf" stroke="#2b2e31" strokeWidth="1.2" />
+        <path d="M7 14.6 H15.5 V33.4 H7 A1.9 1.9 0 0 1 5.1 31.5 V16.5 A1.9 1.9 0 0 1 7 14.6 Z" fill="#c8432f" />
+        <path d="M15.5 15.5 V32.5" stroke="#2b2e31" strokeOpacity="0.55" strokeWidth="1.2" strokeDasharray="2 1.8" />
+        <rect x="20" y="19" width="18" height="2.6" rx="1.3" fill="#8f7d5c" />
+        <rect x="20" y="24.4" width="12" height="2.6" rx="1.3" fill="#8f7d5c" />
+        <rect x="20" y="29" width="15" height="1.6" rx="0.8" fill="#b9a983" />
+      </g>
+    </svg>
+  );
+}
+
+/**
+ * The hotbar along the bottom of the view, as Roblox's backpack draws it (its BackpackScript): a dark, half
+ * see-through square for each tool carried, side by side in the middle, the one held rimmed in Roblox's blue, the
+ * key that picks it at its top left, and its name over it while the mouse is on it. A click or a tap on a square
+ * takes its tool out, or puts it away. Played with a controller, LB and RB at the ends say which buttons step along
+ * it, and the keys are not shown. On a phone it has room for three.
+ */
+function Hotbar({ slots, usingPad, onSelect }: { slots: readonly SlotView[]; usingPad: boolean; onSelect: (slot: number) => void }) {
+  return (
+    <div className={styles.hotbar} data-sim-ui data-sim-hotbar role="toolbar" aria-label="Backpack">
+      {usingPad && (
+        <span className={styles.shoulder} aria-hidden="true">
+          <Key>LB</Key>
+        </span>
+      )}
+      {slots.map((view, n) => (
+        <button
+          key={view.tool.id}
+          type="button"
+          className={styles.slot}
+          data-sim-slot={view.tool.id}
+          data-held={view.held ? "" : undefined}
+          data-beyond-phone={n >= PHONE_HOTBAR_SLOTS ? "" : undefined}
+          aria-pressed={view.held}
+          aria-label={`${view.tool.name}: ${view.tool.tip}`}
+          // The keys stay with the walk: a click must not leave the square holding them, or Space would press it again.
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => onSelect(view.slot)}
+          onContextMenu={(event) => event.preventDefault()}
+        >
+          <ToolIcon id={view.tool.id} />
+          {!usingPad && (
+            <span className={`${styles.slotKey} ${styles.pointerOnly}`} aria-hidden="true">
+              {view.key}
+            </span>
+          )}
+          <span className={styles.slotTip} aria-hidden="true">
+            {view.tool.name}
+          </span>
+        </button>
+      ))}
+      {usingPad && (
+        <span className={styles.shoulder} aria-hidden="true">
+          <Key>RB</Key>
+        </span>
+      )}
     </div>
   );
 }
@@ -454,7 +541,12 @@ function WalkControlsList({ paused = false }: { paused?: boolean }) {
         </dd>
         <dt>Use</dt>
         <dd>
-          <Key>E</Key> or a click, at the ticket booth and at the plane
+          <Key>E</Key>, at the ticket booth and at the plane, or a click with nothing in hand
+        </dd>
+        <dt>Tools</dt>
+        <dd>
+          <Key>1</Key> takes out the paper plane and a click throws it; <Key>2</Key> the ticket, once you have it. The same key
+          puts it away.
         </dd>
         <dt>Chat</dt>
         <dd>
@@ -480,6 +572,8 @@ function WalkControlsList({ paused = false }: { paused?: boolean }) {
         <dd>The button at the bottom right.</dd>
         <dt>Use</dt>
         <dd>Tap the button that appears at the ticket booth and at the plane.</dd>
+        <dt>Tools</dt>
+        <dd>Tap the paper plane at the bottom of the screen, then tap where to throw it. Tap it again to put it away.</dd>
         <dt>Chat</dt>
         <dd>Chat, at the top of the screen. People near you may answer a hello.</dd>
         <dt>Emotes</dt>
@@ -517,11 +611,16 @@ function PadControlsList({ walking, hovers }: { walking: boolean; hovers: boolea
         </dd>
         <dt>Run</dt>
         <dd>
-          Hold <Key>R2</Key>
+          Hold <Key>L2</Key>, or <Key>R2</Key> with nothing in hand
         </dd>
         <dt>Use</dt>
         <dd>
           <Key>X</Key>, at the ticket booth and at the plane
+        </dd>
+        <dt>Tools</dt>
+        <dd>
+          <Key>LB</Key> <Key>RB</Key> take out the paper plane or the ticket, and past the end put it away; <Key>R2</Key>{" "}
+          throws the plane
         </dd>
         <dt>Emotes</dt>
         <dd>
@@ -657,6 +756,13 @@ export default function FlightHud({
   const [talkPicked, setTalkPicked] = useState<number | null>(null);
   const [promptWith, setPromptWith] = useState<string | null>(null);
   const [talkNote, setTalkNote] = useState<{ text: string; at: number } | null>(null);
+  // The backpack's hotbar on foot, as Roblox's: the tools carried and which is held; for a moment after one is taken
+  // out, a line that says what doing something with it takes; and while the paper plane is held with the mouse
+  // looking around, a ring in the middle of the view where a click throws it.
+  const [slots, setSlots] = useState<SlotView[]>(() => walk?.backpackView() ?? []);
+  const [toolNote, setToolNote] = useState<{ id: ToolId; at: number } | null>(null);
+  const heldRef = useRef<ToolId | null>(null);
+  const aimRef = useRef<HTMLDivElement>(null);
   const talkRef = useRef<TalkView | null>(null);
   const talkPickedRef = useRef<number | null>(null);
   /** What the held mouse and a controller point into while the walker's choices are up, kept for when the emote wheel closes over them. */
@@ -904,6 +1010,14 @@ export default function FlightHud({
           else openWheel();
         } else if (action === "use") {
           if (phaseRef.current === "running") walk?.use();
+        } else if (action === "activate") {
+          // Where a finger tapped is taken whether or not it is acted on, so that it never stands for a later click.
+          const tap = flight.controls.takeTap();
+          if (phaseRef.current === "running") walk?.activate(tap);
+        } else if (action.startsWith("slot-")) {
+          if (phaseRef.current === "running") walk?.selectSlot(Number(action.slice("slot-".length)));
+        } else if (action === "tools-back" || action === "tools-on") {
+          if (phaseRef.current === "running") walk?.shoulder(action === "tools-on" ? 1 : -1);
         } else if (action === "reset") {
           if (aloft) flight.reset();
           else walk?.restart();
@@ -951,6 +1065,13 @@ export default function FlightHud({
       onEvent(event) {
         if (event === "ticket") setTicket(true);
         else if (event === "tooFarToTalk" || event === "walkedAway" || event === "noReply") setTalkNote({ text: TALK_NOTES[event], at: performance.now() });
+        else if (event === "backpack") {
+          const next = walk.backpackView();
+          const held = next.find((slot) => slot.held)?.tool.id ?? null;
+          if (held !== heldRef.current) setToolNote(held === null ? null : { id: held, at: performance.now() });
+          heldRef.current = held;
+          setSlots(next);
+        }
         else if (event === "boarding") move("boarding");
         else if (event === "boarded") move("flying");
         else if (event === "restart") {
@@ -1245,10 +1366,16 @@ export default function FlightHud({
     return () => window.clearTimeout(timer);
   }, [talkNote]);
 
+  useEffect(() => {
+    if (toolNote === null) return;
+    const timer = window.setTimeout(() => setToolNote(null), TOOL_NOTE_TIME);
+    return () => window.clearTimeout(timer);
+  }, [toolNote]);
+
   // Speed, height, the fades, the walk's prompt, the pointer and a finger's stick, once per frame and only when they change.
   useEffect(() => {
     const readout: FlightReadout = { speed: 0, altitude: 0, heading: 0, throttle: 0, fade: 0, edge: 0 };
-    const walking: WalkReadout = { stage: "flying", prompt: null, ticket: false, fade: 0, with: null, talkTurn: 0 };
+    const walking: WalkReadout = { stage: "flying", prompt: null, ticket: false, fade: 0, with: null, talkTurn: 0, firstPerson: false, aim: { x: 0, y: 0 } };
     const shown = {
       speed: "",
       altitude: "",
@@ -1264,6 +1391,8 @@ export default function FlightHud({
       talkTurn: -1,
       mouseWanted: false,
       soundLocked: false,
+      aim: false,
+      aimAt: "",
     };
     let handle = 0;
     const tick = () => {
@@ -1325,6 +1454,29 @@ export default function FlightHud({
         shown.soundLocked = locked;
         setSoundLocked(locked);
       }
+      // Where a click or R2 throws the paper plane held (WalkSession.aimPoint), marked while the mouse looks
+      // around or a controller is in use: the middle of the view through the walker's eyes, and just right of their
+      // head from behind them. A finger taps where to throw instead.
+      const aim =
+        phaseRef.current === "running" &&
+        walking.stage === "walking" &&
+        heldRef.current === "paperPlane" &&
+        (flight.controls.mouseCaptured || flight.controls.usingPad) &&
+        !wheelOpenRef.current &&
+        !talkRef.current?.choices;
+      if (aim !== shown.aim && aimRef.current) {
+        aimRef.current.dataset.on = String(aim);
+        shown.aim = aim;
+      }
+      if (aim && aimRef.current) {
+        const left = `${(50 + walking.aim.x * 50).toFixed(2)}%`;
+        const top = `${(50 - walking.aim.y * 50).toFixed(2)}%`;
+        if (left + top !== shown.aimAt) {
+          shown.aimAt = left + top;
+          aimRef.current.style.left = left;
+          aimRef.current.style.top = top;
+        }
+      }
 
       // A finger's stick: a ring where it rests, and a line to the finger.
       const stick = flight.touchStick();
@@ -1374,6 +1526,11 @@ export default function FlightHud({
   };
 
   const hovers = vehicles[options.vehicle]?.minSpeed === 0;
+  // Not while the walker's choices are up: they take the number keys, and on a phone the corner the hotbar is near.
+  const hotbarShown = phase === "running" && stage === "walking" && !talk?.choices && slots.length > 0;
+  // What the tool just taken out does goes over the hotbar, over what can be done here if that is up too, and in place
+  // of the key hints.
+  const toolNoteShown = hotbarShown && toolNote !== null;
 
   return (
     <div
@@ -1382,10 +1539,12 @@ export default function FlightHud({
       data-stage={stage}
       data-pad={usingPad ? "" : undefined}
       data-wheel={wheelOpen ? "" : undefined}
+      data-hotbar={hotbarShown ? "" : undefined}
       onPointerUp={releaseFocus}
     >
       <div ref={bubblesRef} className={styles.bubbles} aria-hidden="true" />
       <div ref={flashRef} className={styles.flash} aria-hidden="true" />
+      <div ref={aimRef} className={styles.aim} data-on="false" data-sim-aim aria-hidden="true" />
 
       <div ref={stickRef} className={styles.stick} data-state="off" data-sim-stick aria-hidden="true">
         <div className={styles.ring} />
@@ -1611,6 +1770,29 @@ export default function FlightHud({
         </div>
       )}
 
+      {hotbarShown && <Hotbar slots={slots} usingPad={usingPad} onSelect={(slot) => walk?.selectSlot(slot)} />}
+
+      {toolNoteShown && (
+        <p
+          key={toolNote.at}
+          className={styles.toolNote}
+          data-sim-tool-note={toolNote.id}
+          data-over-prompt={prompt !== null ? "" : undefined}
+          aria-live="polite"
+        >
+          {usingPad ? (
+            <span>
+              <Key>R2</Key> {TOOL_USES[toolNote.id].pad}
+            </span>
+          ) : (
+            <>
+              <span className={styles.pointerOnly}>{TOOL_USES[toolNote.id].pointer}</span>
+              <span className={styles.touchOnly}>{TOOL_USES[toolNote.id].touch}</span>
+            </>
+          )}
+        </p>
+      )}
+
       {phase === "running" && flying && usingPad && (
         <p className={styles.hints} data-on={hintsShown} data-above="readout" aria-hidden="true">
           <span>Left stick steers</span>
@@ -1652,7 +1834,7 @@ export default function FlightHud({
         </p>
       )}
 
-      {phase === "running" && stage === "walking" && prompt === null && !talk?.choices && usingPad && (
+      {phase === "running" && stage === "walking" && prompt === null && !talk?.choices && !toolNoteShown && usingPad && (
         <p className={styles.hints} data-on={hintsShown} aria-hidden="true">
           <span>Left stick moves</span>
           <span>Right stick looks</span>
@@ -1663,6 +1845,9 @@ export default function FlightHud({
             <Key>R2</Key> run
           </span>
           <span>
+            <Key>LB</Key> <Key>RB</Key> tools
+          </span>
+          <span>
             <Key>Y</Key> emotes
           </span>
           <span>
@@ -1671,7 +1856,7 @@ export default function FlightHud({
         </p>
       )}
 
-      {phase === "running" && stage === "walking" && prompt === null && !talk?.choices && !usingPad && (
+      {phase === "running" && stage === "walking" && prompt === null && !talk?.choices && !toolNoteShown && !usingPad && (
         <p className={styles.hints} data-on={hintsShown} aria-hidden="true">
           <span className={styles.pointerOnly}>
             <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key> move
@@ -1685,6 +1870,9 @@ export default function FlightHud({
             <Key>Shift</Key> run
           </span>
           <span className={styles.pointerOnly}>
+            <Key>1</Key> paper plane
+          </span>
+          <span className={styles.pointerOnly}>
             <Key>/</Key> chat
           </span>
           <span className={styles.pointerOnly}>
@@ -1693,7 +1881,7 @@ export default function FlightHud({
           <span className={styles.pointerOnly}>
             <Key>Esc</Key> pause
           </span>
-          <span className={styles.touchOnly}>Left thumb moves, drag elsewhere to look, pinch to zoom</span>
+          <span className={styles.touchOnly}>Left thumb moves, drag elsewhere to look, pinch to zoom, tap the plane below to throw one</span>
         </p>
       )}
 

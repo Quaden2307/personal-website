@@ -6,7 +6,11 @@
  * something good happens. They play Roblox's chat emotes too (emotes.ts): a
  * wave, a point, a cheer, a laugh and three dances. With the camera very close they fade away, and
  * seen through their own eyes they are not drawn at all; their shadow still
- * is.
+ * is. A tool taken out of the backpack (backpack.ts) they hold out in front of
+ * them in a hand of their own, as a Roblox character holds one out: a paper
+ * plane, which they throw with a flick, or the ticket, which they hold up to
+ * show. As in Roblox the tool never fades with them, so through their eyes it
+ * is still there, low in the view on the right.
  *
  * Their shadow is drawn by hand on the ground under them. The scenery's sun
  * draws shadows far too coarsely for something a metre tall, so the walker's
@@ -22,9 +26,11 @@ import * as THREE from "three/webgpu";
 import { abs, dot, float, Fn, length, materialColor, mix, positionLocal, select, smoothstep, sqrt, uniform, vec2, vec3 } from "three/tsl";
 import type { CollisionField, WalkLight, WalkToPlane } from "../core/types";
 import { sunlightAt } from "../flight/lighting";
+import type { ToolId } from "./backpack";
 import { EmoteTrack, stillPose, type Emote, type EmotePose } from "./emotes";
 import { createFigure, FIGURE, type FigureColours } from "./figure";
 import { WALK } from "./motion";
+import { createPaperPlaneGeometry, createTicketModel, PAPER_COLOUR, PAPER_ROUGHNESS } from "./toolModels";
 
 /** The walker's colours: a red body and a cream head, so they stand out among the people on the plaza. */
 export const WALKER_COLOURS: FigureColours = { body: 0xd4503a, head: 0xf5e6d0 };
@@ -100,6 +106,37 @@ const UNSEEN = 0.05;
 /** The fastest the walker fades in or out as the camera comes and goes: this share of the whole a second. Roblox's. */
 const FADE_RATE = 2.8;
 
+/**
+ * Where the walker holds a tool, in their own frame (m, facing -Z): out in front of them at chest height on their
+ * right, as a Roblox character holds one out. Seen through their own eyes it is held further out, so that it is
+ * low in the view on the right, as a tool is in Roblox's first person, and no bigger there than a hand's width.
+ * Their hand is a ball this big.
+ */
+const HOLD = { x: 0.24, y: 0.6, z: -0.2 } as const;
+const HOLD_EYES = { x: 0.26, y: 0.7, z: -0.8 } as const;
+const HAND_RADIUS = 0.055;
+/** Where the hand holds the ticket up to show it: in front of the face, a little to the right. */
+const SHOW_AT = { x: 0.12, y: 0.98, z: -0.36 } as const;
+/** Showing the ticket: how long it is held up, and how long raising it and lowering it again take (s). */
+const SHOW_TIME = 1.4;
+const SHOW_RAISE = 0.18;
+/** A throw: how long the flick of the hand takes (s), how far it draws back and then goes forward (m), and how far the body leans into it (radians). */
+const THROW_TIME = 0.3;
+const THROW_BACK = 0.07;
+const THROW_REACH = 0.2;
+const THROW_LEAN = 0.12;
+/** How long after a throw the next paper plane is in the hand (s), and how long it takes to unfold into view. */
+export const RELOAD_TIME = 0.6;
+const RELOAD_GROW = 0.12;
+/**
+ * Where a held paper plane sits on the hand, and how far its nose is tipped up (radians). Through the walker's own
+ * eyes it is tipped up further, so that its top faces them rather than lying almost edge on, and turned out to the
+ * right as far as it is held to the right of them, so that it points straight up the view and looks like the dart
+ * it is rather than a wedge pointing at the middle of the view.
+ */
+const PLANE_ON_HAND = { y: HAND_RADIUS + 0.012, z: 0.02, tilt: 0.12, tiltEyes: 0.3 } as const;
+const PLANE_TURN_EYES = -Math.atan2(HOLD_EYES.x, -(HOLD_EYES.z + PLANE_ON_HAND.z));
+
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 
 function smoothstepJs(edge0: number, edge1: number, value: number): number {
@@ -170,6 +207,27 @@ export class Walker {
   private readonly materials: THREE.Material[] = [];
   private shown = 1;
   private wanted = 1;
+  /** The hand that holds a tool, which fades with the walker, and the tools it can hold, which do not (`hold`). */
+  private readonly hand: THREE.Mesh;
+  private readonly tools = new THREE.Group();
+  private readonly heldPlane: THREE.Mesh;
+  private readonly heldTicket: THREE.Group;
+  private readonly toolsOwned: { dispose(): void }[] = [];
+  private holding: ToolId | null = null;
+  /** Seconds since the last throw (the flick, then the next plane coming into the hand), and into showing the ticket, or null. */
+  private sinceThrow = Infinity;
+  private showing: number | null = null;
+  private readonly handLocal = new THREE.Vector3();
+  private readonly showAt = new THREE.Vector3(SHOW_AT.x, SHOW_AT.y, SHOW_AT.z);
+  private readonly toolMatrix = new THREE.Matrix4();
+  private readonly offsetMatrix = new THREE.Matrix4();
+  private readonly unitScale = new THREE.Vector3(1, 1, 1);
+  private readonly offsetScale = new THREE.Vector3();
+  /**
+   * The hand and the tools not yet drawn once. Until they all have been, they are drawn shrunk to nothing while
+   * nothing is held, so that the renderer makes their shaders as the visit starts and not as the first is taken out.
+   */
+  private readonly unready = new Set<THREE.Object3D>();
 
   constructor(
     scene: THREE.Scene,
@@ -184,6 +242,12 @@ export class Walker {
     this.figure.object.name = "walker";
     this.figure.object.rotation.order = "YXZ";
     this.object.add(this.figure.object);
+    // The hand is part of the figure, in the head's colour, and fades and hides with it as an arm would in Roblox.
+    this.hand = new THREE.Mesh(new THREE.SphereGeometry(HAND_RADIUS, 20, 14), new THREE.MeshStandardNodeMaterial({ color: WALKER_COLOURS.head, roughness: 0.6, metalness: 0 }));
+    this.hand.name = "walker hand";
+    this.hand.visible = false;
+    this.hand.receiveShadow = true;
+    this.figure.object.add(this.hand);
     // The figure can fade (see `fade`). Its materials are see-through kinds from the start, at full strength,
     // so that the first fade does not have the renderer build new shaders for them in the middle of a zoom.
     this.figure.object.traverse((part) => {
@@ -198,6 +262,40 @@ export class Walker {
         lit.emissiveNode = materialColor.mul(this.glow);
       }
     });
+
+    // The tools are drawn beside the figure rather than in it, so that they never fade with it (Roblox's
+    // TransparencyController leaves out whatever is part of a tool). They take the light of the spot all the same.
+    const paper = new THREE.MeshStandardNodeMaterial({ color: PAPER_COLOUR, roughness: PAPER_ROUGHNESS, metalness: 0, side: THREE.DoubleSide, vertexColors: true });
+    const planeGeometry = createPaperPlaneGeometry();
+    this.toolsOwned.push(paper, planeGeometry);
+    this.heldPlane = new THREE.Mesh(planeGeometry, paper);
+    this.heldPlane.name = "held paper plane";
+    this.heldPlane.position.set(0, PLANE_ON_HAND.y, PLANE_ON_HAND.z);
+    // Tipped up, then turned.
+    this.heldPlane.rotation.order = "YXZ";
+    this.heldPlane.rotation.x = PLANE_ON_HAND.tilt;
+    this.heldTicket = createTicketModel(this.toolsOwned);
+    this.heldTicket.position.set(0, HAND_RADIUS + 0.03, -0.01);
+    this.tools.name = "walker tools";
+    this.tools.matrixAutoUpdate = false;
+    this.tools.visible = false;
+    this.tools.add(this.heldPlane, this.heldTicket);
+    this.tools.traverse((part) => {
+      const lit = (part as THREE.Mesh).material as THREE.MeshStandardNodeMaterial | undefined;
+      if (!lit?.isMeshStandardNodeMaterial) return;
+      lit.aoNode = this.skyShare;
+      lit.emissiveNode = materialColor.mul(this.glow);
+      (part as THREE.Mesh).receiveShadow = true;
+    });
+    this.object.add(this.tools);
+    for (const part of [this.hand, this.heldPlane, ...this.heldTicket.children]) {
+      this.unready.add(part);
+      part.onAfterRender = () => {
+        this.unready.delete(part);
+        // Back to the do-nothing callback every object inherits.
+        Reflect.deleteProperty(part, "onAfterRender");
+      };
+    }
 
     scene.traverse((object) => {
       // The world's sun is on the default layer. A vehicle's own sun, on a layer of its own (sim/flight/lighting.ts), is not it.
@@ -293,6 +391,52 @@ export class Walker {
     if (this.hopping === null) this.hopping = 0;
   }
 
+  /** Takes tool `tool` into the walker's hand, or with null puts away the one held (backpack.ts). */
+  hold(tool: ToolId | null): void {
+    if (tool === this.holding) return;
+    this.holding = tool;
+    this.showing = null;
+    this.sinceThrow = Infinity;
+  }
+
+  /** The walker throws the paper plane in their hand: the hand flicks forward, and the next plane comes into it RELOAD_TIME later. */
+  flick(): void {
+    this.sinceThrow = 0;
+  }
+
+  /** True while the walker has a paper plane in their hand to throw. */
+  get planeReady(): boolean {
+    return this.holding === "paperPlane" && this.sinceThrow >= RELOAD_TIME;
+  }
+
+  /** The walker holds the ticket up in front of their face for a moment, to show it. */
+  showTicket(): void {
+    if (this.holding === "ticket") this.showing = 0;
+  }
+
+  /**
+   * Where a paper plane leaves the walker's hand (m, world space) with their feet at (x, y, z) facing `heading`:
+   * where the plane sits in the hand as they hold it out, or through their own eyes where it is held then. Writes
+   * into `out` and returns it.
+   */
+  releasePoint(x: number, y: number, z: number, heading: number, out: THREE.Vector3): THREE.Vector3 {
+    const hold = this.shown > UNSEEN ? HOLD : HOLD_EYES;
+    const along = hold.z + PLANE_ON_HAND.z;
+    const cos = Math.cos(heading);
+    const sin = Math.sin(heading);
+    return out.set(x + hold.x * cos + along * sin, y + hold.y + PLANE_ON_HAND.y, z - hold.x * sin + along * cos);
+  }
+
+  /** Toward the sun from the walker (a unit vector), as their shadow was last laid out: for the shadows of what they throw. */
+  get sunDirection(): Readonly<THREE.Vector3> {
+    return this.toSun;
+  }
+
+  /** The colour shade takes on under the sky, relative to ground in full sun, as the walker's own shadow is drawn. */
+  get shadeColour(): Readonly<THREE.Color> {
+    return this.shadeTint.value;
+  }
+
   /** True if the world's sun has moved since the walker's shadow was last laid out, so a paused view should lay it out again. */
   sunMoved(): boolean {
     const sun = this.sun;
@@ -356,19 +500,87 @@ export class Walker {
     stretch -= LAND_SQUASH * this.landing;
     // An emote, on top of all that.
     const emoted = this.playEmote(pose.aloft, dt);
+    const toolLean = this.moveTools(dt);
     const base = this.floorUnder(pose, floor);
     this.lifted.value = hop + emoted.rise + Math.max(0, pose.y - base);
     const body = this.figure.object;
     body.position.set(pose.x, pose.y + BOB * lift * swing + hop + emoted.rise, pose.z);
-    body.rotation.set(-LEAN * clamp(this.pace / WALK.run, 0, 1) * swing - emoted.lean, pose.heading + emoted.yaw, WADDLE * Math.sin(phase) * swing - emoted.roll);
+    body.rotation.set(-LEAN * clamp(this.pace / WALK.run, 0, 1) * swing - emoted.lean - toolLean, pose.heading + emoted.yaw, WADDLE * Math.sin(phase) * swing - emoted.roll);
     const tall = 1 - squash + breathing + stretch + emoted.stretch;
     const wide = 1 + squash * 0.5 - (stretch + emoted.stretch) * 0.5;
     body.scale.set(wide, tall, wide);
     // The head rocks a little less than the body, as if balancing.
     this.figure.head.rotation.set(-emoted.headNod, 0, -0.4 * WADDLE * Math.sin(phase) * swing - emoted.headRoll);
     this.headHeight.value = (FIGURE.headHeight + BOB * lift * swing) * body.scale.y + emoted.rise;
+    this.placeTools();
 
     this.placeShadow(pose, base, floor, dt);
+  }
+
+  /**
+   * Moves the hand on by `dt` seconds: where it holds the tool, out in front, flicking forward in a throw or raised
+   * to show the ticket, and which tool shows in it. Returns how far the body leans into a throw (radians).
+   */
+  private moveTools(dt: number): number {
+    const holding = this.holding;
+    // Not yet drawn once, and nothing held: drawn all the same, shrunk to nothing (`unready`).
+    const warming = holding === null && this.unready.size > 0;
+    this.hand.visible = holding !== null || warming;
+    this.tools.visible = holding !== null || warming;
+    this.hand.scale.setScalar(warming ? 1e-4 : 1);
+    if (holding === null) {
+      this.heldPlane.visible = warming;
+      this.heldTicket.visible = warming;
+      if (warming) this.hand.position.set(HOLD.x, HOLD.y, HOLD.z);
+      return 0;
+    }
+    this.sinceThrow += dt;
+    // Through the walker's own eyes the tool is held where those eyes can see it.
+    const hold = this.shown > UNSEEN ? HOLD : HOLD_EYES;
+    const hand = this.handLocal.set(hold.x, hold.y, hold.z);
+    let lean = 0;
+    if (holding === "paperPlane" && this.sinceThrow < THROW_TIME) {
+      // Drawn back a little, then forward and up past where it rests, and back to rest.
+      const t = this.sinceThrow / THROW_TIME;
+      const back = t < 0.3 ? Math.sin((t / 0.3) * Math.PI) : 0;
+      const forward = t >= 0.3 ? Math.sin(((t - 0.3) / 0.7) * Math.PI) : 0;
+      hand.z += back * THROW_BACK - forward * THROW_REACH;
+      hand.y += back * 0.03 + forward * 0.06;
+      lean = (forward - back * 0.3) * THROW_LEAN;
+    }
+    if (this.showing !== null) {
+      this.showing += dt;
+      const t = this.showing;
+      if (t >= SHOW_TIME) this.showing = null;
+      else {
+        const up = smoothstepJs(0, SHOW_RAISE, t) * (1 - smoothstepJs(SHOW_TIME - SHOW_RAISE * 1.4, SHOW_TIME, t));
+        hand.lerp(this.showAt, up);
+      }
+    }
+    this.hand.position.copy(hand);
+    // The plane in the hand goes with the throw, and the next unfolds into it a moment later.
+    const grown = holding === "paperPlane" ? smoothstepJs(RELOAD_TIME, RELOAD_TIME + RELOAD_GROW, this.sinceThrow) : 0;
+    this.heldPlane.visible = holding === "paperPlane" && grown > 0;
+    this.heldPlane.scale.setScalar(Math.max(0.001, grown));
+    this.heldPlane.rotation.x = hold === HOLD ? PLANE_ON_HAND.tilt : PLANE_ON_HAND.tiltEyes;
+    this.heldPlane.rotation.y = hold === HOLD ? 0 : PLANE_TURN_EYES;
+    this.heldTicket.visible = holding === "ticket";
+    return lean;
+  }
+
+  /** Puts the tools where the hand is, turned with the walker but never squashed or stretched with them. */
+  private placeTools(): void {
+    if (!this.tools.visible) return;
+    const body = this.figure.object;
+    body.updateMatrix();
+    // The hand's place, squashed and stretched with the body as the hand is, then the body's turn without its scale.
+    const at = this.handLocal.copy(this.hand.position).multiply(body.scale);
+    this.toolMatrix.compose(body.position, body.quaternion, this.unitScale);
+    this.offsetMatrix.makeTranslation(at.x, at.y, at.z);
+    this.tools.matrix.multiplyMatrices(this.toolMatrix, this.offsetMatrix);
+    // Drawn only to be made ready (`unready`): shrunk to nothing.
+    if (this.holding === null) this.tools.matrix.scale(this.offsetScale.setScalar(1e-4));
+    this.tools.matrixWorldNeedsUpdate = true;
   }
 
   /** Moves the emotes on by `dt` seconds and says where they have the figure. */
@@ -403,6 +615,9 @@ export class Walker {
   dispose(): void {
     this.object.removeFromParent();
     this.figure.dispose();
+    this.hand.geometry.dispose();
+    (this.hand.material as THREE.Material).dispose();
+    for (const thing of this.toolsOwned) thing.dispose();
     this.shadowGeometry.dispose();
     this.shadowMaterial.dispose();
   }

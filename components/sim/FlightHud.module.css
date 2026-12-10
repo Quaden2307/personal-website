@@ -10,6 +10,8 @@
   --glass: rgba(13, 18, 23, 0.74);
   --cream: #f3ede0;
   --warm: #f0c36a;
+  /* How much of the bottom of the view the hotbar takes, while it is up (.hud[data-hotbar]). */
+  --hotbar: 0px;
 
   position: absolute;
   inset: 0;
@@ -311,6 +313,197 @@
   .prompt {
     animation: none;
   }
+}
+
+/* ----- The backpack's hotbar on foot, as Roblox's ----------------------------------------- */
+
+/*
+ * Roblox's hotbar (its BackpackScript): a 60-pixel square for each tool carried, 5 pixels apart and 5 above the
+ * bottom of the view, side by side in the middle; each dark and half see-through; the tool held rimmed inside in
+ * Roblox's blue, a tenth of the square thick; its picture over the middle 80%; the key that picks it at the top
+ * left, only where there are keys; and while the mouse is on it, its name in a grey tip whose top is 25 pixels above
+ * the square. Played with a controller, LB and RB stand at its ends in 40-pixel squares, as Roblox's bumpers do.
+ */
+.hotbar {
+  position: absolute;
+  left: 50%;
+  bottom: max(5px, env(safe-area-inset-bottom));
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  transform: translateX(-50%);
+}
+
+.hud[data-hotbar] {
+  --hotbar: calc(60px + max(5px, env(safe-area-inset-bottom)));
+}
+
+/* What can be done here, the key hints and what a tool does sit over the hotbar while it is up. */
+.hud[data-hotbar] .prompt {
+  bottom: calc(var(--hotbar) + clamp(0.9rem, 3.5vh, 2rem));
+}
+
+.hud[data-hotbar] .hints {
+  bottom: calc(var(--hotbar) + 0.6rem);
+}
+
+.hud[data-hotbar] .toasts {
+  bottom: max(8%, calc(var(--hotbar) + 1rem));
+}
+
+.slot {
+  position: relative;
+  flex: none;
+  inline-size: 60px;
+  block-size: 60px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background-color: rgba(31, 31, 31, 0.5);
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.slot[data-held] {
+  box-shadow: inset 0 0 0 6px rgb(90, 142, 233);
+}
+
+.slotIcon {
+  position: absolute;
+  top: 10%;
+  left: 10%;
+  inline-size: 80%;
+  block-size: 80%;
+}
+
+/* Roblox's key label sits in the square's corner, in its 14-pixel type. */
+.slotKey {
+  position: absolute;
+  top: 2px;
+  left: 4px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.slotTip {
+  position: absolute;
+  top: -25px;
+  left: 50%;
+  block-size: 16px;
+  padding: 0 3px;
+  background-color: rgb(102, 102, 102);
+  color: #fff;
+  font-size: 14px;
+  line-height: 15px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  visibility: hidden;
+  pointer-events: none;
+}
+
+@media (hover: hover) {
+  .slot:hover .slotTip {
+    visibility: visible;
+  }
+}
+
+.shoulder {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  inline-size: 40px;
+  block-size: 40px;
+}
+
+/* On a phone Roblox's hotbar has three squares. */
+@media (hover: none) and (pointer: coarse) and (max-width: 1023.98px) {
+  .slot[data-beyond-phone] {
+    display: none;
+  }
+}
+
+/* What the tool just taken out does, over the hotbar for a few seconds. */
+.toolNote {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--hotbar) + 0.6rem);
+  margin: 0;
+  padding: 0.45rem 0.95rem;
+  border-radius: 999px;
+  background-color: rgba(13, 18, 23, 0.56);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  font-size: 0.9rem;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+  animation: tool-note 3.5s ease-out both;
+}
+
+/* Over the prompt's button, when that is up as well: the button's height and a gap above where the prompt sits. */
+.toolNote[data-over-prompt] {
+  bottom: calc(var(--hotbar) + clamp(0.9rem, 3.5vh, 2rem) + 3.3rem);
+}
+
+@keyframes tool-note {
+  0% {
+    opacity: 0;
+  }
+
+  6% {
+    opacity: 1;
+  }
+
+  82% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0;
+  }
+}
+
+/* Where a click throws the paper plane held while the mouse looks around: the middle of the view, marked with a
+   small ring, as Roblox marks the middle while its mouse is locked. */
+.aim {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  inline-size: 16px;
+  block-size: 16px;
+  margin: -8px 0 0 -8px;
+  border: 2px solid rgba(255, 255, 255, 0.92);
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.4),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.4);
+  box-sizing: border-box;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+
+.aim::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  inline-size: 3px;
+  block-size: 3px;
+  margin: -1.5px 0 0 -1.5px;
+  border-radius: 50%;
+  background-color: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+}
+
+.aim[data-on="true"] {
+  opacity: 1;
 }
 
 .readout {
@@ -1166,7 +1359,8 @@
   }
 
   /* Above the round buttons at the bottom right: jump on foot, faster and slower in the air. */
-  .toasts {
+  .toasts,
+  .hud[data-hotbar] .toasts {
     bottom: max(8%, calc(max(1.4rem, env(safe-area-inset-bottom)) + 10.8rem));
   }
 

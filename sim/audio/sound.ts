@@ -11,7 +11,8 @@
  * the ticket is taken, a rush of air as the view fades for boarding, a
  * breeze under everything, and the plane waiting at the gate idling, louder
  * the nearer the camera comes, which runs up to full power on its run from
- * the gate. In the air the plane's engine follows the throttle and the
+ * the gate. A paper plane swishes from the hand and taps down on the stone.
+ * In the air the plane's engine follows the throttle and the
  * speed, every vehicle has the wind, rising with the airspeed, and rock
  * scrapes or crashes.
  *
@@ -37,12 +38,12 @@ interface Voice {
 /**
  * The one-off sounds, by name, and what the number played with each means: for "step" how fast the walker goes,
  * 0 at a walk to 1 at a run; for "land" the speed they come down at (m/s); for "scrape" and "crash" the vehicle's
- * speed (m/s). The others take none.
+ * speed (m/s); for "paper", a paper plane coming down or striking something, how loud, 0 to 1. The others take none.
  */
-export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash";
+export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper";
 
 /** The one-off sounds, for a script to go through. */
-export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash"];
+export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper"];
 
 /** What the steady sounds should be doing, as the walk and the flight say each frame. */
 export interface SoundScene {
@@ -252,10 +253,26 @@ function playCrash(voice: Voice, speed: number): void {
   noiseBurst(voice, body, 1);
 }
 
+/** Throwing a paper plane: the swish of it leaving the hand, rising, and the crackle of the paper. */
+function playToss(voice: Voice): void {
+  const swish = noiseBand(voice, voice.out, 900, 1.4, 0.55, 0.012, 0.13, 0.16);
+  swish.frequency.exponentialRampToValueAtTime(2800, voice.at + 0.1);
+  noiseBand(voice, voice.out, 5200, 1.5, 0.12, 0.002, 0.03, 0.05);
+}
+
+/** A paper plane coming down on stone, or into something: a light, dry tap of folded paper, `strength` 0 to 1. */
+function playPaper(voice: Voice, strength: number): void {
+  const loud = clamp(strength, 0, 1);
+  noiseBand(voice, voice.out, 2400 + Math.random() * 600, 1.3, 0.5 * loud, 0.001, 0.05, 0.07);
+  noiseBand(voice, voice.out, 700, 1, 0.35 * loud, 0.002, 0.04, 0.06);
+}
+
 /** Plays a one-off sound. Returns whether it made one: a soft landing makes none. */
 function play(name: SoundName, voice: Voice, value: number): boolean {
   if (name === "land") return playLand(voice, value);
-  if (name === "step") playStep(voice, value);
+  if (name === "toss") playToss(voice);
+  else if (name === "paper") playPaper(voice, value);
+  else if (name === "step") playStep(voice, value);
   else if (name === "jump") playJump(voice);
   else if (name === "chime") playChime(voice);
   else if (name === "rush") playRush(voice);

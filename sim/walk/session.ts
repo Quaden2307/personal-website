@@ -16,11 +16,14 @@
  */
 import type { SoundScene } from "../audio/sound";
 import type { Pilot, Sim } from "../core/sim";
-import type { Vec3Tuple, WalkLight, WalkToPlane } from "../core/types";
+import type { SolidBox, Vec3Tuple, WalkLight, WalkToPlane } from "../core/types";
 import type { FlightSession } from "../flight/session";
 import type { LookInput, WalkKeys } from "../input/controls";
 import { WalkCamera } from "./camera";
 import { Vector3 } from "three/webgpu";
+import { Backpack, type SlotView } from "./backpack";
+import { insideBox, PaperPlanes, PLANE_REACTIONS, type PaperPlaneWorld, type PlaneEvent, type PlaneFlight, type PlaneVector } from "./paperPlane";
+import { PaperPlaneView } from "./paperPlaneView";
 import { createFloorPreview, type FloorPreview } from "./floor-preview";
 import { createWalkState, HEAD_MIDDLE, placeWalker, STUD, stepWalk, WALK, walkingGround, within, wrapHeading, type WalkInput, type WalkState } from "./motion";
 import { Badges, SPEEDRUN_TIME, type Badge, type BadgeStore, type BadgeView } from "./badges";
@@ -38,9 +41,10 @@ export type WalkPrompt = "ticket" | "board" | "talk" | "needTicket";
 /**
  * What happens on the walk that the page tells of. Besides the ticket, boarding and starting again: someone was
  * clicked on to talk to from too far away, and a conversation ended because the walker walked away or did not reply
- * (sim/walk/talk.ts), each of which Roblox says in a note.
+ * (sim/walk/talk.ts), each of which Roblox says in a note; and the backpack changed (a tool taken out, put away or
+ * given), for the page to draw its hotbar again (WalkSession.backpackView).
  */
-export type WalkEvent = "ticket" | "boarding" | "boarded" | "restart" | "tooFarToTalk" | "walkedAway" | "noReply";
+export type WalkEvent = "ticket" | "boarding" | "boarded" | "restart" | "tooFarToTalk" | "walkedAway" | "noReply" | "backpack";
 
 export interface WalkListener {
   onEvent?(event: WalkEvent): void;
@@ -60,6 +64,10 @@ export interface WalkReadout {
   with: string | null;
   /** Goes up whenever a conversation starts, moves on or ends: the page then asks for it again (WalkSession.talkView). */
   talkTurn: number;
+  /** The view is through the walker's own eyes (or on its way there). */
+  firstPerson: boolean;
+  /** Where on the view a click throws a paper plane (WalkSession.aimPoint): x and y from -1 to 1 across and up it. */
+  aim: { x: number; y: number };
 }
 
 /**
@@ -171,6 +179,19 @@ export interface WalkDebugHandle {
   pick(n: number): boolean;
   /** Every badge, won or not, and when (sim/walk/badges.ts). */
   badges(): BadgeView[];
+  /** The hotbar as the page draws it: the tools in their slots, and which is held (WalkSession.backpackView). */
+  backpack(): SlotView[];
+  /** What the number key of slot `slot` does (0 is the first): its tool comes out, or goes away if held (WalkSession.selectSlot). */
+  select(slot: number): void;
+  /** What a shoulder button of a controller does: LB with `way` -1, RB with 1 (WalkSession.shoulder). */
+  shoulder(way: 1 | -1): void;
+  /** What a click of the held mouse, a tap at `at` (x and y from -1 to 1 across and up the view) or R2 does (WalkSession.activate). */
+  activate(at?: { x: number; y: number } | null): void;
+  /**
+   * The paper planes about: where each is and where it was thrown from (m), how fast it goes (m/s), whether it is
+   * gliding, falling or resting, how long since it was thrown (s), and how much of it shows (1, fading to 0).
+   */
+  planes(): { id: number; x: number; y: number; z: number; speed: number; flight: PlaneFlight; age: number; shown: number; from: PlaneVector }[];
 }
 
 /** Boarding: the view fades out, stays out while the walker goes and the flight begins, and fades in again (s). */
@@ -224,6 +245,23 @@ const STEPS_FASTER = 0.5 * STUD;
 const STEPS_PUSHED = 0.5;
 /** Landing on their feet while walking makes a step at once; a drawn footfall within this long after it makes none (s). */
 const STEP_QUIET = 0.15;
+
+/** A paper plane counts as touching the rock within this distance of it (m). */
+const ROCK_TOUCH = 0.04;
+/** A throw is aimed at whatever is under the aim (`aimPoint`), or at a tapped spot, within this distance (m), or else this far off along the line. */
+const AIM_FAR = 80;
+/**
+ * From behind the walker a click throws through a point this far to the right of their head across the view (m),
+ * not through the middle of the view, which is their head: there the plane would go behind it, at the floor just
+ * past them. Roblox's Shift Lock, which also turns the camera with the mouse held, moves the camera as far to the
+ * right (MouseLockController's CAMERA_OFFSET_DEFAULT, 1.75 studs) and aims through the middle of the view.
+ */
+const AIM_SHOULDER = 1.75 * STUD;
+/** A paper plane coming down further from the camera than PAPER_NEAR (m) is heard more faintly, by half again every PAPER_FADE metres. */
+const PAPER_NEAR = 3;
+const PAPER_FADE = 5;
+/** Someone struck by a paper plane is someone whose head is within this distance of it across the ground (m). */
+const STRUCK_NEAR = 0.7;
 
 export class WalkSession implements Pilot {
   private readonly walker: Walker;
@@ -280,6 +318,27 @@ export class WalkSession implements Pilot {
   private stepQuiet = 0;
   /** On foot there is the breeze, and no wind. */
   private readonly walkingSound: Pick<SoundScene, "breeze" | "airspeed"> = { breeze: 1, airspeed: 0 };
+  /** The walker's backpack (sim/walk/backpack.ts): a paper plane from the start, as Roblox's StarterPack gives a tool, and the ticket once taken. */
+  private readonly backpack = new Backpack();
+  /** The backpack as the walker, the controls and the page were last told of it (Backpack.turn). */
+  private backpackSeen = -1;
+  /** The paper planes thrown (paperPlane.ts), what they fly through, how they are drawn, and what happened to them this frame. */
+  private readonly paperPlanes = new PaperPlanes();
+  private readonly planeWorld: PaperPlaneWorld;
+  private readonly planeView: PaperPlaneView;
+  private readonly planeEvents: PlaneEvent[] = [];
+  private readonly planeRandom: () => number;
+  /** Planes thrown out through the arch already, for "Paper Pilot". */
+  private readonly planesOut = new Set<number>();
+  /** Who has cried out at a paper plane: when (on the walk's clock), and how many times. */
+  private readonly outbursts = new Map<number, { at: number; count: number }>();
+  private readonly planeFrom = new Vector3();
+  private readonly aimFrom = new Vector3();
+  private readonly aimTo = new Vector3();
+  private readonly aimRight = new Vector3();
+  private readonly aimHead = new Vector3();
+  private readonly aimScreen = { x: 0, y: 0 };
+  private readonly bumped: PlaneVector = { x: 0, y: 0, z: 0 };
 
   constructor(
     private readonly sim: Sim,
@@ -294,6 +353,10 @@ export class WalkSession implements Pilot {
     this.talk = new Talk(this.voices, route.voices ?? []);
     this.talkers = (route.voices ?? []).filter((voice) => voice.dialog && voice.dialog.prompt.trim().length > 0).length;
     this.badges = new Badges(browserStore(BADGES_KEY), (badge) => this.listener.onBadge?.(badge));
+    this.backpack.add("paperPlane");
+    this.planeRandom = sim.ctx.rng("paper planes");
+    this.planeWorld = this.createPlaneWorld();
+    this.planeView = new PaperPlaneView(sim.scene, route);
     this.camera = new WalkCamera(sim.camera, world.collision, route, HEAD_MIDDLE);
     flight.park(route.plane);
     this.camera.avoid(flight.parkedPlane);
@@ -375,6 +438,39 @@ export class WalkSession implements Pilot {
     return this.badges.list();
   }
 
+  /** The hotbar: the tools in the walker's backpack, in their slots, and which is held (sim/walk/backpack.ts). */
+  backpackView(): SlotView[] {
+    return this.backpack.views();
+  }
+
+  /** Slot `slot` of the hotbar picked (0 is the first), by its number key or a click or a tap on it: its tool comes out, or goes away if held. Only on foot. */
+  selectSlot(slot: number): void {
+    if (this.stage !== "walking") return;
+    this.backpack.select(slot);
+    this.backpackChanged();
+  }
+
+  /** A shoulder button on a controller: LB (`way` -1) or RB (1) steps along the hotbar, and both at once put the tool away, as in Roblox. Only on foot. */
+  shoulder(way: 1 | -1): void {
+    if (this.stage !== "walking") return;
+    this.backpack.shoulder(way, performance.now() / 1000);
+    this.sim.requestFrame();
+  }
+
+  /**
+   * What a click of the held mouse, a tap on the view or R2 does, as with a Roblox tool: with the paper plane held
+   * it is thrown, at whatever is in the middle of the view or where the finger tapped (`at`: x and y from -1 to 1
+   * across and up the view); with the ticket held it is shown. With nothing held a click is what E does (`use`), and
+   * a tap nothing. Only on foot.
+   */
+  activate(at: { x: number; y: number } | null = null): void {
+    if (this.stage !== "walking") return;
+    const held = this.backpack.held;
+    if (held === "paperPlane") this.throwPlane(at);
+    else if (held === "ticket") this.showTicket();
+    else if (at === null) this.use();
+  }
+
   /**
    * Has the page draw the bubbles over people's heads, and over those the walker can talk to the bubble that says
    * so: `viewer` is told where they are on the screen each frame the view is drawn while there are any, and once
@@ -454,7 +550,11 @@ export class WalkSession implements Pilot {
     this.camera.update(pose, frameSeconds);
     this.walker.fade(this.camera.walkerShown, frameSeconds);
     if (this.route.light) this.walker.light(this.route.light(pose.x, pose.y + HEAD_MIDDLE / 2, pose.z, this.lightHere));
+    // A shoulder button pressed a moment ago, unless the other came with it (Backpack.shoulder).
+    this.backpack.tick(performance.now() / 1000);
+    if (this.backpack.turn !== this.backpackSeen) this.backpackChanged();
     this.walker.update(pose, this.route.floor, frameSeconds);
+    this.flyPlanes(frameSeconds);
 
     // A step heard as each drawn foot comes down, unless it came down with a landing just now, which was heard.
     const footfalls = this.walker.footfalls;
@@ -516,6 +616,7 @@ export class WalkSession implements Pilot {
     this.floorPreview?.dispose();
     this.floorPreview = null;
     this.walker.dispose();
+    this.planeView.dispose();
     this.flight.controls.setOnFoot(false);
     this.camera.release();
     this.flight.dispose();
@@ -531,6 +632,8 @@ export class WalkSession implements Pilot {
     const near = out.prompt === "talk" ? this.talk.nearest(this.headNow()) : null;
     out.with = near === null ? null : this.talk.name(near);
     out.talkTurn = this.talk.turn;
+    out.firstPerson = this.camera.firstPerson;
+    this.aimPoint(out.aim);
     return out;
   }
 
@@ -543,6 +646,9 @@ export class WalkSession implements Pilot {
       if (voice !== null) this.talkTo(voice);
     } else if (prompt === "ticket") {
       this.ticket = true;
+      // The ticket goes into the backpack, as a tool given in a Roblox game goes into the lowest empty slot.
+      this.backpack.add("ticket");
+      this.backpackChanged();
       this.badges.award("ticket");
       this.walker.hop();
       this.flight.sound.play("chime");
@@ -579,6 +685,13 @@ export class WalkSession implements Pilot {
     this.setOffAt = null;
     this.stage = "walking";
     this.ticket = false;
+    // As a Roblox character comes back with what the StarterPack gives, and nothing in hand.
+    this.backpack.remove("ticket");
+    this.backpack.putAway();
+    this.backpackChanged();
+    this.paperPlanes.clear();
+    this.planesOut.clear();
+    this.planeView.object.visible = true;
     this.boarding = null;
     this.arriving = FADE_IN;
     this.walker.visible = true;
@@ -641,6 +754,185 @@ export class WalkSession implements Pilot {
     if (this.voices.greeted > 0) this.badges.award("friends");
   }
 
+  /** Tells the walker, the controls and the page what the backpack now holds and which tool is in hand. */
+  private backpackChanged(): void {
+    this.backpackSeen = this.backpack.turn;
+    const held = this.backpack.held;
+    this.walker.hold(held);
+    this.flight.controls.setHolding(held !== null);
+    this.listener.onEvent?.("backpack");
+    this.sim.requestFrame();
+  }
+
+  /**
+   * Throws the paper plane in the walker's hand, if there is one in it yet, at whatever is in the middle of the view
+   * or at `at` on the screen (x and y from -1 to 1): the walker turns that way, the plane leaves their hand, and the
+   * next comes into it a moment later.
+   */
+  private throwPlane(at: { x: number; y: number } | null): void {
+    if (!this.walker.planeReady) return;
+    const s = this.state;
+    const target = this.aimAt(at, this.aimTo);
+    if (Math.hypot(target.x - s.x, target.z - s.z) > 0.3) s.heading = Math.atan2(-(target.x - s.x), -(target.z - s.z));
+    const from = this.walker.releasePoint(s.x, s.y, s.z, s.heading, this.planeFrom);
+    let aimX = target.x - from.x;
+    let aimY = target.y - from.y;
+    let aimZ = target.z - from.z;
+    if (Math.hypot(aimX, aimY, aimZ) < 0.5) {
+      // Something right at the hand: straight on the way the walker faces.
+      aimX = -Math.sin(s.heading);
+      aimY = 0;
+      aimZ = -Math.cos(s.heading);
+    }
+    this.paperPlanes.throw(from, { x: aimX, y: aimY, z: aimZ }, { x: s.vx, y: s.grounded ? 0 : s.vy, z: s.vz }, this.planeRandom);
+    this.walker.flick();
+    this.walker.emote(null);
+    this.flight.sound.play("toss");
+    this.sim.requestFrame();
+  }
+
+  /** The walker holds up the ticket to show it, and those near who have something to say about a ticket say it. */
+  private showTicket(): void {
+    this.walker.showTicket();
+    this.voices.ticketTaken(this.state.x, this.state.z);
+    this.passBubbles();
+    this.sim.requestFrame();
+  }
+
+  /**
+   * Where on the view a click, a controller's R2 or anything else without a spot of its own throws a paper plane (x
+   * and y from -1 to 1 across and up it): through the walker's eyes the middle of the view, and from behind them
+   * AIM_SHOULDER to the right of their head, wherever the camera is. Writes into `out` and returns it.
+   */
+  aimPoint(out: { x: number; y: number }): { x: number; y: number } {
+    out.x = 0;
+    out.y = 0;
+    if (this.camera.firstPerson || this.stage !== "walking") return out;
+    const camera = this.sim.camera;
+    camera.updateMatrixWorld();
+    const right = this.aimRight.setFromMatrixColumn(camera.matrixWorld, 0).normalize();
+    const s = this.state;
+    const point = this.aimHead.set(s.x, s.y + HEAD_MIDDLE, s.z).addScaledVector(right, AIM_SHOULDER).project(camera);
+    // Only while the head is in front of the camera; it always is from behind the walker.
+    if (point.z < 1) {
+      out.x = point.x;
+      out.y = point.y;
+    }
+    return out;
+  }
+
+  /**
+   * What a throw is aimed at, from the camera through `at` on the screen (x and y from -1 to 1), or without one
+   * through the aim (`aimPoint`): the first floor, top, built thing or rock along that line within AIM_FAR, or else
+   * the point that far along it. Writes into `out` and returns it.
+   */
+  private aimAt(at: { x: number; y: number } | null, out: Vector3): Vector3 {
+    const camera = this.sim.camera;
+    camera.updateMatrixWorld();
+    const from = this.aimFrom.setFromMatrixPosition(camera.matrixWorld);
+    const spot = at ?? this.aimPoint(this.aimScreen);
+    const way = out.set(spot.x, spot.y, 0.5).unproject(camera).sub(from).normalize();
+    const { floor, top } = this.route;
+    const collision = this.sim.world.collision;
+    let along = 0.3;
+    for (; along < AIM_FAR; along += Math.max(0.15, along * 0.02)) {
+      const x = from.x + way.x * along;
+      const y = from.y + way.y * along;
+      const z = from.z + way.z * along;
+      const ground = floor(x, z) ?? top?.(x, z) ?? null;
+      if (ground !== null && y <= ground) break;
+      if (this.planeWorld.solid?.(x, y, z, this.bumped)) break;
+      if (collision && (ground === null || y > ground + 2) && collision.distance(x, y, z) < 0.1) break;
+    }
+    return out.multiplyScalar(Math.min(along, AIM_FAR)).add(from);
+  }
+
+  /** What the paper planes fly through: the walk's floor and what stands on it, its walls and roofs, the booth and the waiting plane, and the world's rock. */
+  private createPlaneWorld(): PaperPlaneWorld {
+    const route = this.route;
+    const collision = this.sim.world.collision;
+    const solids: readonly SolidBox[] = route.solids ?? [];
+    const normal = new Vector3();
+    return {
+      floor: route.floor,
+      top: route.top,
+      walls: route.walls,
+      headroom: route.headroom,
+      solid: (x, y, z, out) => {
+        for (const box of solids) if (insideBox(box, x, y, z, 0.02, out)) return true;
+        const plane = this.flight.parkedPlane;
+        if (!plane || !insideBox(plane, x, y, z, 0.05, out)) return false;
+        for (const part of this.flight.parkedParts) if (insideBox(part, x, y, z, 0.03, out)) return true;
+        return false;
+      },
+      rock: collision
+        ? (x, y, z, out) => {
+            if (collision.distance(x, y, z) > ROCK_TOUCH) return false;
+            collision.normal(x, y, z, normal);
+            out.x = normal.x;
+            out.y = normal.y;
+            out.z = normal.z;
+            return true;
+          }
+        : undefined,
+    };
+  }
+
+  /**
+   * Moves the paper planes on by a frame and draws them: each one that comes down or strikes something is heard, a
+   * person struck cries out, and one thrown out through the arch, past where the plane takes off, wins "Paper Pilot".
+   */
+  private flyPlanes(frameSeconds: number): void {
+    const planes = this.paperPlanes.planes;
+    const events = this.planeEvents;
+    events.length = 0;
+    if (frameSeconds > 0 && planes.length > 0) this.paperPlanes.step(Math.min(frameSeconds, 0.1), this.planeWorld, events);
+    for (const event of events) this.planeEvent(event);
+    const takeoff = this.route.takeoff;
+    const outX = -Math.sin(takeoff.heading);
+    const outZ = -Math.cos(takeoff.heading);
+    const [tx, , tz] = takeoff.position;
+    for (const plane of planes) {
+      if (this.planesOut.has(plane.id)) continue;
+      const past = (plane.x - tx) * outX + (plane.z - tz) * outZ;
+      const thrownFrom = (plane.from.x - tx) * outX + (plane.from.z - tz) * outZ;
+      if (past > 0 && thrownFrom < 0) {
+        this.planesOut.add(plane.id);
+        this.badges.award("paperpilot");
+      }
+    }
+    this.planeView.update(planes, this.walker.sunDirection, this.walker.shadeColour);
+  }
+
+  /** A paper plane came down or struck something: it is heard, fainter the further off, and someone it struck cries out. */
+  private planeEvent(event: PlaneEvent): void {
+    const camera = this.sim.camera.position;
+    const away = Math.hypot(event.x - camera.x, event.y - camera.y, event.z - camera.z);
+    const strength = Math.min(1, event.speed / 7) * 0.5 ** (Math.max(0, away - PAPER_NEAR) / PAPER_FADE);
+    if (strength > 0.04) this.flight.sound.play("paper", strength);
+    if (event.on !== "top" || this.stage !== "walking") return;
+    // Someone's head is what it struck or came down on, if one is that near.
+    const voices = this.route.voices ?? [];
+    let who = -1;
+    let nearest = STRUCK_NEAR;
+    for (let i = 0; i < voices.length; i++) {
+      const head = voices[i].head;
+      const off = Math.hypot(head[0] - event.x, head[2] - event.z);
+      if (off < nearest && event.y < head[1] + 0.3 && event.y > head[1] - 1.6) {
+        nearest = off;
+        who = i;
+      }
+    }
+    if (who < 0 || this.talk.with === who) return;
+    const before = this.outbursts.get(who);
+    if (before && this.walkClock - before.at < PLANE_REACTIONS.wait) return;
+    const lines = event.what === "landed" ? PLANE_REACTIONS.onHead : PLANE_REACTIONS.struck;
+    const count = before?.count ?? 0;
+    this.outbursts.set(who, { at: this.walkClock, count: count + 1 });
+    this.voices.speak(who, lines[count % lines.length]);
+    this.passBubbles();
+  }
+
   /** What the walker can do where they stand: the ticket and boarding come before talking, and talking before being told they need a ticket. */
   private prompt(): WalkPrompt | null {
     if (this.stage !== "walking") return null;
@@ -688,6 +980,7 @@ export class WalkSession implements Pilot {
   private takeOff(run: boolean): void {
     this.talk.stop();
     this.walker.visible = false;
+    this.planeView.object.visible = false;
     this.stage = "flying";
     this.flight.controls.setOnFoot(false);
     // The flight draws from as near as the world set the camera up to.
@@ -833,6 +1126,8 @@ export class WalkSession implements Pilot {
           mouseHeld: this.flight.controls.mouseCaptured,
           emote: this.walker.emoteNow,
           talkingWith: this.talk.with,
+          holding: this.backpack.held,
+          planeReady: this.walker.planeReady,
         };
       },
       setInput: (input) => this.flight.controls.setScriptedWalk(input),
@@ -888,6 +1183,22 @@ export class WalkSession implements Pilot {
       badges: () => this.badges.list(),
       talkTo: (voice) => this.talkTo(voice),
       pick: (n) => this.pick(n),
+      backpack: () => this.backpackView(),
+      select: (slot) => this.selectSlot(slot),
+      shoulder: (way) => this.shoulder(way),
+      activate: (at) => this.activate(at ?? null),
+      planes: () =>
+        this.paperPlanes.planes.map(({ id, x, y, z, vx, vy, vz, flight, age, shown, from }) => ({
+          id,
+          x,
+          y,
+          z,
+          speed: Math.hypot(vx, vy, vz),
+          flight,
+          age,
+          shown,
+          from: { ...from },
+        })),
     };
   }
 }
