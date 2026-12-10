@@ -1,6 +1,7 @@
 import * as THREE from "three/webgpu";
-import { attribute, cameraPosition, float, smoothstep, uniform } from "three/tsl";
-import { CENTRE, FLOOR, FOOT, HEADING, PLAZA, STAIRS, faceAt, slopeHeight, toWorld } from "./gate";
+import { attribute, cameraPosition, cos, float, floor, hash, instanceIndex, sin, smoothstep, uniform, vec3 } from "three/tsl";
+import { CENTRE, FLOOR, FOOT, HEADING, PLAZA, STAIRS, WIND, faceAt, slopeHeight, toWorld } from "./gate";
+import { blowAt } from "./gateLife";
 import { offerStudy } from "./gateMaterials";
 import { createCardMaterial, createLeafTexture } from "./leaves";
 import { CUT_OUT_ORDER, type SceneLight } from "./materials";
@@ -12,6 +13,11 @@ import { CUT_OUT_ORDER, type SceneLight } from "./materials";
  * the pillars and the crowns are (createCardMaterial in leaves.ts), so the climb goes up between the same
  * leaves as the forest round it. They stand on the bank as gate.ts shapes it (slopeHeight), and they are not
  * solid: they are too low to hide the walker, and the camera goes through them as it goes through the people.
+ *
+ * They move in the breeze that lifts the ribbons on the balustrades and bends the incense smoke (blowAt in
+ * gateLife.ts): each shrub leans a little downwind, over further as a gust comes through and back as it passes,
+ * so the gusts can be seen rolling down the banks, and rocks gently about that; and its leaves flutter, each in
+ * its own time, harder in a gust. The higher a leaf on its shrub and the taller the shrub, the further it goes.
  */
 
 /**
@@ -39,6 +45,18 @@ const CARD_WIDTH = [0.45, 0.75] as const;
 /** The shrubs' radius, metres, smallest and largest, and their height as a share of it. */
 const RADIUS = [0.55, 1.6] as const;
 const HEIGHT = [0.55, 1.05] as const;
+/**
+ * How far a shrub leans with the wind, metres for each metre of its height at its top (less further down, and
+ * nothing at its foot): always a little, this much more in a full gust, and rocking this far either side.
+ */
+const LEAN = { still: 0.015, gust: 0.1, rock: 0.015 } as const;
+/**
+ * How far a card of leaves flutters, as a share of its width, and how far it turns, radians: a quarter of that in
+ * still air, all of it in a full gust. Each flutters at one of four rates, `rate` radians a second and `step` more
+ * for each, all whole hundredths so that nothing jumps when the shader's clock starts again (CLOCK_WRAP in
+ * gateLife.ts).
+ */
+const FLUTTER = { shake: 0.03, turn: 0.1, rate: 9.5, step: 1.5 } as const;
 /** Seen from further than this, metres, the cards shrink to nothing; past the second, none is drawn. */
 const FADE_START = 240;
 const FADE_END = 300;
@@ -54,9 +72,10 @@ export interface GateUndergrowth {
 
 /**
  * Makes the shrubs. `light` is the scene's, as the other leaf cards take it; `random` gives numbers from 0
- * up to 1, the same every time for the same seed.
+ * up to 1, the same every time for the same seed; `clock` is the shader's clock the ribbons blow by
+ * (GateLife.clock), so that the shrubs move in the same gusts. Without it they stand still.
  */
-export function createGateUndergrowth(light: SceneLight, random: () => number): GateUndergrowth {
+export function createGateUndergrowth(light: SceneLight, random: () => number, clock?: THREE.Node<"float">): GateUndergrowth {
   // --- Where the shrubs stand, and their cards -----------------------------------------------------
   const cards: number[] = [];
   const around = new THREE.Vector3();
@@ -99,26 +118,33 @@ export function createGateUndergrowth(light: SceneLight, random: () => number): 
         turn(Math.cos(angle) * across / radius, up / height, Math.sin(angle) * across / radius).normalize();
         // Darker low down and deep in, where less light gets in.
         const occlusion = Math.min(0.85, 0.28 + 0.5 * Math.max(0, up + 0.2) + 0.5 * (depth - 0.72));
-        cards.push(wx, cy, wz, width, around.x, around.y, around.z, Math.min(1, Math.max(0, tone + (random() - 0.5) * 0.18)), occlusion, random() * Math.PI * 2);
+        // How far it goes as the shrub leans, metres for each unit of lean: from nothing at the dome's foot to
+        // its height at the top, along a curve, as a stem bends more toward its tip; less deep inside it.
+        const give = (Math.max(0, up + 0.2) / 1.2) * depth;
+        cards.push(wx, cy, wz, width, around.x, around.y, around.z, Math.min(1, Math.max(0, tone + (random() - 0.5) * 0.18)), occlusion, random() * Math.PI * 2, give * give * height);
       }
     }
   }
-  const total = cards.length / 10;
+  const EACH = 11;
+  const total = cards.length / EACH;
   const centres = new Float32Array(total * 4);
   const normals = new Float32Array(total * 4);
-  const data = new Float32Array(total * 2);
+  const data = new Float32Array(total * 3);
   const middle = new THREE.Vector3();
+  let reachMost = 0;
   for (let i = 0; i < total; i++) {
-    centres.set([cards[i * 10], cards[i * 10 + 1], cards[i * 10 + 2], cards[i * 10 + 3]], i * 4);
-    normals.set([cards[i * 10 + 4], cards[i * 10 + 5], cards[i * 10 + 6], cards[i * 10 + 7]], i * 4);
-    data.set([cards[i * 10 + 8], cards[i * 10 + 9]], i * 2);
-    middle.x += cards[i * 10];
-    middle.y += cards[i * 10 + 1];
-    middle.z += cards[i * 10 + 2];
+    const at = i * EACH;
+    centres.set([cards[at], cards[at + 1], cards[at + 2], cards[at + 3]], i * 4);
+    normals.set([cards[at + 4], cards[at + 5], cards[at + 6], cards[at + 7]], i * 4);
+    data.set([cards[at + 8], cards[at + 9], cards[at + 10]], i * 3);
+    reachMost = Math.max(reachMost, cards[at + 10]);
+    middle.x += cards[at];
+    middle.y += cards[at + 1];
+    middle.z += cards[at + 2];
   }
   middle.divideScalar(Math.max(1, total));
   let radius = 0;
-  for (let i = 0; i < total; i++) radius = Math.max(radius, Math.hypot(cards[i * 10] - middle.x, cards[i * 10 + 1] - middle.y, cards[i * 10 + 2] - middle.z));
+  for (let i = 0; i < total; i++) radius = Math.max(radius, Math.hypot(cards[i * EACH] - middle.x, cards[i * EACH + 1] - middle.y, cards[i * EACH + 2] - middle.z));
 
   const geometry = new THREE.InstancedBufferGeometry();
   geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0]), 3));
@@ -126,9 +152,11 @@ export function createGateUndergrowth(light: SceneLight, random: () => number): 
   geometry.setIndex([0, 1, 2, 0, 2, 3]);
   geometry.setAttribute("shrubCardCentre", new THREE.InstancedBufferAttribute(centres, 4));
   geometry.setAttribute("shrubCardNormal", new THREE.InstancedBufferAttribute(normals, 4));
-  geometry.setAttribute("shrubCardData", new THREE.InstancedBufferAttribute(data, 2));
+  geometry.setAttribute("shrubCardData", new THREE.InstancedBufferAttribute(data, 3));
   geometry.instanceCount = total;
-  geometry.boundingSphere = new THREE.Sphere(middle, radius + CARD_WIDTH[1]);
+  // Wide enough to take in the cards wherever the wind has them.
+  const blownMost = reachMost * (LEAN.still + LEAN.gust + LEAN.rock) + CARD_WIDTH[1] * FLUTTER.shake;
+  geometry.boundingSphere = new THREE.Sphere(middle, radius + CARD_WIDTH[1] + blownMost);
 
   // --- How they are drawn ------------------------------------------------------------------------------
   const right = uniform(new THREE.Vector3(1, 0, 0));
@@ -136,14 +164,15 @@ export function createGateUndergrowth(light: SceneLight, random: () => number): 
   const leafTexture = createLeafTexture(random);
   const centre = attribute<"vec4">("shrubCardCentre", "vec4");
   const normal = attribute<"vec4">("shrubCardNormal", "vec4");
-  const extra = attribute<"vec2">("shrubCardData", "vec2");
+  const extra = attribute<"vec3">("shrubCardData", "vec3");
   const far = centre.xyz.sub(cameraPosition).length();
+  const { place, spin } = clock ? blown(centre.xyz, centre.w, extra.y, extra.z, clock) : { place: centre.xyz, spin: extra.y };
   const material = createCardMaterial(
     {
-      centre: centre.xyz,
+      centre: place,
       normal: normal.xyz,
       width: centre.w.mul(float(1).sub(smoothstep(FADE_START, FADE_END, far))),
-      spin: extra.y,
+      spin,
       tone: normal.w,
       occlusion: extra.x,
     },
@@ -180,4 +209,37 @@ export function createGateUndergrowth(light: SceneLight, random: () => number): 
       leafTexture.dispose();
     },
   };
+}
+
+/**
+ * Where the wind has a card of leaves now, and how far it is turned: `centre` is where it stands in still air, in
+ * the world, `width` its width, `spin` its turn in still air, `reach` how far it goes for each unit of lean (see
+ * where the cards are made) and `clock` the shader's clock.
+ */
+function blown(centre: THREE.Node<"vec3">, width: THREE.Node<"float">, spin: THREE.Node<"float">, reach: THREE.Node<"float">, clock: THREE.Node<"float">) {
+  const [cos0, sin0] = [Math.cos(HEADING), Math.sin(HEADING)];
+  // Into the gate's frame, where the wind is worked out (as toLocal in gate.ts turns a place).
+  const x = centre.x.sub(CENTRE[0]);
+  const z = centre.z.sub(CENTRE[1]);
+  const across = x.mul(cos0).sub(z.mul(sin0));
+  const along = x.mul(sin0).add(z.mul(cos0));
+  const blow = blowAt(across, along, clock);
+  // The wind's way, and the way across it, in the world (as the cards' places are turned there, above).
+  const [windX, windZ] = [WIND[0] * cos0 + WIND[1] * sin0, -WIND[0] * sin0 + WIND[1] * cos0];
+  const downwind = vec3(windX, 0, windZ);
+  const beside = vec3(-windZ, 0, windX);
+  // The shrub leans downwind, and rocks slowly about that: in step with its neighbours, a little behind those upwind.
+  const rock = sin(clock.mul(1.3).add(across.mul(0.37)).add(along.mul(0.29)));
+  const lean = reach.mul(blow.mul(LEAN.gust).add(LEAN.still).add(rock.mul(LEAN.rock)));
+  // Each card flutters at a rate and a time of its own.
+  const own = hash(instanceIndex);
+  const rate = floor(hash(instanceIndex.add(7919)).mul(4)).mul(FLUTTER.step).add(FLUTTER.rate);
+  const phase = clock.mul(rate).add(own.mul(Math.PI * 2));
+  const strength = blow.mul(0.75).add(0.25);
+  const shake = width.mul(FLUTTER.shake).mul(strength);
+  const place = centre
+    .add(downwind.mul(lean))
+    .add(beside.mul(sin(phase).mul(shake)))
+    .add(vec3(0, cos(phase).mul(shake).mul(0.5), 0));
+  return { place, spin: spin.add(sin(phase.add(1.1)).mul(FLUTTER.turn).mul(strength)) };
 }

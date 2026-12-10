@@ -175,6 +175,21 @@ function ribbonGeometry(half: number): THREE.BufferGeometry {
 }
 
 /**
+ * How hard the wind blows at (x, z) in the gate's frame, 0 (still) to 1, on the graphics chip: gusts some ninety
+ * metres apart cross the gate at seven metres a second, their fronts bent, with quicker flurries in them, as `gust`
+ * in gate.ts works it out. `clock` is the shader's clock (see CLOCK_WRAP) and `own` shifts the flurries, so that
+ * things side by side need not flutter in step. The ribbons blow in it, and so do the shrubs on the banks beside
+ * the stairs (gateUndergrowth.ts).
+ */
+export function blowAt(x: FloatNode, z: FloatNode, clock: FloatNode, own: FloatNode | number = 0): FloatNode {
+  const downwind = x.mul(WIND[0]).add(z.mul(WIND[1]));
+  const across = x.mul(WIND[1]).sub(z.mul(WIND[0]));
+  const front = sin(clock.mul(0.5).sub(downwind.mul(0.07)).add(sin(across.mul(0.045).add(clock.mul(0.11))).mul(1.6)));
+  const flurry = sin(clock.mul(1.7).sub(downwind.mul(0.35)).add(own)).mul(0.5).add(0.5);
+  return smoothstep(-0.6, 0.9, front).mul(flurry.mul(0.35).add(0.65));
+}
+
+/**
  * What the ribbons are drawn with. Each ribbon's colour is its instance's. `flutter` is, for each: the way its
  * knot's face looks (x and z, a unit vector), its longer tail's length, and a number of its own from 0 to 2π.
  * `tie` is how far along the face its knot sits, and how much of the sun reaches it (0 to 1).
@@ -196,13 +211,8 @@ function createRibbonMaterial(clock: FloatNode, toLight: Vec3Node, sunShine: THR
     const knot = positionLocal.add(along.mul(tie.x.mul(strip.w)));
     const own = flutter.w.add(which.mul(1.9));
 
-    // The wind here and now, 0 (still) to 1: gusts some ninety metres apart cross the gate at seven metres
-    // a second, their fronts bent, with quicker flurries in them (as `gust` in gate.ts works it out).
-    const downwind = knot.x.mul(WIND[0]).add(knot.z.mul(WIND[1]));
-    const across = knot.x.mul(WIND[1]).sub(knot.z.mul(WIND[0]));
-    const front = sin(clock.mul(0.5).sub(downwind.mul(0.07)).add(sin(across.mul(0.045).add(clock.mul(0.11))).mul(1.6)));
-    const flurry = sin(clock.mul(1.7).sub(downwind.mul(0.35)).add(own)).mul(0.5).add(0.5);
-    const blow = smoothstep(-0.6, 0.9, front).mul(flurry.mul(0.35).add(0.65));
+    // The wind here and now, 0 (still) to 1, with a flurry of this ribbon's own.
+    const blow = blowAt(knot.x, knot.z, clock, own);
 
     // The way this tail is blown, level: with the wind, but never back through the post or the rail it
     // hangs in front of. Where the wind blows onto the face it hangs from, rather than off it, it is pressed
@@ -1352,6 +1362,8 @@ export interface LifeNeighbours {
 export interface GateLife {
   /** The ribbons, the birds and the pigeons, in the gate's frame. */
   readonly group: THREE.Group;
+  /** The shader's clock the ribbons blow by (see blowAt and CLOCK_WRAP), kept up by update: for whatever else should move in the same gusts. */
+  readonly clock: FloatNode;
   /** Once the world's collisions are known: which ribbons stand in the mountain's shade, and which birds' paths are clear of the rock. */
   shade(collision: CollisionField, ceiling: number): void;
   /**
@@ -1390,6 +1402,7 @@ export function createGateLife(options: GateLifeOptions): GateLife {
 
   return {
     group,
+    clock,
     shade(collision, ceiling) {
       lightUp();
       ribbons.shade(collision, ceiling, options.toLight);

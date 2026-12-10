@@ -235,7 +235,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   group.add(falls.group);
   owned.push(falls);
   // --- Low shrubs on the banks beside the stairs, where leaf cards are drawn ------------------------
-  const undergrowth = options.leaves ? createGateUndergrowth(options.leaves, options.random) : null;
+  const undergrowth = options.leaves ? createGateUndergrowth(options.leaves, options.random, life.clock) : null;
   if (undergrowth) {
     group.add(undergrowth.mesh);
     owned.push(undergrowth);
