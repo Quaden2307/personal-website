@@ -55,10 +55,10 @@ interface Voice {
  * 1; for "reel", the kite's line running off its reel or onto it, how long it runs, 0 to 1 (a second and a
  * half). The others take none.
  */
-export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper" | "light" | "bowl" | "meow" | "purr" | "oof" | "bonk" | "thump" | "find" | "reel" | "tug" | "shutter" | "bell" | "crunch" | "munch" | "paid";
+export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper" | "light" | "bowl" | "meow" | "purr" | "oof" | "bonk" | "thump" | "find" | "reel" | "tug" | "shutter" | "bell" | "crunch" | "munch" | "paid" | "snatch";
 
 /** The one-off sounds, for a script to go through. */
-export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper", "light", "bowl", "meow", "purr", "oof", "bonk", "thump", "find", "reel", "tug", "shutter", "bell", "crunch", "munch", "paid"];
+export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper", "light", "bowl", "meow", "purr", "oof", "bonk", "thump", "find", "reel", "tug", "shutter", "bell", "crunch", "munch", "paid", "snatch"];
 
 /** What the steady sounds should be doing, as the walk and the flight say each frame. */
 export interface SoundScene {
@@ -610,6 +610,28 @@ function playPaid(voice: Voice): void {
   });
 }
 
+/**
+ * A treat snatched from the walker's hand by a macaque: the swish of its arm whipping past, the stick or the paper
+ * torn from the fingers, and the monkey's two quick shrill barks as it makes off, high and falling, each a little
+ * different.
+ */
+function playSnatch(voice: Voice): void {
+  // The swish: a band of noise sweeping up as the arm goes by.
+  const swish = noiseBand(voice, voice.out, 900, 1.3, 0.34, 0.025, 0.14, 0.18);
+  swish.frequency.exponentialRampToValueAtTime(3200, voice.at + 0.13);
+  // Torn from the fingers: a dry little rip.
+  const rip: Voice = { ...voice, at: voice.at + 0.05 };
+  noiseBand(rip, voice.out, 2400, 1.6, 0.24, 0.002, 0.04, 0.06);
+  // Two barks, a harsh buzz through the throat's resonance with a rasp of breath over it.
+  [0.17, 0.3].forEach((after, i) => {
+    const bark: Voice = { ...voice, at: voice.at + after + Math.random() * 0.02 };
+    const pitch = (i === 0 ? 1650 : 1500) * (0.94 + Math.random() * 0.12);
+    const throat = filter(bark, envelope(bark, voice.out, 0.26, 0.006, 0.07), "bandpass", 2300, 1.4);
+    tone(bark, throat, "sawtooth", pitch, pitch * 0.72, 0.06, 0.075);
+    noiseBand(bark, voice.out, 3000, 1.5, 0.1, 0.004, 0.05, 0.07);
+  });
+}
+
 /** Plays a one-off sound. Returns whether it made one: a soft landing makes none. */
 function play(name: SoundName, voice: Voice, value: number): boolean {
   if (name === "land") return playLand(voice, value);
@@ -635,6 +657,7 @@ function play(name: SoundName, voice: Voice, value: number): boolean {
   else if (name === "crunch") playCrunch(voice, value);
   else if (name === "munch") playMunch(voice, value);
   else if (name === "paid") playPaid(voice);
+  else if (name === "snatch") playSnatch(voice);
   else playCrash(voice, value);
   return true;
 }

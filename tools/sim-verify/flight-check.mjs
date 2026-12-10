@@ -40,7 +40,7 @@ const { PromptHold, HOLD_DRAIN, PROMPT_REACH, ROOT_HEIGHT } = await load("sim/wa
 const { Talk, TALK_REACH, TALK_NEAR, MOST_CHOICES, GOODBYE, ANSWER_WAIT, REPLY_WAIT, TALK_AGAIN, HANDS_FULL, readingTime, dialogProblems } = await load("sim/walk/talk.ts");
 const { Badges, BADGES, SPEEDRUN_TIME, CREATOR, awardText } = await load("sim/walk/badges.ts");
 const { Backpack, TOOLS, HOTBAR_SLOTS, PHONE_HOTBAR_SLOTS, BOTH_SHOULDERS, slotKey } = await load("sim/walk/backpack.ts");
-const { Treat, TREATS, TREAT_KINDS, BITE, TREAT_REACTIONS, raisedAt } = await load("sim/walk/treats.ts");
+const { Treat, TREATS, TREAT_KINDS, BITE, TREAT_REACTIONS, SNATCHED, snatchCry, TREAT_HAND, raisedAt } = await load("sim/walk/treats.ts");
 const { PaperPlanes, PAPER_PLANE, insideBox: insideSolid } = await load("sim/walk/paperPlane.ts");
 const { HATS, FACES, SKIN_TONES, SHIRT_COLOURS, CHARACTERS, PETS, DEFAULT_AVATAR, colourOf, sameAvatar, sameLook, readAvatar, loadAvatar, saveAvatar } = await load("sim/walk/avatar.ts");
 const { Pet, PET, CHASE, PETTING, CAT_REACTIONS, clearLine, jumpShape } = await load("sim/walk/pet.ts");
@@ -2433,7 +2433,7 @@ check("The backpack is Roblox's: a tool comes into the lowest empty slot, its ke
   return `slots 1 to 10 keyed 1 to 9 and 0; RB steps ${on}, LB ${back}; both within ${BOTH_SHOULDERS * 1000} ms put the tool away`;
 });
 
-check("A treat is Roblox's food gear: a click brings it up to the mouth for a bite, no click does anything until it is back down, each bite takes one off, and the last leaves nothing in the backpack; a shop's dialog hands one over as it answers, one at a time, and the cart at Zhangjiajie's gate sells both", () => {
+check("A treat is Roblox's food gear: a click brings it up to the mouth for a bite, no click does anything until it is back down, each bite takes one off, and the last leaves nothing in the backpack; a shop's dialog hands one over as it answers, one at a time, and the cart at Zhangjiajie's gate sells both; one snatched is cried after by name", () => {
   // Each treat is a tool the backpack knows, of a few bites.
   expect(TREAT_KINDS.join() === Object.keys(TREATS).join(), `the treats are listed as ${TREAT_KINDS.join(", ")}`);
   for (const kind of TREAT_KINDS) {
@@ -2577,6 +2577,13 @@ check("A treat is Roblox's food gear: a click brings it up to the mouth for a bi
   for (const voice of gateVoices) if (voice.dialog) gifts(voice.dialog.choices, 0);
   expect(sellers.length === 1 && TREAT_KINDS.every((kind) => sold.has(kind)), `the gate has ${sellers.length} shops, selling ${[...sold].join(", ") || "nothing"} within two picks`);
   expect(TREAT_REACTIONS.lines.every((line) => line.length <= CHAT_LONGEST), "a remark on a treat is too long for a bubble");
+
+  // Snatched: the walker cries after it by name, what people say of it fits a bubble, and there is a badge for it.
+  const cries = TREAT_KINDS.map((kind) => snatchCry(kind));
+  expect(cries.join("|") === "Hey! My tanghulu!|Hey! My sweet potato!", `the walker cries "${cries.join('", "')}" after a treat snatched`);
+  expect(SNATCHED.lines.length > 0 && SNATCHED.lines.every((line) => line.length <= CHAT_LONGEST) && SNATCHED.near > 0, "a remark on a treat snatched is missing or too long for a bubble");
+  expect(BADGES.some((badge) => badge.id === "monkeybusiness"), "there is no badge for a treat snatched");
+  expect(TREAT_HAND === "walker hand", `the walker's hand is named "${TREAT_HAND}" for the world, not "walker hand"`);
   return `a tanghulu is ${TREATS.tanghulu.bites} bites and a sweet potato ${TREATS.sweetPotato.bites}, a bite ${BITE.time} s from click to back down with the bite at ${BITE.at} s; handed over ${fmt(at + ANSWER_WAIT - 2 * FRAME, 2)} s after the pick, as it is answered, one at a time; at the gate ${sellers[0]?.dialog.name ?? "the seller"} sells both; a phone's hotbar holds the ${PHONE_HOTBAR_SLOTS} tools a walker can carry`;
 });
 

@@ -47,7 +47,7 @@ import { IncenseSmoke } from "./incenseSmoke";
 import type { WreckPose } from "./wreck";
 import { WreckShadows } from "./wreckShadows";
 import { createIncenseModel, createKiteReelModel, createPaperPlaneGeometry, createSweetPotatoModel, createTanghuluModel, createTicketModel, INCENSE_STICK, KITE_REEL, PAPER_COLOUR, PAPER_ROUGHNESS, TANGHULU } from "./toolModels";
-import { BITE, raisedAt, TREATS } from "./treats";
+import { BITE, raisedAt, TREAT_HAND, TREATS, type HeldTreat } from "./treats";
 
 /** The walker's colours: a red body and a cream head, so they stand out among the people on the plaza. */
 export const WALKER_COLOURS: FigureColours = { body: 0xd4503a, head: 0xf5e6d0 };
@@ -395,7 +395,8 @@ export class Walker {
     this.object.add(this.figure.object);
     // The hand is part of the figure, in the head's colour, and fades and hides with it as an arm would in Roblox.
     this.hand = new THREE.Mesh(new THREE.SphereGeometry(HAND_RADIUS, 20, 14), new THREE.MeshStandardNodeMaterial({ color: WALKER_COLOURS.head, roughness: 0.6, metalness: 0 }));
-    this.hand.name = "walker hand";
+    // Found by this name by the world, which may take a treat from it (treats.ts TREAT_HAND, `holdOut`).
+    this.hand.name = TREAT_HAND;
     this.hand.visible = false;
     this.hand.receiveShadow = true;
     this.figure.object.add(this.hand);
@@ -878,6 +879,15 @@ export class Walker {
       this.heldPotato.bitten(left);
     }
     this.biteSince = since;
+  }
+
+  /**
+   * What the walker's hand carries for the world while a treat is held out in it, as `userData.treat` (treats.ts
+   * HeldTreat, TREAT_HAND), or with null nothing.
+   */
+  holdOut(treat: HeldTreat | null): void {
+    if (treat) this.hand.userData.treat = treat;
+    else delete this.hand.userData.treat;
   }
 
   /** The walker throws the paper plane in their hand: the hand flicks forward, and the next plane comes into it RELOAD_TIME later. */

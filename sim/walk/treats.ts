@@ -38,6 +38,43 @@ export const TREAT_REACTIONS = {
   near: 6,
 } as const;
 
+/**
+ * The name of the walker's hand in the scene (walker.ts). While a treat is held out in it on foot, the hand carries
+ * a HeldTreat as `userData.treat` for the world: the gate's macaques, as Zhangjiajie's are known to, may grab it
+ * (sim/worlds/zhangjiajie/gateMonkeys.ts). With no treat held out it carries none. Where the treat is in the world is
+ * where the hand is.
+ */
+export const TREAT_HAND = "walker hand";
+
+/** What the walker's hand carries while a treat is held out (TREAT_HAND). */
+export interface HeldTreat {
+  /** Which treat it is. */
+  kind: WalkTreat;
+  /** How many bites are left of it, and how many it was to begin with (TREATS). */
+  left: number;
+  bites: number;
+  /**
+   * Takes the treat from the walker for good, as an animal grabbing it does: it leaves their hand and their backpack,
+   * any bite under way and all; they cry out after it, and someone near may say something. Call it once, at the
+   * moment of the grab: false if there is nothing to take by then (eaten, put away, taken already).
+   */
+  snatch(): boolean;
+}
+
+/**
+ * A treat snatched from the walker's hand: the nearest within `near` metres, other than whoever the walker is
+ * talking with, says one of these, in turn.
+ */
+export const SNATCHED = {
+  lines: ["Ha! Those monkeys are quick!", "Oh no! They grab anything you hold out.", "Cheeky monkey!", "Better luck with the next one!"],
+  near: 8,
+} as const;
+
+/** What the walker cries after their treat `kind` as it is snatched. */
+export function snatchCry(kind: WalkTreat): string {
+  return `Hey! My ${TREATS[kind].name}!`;
+}
+
 /** What a step of a treat brought: a bite taken just now, or the last of it eaten and the hand back down (finished). */
 export type TreatStep = "bitten" | "finished" | null;
 

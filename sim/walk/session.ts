@@ -53,7 +53,7 @@ import { emoteCommand, EMOTES, type ChatEmote } from "./emotes";
 import { PROMPT_REACH, PromptHold, ROOT_HEIGHT, type HoldPhase } from "./hold";
 import { bubbleLook, Voices, WALKER } from "./voices";
 import { Talk, type TalkView } from "./talk";
-import { Treat, TREAT_KINDS, TREAT_REACTIONS, type TreatStep } from "./treats";
+import { SNATCHED, snatchCry, Treat, TREAT_HAND, TREAT_KINDS, TREAT_REACTIONS, type HeldTreat, type TreatStep } from "./treats";
 import { Walker, type WalkerPose } from "./walker";
 import { RESPAWN, Wreck, WRECK_REACTIONS, type WreckPose } from "./wreck";
 
@@ -275,6 +275,10 @@ export interface WalkDebugHandle {
   treat(): { kind: WalkTreat; left: number; bites: number; biting: number | null } | null;
   /** Hands the walker treat `kind` as a conversation's choice does (WalkDialogChoice.gives): false with one still carried. */
   give(kind: WalkTreat): boolean;
+  /** What the walker's hand shows the world of a treat held out (treats.ts HeldTreat), or null with none. */
+  heldOut(): { kind: WalkTreat; left: number; bites: number } | null;
+  /** Snatches the treat held out through the hand in the scene, as the world does (HeldTreat.snatch): false with none to take. */
+  snatch(): boolean;
   /**
    * The paper planes about: where each is and where it was thrown from (m), how fast it goes (m/s), whether it is
    * gliding, falling or resting, how long since it was thrown (s), and how much of it shows (1, fading to 0).
@@ -606,6 +610,8 @@ export class WalkSession implements Pilot {
   /** The treat the walker carries (treats.ts), one at a time, and how many treats have been remarked on so far. */
   private treat: Treat | null = null;
   private treatRemarks = 0;
+  /** What the walker's hand carries for the world while the treat is held out (treats.ts HeldTreat, `offerTreat`): one, kept up to date. */
+  private readonly heldOut: HeldTreat = { kind: "tanghulu", left: 0, bites: 0, snatch: () => this.snatchTreat() };
   /** Seconds until the seller's box beeps for a treat just handed over, paid for by scanning its card; null with none to come. */
   private payBeep: number | null = null;
   /** Roblox's Shift Lock was switched on (`toggleShiftLock`); `shiftLocked` says whether it is in force. */
@@ -1123,6 +1129,7 @@ export class WalkSession implements Pilot {
     this.backpack.tick(performance.now() / 1000);
     if (this.backpack.turn !== this.backpackSeen) this.backpackChanged();
     this.eatTreat(frameSeconds);
+    this.offerTreat();
     this.walker.update(pose, this.route.floor, frameSeconds);
     this.walker.shield(this.forceField, frameSeconds);
     // The sticks are planted once the bows are done, or as soon as they stop (the walker moving or jumping, say).
@@ -1319,6 +1326,8 @@ export class WalkSession implements Pilot {
       this.stage = "boarding";
       this.boarding = 0;
       this.arriving = 0;
+      // Nothing is held out to the world from the plane.
+      this.offerTreat();
       this.stopWay();
       this.seats.rise();
       // The kite comes down: there is no flying it from a seat in the plane.
@@ -1626,6 +1635,7 @@ export class WalkSession implements Pilot {
     this.walker.hold(held);
     this.kite.hold(held === "kite" && this.stage === "walking" && !this.wreck);
     this.flight.controls.setHolding(held !== null);
+    this.offerTreat();
     this.listener.onEvent?.("backpack");
     this.sim.requestFrame();
   }
@@ -1724,12 +1734,15 @@ export class WalkSession implements Pilot {
     if (treat.biteTime !== null) this.sim.requestFrame();
   }
 
-  /** Whoever is nearest the walker, within TREAT_REACTIONS.near and not talking with them, says something of the treat they have started on. */
-  private remarkOnTreat(): void {
+  /**
+   * Whoever is nearest the walker, within `near` metres and not talking with them, says one of `lines`, in turn: of
+   * the treat they have started on (TREAT_REACTIONS), or of the one just snatched from them (SNATCHED).
+   */
+  private remarkOnTreat({ lines, near }: { lines: readonly string[]; near: number } = TREAT_REACTIONS): void {
     const voices = this.route.voices ?? [];
     const s = this.state;
     let nearest = -1;
-    let best: number = TREAT_REACTIONS.near;
+    let best: number = near;
     for (let i = 0; i < voices.length; i++) {
       if (this.talk.with === i) continue;
       const head = voices[i].head;
@@ -1740,9 +1753,46 @@ export class WalkSession implements Pilot {
       }
     }
     if (nearest < 0) return;
-    const lines = TREAT_REACTIONS.lines;
     this.voices.speak(nearest, lines[this.treatRemarks++ % lines.length]);
     this.passBubbles();
+  }
+
+  /**
+   * Shows the world the treat in the walker's hand, as `userData.treat` on the hand (treats.ts HeldTreat), while one
+   * is held out on foot, and takes it down otherwise: in the plane, in pieces, in the avatar editor, or with the
+   * treat put away, eaten or taken.
+   */
+  private offerTreat(): void {
+    const treat = this.treat;
+    const out = treat !== null && this.backpack.held === treat.kind && this.stage === "walking" && !this.wreck && !this.dressing;
+    if (out) {
+      this.heldOut.kind = treat.kind;
+      this.heldOut.left = treat.remaining;
+      this.heldOut.bites = treat.bites;
+    }
+    this.walker.holdOut(out ? this.heldOut : null);
+  }
+
+  /**
+   * The treat held out is snatched (HeldTreat.snatch, by the world: one of the gate's macaques grabbing it): it is
+   * gone from the walker's hand and backpack for good, a bite under way and all, as a food tool is Destroyed. The
+   * walker cries out after it, shaking their head, the grab is heard, someone near says something, and the walker
+   * wins "Monkey Business". False if there is no treat held out to take.
+   */
+  private snatchTreat(): boolean {
+    const treat = this.treat;
+    if (treat === null || this.backpack.held !== treat.kind || this.stage !== "walking" || this.wreck || this.dressing) return false;
+    this.treat = null;
+    this.backpack.remove(treat.kind);
+    this.backpackChanged();
+    this.walker.emote(null);
+    this.walker.shakeHead();
+    this.voices.walkerSays(snatchCry(treat.kind), this.headNow());
+    this.remarkOnTreat(SNATCHED);
+    this.flight.sound.play("snatch");
+    this.badges.award("monkeybusiness");
+    this.sim.requestFrame();
+    return true;
   }
 
   /**
@@ -2419,6 +2469,7 @@ export class WalkSession implements Pilot {
     this.kiteView.object.visible = false;
     this.cat.visible = false;
     this.stage = "flying";
+    this.offerTreat();
     this.flight.controls.setOnFoot(false);
     // The flight draws from as near as the world set the camera up to.
     this.camera.release();
@@ -2664,6 +2715,11 @@ export class WalkSession implements Pilot {
       activate: (at) => this.activate(at ?? null),
       treat: () => (this.treat ? { kind: this.treat.kind, left: this.treat.remaining, bites: this.treat.bites, biting: this.treat.biteTime } : null),
       give: (kind) => this.giveTreat(kind),
+      heldOut: () => {
+        const held = this.sim.scene.getObjectByName(TREAT_HAND)?.userData.treat as HeldTreat | undefined;
+        return held ? { kind: held.kind, left: held.left, bites: held.bites } : null;
+      },
+      snatch: () => (this.sim.scene.getObjectByName(TREAT_HAND)?.userData.treat as HeldTreat | undefined)?.snatch() ?? false,
       planes: () =>
         this.paperPlanes.planes.map(({ id, x, y, z, vx, vy, vz, flight, age, shown, from }) => ({
           id,
