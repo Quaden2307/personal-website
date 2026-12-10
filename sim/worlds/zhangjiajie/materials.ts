@@ -46,6 +46,7 @@ import {
   vertexStage,
 } from "three/tsl";
 import { PAINTED_SEEN, STREAM } from "./crownLayout";
+import { CENTRE } from "./gate";
 import {
   VOLUME_DETAIL,
   WORLEY_DETAIL,
@@ -415,7 +416,7 @@ const BLOCK_SEEN = [0.12, 0.5] as const;
  * the blocks' turned faces and cracks add to its relief. Far rock skips all of it. Made for a
  * noise volume (see createRockMaterial).
  */
-const closeRockFor = (volume: THREE.Data3DTexture, procedural: boolean) => Fn(([p, close, steep, color]: [Vec3Node, FloatNode, FloatNode, Vec3Node]) => {
+const closeRockFor = (volume: THREE.Data3DTexture, procedural: boolean) => Fn(([p, close, steep, color, openness]: [Vec3Node, FloatNode, FloatNode, Vec3Node, FloatNode]) => {
   const result = vec4(color, 0).toVar();
   If(close.greaterThan(0.001), () => {
     // The block the point lies in: the nearest of the jittered cell middles around it, warped a
@@ -497,8 +498,9 @@ const closeRockFor = (volume: THREE.Data3DTexture, procedural: boolean) => Fn(([
     const toCrack = next.sqrt().sub(nearest.sqrt()).mul(0.5);
     const shade = hash(key.add(uint(STREAM))).mul(0.2).add(0.9);
     const lean = vec3(hash(key.add(uint(2 * STREAM))), hash(key.add(uint(3 * STREAM))), hash(key.add(uint(4 * STREAM)))).sub(0.5);
-    // Not every joint has opened: where one has not, the blocks either side only differ in shade.
-    const opened = smoothstep(0.15, 0.5, turnedNoise(volume, procedural, p.mul(0.23), 0, "x", 19.3));
+    // Not every joint has opened (and fewer where `openness` is under 1): where one has not, the blocks either side only
+    // differ in shade.
+    const opened = smoothstep(0.15, 0.5, turnedNoise(volume, procedural, p.mul(0.23), 0, "x", 19.3)).mul(openness);
     const crack = float(1).sub(smoothstep(0.01, 0.06, toCrack)).mul(opened).mul(mix(float(0.4), float(1), steep));
     // Lichens, in patches from a hand's span to a few metres: pale grey crusts and dark grey films.
     const crust = turnedNoise(volume, procedural, p.mul(0.6), 1, "y", 31.7).add(turnedNoise(volume, procedural, p.mul(1.9), 0, "y", 13.1).mul(0.5));
@@ -673,6 +675,8 @@ export function createRockMaterial(noise: SceneryNoise, options: RockOptions = {
   const sky = baked.g;
   const cover = baked.b;
   const tint = attribute("tint", "float");
+  // 1 on the gate's mountain, grey limestone, fading to 0 on the sandstone round it (GATE_ROCK).
+  const limestone = float(1).sub(smoothstep(GATE_ROCK[0], GATE_ROCK[1], p.xz.sub(vec2(CENTRE[0], CENTRE[1])).length()));
   const footprint = pixelFootprint();
   const steep = float(1).sub(smoothstep(0.25, 0.7, normalWorld.y.abs()));
   // The same by the rock's own shape. normalWorld is the bumped normal, which needs all of the
@@ -724,7 +728,7 @@ export function createRockMaterial(noise: SceneryNoise, options: RockOptions = {
   const blotch = volumeNoise(volume, p.mul(0.033)).y.mul(0.5).add(0.5);
   const patch = turnedNoise(volume, procedural, p.mul(0.3), 2, "w", 9.7).mul(0.5).add(0.5);
   const fresh = clamp(blotch.mul(0.5).add(wash.mul(0.4)).add(patch.mul(0.4)).add(tint.sub(0.5).mul(0.5)).sub(0.15), 0, 1);
-  let color: Vec3Node = mix(rgb(palette.rockDark), rgb(palette.rockLight), fresh);
+  let color: Vec3Node = mix(mix(rgb(palette.rockDark), rgb(LIMESTONE.dark), limestone), mix(rgb(palette.rockLight), rgb(LIMESTONE.light), limestone), fresh);
   color = color.mul(bedTone).mul(lamina.mul(0.05).add(1)).mul(pits.mul(0.12).add(grain.mul(0.07)).add(1));
 
   // Rust-coloured patches where iron has leached out, here and there.
@@ -733,8 +737,38 @@ export function createRockMaterial(noise: SceneryNoise, options: RockOptions = {
 
   // Seen close, the blocks, their cracks and the lichens (see BLOCK).
   const close = float(1).sub(smoothstep(BLOCK_SEEN[0], BLOCK_SEEN[1], footprint));
-  const seenClose = options.noClose ? vec4(color, 0) : closeRock(p, close, steepShape, color);
+  // On the limestone few blocks are split along their edges: it breaks in the upright fractures below instead.
+  const seenClose = options.noClose ? vec4(color, 0) : closeRock(p, close, steepShape, color, float(1).sub(limestone.mul(0.85)));
   color = seenClose.xyz;
+
+  // The limestone's fractures: cracks that run up and down its walls, a few big ones that go on for tens of metres and
+  // many small ones between, where a noise stretched upright crosses zero. Its sampling point is jostled by a coarser
+  // noise, so that each crack jags from side to side as rock breaks, and each opens and closes along its length and is
+  // wider in places, so that no crack shows as the closed loop the noise's zero line makes. A crack widens to a pixel
+  // where it would be narrower, and pales as it widens, so that a wall keeps the same darkness from near and far.
+  // Worked out on the limestone only: elsewhere the rock skips its four reads of the noise.
+  const fractures = Fn(() => {
+    const found = float(0).toVar();
+    If(limestone.greaterThan(0.001), () => {
+      const [bigAcross, bigUp, bigWidth] = FRACTURES.big;
+      const [smallAcross, smallUp, smallWidth] = FRACTURES.small;
+      const lay = volumeNoise(volume, vec3(p.x.mul(bigAcross * 1.7), p.y.mul(bigUp * 12), p.z.mul(bigAcross * 1.7)).add(63.1));
+      const jag = volumeNoise(volume, p.mul(smallAcross * 1.3).add(5.3));
+      const big = volumeNoise(volume, vec3(p.x.mul(bigAcross), p.y.mul(bigUp), p.z.mul(bigAcross)).add(41.7).add(vec3(lay.x, 0, lay.y).mul(0.35)).add(vec3(jag.x, 0, jag.y).mul(0.05))).x.abs();
+      const small = volumeNoise(volume, vec3(p.x.mul(smallAcross), p.y.mul(smallUp), p.z.mul(smallAcross)).add(17.3).add(vec3(jag.x, 0, jag.y).mul(0.3))).y.abs();
+      const line = (n: FloatNode, frequency: number, width: FloatNode, strength: FloatNode) => {
+        const half = width.mul(frequency / 2);
+        const seen = max(half, footprint.mul(frequency * 0.75));
+        return float(1).sub(smoothstep(0, seen, n)).mul(half.div(seen)).mul(strength);
+      };
+      const bigOpen = smoothstep(-0.15, 0.25, lay.z);
+      const smallOpen = smoothstep(-0.05, 0.3, jag.z).mul(0.7);
+      found.assign(line(big, bigAcross, lay.w.mul(0.6).add(1).mul(bigWidth), bigOpen).add(line(small, smallAcross, jag.w.mul(0.6).add(1).mul(smallWidth), smallOpen)));
+    });
+    return found;
+  })()
+    .mul(limestone)
+    .mul(steep);
 
   // Water seeps out of a bedding crack and darkens the top of the bed below it, and the
   // flat tops, where rain sits, weather to a darker grey.
@@ -747,8 +781,10 @@ export function createRockMaterial(noise: SceneryNoise, options: RockOptions = {
     .add(bedLine.mul(0.16))
     .add(joint.mul(0.8))
     .add(seep.mul(streak.mul(0.3).add(0.04)))
-    .add(upward.mul(0.16));
-  color = mix(color, rgb(palette.rockStain), clamp(stain, 0, 0.85));
+    .add(upward.mul(0.16))
+    .add(fractures.mul(0.55));
+  // On the limestone the stains run darker and stronger, as they do down Tianmen's walls.
+  color = mix(color, mix(rgb(palette.rockStain), rgb(LIMESTONE.stain), limestone), clamp(stain.mul(limestone.mul(0.5).add(1)), 0, 0.85));
 
   // Moss and leaf litter near plants, on shaded upward-facing rock, and here and there in the joints.
   const moss = clamp(cover.mul(0.3).add(upward.mul(float(1).sub(occlusion)).mul(cover.mul(0.7).add(0.12))).add(joint.mul(blotch).mul(0.4)), 0, 1);
@@ -798,8 +834,9 @@ export function createRockMaterial(noise: SceneryNoise, options: RockOptions = {
   // The cliffs along the rim face into the valley, most of them away from the light, and are
   // only ever seen across a kilometre or more of hazy air, with the bright mist below them
   // lighting their feet: in shade they read as pale grey walls, not as dark cut-outs against
-  // the hills. So there the shade and the dirt in the crevices are lifted.
-  const rim = smoothstep(RIM_CLIFFS[0], RIM_CLIFFS[1], p.xz.length());
+  // the hills. So there the shade and the dirt in the crevices are lifted; on the gate's mountain,
+  // whose cliffs are seen from the plaza under them, only a little (GATE_ROCK).
+  const rim = smoothstep(RIM_CLIFFS[0], RIM_CLIFFS[1], p.xz.length()).mul(float(1).sub(limestone.mul(1 - GATE_RIM)));
   // Dirt gathers in crevices.
   // (The cap of trees on a far summit is not darkened so: its own gaps are its shade.)
   material.colorNode = mix(color.mul(mix(float(0.45), float(1), max(occlusion, rim.mul(0.6)))), capColor, summit.mul(0.95));
@@ -811,6 +848,7 @@ export function createRockMaterial(noise: SceneryNoise, options: RockOptions = {
   const ribs = relieved.z.mul(steep);
   const relief = joint
     .mul(-0.4)
+    .sub(fractures.mul(0.5))
     .add(bedLine.mul(-0.1))
     .add(cushion.mul(0.05))
     .add(ribs.mul(0.12))
@@ -900,6 +938,28 @@ function mountainLift(world: Vec3Node): FloatNode {
 
 /** Where the cliff blocks of the rim begin, and stand in full, metres from the world centre (the rim line is about 2080 m out). */
 const RIM_CLIFFS = [1700, 1950] as const;
+
+/**
+ * Tianmen Mountain, which the gate's arch goes through, is grey limestone, not the pale sandstone of the pillars, and
+ * from the plaza under it its cliffs are seen from a hundred metres, nearer than any other rock but in flight: grey,
+ * darker in their own shade, dark in their crevices and broken by upright fractures, as in the photo the gate is built
+ * from. Round the gate's middle (CENTRE, gate.ts) the rock is that limestone out to the first of these, metres, and
+ * back to the pillars' stone by the second; and of the lift that rim cliffs get for being seen across the valley
+ * (RIM_CLIFFS), which would take the shade out of its crevices, a quarter is left there (GATE_RIM), so that a wall in
+ * deep shade beside the walker still shows its stone.
+ */
+const GATE_ROCK = [170, 260] as const;
+const GATE_RIM = 0.25;
+/**
+ * The limestone's fractures: for the big ones and the small ones, how many there are across a wall and up it (the
+ * noise's frequency across and up, per metre) and how wide each is, metres.
+ */
+const FRACTURES = { big: [0.09, 0.008, 0.3], small: [0.45, 0.04, 0.08] } as const;
+/**
+ * The limestone's colours (linear): pale where freshly broken, darker where weathered, and its water stains. A little
+ * cool, so that under the evening's warm light it reads as grey, not brown.
+ */
+const LIMESTONE = { light: [0.5, 0.55, 0.61], dark: [0.3, 0.33, 0.38], stain: [0.06, 0.068, 0.078] } as const;
 
 /**
  * Where the mountains beyond the rim begin and are complete, metres from the world centre:
