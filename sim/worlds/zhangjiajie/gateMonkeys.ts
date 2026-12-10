@@ -1022,6 +1022,8 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
   const babyElbows = [new THREE.Vector3(), new THREE.Vector3()];
   const babyKnees = [new THREE.Vector3(), new THREE.Vector3()];
   const babyTail = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  const babyHeadUp = new THREE.Vector3();
+  const babyHeadSide = new THREE.Vector3();
   const hidden = new THREE.Matrix4().makeScale(0, 0, 0);
 
   // The frame a monkey is placed in: where it stands, its axes, its size, a turn of its whole body nose-down about
@@ -1029,6 +1031,7 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
   let frameK = 1;
   let framePitch = 0;
   let frameRail: Rail = rails.lowerLeft;
+  let frameSlope = 0;
   const pitchAbout = 0.15;
   /** A point given life size in the monkey's own frame, in the gate's frame. */
   const place = (p: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 => {
@@ -1042,7 +1045,7 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
       z = dy * s + z * c;
     }
     out.copy(origin).addScaledVector(across, p.x * frameK).addScaledVector(up, y * frameK).addScaledVector(forward, z * frameK);
-    out.y += frameRail.slope * ((out.x - origin.x) * frameRail.dx + (out.z - origin.z) * frameRail.dz);
+    out.y += frameSlope * ((out.x - origin.x) * frameRail.dx + (out.z - origin.z) * frameRail.dz);
     return out;
   };
   /** A way given in the monkey's own frame, in the gate's frame (turned only). */
@@ -1341,6 +1344,7 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
     framePitch = 0;
     frameK = k;
     frameRail = rail;
+    frameSlope = rail.slope;
     railPoint(rail, monkey.s, origin);
     let lift = 0;
     let tuck = 0;
@@ -1350,7 +1354,7 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
       const rise = 0.18 * Math.sin(Math.PI * clamp((u - 0.2) / 0.35, 0, 1)) - 2.4 * Math.max(0, (u - 0.35) / 0.65) ** 2;
       origin.set(monkey.leapX + rail.outX * out, monkey.leapY + rise, monkey.leapZ + rail.outZ * out);
       framePitch = 0.75 * smooth(0.3, 1, u);
-      frameRail = { ...rail, slope: 0 };
+      frameSlope = 0;
     } else if (monkey.mode === "climb") {
       const u = (time - monkey.since) / CLIMB_TIME;
       const out = 0.45 * (1 - smooth(0, 0.7, u));
@@ -1359,7 +1363,7 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
       origin.z += rail.outZ * out;
       origin.y -= below;
       framePitch = -1.1 * (1 - smooth(0.45, 0.8, u));
-      frameRail = { ...rail, slope: 0 };
+      frameSlope = 0;
     } else if (moving) {
       const hop = hopAt(rail, monkey.s);
       lift = hop.lift;
@@ -1501,8 +1505,8 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
     v1.y += 0.004;
     v2.set(rail.dx, rail.slope, rail.dz).normalize();
     v3.set(-rail.dz, 0, rail.dx);
-    const normal = new THREE.Vector3().crossVectors(v3, v2).normalize();
-    basis.makeBasis(new THREE.Vector3().crossVectors(normal, v2).multiplyScalar(2 * RAIL.railHalf - 0.02), normal, v2.multiplyScalar(0.42 * k));
+    const normal = chest.crossVectors(v3, v2).normalize();
+    basis.makeBasis(v3.crossVectors(normal, v2).multiplyScalar(2 * RAIL.railHalf - 0.02), normal, v2.multiplyScalar(0.42 * k));
     basis.setPosition(v1);
     patches.setMatrixAt(i, basis);
     dark.setX(i, 0.45 * onTop);
@@ -1532,8 +1536,8 @@ export function createGateMonkeys(options: GateMonkeysOptions): GateMonkeys {
     const turnSide = Math.sign(peep) * smooth(0, 0.5, Math.abs(peep));
     const head = v2.copy(chestAt).addScaledVector(ms, 0.075 * k * BABY_HEAD).addScaledVector(mb, 0.04 * k);
     v3.copy(mx).multiplyScalar(turnSide * 0.9).addScaledVector(mb, 0.55).addScaledVector(ms, 0.1 * Math.sin(time * 0.8 + baby.own)).normalize();
-    const headUp = new THREE.Vector3().copy(ms).addScaledVector(v3, -ms.dot(v3)).normalize();
-    const headSide = new THREE.Vector3().crossVectors(headUp, v3);
+    const headUp = babyHeadUp.copy(ms).addScaledVector(v3, -ms.dot(v3)).normalize();
+    const headSide = babyHeadSide.crossVectors(headUp, v3);
     basis.makeBasis(headSide, headUp, v3);
     quaternion.setFromRotationMatrix(basis);
     matrix.compose(head, quaternion, scale.setScalar(k * BABY_HEAD));
