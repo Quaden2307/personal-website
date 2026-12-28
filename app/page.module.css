@@ -144,3 +144,49 @@
     animation: none;
   }
 }
+
+/* At the foot of the first screen, written on the desk: there is more below. */
+.more {
+  position: absolute;
+  bottom: 20px;
+  left: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  color: var(--muted);
+  font-size: 1.25rem;
+  text-decoration: none;
+  transform: translateX(-50%) rotate(-2deg);
+  animation: arrive 700ms var(--ease-out) 900ms both;
+}
+
+.more svg {
+  width: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  animation: nod 1.8s var(--ease-in-out) infinite alternate;
+}
+
+@keyframes nod {
+  to {
+    transform: translateY(6px);
+  }
+}
+
+/* No room under the paper on a short screen or a phone: the next sheet already shows. */
+@media (max-height: 699px), (max-width: 899px) {
+  .more {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .more,
+  .more svg {
+    animation: none;
+  }
+}

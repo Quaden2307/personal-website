@@ -1,0 +1,174 @@
+/* A kraft card lying across the desk, with the game's lane drawn on it. */
+.card {
+  --go: #4f7a55;
+  --halt: #b4493f;
+  position: relative;
+  padding: 26px 24px 28px;
+  background-color: var(--cover);
+  box-shadow: 0 10px 14px -10px rgba(70, 56, 41, 0.45);
+  color: var(--ink);
+  transform: rotate(0.4deg);
+}
+
+.shapes {
+  display: block;
+  width: 84px;
+  margin-bottom: 10px;
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2.6;
+  stroke-linejoin: round;
+}
+
+.title {
+  font-family: var(--marker);
+  font-size: clamp(2rem, 7cqi, 3rem);
+  line-height: 1;
+}
+
+.text {
+  max-width: 44ch;
+  margin-top: 12px;
+  font-size: 1.1875rem;
+  line-height: 1.4;
+}
+
+/*
+  The lane: a strip of paper. The ball rolls from the start line on the left to the
+  finish line in front of the cat; --p is how far it has got, from 0 to 1.
+*/
+.lane {
+  --ball: 32px;
+  --cat: clamp(64px, 14cqi, 96px);
+  --from: 20px;
+  --to: calc(100% - var(--cat) - 30px - var(--ball));
+  position: relative;
+  height: calc(var(--cat) + 28px);
+  margin-top: 22px;
+  border-bottom: 3px solid var(--ink);
+  background-color: var(--paper);
+  overflow: hidden;
+}
+
+.start,
+.finish {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 2px dashed var(--muted);
+  opacity: 0.6;
+}
+
+.start {
+  left: calc(var(--from) + var(--ball) + 4px);
+}
+
+.finish {
+  left: calc(var(--to) + var(--ball) + 4px);
+  border-left: 3px solid var(--halt);
+  opacity: 0.8;
+}
+
+.roller {
+  position: absolute;
+  bottom: 0;
+  left: calc(var(--from) + (var(--to) - var(--from)) * var(--p));
+  width: var(--ball);
+  height: var(--ball);
+  /* A ball this size turns once in about 100px. */
+  transform: rotate(calc(var(--p) * 1800deg));
+}
+
+.head {
+  position: absolute;
+  right: 12px;
+  bottom: -4px;
+  width: var(--cat);
+  overflow: visible;
+  transition: transform 160ms var(--ease-out);
+}
+
+/* Turning: the head narrows as it comes round, then the face is there. */
+.head[data-turning] {
+  transform: scaleX(0.2);
+  transition: transform 460ms var(--ease-in-out);
+}
+
+.face,
+.head[data-looking] .away {
+  display: none;
+}
+
+.head[data-looking] .face {
+  display: inline;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  margin-top: 18px;
+}
+
+/* The button: a block of the ink, pressed into the card while it is held. */
+.run {
+  min-width: 9.5em;
+  padding: 10px 22px;
+  border: 0;
+  border-radius: 6px;
+  background-color: var(--ink);
+  box-shadow: 0 4px 0 var(--case-dark);
+  color: var(--paper);
+  font: inherit;
+  font-size: 1.25rem;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    transform var(--t-press),
+    box-shadow var(--t-press);
+}
+
+.run:active {
+  box-shadow: 0 1px 0 var(--case-dark);
+  transform: translateY(3px);
+}
+
+.status {
+  flex: 1 1 14em;
+  font-size: 1.25rem;
+  line-height: 1.3;
+}
+
+.status[data-light] {
+  font-size: 1.5rem;
+}
+
+.status[data-light="green"] {
+  color: var(--go);
+}
+
+.status[data-light="turning"] {
+  color: var(--case);
+}
+
+.status[data-light="red"] {
+  color: var(--halt);
+}
+
+.best {
+  color: var(--muted);
+  font-size: 1.0625rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .head,
+  .head[data-turning],
+  .run {
+    transition: none;
+  }
+}

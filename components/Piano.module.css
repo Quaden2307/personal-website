@@ -1,0 +1,126 @@
+/* An index card: white, with a red rule under its heading and a few blue ones below. */
+.card {
+  justify-self: start;
+  width: min(100%, 520px);
+  padding: 22px 26px 26px;
+  background-color: var(--cap);
+  box-shadow: 0 10px 14px -10px rgba(70, 56, 41, 0.4);
+  color: var(--ink);
+  transform: rotate(-1.2deg);
+}
+
+.title {
+  padding-bottom: 4px;
+  border-bottom: 1.5px solid var(--margin-line);
+  font-size: 1.75rem;
+  line-height: 1.2;
+}
+
+.text {
+  margin: 12px 0 18px;
+  font-size: 1.1875rem;
+  line-height: 1.4;
+}
+
+/* The keyboard: eight white keys in a row, the black keys laid over the joins. */
+.keys {
+  --n: 8;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(var(--n), 1fr);
+  height: clamp(110px, 30cqi, 150px);
+  padding: 6px 6px 0;
+  border-radius: 6px 6px 8px 8px;
+  background-color: var(--case-dark);
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.white,
+.black {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--t-press),
+    transform var(--t-press);
+  transform-origin: top;
+}
+
+.white {
+  border-right: 1px solid var(--paper-deep);
+  background-color: var(--cap);
+  box-shadow: inset 0 -8px 0 var(--paper-deep);
+}
+
+.white:last-of-type {
+  border-right: 0;
+}
+
+.white:active,
+.white[data-on] {
+  background-color: var(--sky);
+  box-shadow: inset 0 -3px 0 var(--sky-deep);
+}
+
+.black {
+  position: absolute;
+  top: 6px;
+  /* Centred on the line after white key --after; the keys' box has 6px of padding at each side. */
+  left: calc(6px + (100% - 12px) * (var(--after) + 1) / var(--n));
+  width: calc((100% - 12px) / var(--n) * 0.58);
+  height: 60%;
+  border-radius: 0 0 4px 4px;
+  background-color: var(--case-dark);
+  box-shadow: inset 0 -6px 0 var(--case);
+  transform: translateX(-50%);
+}
+
+.black:active,
+.black[data-on] {
+  background-color: var(--accent);
+  box-shadow: inset 0 -2px 0 var(--sky-deep);
+}
+
+.white:focus-visible,
+.black:focus-visible {
+  outline-offset: -4px;
+  z-index: 1;
+}
+
+.black:focus-visible {
+  outline-color: var(--sky);
+}
+
+/* The button under the keys, written like a link in the pen. */
+.play {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 1.1875rem;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.play svg {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .white,
+  .black {
+    transition: none;
+  }
+}
