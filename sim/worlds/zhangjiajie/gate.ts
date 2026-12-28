@@ -260,6 +260,32 @@ export const onCartFrame = (along: number, front: number): { x: number; z: numbe
 });
 
 /** How high the booth's walls stand above the plaza, and a pavilion's columns above its base, metres. */
+/**
+ * The departures board near where the visit starts (gateDepartures.ts): a dark board on two posts, facing the start
+ * (+z), that lists where Caden has studied and worked as flights. `x` and `z` are its middle, `halfWidth` half its
+ * length across the plaza, `half` half its thickness, `foot` and `top` the heights of the board's lower and upper edges
+ * over the paving, and `post` half the width of each post, metres.
+ */
+export const DEPARTURES = { x: 6.6, z: PLAZA.north + 45, halfWidth: 1.75, half: 0.06, foot: 0.8, top: 2.9, post: 0.06 } as const;
+
+/**
+ * The flights on the departures board, top to bottom: when each left, its number (a figure from the work: 500 stocks,
+ * 100 calls at once, 11.4 million passages, 3 fixes merged; 2030 the year of graduation), where it goes, as what,
+ * and how it stands. `live` rows are still in the air and are lit green.
+ */
+export const FLIGHTS: readonly { left: string; flight: string; to: string; as: string; status: string; live?: boolean }[] = [
+  { left: "SEP 2025", flight: "UW 2030", to: "UNIVERSITY OF WATERLOO", as: "COMPUTATIONAL MATHEMATICS", status: "LANDS 2030", live: true },
+  { left: "JAN 2026", flight: "WS 500", to: "WAT STREET", as: "ML ENGINEER", status: "LANDED AUG 2026" },
+  { left: "MAY 2026", flight: "PC 100", to: "PROCOGIA", as: "SOFTWARE ENGINEER (AI) INTERN", status: "LANDED AUG 2026" },
+  { left: "JUN 2026", flight: "CG 114", to: "CASTORINI GROUP", as: "RESEARCH ASSISTANT", status: "IN FLIGHT", live: true },
+  { left: "NOV 2026", flight: "PY 003", to: "PYREFLY (META)", as: "OPEN SOURCE CONTRIBUTOR", status: "IN FLIGHT", live: true },
+];
+
+/** Whether (x, z) in the gate's frame is within `margin` of the departures board or its posts. */
+export function onDepartures(x: number, z: number, margin: number): boolean {
+  return Math.abs(x - DEPARTURES.x) < DEPARTURES.halfWidth + DEPARTURES.post + margin && Math.abs(z - DEPARTURES.z) < DEPARTURES.half + margin;
+}
+
 export const BOOTH_HEIGHT = 2.95;
 export const PAVILION_HEIGHT = 2.45;
 /**
@@ -491,6 +517,11 @@ export interface Person {
   says?: Omit<WalkVoice, "head">;
   /** The stool (STOOLS) they sit on, whose middle is their (x, z): their foot rests on its top. */
   sits?: number;
+  /**
+   * They watch a round of red light, green light (sim/walk/redLight.ts): standing as `facing` has them, their back
+   * to the stairs, they turn right round to look down them while the light is red (gateScene.ts).
+   */
+  watches?: true;
 }
 
 /** How high the booth's floor stands over the plaza, metres: the ticket seller stands on it. */
@@ -534,6 +565,19 @@ const CART_TREATS: readonly WalkDialogChoice[] = [
   { say: "A sweet potato, please!", answer: "This one's just under a jin, so twelve yuan. Scan the card! Careful, it's hot.", gives: "sweetPotato" },
 ];
 
+/** Starts a round of red light, green light up the stairs, as the game's host says go. */
+const PLAY: WalkDialogChoice = { say: "I'm in. Green light!", answer: "Go on green, freeze on red. If you're seen moving... well, you'll see. Go!", starts: "redLight" };
+const HOW_TO_PLAY: WalkDialogChoice = {
+  say: "How do I play?",
+  answer: "Climb the stairs on green. When the one at the top turns round, freeze! Reach the top to win.",
+  choices: [PLAY],
+};
+/** What the host knows of Caden besides the favourite show. Facts from Caden only: add none without asking. */
+const LIKES: readonly WalkDialogChoice[] = [
+  { say: "What else does Caden like?", answer: "Cats, food, basketball, and Chopin's Etudes on the piano. Op. 10 No. 1 is the favourite.", choices: [PLAY, HOW_TO_PLAY] },
+  { say: "Is this Caden's cat?", answer: "The ragdoll following you? It's drawn after Caden's own. Pet it when it sits down!", choices: [PLAY, HOW_TO_PLAY] },
+];
+
 export const PEOPLE: readonly Person[] = [
   // The ticket seller in the booth, calling out to whoever comes near its window, and the queue beside it, which is left free for the walker.
   {
@@ -554,6 +598,7 @@ export const PEOPLE: readonly Person[] = [
           { say: "Where does the plane go?", answer: "Out through the arch and over the forest, and you're the pilot!" },
           { say: "Can I fly something else?", answer: "Once you're up you can switch to a magic carpet, or a dragon if you're brave." },
           { say: "How do I get to the plane?", answer: "Up the stairs to the arch. It waits just inside." },
+          { say: "Who built this place?", answer: "Caden Sun, a maths student at Waterloo. The departures board by the start says more." },
         ]),
       },
     },
@@ -692,6 +737,54 @@ export const PEOPLE: readonly Person[] = [
       },
     },
   },
+  // Beside the departures board near the start (DEPARTURES), clear of its face and turned to read it: they can say what each flight on it was.
+  {
+    x: DEPARTURES.x + DEPARTURES.halfWidth + 0.9,
+    z: DEPARTURES.z + 1.0,
+    facing: 1.2,
+    size: 1,
+    colour: [0.16, 0.5, 0.5],
+    says: {
+      lines: ["Have you seen the board? Those are Caden's flights."],
+      reach: 5,
+      dialog: {
+        name: "the person reading the departures board",
+        tone: "friendly",
+        prompt: "Every flight on that board is somewhere Caden has worked. Ask me about any!",
+        choices: askAny([
+          { say: "What's flight CG 114?", answer: "Research at Waterloo's Castorini lab: racing AI search engines on 11.4 million passages." },
+          { say: "And PC 100?", answer: "ProCogia. Caden built an AI agent that answers phone calls, and can take 100 at once." },
+          { say: "WS 500?", answer: "Wat Street, the quant finance club. A model that forecasts how jumpy 500 stocks will be." },
+          { say: "PY 003?", answer: "Pyrefly, Meta's Python type checker. Three of Caden's fixes are in it, all in Rust." },
+        ]),
+        goodbye: "Thanks!",
+      },
+    },
+  },
+  // At the foot of the stairs, in pink: the host of red light, green light, the first game of Squid Game, Caden's
+  // favourite show. And at the top, in orange and a head taller than anyone (no taller, so that a jump still lands
+  // on their head, as on anyone's), the one who
+  // watches, their back to the stairs until a round has them turn; just off the middle, clear of the visitors' lanes.
+  {
+    x: 4.65,
+    z: PLAZA.north + 2.6,
+    facing: 2.85,
+    size: 1,
+    colour: [0.84, 0.13, 0.36],
+    says: {
+      lines: ["Would you like to play a game?"],
+      reach: 4.5,
+      dialog: {
+        name: "the game's host",
+        purpose: "quest",
+        tone: "enemy",
+        prompt: "Would you like to play a game? It's from Squid Game, Caden's favourite show.",
+        choices: [PLAY, HOW_TO_PLAY, ...LIKES],
+        goodbye: "Not today.",
+      },
+    },
+  },
+  { x: 0.1, z: FLOOR.south - 1.6, facing: 0, size: 1.3, colour: [0.95, 0.42, 0.08], watches: true, says: { lines: ["Don't mind me. I'm only watching."], reach: 3.5 } },
   // Two old friends at a game of Chinese chess in the right pavilion (CHESS), and a neighbour standing by who cannot
   // help telling them what to do.
   {
@@ -899,6 +992,7 @@ function standing(x: number, z: number): number | null {
   if (onStone(x, z, 0.35)) return Infinity;
   if (onCenser(x, z, 0.12)) return Infinity;
   if (onCart(x, z, 0.12)) return Infinity;
+  if (onDepartures(x, z, 0.12)) return Infinity;
   if (Math.hypot(x - SIGNPOST.x, z - SIGNPOST.z) < SIGNPOST_FOOT + 0.12) return Infinity;
   let top: number | null = null;
   const reach = (height: number) => {
@@ -1165,6 +1259,7 @@ export function createWalk(offer: () => void = () => {}, around: (x: number, z: 
       stoneSolid(),
       ...censerSolids(),
       ...cartSolids(),
+      solid(DEPARTURES.x - DEPARTURES.halfWidth, PLAZA.y + DEPARTURES.foot, DEPARTURES.z - DEPARTURES.half, DEPARTURES.x + DEPARTURES.halfWidth, PLAZA.y + DEPARTURES.top, DEPARTURES.z + DEPARTURES.half),
     ],
     top(x, z) {
       const [lx, lz] = toLocal(x, z);
@@ -1189,6 +1284,8 @@ export function createWalk(offer: () => void = () => {}, around: (x: number, z: 
     voices: PEOPLE.flatMap((person) =>
       person.says ? [{ ...person.says, head: worldPoint(person.x, feetOf(person) + PERSON_HEAD_TOP * person.size, person.z) }] : [],
     ),
+    // Red light, green light, which the host at the foot of the stairs starts: won at the top of them.
+    redLight: { finish: FLOOR.y },
     // The censer, where the walker may plant three lit sticks of their own.
     incense: {
       prompt: worldPoint(CENSER.x, PLAZA.y + CENSER.prompt, CENSER.z),

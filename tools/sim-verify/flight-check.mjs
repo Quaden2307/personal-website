@@ -59,6 +59,7 @@ const Seats = class extends SeatsOf {
 };
 const touchesSeat = (seat, x, feet, z) => touchesSeatOf(seat, x, feet, z, WALK);
 const gate = await load("sim/worlds/zhangjiajie/gate.ts");
+const { RedLight, RED_LIGHT } = await load("sim/walk/redLight.ts");
 /**
  * The gate's walk as the browser has it: given the plain's ground and the trees' crowns as drawn, which the ground round
  * the walk takes the higher of with the gate's own bank (see createWalk in gate.ts and index.ts).
@@ -4820,6 +4821,58 @@ check("At Zhangjiajie's gate Click to Move walks from where the visit starts to 
   }
   expect(floorClicks > clicks / 3, `only ${floorClicks} of ${clicks} clicks looking about landed on the floor`);
   return `longest: ${longest.name}, ${fmt(longest.length)} m in ${fmt(longest.time, 1)} s (${longest.waypoints} waypoints, found in ${fmt(longest.took)} ms); ${found} of ${voices.length} people clicked on; ${clicks} clicks looking about: ${Object.entries(kinds).map(([k, n]) => `${n} ${k}`).join(", ")}`;
+});
+
+check("Red light, green light: the watcher turns before the light goes red, a walker still moving once they look is out and one standing still is not, the top wins, and the same round goes the same way twice", () => {
+  const DT = 1 / 60;
+  /** Plays a round: `moves(light)` says whether the walker walks, at 4.5 m/s up a 22 m climb of 42 m. */
+  const play = (seed, moves, limit = 600) => {
+    const round = new RedLight(22, seed);
+    let along = 0;
+    const lights = [];
+    let reds = 0;
+    for (let t = 0; t < limit; t += DT) {
+      const going = moves(round.light, round);
+      if (going) along = Math.min(42, along + 4.5 * DT);
+      const event = round.step(DT, going ? 4.5 : 0, (along / 42) * 22);
+      if (event === "red") {
+        reds++;
+        expect(round.look === 1, "the light went red before the watcher had turned right round");
+      }
+      if (event === "green" || event === "turning" || event === "red") lights.push([event, round.time]);
+      if (event === "caught" || event === "won") return { event, time: round.time, lights, reds, look: round.look };
+    }
+    return { event: null, time: limit, lights, reds, look: round.look };
+  };
+  const runner = play(7, () => true);
+  expect(runner.event === "caught", `a walker who never stops was not caught but ${runner.event}`);
+  expect(runner.time > RED_LIGHT.first + RED_LIGHT.turn && runner.time < RED_LIGHT.first + RED_LIGHT.turn + RED_LIGHT.grace + 0.1, `they were caught ${fmt(runner.time, 2)} s in, not just after the first red`);
+  let slowest = 0;
+  for (let seed = 1; seed <= 40; seed++) {
+    const careful = play(seed, (light) => light === "green");
+    expect(careful.event === "won", `seed ${seed}: a walker who moves only on green ${careful.event === null ? "never got to the top" : "was caught"}`);
+    slowest = Math.max(slowest, careful.time);
+    // Moving through the turn as well, and stopping only as the light goes red, is fair too.
+    const bold = play(seed, (light) => light !== "red");
+    expect(bold.event === "won", `seed ${seed}: a walker who stops as the light goes red was caught`);
+    for (let k = 1; k < careful.lights.length; k++) {
+      const [light, at] = careful.lights[k];
+      const lasted = at - careful.lights[k - 1][1];
+      const before = careful.lights[k - 1][0];
+      const [least, most] = before === "green" ? RED_LIGHT.green : before === "red" ? RED_LIGHT.red : [RED_LIGHT.turn, RED_LIGHT.turn];
+      expect(lasted > least - 0.02 && lasted < most + 0.02, `seed ${seed}: a ${before} light lasted ${fmt(lasted, 2)} s before ${light}`);
+    }
+  }
+  expect(slowest < 60, `the slowest careful climb took ${fmt(slowest)} s`);
+  const still = play(3, () => false, 30);
+  expect(still.event === null && still.reds > 2, "a walker standing still was caught, or the light never went red");
+  const again = play(7, (light) => light === "green");
+  const twice = play(7, (light) => light === "green");
+  expect(again.time === twice.time, "the same round went differently the second time");
+  expect(gate.createWalk().redLight?.finish === gate.FLOOR.y, "Zhangjiajie's gate has no round up its stairs to the floor at the top");
+  const hosts = gate.PEOPLE.filter((person) => JSON.stringify(person.says?.dialog ?? null).includes('"starts":"redLight"'));
+  expect(hosts.length === 1 && gate.PEOPLE.filter((person) => person.watches).length === 1, "the gate should have one host who starts a round and one who watches it");
+  return `caught ${fmt(runner.time, 2)} s in running on; 40 rounds won moving only on green, and stopping only on red, the slowest in ${fmt(slowest)} s; standing still is never caught`;
 });
 
 check("The same keys give exactly the same walk", () => {

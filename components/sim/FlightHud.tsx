@@ -1141,6 +1141,9 @@ export default function FlightHud({
   const [toolNote, setToolNote] = useState<{ id: ToolId; at: number } | null>(null);
   // For a moment after the walker sits down on a seat, a line that says how to get up: when they sat, or null.
   const [seatNote, setSeatNote] = useState<number | null>(null);
+  // Red light, green light (sim/walk/redLight.ts): the light while a round is on, and how the last round ended.
+  const [gameLight, setGameLight] = useState<WalkReadout["game"]>(null);
+  const [gameEnd, setGameEnd] = useState<{ kind: "caught" | "won"; key: number; time: number } | null>(null);
   const heldRef = useRef<ToolId | null>(null);
   const aimRef = useRef<HTMLDivElement>(null);
   const lockRef = useRef<HTMLDivElement>(null);
@@ -1961,6 +1964,8 @@ export default function FlightHud({
       fallen: false,
       shiftLock: false,
       wayMark: { kind: null, key: 0, x: 0, y: 0, shown: false, pose: { rise: 0, shift: 0, turn: 0, shade: 1 } },
+      game: null,
+      gameEnd: { kind: null, key: 0, time: 0 },
     };
     const shown = {
       speed: "",
@@ -1973,6 +1978,8 @@ export default function FlightHud({
       line: "",
       look: "",
       prompt: null as WalkPrompt | null,
+      game: null as WalkReadout["game"],
+      gameEnd: 0,
       with: null as string | null,
       worldPrompt: null as WorldPrompt | null,
       proximity: null as HTMLButtonElement | null,
@@ -2024,6 +2031,15 @@ export default function FlightHud({
       if (walking.prompt !== shown.prompt) {
         shown.prompt = walking.prompt;
         setPrompt(walking.prompt);
+      }
+      if (walking.game !== shown.game) {
+        shown.game = walking.game;
+        setGameLight(walking.game);
+      }
+      if (walking.gameEnd.key !== shown.gameEnd) {
+        shown.gameEnd = walking.gameEnd.key;
+        const { kind, key, time } = walking.gameEnd;
+        if (kind) setGameEnd({ kind, key, time });
       }
       if (walking.with !== shown.with) {
         shown.with = walking.with;
@@ -2587,6 +2603,18 @@ export default function FlightHud({
               <span className={styles.touchOnly}>{options.clickToMove ? TOOL_USES[toolNote.id].tapToMove : TOOL_USES[toolNote.id].touch}</span>
             </>
           )}
+        </p>
+      )}
+
+      {phase === "running" && stage === "walking" && gameLight && (
+        <p className={styles.gameLight} data-light={gameLight} data-sim-game-light role="status">
+          <span className={styles.gameLamp} aria-hidden="true" />
+          {gameLight === "green" ? "Green light" : gameLight === "turning" ? "Turning round…" : "Red light! Freeze"}
+        </p>
+      )}
+      {phase === "running" && !gameLight && gameEnd && (
+        <p key={gameEnd.key} className={styles.gameEnd} data-kind={gameEnd.kind} data-sim-game-end aria-live="polite">
+          {gameEnd.kind === "won" ? `You made it in ${gameEnd.time.toFixed(1)} seconds!` : "You were seen moving. Eliminated!"}
         </p>
       )}
 

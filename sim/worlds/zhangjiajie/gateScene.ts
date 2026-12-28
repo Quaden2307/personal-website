@@ -7,7 +7,7 @@ import { stillPose, type EmoteTrack } from "../../walk/emotes";
 import { FIGURE } from "../../walk/figure";
 import type { PaperPlane } from "../../walk/paperPlane";
 import { TREAT_HAND, type HeldTreat } from "../../walk/treats";
-import { BOOTH, CART, CENTRE, feetOf, FLOOR, gust, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, SIGNPOST, STAIRS, stairHeight, STOOL, toLocal, toWorld, WIND } from "./gate";
+import { BOOTH, CART, CENTRE, DEPARTURES, feetOf, FLOOR, gust, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, SIGNPOST, STAIRS, stairHeight, STOOL, toLocal, toWorld, WIND } from "./gate";
 import { createGateBells } from "./gateBells";
 import { createBoothSigns } from "./gateBoothSign";
 import { butterfliesSeen, createButterflies } from "./gateButterflies";
@@ -21,6 +21,7 @@ import { createGateLeaves } from "./gateLeaves";
 import { createGateLife, joined as joinedGeometry, painted } from "./gateLife";
 import { createGateMonkeys, type GatePlane, type GateTreat } from "./gateMonkeys";
 import { createGateSignpost } from "./gateSignpost";
+import { createGateDepartures } from "./gateDepartures";
 import { createGateStone } from "./gateStone";
 import { createGateUndergrowth } from "./gateUndergrowth";
 import { createTreeSway, type TreeSway } from "./gateBreeze";
@@ -78,6 +79,8 @@ const CONTACT = 0.42;
 
 /** Past this distance from the gate the people are too small to see and are not drawn, metres. */
 const PEOPLE_SEEN = 700;
+/** Who watches a round of red light, green light (PEOPLE, `watches`), or -1. */
+const WATCHER = PEOPLE.findIndex((person) => person.watches);
 /** Past this distance from the seller's cart, metres, it is too small to see and is not drawn; the signpost likewise. */
 const CART_SEEN = 400;
 const SIGNPOST_SEEN = 400;
@@ -279,6 +282,19 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   signpost.add(signpostBuilt.mesh, signpostShadow);
   group.add(signpost);
   owned.push(signpostBuilt);
+
+  // The departures board near the start, which lists where Caden has worked as flights (gateDepartures.ts), and its
+  // shadow drawn on the paving.
+  const departuresBuilt = createGateDepartures(light);
+  const departures = new THREE.Group();
+  departures.name = "gate-departures-group";
+  const departuresShadow = new THREE.Mesh(departuresBuilt.shadow, drawnMaterial);
+  departuresShadow.name = "gate-departures-shadow";
+  departuresShadow.renderOrder = 1;
+  departuresShadow.visible = options.castShadow;
+  departures.add(departuresBuilt.mesh, departuresShadow);
+  group.add(departures);
+  owned.push(departuresBuilt);
 
   // The signs over the booth's window: the board that names it, and the strip of red lights over that (gateBoothSign.ts).
   const boothSigns = createBoothSigns();
@@ -701,6 +717,7 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     if (cart.visible) cartSmoke.update(time, { x: cameraX, y: cameraY, z: cameraZ });
     boothSigns?.update(time);
     signpost.visible = Math.hypot(cameraX - SIGNPOST.x, cameraZ - SIGNPOST.z) < SIGNPOST_SEEN;
+    departures.visible = Math.hypot(cameraX - DEPARTURES.x, cameraZ - DEPARTURES.z) < SIGNPOST_SEEN;
     if (!people.visible) {
       life.update(time, cameraX, cameraZ, null);
       monkeys.update(time, cameraX, cameraZ, null);
@@ -738,6 +755,9 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     flutter(time, cameraX, cameraZ, visitorFeet);
     // The walker's emotes, which people near them join in with where they are catching ones.
     const emotes = onFoot && walker?.parent ? (walker.userData.emotes as EmoteTrack | undefined) : undefined;
+    // A round of red light, green light: whoever watches it turns round as far as the walk says (WalkToPlane.redLight).
+    const round = onFoot && walker?.parent ? (walker.userData.redLight as number | undefined) : undefined;
+    if (WATCHER >= 0) facing[WATCHER] = PEOPLE[WATCHER].facing + (round ?? 0) * Math.PI;
     const joinSettle = lastTime === null ? 1 : 1 - Math.exp(-dt / JOIN_TIME);
     const ahead = onFoot ? 0 : VIEW_AHEAD;
     camera.getWorldDirection(forward);
@@ -818,6 +838,8 @@ export function createGateScene(options: GateSceneOptions): GateScene {
       const back = onFoot ? 0 : 1 - smooth(MEETS_EYES, LOOKS_PAST, off);
       const toLook = clamp(wrap(Math.atan2(-(dx + (cameraX - lookX) * back), -(dz + (cameraZ - lookZ) * back)) - facing[i]), -MOST_TURN, MOST_TURN);
       turned[i] += (idle + (toLook - idle) * noticed - turned[i]) * settle;
+      // The watcher of a round looks straight ahead, wherever the walker is.
+      if (i === WATCHER && round !== undefined) turned[i] = 0;
 
       // Someone the walker has jumped up onto holds still under them (gate.ts has the walker stand on the top of a
       // head at rest): over them and higher than their middle.

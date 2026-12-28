@@ -268,6 +268,13 @@ export interface WalkToPlane {
    */
   voices?: readonly WalkVoice[];
   /**
+   * Red light, green light (sim/walk/redLight.ts), where someone's dialog starts a round (WalkDialogChoice.starts):
+   * `finish` is the height of the ground the walker must get up to, metres. While a round runs the walk says how far
+   * round its watcher has turned as `userData.redLight` on the walker's figure (0 with their back turned, 1
+   * looking), for the world to turn whoever watches. Left out, no round can start.
+   */
+  redLight?: { finish: number };
+  /**
    * An incense burner on the way, where the walker may offer incense as visitors to a temple in China do, planting
    * three lit sticks in its ash: `prompt` is where the prompt to offer is drawn, over the burner, as Roblox draws a
    * ProximityPrompt over the part it is on; `light()` plants three burning sticks there, which send up smoke of their
@@ -387,7 +394,15 @@ export interface WalkDialogChoice {
    * the conversation ends there. Left out, nothing is handed over.
    */
   gives?: WalkTreat;
+  /**
+   * A game the one talked with starts as they answer (sim/walk/redLight.ts): a round of red light, green light,
+   * which the walker wins by getting up to WalkToPlane.redLight.finish without being seen moving. Left out, none.
+   */
+  starts?: WalkGame;
 }
+
+/** A game someone about the walk can start (WalkDialogChoice.starts). */
+export type WalkGame = "redLight";
 
 /**
  * A treat someone about the walk can hand the walker (WalkDialogChoice.gives), as sold from a street seller's cart

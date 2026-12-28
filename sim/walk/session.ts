@@ -28,7 +28,7 @@
  */
 import type { SoundScene } from "../audio/sound";
 import type { Pilot, Sim } from "../core/sim";
-import type { SolidBox, Vec3Tuple, WalkLight, WalkToPlane, WalkTreat } from "../core/types";
+import type { SolidBox, Vec3Tuple, WalkGame, WalkLight, WalkToPlane, WalkTreat } from "../core/types";
 import type { FlightSession } from "../flight/session";
 import type { LookInput, WalkKeys } from "../input/controls";
 import { WalkCamera } from "./camera";
@@ -53,6 +53,7 @@ import { emoteCommand, EMOTES, type ChatEmote } from "./emotes";
 import { PROMPT_REACH, PromptHold, ROOT_HEIGHT, type HoldPhase } from "./hold";
 import { bubbleLook, Voices, WALKER } from "./voices";
 import { Talk, type TalkView } from "./talk";
+import { RedLight, type Light } from "./redLight";
 import { SNATCHED, snatchCry, Treat, TREAT_HAND, TREAT_KINDS, TREAT_REACTIONS, type HeldTreat, type TreatStep } from "./treats";
 import { Walker, type WalkerPose } from "./walker";
 import { RESPAWN, Wreck, WRECK_REACTIONS, type WreckPose } from "./wreck";
@@ -123,6 +124,13 @@ export interface WalkReadout {
    * at this moment (clickToMove.ts markerPose), as the page draws it over everything, as Roblox's billboard is.
    */
   wayMark: { kind: "goal" | "failed" | null; key: number; x: number; y: number; shown: boolean; pose: MarkerPose };
+  /** A round of red light, green light is on (sim/walk/redLight.ts): its light now, or null with none. */
+  game: Light | null;
+  /**
+   * How the last round ended, for the page to say: `key` goes up with each round that ends, and `time` is how long
+   * it ran (s). `kind` is null until one has.
+   */
+  gameEnd: { kind: "caught" | "won" | null; key: number; time: number };
 }
 
 /**
@@ -581,6 +589,15 @@ export class WalkSession implements Pilot {
   private wreck: Wreck | null = null;
   private readonly wreckPose: WreckPose = { head: { x: 0, y: 0, z: 0, q: [0, 0, 0, 1], floor: 0 }, body: { x: 0, y: 0, z: 0, q: [0, 0, 0, 1], heading: 0, tilt: 0, floor: 0 }, hat: null };
   private wrecks = 0;
+  /**
+   * Red light, green light (redLight.ts): the round being played, how many have been started (which picks how long
+   * its lights last), how the last one ended, and the walker's figure, which carries how far the watcher has turned
+   * for the world to draw (WalkToPlane.redLight).
+   */
+  private game: RedLight | null = null;
+  private games = 0;
+  private readonly gameEnd: WalkReadout["gameEnd"] = { kind: null, key: 0, time: 0 };
+  private gameFigure: { userData: Record<string, unknown> } | null = null;
   private catCalled = false;
   private wreckRemarked = false;
   private forceField = 0;
@@ -699,7 +716,12 @@ export class WalkSession implements Pilot {
     this.cat = new Cat(sim.scene);
     this.cat.visible = this.walker.avatar.pet !== "none";
     this.voices = new Voices(route.voices ?? []);
-    this.talk = new Talk(this.voices, route.voices ?? [], (treat) => this.giveTreat(treat));
+    this.talk = new Talk(
+      this.voices,
+      route.voices ?? [],
+      (treat) => this.giveTreat(treat),
+      (game) => this.startGame(game),
+    );
     this.talkers = (route.voices ?? []).filter((voice) => voice.dialog && voice.dialog.prompt.trim().length > 0).length;
     this.badges = new Badges(browserStore(BADGES_KEY), (badge) => this.listener.onBadge?.(badge));
     this.backpack.add("paperPlane");
@@ -1198,6 +1220,7 @@ export class WalkSession implements Pilot {
     this.stepQuiet = Math.max(0, this.stepQuiet - frameSeconds);
     this.flight.sound.setScene(this.walkingSound);
 
+    this.stepGame(frameSeconds);
     // Whoever the walker comes near says something, and a conversation moves on.
     if (this.stage === "walking") {
       this.voices.update(s.x, s.z, this.ticket, frameSeconds);
@@ -1289,6 +1312,10 @@ export class WalkSession implements Pilot {
     out.holdPhase = this.incenseHold.phase;
     out.fallen = this.wreck !== null;
     out.shiftLock = this.shiftLocked();
+    out.game = this.game ? this.game.light : null;
+    out.gameEnd.kind = this.gameEnd.kind;
+    out.gameEnd.key = this.gameEnd.key;
+    out.gameEnd.time = this.gameEnd.time;
     this.markPoint(out.wayMark);
     return out;
   }
@@ -1401,6 +1428,7 @@ export class WalkSession implements Pilot {
       this.walker.mend();
     }
     this.forceField = 0;
+    this.endGame(null);
     if (this.dressing) {
       // Straight back to the visit's own first view, not to the one before the avatar editor opened.
       this.dressing = null;
@@ -1651,6 +1679,55 @@ export class WalkSession implements Pilot {
   private stepsHeard(): boolean {
     const s = this.state;
     return this.stage === "walking" && s.grounded && s.speed > STEPS_FASTER && this.pushing;
+  }
+
+  /**
+   * Starts a round of red light, green light, as someone's answer in a conversation does (WalkDialogChoice.starts),
+   * where the world has somewhere to play it (WalkToPlane.redLight). A round already on starts again.
+   */
+  private startGame(game: WalkGame): void {
+    const course = this.route.redLight;
+    if (game !== "redLight" || !course || this.stage !== "walking" || this.wreck) return;
+    this.games++;
+    this.game = new RedLight(course.finish, 0x9e37 + this.games * 7919);
+    this.flight.sound.play("chime");
+  }
+
+  /** Ends the round, if one is on, and has the watcher turn their back again. */
+  private endGame(kind: "caught" | "won" | null): void {
+    const game = this.game;
+    if (!game) return;
+    this.game = null;
+    if (this.gameFigure) delete this.gameFigure.userData.redLight;
+    if (kind === null) return;
+    this.gameEnd.kind = kind;
+    this.gameEnd.key++;
+    this.gameEnd.time = game.time;
+  }
+
+  /**
+   * Moves a round of red light, green light on: a bell as the light goes red, a chime as it goes green; a walker
+   * seen moving falls apart and comes back at the start, as one reset does; one who gets to the top has won, and
+   * wins its badge. Boarding, or being reset some other way, ends the round with nothing said.
+   */
+  private stepGame(frameSeconds: number): void {
+    const game = this.game;
+    if (!game) return;
+    if (this.stage !== "walking" || this.wreck) return this.endGame(null);
+    const s = this.state;
+    const event = game.step(frameSeconds, this.seats.seated === null ? s.speed : 0, s.grounded ? s.y : null);
+    this.gameFigure ??= this.sim.scene.getObjectByName("walker") ?? null;
+    if (this.gameFigure) this.gameFigure.userData.redLight = game.look;
+    if (event === "red") this.flight.sound.play("bell", 0.8);
+    else if (event === "green") this.flight.sound.play("chime");
+    else if (event === "caught") {
+      this.endGame("caught");
+      this.respawn();
+    } else if (event === "won") {
+      this.endGame("won");
+      this.badges.award("redlight");
+      this.flight.sound.play("find");
+    }
   }
 
   /** How fast the walker goes, 0 at a walk to 1 at a run, for how their steps sound. */
@@ -2683,6 +2760,7 @@ export class WalkSession implements Pilot {
           shiftLock: this.shiftLocked(),
           shoulder: this.camera.shoulderOffset,
           seated: this.seats.seated,
+          game: this.game ? this.game.light : null,
         };
       },
       setInput: (input) => this.flight.controls.setScriptedWalk(input),

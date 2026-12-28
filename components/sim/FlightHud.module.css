@@ -2167,3 +2167,59 @@
     transition: none;
   }
 }
+
+/* Red light, green light (sim/walk/redLight.ts): the light, at the top of the view while a round is on, and how the
+   round ended, which fades as a tool's note does. */
+.gameLight,
+.gameEnd {
+  position: absolute;
+  top: clamp(3.4rem, 12vh, 6rem);
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0.55rem 1.2rem 0.55rem 0.9rem;
+  border-radius: 999px;
+  background-color: rgba(13, 18, 23, 0.66);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  color: #fff;
+  font-size: clamp(1.05rem, 2.6vw, 1.4rem);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.gameLamp {
+  inline-size: 1.05em;
+  block-size: 1.05em;
+  border-radius: 50%;
+  background-color: #49d27a;
+  box-shadow: 0 0 0.7em #49d27a;
+}
+
+.gameLight[data-light="turning"] .gameLamp {
+  background-color: #ffc23d;
+  box-shadow: 0 0 0.7em #ffc23d;
+}
+
+.gameLight[data-light="red"] {
+  background-color: rgba(150, 22, 30, 0.82);
+}
+
+.gameLight[data-light="red"] .gameLamp {
+  background-color: #ff4a4a;
+  box-shadow: 0 0 0.9em #ff4a4a;
+}
+
+.gameEnd {
+  padding-left: 1.2rem;
+  animation: tool-note 4.5s ease-out both;
+}
+
+.gameEnd[data-kind="caught"] {
+  background-color: rgba(150, 22, 30, 0.82);
+}

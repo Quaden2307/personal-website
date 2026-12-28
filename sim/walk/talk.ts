@@ -22,7 +22,7 @@
  * at run time, and speaks through the walk's voices (sim/walk/voices.ts), whose bubbles the page draws. Distances
  * are between heads: the walker's and the one talked with's.
  */
-import type { Vec3Tuple, WalkDialog, WalkDialogChoice, WalkTreat, WalkVoice } from "../core/types";
+import type { Vec3Tuple, WalkDialog, WalkDialogChoice, WalkGame, WalkTreat, WalkVoice } from "../core/types";
 import type { Voices } from "./voices";
 
 /** What the one talked with says, in place of their answer, when the walk will not take what a choice hands over (`Talk`'s `give`). */
@@ -108,16 +108,24 @@ export class Talk {
   turn = 0;
   /** What the walk does with a treat a choice hands over (WalkDialogChoice.gives): true if the walker took it. */
   private readonly give: (treat: WalkTreat, voice: number) => boolean;
+  /** What the walk does with a game a choice starts (WalkDialogChoice.starts). */
+  private readonly play: (game: WalkGame, voice: number) => void;
 
   /**
    * `give` is what the walk does with a treat a choice hands over, as the answer is said: true if the walker took it.
-   * Left out, nothing is ever taken.
+   * Left out, nothing is ever taken. `start` is what it does with a game a choice starts, as the answer is said.
    */
-  constructor(voices: Voices, people: readonly WalkVoice[], give: (treat: WalkTreat, voice: number) => boolean = () => false) {
+  constructor(
+    voices: Voices,
+    people: readonly WalkVoice[],
+    give: (treat: WalkTreat, voice: number) => boolean = () => false,
+    start: (game: WalkGame, voice: number) => void = () => {},
+  ) {
     this.voices = voices;
     this.people = people;
     this.hidden = people.map(() => 0);
     this.give = give;
+    this.play = start;
   }
 
   /** Whom the walker is talking with (their place in the world's voices), or null. */
@@ -210,7 +218,10 @@ export class Talk {
       this.picked = null;
       // Handed over as the answer is said; with the walker's hands full, told so, which leads nowhere further.
       if (choice.gives !== undefined && !this.give(choice.gives, this.voice)) this.say(HANDS_FULL, [], undefined);
-      else this.say(choice.answer, choice.choices ?? [], choice.goodbye);
+      else {
+        this.say(choice.answer, choice.choices ?? [], choice.goodbye);
+        if (choice.starts !== undefined) this.play(choice.starts, this.voice);
+      }
       return null;
     }
     // Read: the choices come up, or with none to offer the conversation is over.

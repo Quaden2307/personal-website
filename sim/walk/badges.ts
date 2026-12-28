@@ -22,6 +22,7 @@ export const BADGES = [
   { id: "kite", name: "High Flyer", description: "Fly your kite twenty metres above your hand." },
   { id: "sweettooth", name: "Sweet Tooth", description: "Eat a whole tanghulu and a whole sweet potato." },
   { id: "monkeybusiness", name: "Monkey Business", description: "Have a treat snatched from your hand by a macaque." },
+  { id: "redlight", name: "Red Light, Green Light", description: "Win a round on the stairs: reach the top without being seen moving." },
   { id: "postcard", name: "Wish You Were Here", description: "Take a capture with Heaven's Gate in the picture." },
   { id: "aboard", name: "Cleared for Takeoff", description: "Board the plane at the top of the stairs." },
   { id: "speedrun", name: "Speedrunner", description: "Board the plane within 20 seconds of setting off." },
