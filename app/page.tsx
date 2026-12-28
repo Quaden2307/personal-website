@@ -1,14 +1,12 @@
 import Cat from "@/components/Cat";
-import Desk from "@/components/Desk";
-import { about, contact, more, site } from "@/lib/content";
+import { about, contact, site } from "@/lib/content";
 import styles from "./page.module.css";
 
-/* One sheet of paper on the desk and the cat beside it, then the rest of the desk further down. */
+/* One sheet of paper on the desk, and the cat beside it. */
 export default function Home() {
   const { portrait } = about;
   return (
-    <main>
-      <div className={styles.stage} data-stage>
+    <main className={styles.stage} data-stage>
       <article className={styles.paper} data-paper>
         <div className={styles.sheet}>
           <h1 className={styles.name}>{site.name}</h1>
@@ -36,14 +34,6 @@ export default function Home() {
         </div>
       </article>
       <Cat />
-      <a className={styles.more} href={more.href}>
-        {more.text}
-        <svg viewBox="0 0 24 30" aria-hidden="true" focusable="false">
-          <path d="M12,3 C13,10 11,18 12,26 M5,19 L12,26.5 L18.5,18.5" />
-        </svg>
-      </a>
-      </div>
-      <Desk />
     </main>
   );
 }
