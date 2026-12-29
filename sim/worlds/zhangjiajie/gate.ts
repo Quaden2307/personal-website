@@ -423,9 +423,22 @@ export const STONE = { x: -14, z: PLAZA.north + 32, facing: -2.55, halfWidth: 1.
  */
 export const ENGRAVING = { x: 8.8, z: PLAZA.north + 8, halfWidth: 1.08, half: 0.17, height: 3.15, base: 0.28, foot: 0.16 } as const;
 
-/** Whether (x, z) in the gate's frame is within `margin` of the engraved slab's base. */
+/**
+ * A second slab the same size beside it, `beside` metres further from the way up, with the few lines about Caden
+ * from cadensun.com cut into it. `INTRODUCTION` is those lines, a paragraph each, word for word as lib/content.ts
+ * on `main` has them: change them there and here together.
+ */
+export const INTRODUCTION_SLAB = { beside: 2.75 } as const;
+export const INTRODUCTION: readonly string[] = [
+  "Hi! I\u2019m Caden, a Mathematics student at the University of Waterloo.",
+  "I loooooove cats. And food.",
+  "In my free time I play basketball and the piano. I\u2019m still trying to learn all of Chopin\u2019s Etudes (my favorite is Op. 10, No. 1).",
+];
+
+/** Whether (x, z) in the gate's frame is within `margin` of the base of either engraved slab. */
 export function onEngraving(x: number, z: number, margin: number): boolean {
-  return Math.abs(x - ENGRAVING.x) < ENGRAVING.halfWidth + ENGRAVING.foot + margin && Math.abs(z - ENGRAVING.z) < ENGRAVING.half + ENGRAVING.foot + margin;
+  const reach = ENGRAVING.halfWidth + ENGRAVING.foot + margin;
+  return x > ENGRAVING.x - reach && x < ENGRAVING.x + INTRODUCTION_SLAB.beside + reach && Math.abs(z - ENGRAVING.z) < ENGRAVING.half + ENGRAVING.foot + margin;
 }
 
 /** Whether (x, z) in the gate's frame lies within the stone's foot widened by `margin` all round, metres. */
@@ -1232,7 +1245,7 @@ export function createWalk(offer: () => void = () => {}, around: (x: number, z: 
       stoneSolid(),
       ...censerSolids(),
       ...cartSolids(),
-      solid(ENGRAVING.x - ENGRAVING.halfWidth, PLAZA.y, ENGRAVING.z - ENGRAVING.half, ENGRAVING.x + ENGRAVING.halfWidth, PLAZA.y + ENGRAVING.height, ENGRAVING.z + ENGRAVING.half),
+      solid(ENGRAVING.x - ENGRAVING.halfWidth, PLAZA.y, ENGRAVING.z - ENGRAVING.half, ENGRAVING.x + INTRODUCTION_SLAB.beside + ENGRAVING.halfWidth, PLAZA.y + ENGRAVING.height, ENGRAVING.z + ENGRAVING.half),
     ],
     top(x, z) {
       const [lx, lz] = toLocal(x, z);
