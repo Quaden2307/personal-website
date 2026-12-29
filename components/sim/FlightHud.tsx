@@ -1155,7 +1155,10 @@ export default function FlightHud({
   const [runTotal, setRunTotal] = useState(0);
   const [runState, setRunState] = useState<RunReadout["state"]>("waiting");
   const [runBest, setRunBest] = useState(0);
-  const [runEnd, setRunEnd] = useState<{ key: number; found: number; time: number; all: boolean; record: boolean } | null>(null);
+  const [runEnd, setRunEnd] = useState<({ key: number } & NonNullable<RunReadout["result"]>) | null>(null);
+  const [runGain, setRunGain] = useState<{ key: number; seconds: number } | null>(null);
+  const runMarkRef = useRef<HTMLDivElement>(null);
+  const runMarkAwayRef = useRef<HTMLSpanElement>(null);
   const runFoundRef = useRef<HTMLSpanElement>(null);
   const runClockRef = useRef<HTMLSpanElement>(null);
   const runArrowRef = useRef<HTMLSpanElement>(null);
@@ -2004,6 +2007,10 @@ export default function FlightHud({
       runClock: "",
       runArrow: "",
       runAway: "",
+      runFoundCount: 0,
+      runLeft: 0,
+      runMark: "",
+      runMarkAway: "",
       with: null as string | null,
       worldPrompt: null as WorldPrompt | null,
       proximity: null as HTMLButtonElement | null,
@@ -2057,6 +2064,30 @@ export default function FlightHud({
           shown.runEnd = run.runs;
           setRunEnd({ key: run.runs, ...run.result });
         }
+        // Each catch after the first flashes the seconds it put on the clock.
+        if (run.found > shown.runFoundCount && run.state === "running" && run.found > 1) {
+          setRunGain({ key: run.found + run.runs * 1000, seconds: Math.max(0, Math.round(run.left - shown.runLeft)) });
+        }
+        shown.runFoundCount = run.found;
+        shown.runLeft = run.left;
+        // The marker over the nearest envelope, or at the view's edge on the way to it.
+        const markOn = aloft && phaseRef.current === "running" && run.distance >= 0 && run.state !== "over";
+        const mark = markOn ? `${(50 + run.markX * 50).toFixed(1)}% ${(50 - run.markY * 50).toFixed(1)}% ${run.markEdge ? Math.round((Math.atan2(run.markX, run.markY) * 180) / Math.PI / 4) * 4 : "on"}` : "";
+        if (!runMarkRef.current) shown.runMark = "-";
+        else if (mark !== shown.runMark) {
+          shown.runMark = mark;
+          const element = runMarkRef.current;
+          element.dataset.on = String(markOn);
+          if (markOn) {
+            element.style.left = `${(50 + run.markX * 50).toFixed(1)}%`;
+            element.style.top = `${(50 - run.markY * 50).toFixed(1)}%`;
+            element.dataset.edge = String(run.markEdge);
+            element.style.setProperty("--turn", `${run.markEdge ? (Math.atan2(run.markX, run.markY) * 180) / Math.PI : 0}deg`);
+          }
+        }
+        const markAway = markOn ? `${Math.round(run.distance / 10) * 10} m` : "";
+        if (!runMarkAwayRef.current) shown.runMarkAway = "-";
+        else if (markAway !== shown.runMarkAway) runMarkAwayRef.current.textContent = shown.runMarkAway = markAway;
         const found = String(run.found);
         if (!runFoundRef.current) shown.runFound = "";
         else if (found !== shown.runFound) runFoundRef.current.textContent = shown.runFound = found;
@@ -2380,7 +2411,14 @@ export default function FlightHud({
             <span className={styles.runOf}>/{runTotal}</span>
           </span>
           {runState === "running" ? (
-            <span ref={runClockRef} className={styles.runClock} data-sim-run-clock />
+            <span className={styles.runClockBox}>
+              <span ref={runClockRef} className={styles.runClock} data-sim-run-clock />
+              {runGain && runGain.seconds > 0 && (
+                <span key={runGain.key} className={styles.runGain} aria-hidden="true">
+                  +{runGain.seconds} s
+                </span>
+              )}
+            </span>
           ) : (
             <span className={styles.runHint}>
               {runState === "over" ? "They come back in a moment" : "Fly through a red envelope to start the clock"}
@@ -2397,9 +2435,20 @@ export default function FlightHud({
           </span>
         </div>
       )}
+      {phase !== "start" && flying && runTotal > 0 && (
+        <div ref={runMarkRef} className={styles.runMark} data-on="false" data-sim-run-mark aria-hidden="true">
+          <span className={styles.runMarkShape} />
+          <span ref={runMarkAwayRef} className={styles.runMarkAway} />
+        </div>
+      )}
       {phase === "running" && flying && runEnd && runState === "over" && (
         <p key={runEnd.key} className={styles.runEnd} data-record={runEnd.record} data-sim-run-end aria-live="polite">
           <strong>{runEnd.all ? `All ${runEnd.found} red envelopes in ${clockTime(runEnd.time)}!` : `Time's up: ${runEnd.found} of ${runTotal} red envelopes`}</strong>
+          {runEnd.medal && (
+            <span className={styles.runMedal} data-medal={runEnd.medal} data-sim-run-medal>
+              {runEnd.medal === "gold" ? "Gold" : runEnd.medal === "silver" ? "Silver" : "Bronze"} medal
+            </span>
+          )}
           <span>{runEnd.record ? "A new best. 恭喜发财!" : `Your best is ${runBest}.`}</span>
         </p>
       )}

@@ -91,6 +91,14 @@ export interface RunReadout {
   distance: number;
   bearing: number;
   rise: number;
+  /**
+   * Where that envelope is on the view, for a marker over it: x to the right and y up from the middle, each -1 to
+   * 1 at the view's edges. `markEdge` says it is off the view or behind, and the point is then where on a frame
+   * just inside the view's edge the way to it lies.
+   */
+  markX: number;
+  markY: number;
+  markEdge: boolean;
 }
 
 /** Scripted flying, for checks and for the browser console: window.__sim.flight. */
@@ -139,6 +147,9 @@ function smooth(from: number, to: number, value: number): number {
   const t = clamp((value - from) / (to - from), 0, 1);
   return t * t * (3 - 2 * t);
 }
+
+/** The marker over the nearest red envelope stays within this share of the way from the view's middle to its edges. */
+const RUN_MARK_FRAME = 0.86;
 
 function load(key: string): unknown {
   try {
@@ -347,7 +358,8 @@ export class FlightSession implements Pilot {
   private readonly envelopes: EnvelopeRun | null = null;
   private readonly envelopesView: EnvelopeRunView | null = null;
   private envelopesClock = 0;
-  private readonly runOut: RunReadout = { state: "waiting", found: 0, total: 0, left: 0, best: 0, bestTime: 0, result: null, runs: 0, distance: -1, bearing: 0, rise: 0 };
+  private readonly runOut: RunReadout = { state: "waiting", found: 0, total: 0, left: 0, best: 0, bestTime: 0, result: null, runs: 0, distance: -1, bearing: 0, rise: 0, markX: 0, markY: 0, markEdge: false };
+  private readonly runSpot = new Vector3();
   /** The vehicle was moved by something other than flying, so nothing should be smoothed across the move. */
   private jumped = true;
   /** How the drawn vehicle rides the air this frame (sim/flight/air.ts). */
@@ -1185,6 +1197,22 @@ export class FlightSession implements Pilot {
       // The vehicle points along (-sin yaw, -cos yaw), and its right is (cos yaw, -sin yaw).
       out.bearing = Math.atan2(dx * Math.cos(s.yaw) - dz * Math.sin(s.yaw), -dx * Math.sin(s.yaw) - dz * Math.cos(s.yaw));
       out.rise = y - s.y;
+      // On the view: behind the camera the projection comes out turned about the middle, so it is turned back.
+      const camera = this.sim.camera;
+      const at = this.runSpot.set(x, y, z).applyMatrix4(camera.matrixWorldInverse);
+      const behind = at.z >= 0;
+      at.applyMatrix4(camera.projectionMatrix);
+      let markX = behind ? -at.x : at.x;
+      let markY = behind ? -at.y : at.y;
+      const edge = behind || Math.abs(markX) > RUN_MARK_FRAME || Math.abs(markY) > RUN_MARK_FRAME;
+      if (edge) {
+        const reach = Math.max(Math.abs(markX), Math.abs(markY), 1e-6);
+        markX = (markX / reach) * RUN_MARK_FRAME;
+        markY = (markY / reach) * RUN_MARK_FRAME;
+      }
+      out.markX = markX;
+      out.markY = markY;
+      out.markEdge = edge;
     }
     return out;
   }

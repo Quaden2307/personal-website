@@ -20,6 +20,9 @@ export const ENVELOPE_RUN = {
   reach: 20,
   /** Seconds after a run ends before the envelopes hang there again. */
   rest: 7,
+  /** The share of the envelopes a run must catch for a bronze and for a silver medal; all of them is gold. */
+  bronze: 0.4,
+  silver: 0.7,
 } as const;
 
 /** Where the best run is kept between visits: the browser's storage, or anything else that holds a string. */
@@ -34,6 +37,7 @@ export interface RunResult {
   time: number;
   all: boolean;
   record: boolean;
+  medal: "gold" | "silver" | "bronze" | null;
 }
 
 /** What a step did: caught an envelope, caught the last one, or let the clock run out. */
@@ -152,7 +156,9 @@ export class EnvelopeRun {
         // Storage that is full or shut keeps nothing: the best lasts for this visit only.
       }
     }
-    this.result = { found: this.found, time: this.time, all, record };
+    const share = this.found / this.spots.length;
+    const medal = all ? "gold" : share >= ENVELOPE_RUN.silver ? "silver" : share >= ENVELOPE_RUN.bronze ? "bronze" : null;
+    this.result = { found: this.found, time: this.time, all, record, medal };
     this.state = "over";
     this.rest = ENVELOPE_RUN.rest;
   }

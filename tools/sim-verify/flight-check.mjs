@@ -4873,6 +4873,7 @@ check("The red envelope run in the air: every envelope hangs in clear air, the f
   expect(Math.abs(waited - (ENVELOPE_RUN.first + ENVELOPE_RUN.each)) < 0.1, `the clock ran ${fmt(waited)} s, not the ${ENVELOPE_RUN.first + ENVELOPE_RUN.each} it was given`);
   expect(idle.result && idle.result.found === 2 && !idle.result.all && idle.result.record, "the first run of two caught was not put on record");
   expect(JSON.parse(kept).found === 2, "the best run was not kept");
+  expect(idle.result.medal === null, `two of ${spots.length} caught won a ${idle.result.medal} medal`);
   expect(idle.step(DT, bx - 40, by, bz, bx + 40, by, bz, 72) === null && idle.found === 2, "an envelope was caught after the run was over");
   for (let t = 0; t < ENVELOPE_RUN.rest + 0.1; t += DT) idle.step(DT, 0, 800, 0, 0, 800, 0, 72);
   expect(idle.state === "waiting" && idle.found === 0 && idle.caughtAt.every((at) => at < 0), "the envelopes did not all hang there again after a run");
@@ -4908,6 +4909,7 @@ check("The red envelope run in the air: every envelope hangs in clear air, the f
   }
   expect(crashes === 0, `flying the loop at cruise speed the plane hit rock ${crashes} times`);
   expect(outcome === "all", `flown round at cruise speed the plane caught ${run.found} of ${spots.length} before the clock ran out`);
+  expect(run.result.medal === "gold", `catching them all won ${run.result.medal}, not gold`);
   expect(leastLeft >= 8, `flown round at cruise speed the clock fell to ${fmt(leastLeft)} s: too tight for a first try`);
   return `${spots.length} envelopes, at least ${fmt(tightest)} m of air round each and ${fmt(lowest)} m over the ground; the plane at cruise caught all in ${fmt(run.result.time)} s with never less than ${fmt(leastLeft)} s on the clock`;
 });

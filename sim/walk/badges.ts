@@ -27,6 +27,7 @@ export const BADGES = [
   { id: "aboard", name: "Cleared for Takeoff", description: "Board the plane at the top of the stairs." },
   { id: "speedrun", name: "Speedrunner", description: "Board the plane within 20 seconds of setting off." },
   { id: "dragon", name: "Dragon Rider", description: "Fly the dragon." },
+  { id: "luckyrun", name: "Lucky Run", description: "Catch every red envelope in the air in one run." },
 ] as const;
 
 export type BadgeId = (typeof BADGES)[number]["id"];

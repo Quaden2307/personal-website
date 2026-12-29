@@ -1143,6 +1143,7 @@ export class WalkSession implements Pilot {
     if (this.stage === "flying") {
       this.flight.frame(blend, frameSeconds);
       if (this.flight.options.vehicle === "dragon") this.badges.award("dragon");
+      if (this.flight.runReadout()?.result?.all) this.badges.award("luckyrun");
       return;
     }
     this.flight.frameParked(frameSeconds);
