@@ -2594,6 +2594,8 @@ export class WalkSession implements Pilot {
     this.kiteView.object.visible = false;
     this.cat.visible = false;
     this.stage = "flying";
+    // Nobody at the gate is drawn a bubble or a marker from the air: those on the page now are taken off it.
+    this.bubbleViewer?.([], []);
     this.offerTreat();
     this.flight.controls.setOnFoot(false);
     // The flight draws from as near as the world set the camera up to.
