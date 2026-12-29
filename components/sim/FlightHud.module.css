@@ -2223,3 +2223,136 @@
 .gameEnd[data-kind="caught"] {
   background-color: rgba(150, 22, 30, 0.82);
 }
+
+/* The red envelope run in the air: the count, the clock and the way to the nearest envelope, top middle. */
+.run {
+  position: absolute;
+  top: clamp(0.7rem, 2.4vh, 1.2rem);
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  max-inline-size: calc(100vw - 1.5rem);
+  padding: 0.45rem 1rem 0.45rem 0.7rem;
+  border-radius: 999px;
+  background-color: rgba(13, 18, 23, 0.6);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  color: #fff;
+  font-size: clamp(0.82rem, 2.2vw, 1rem);
+  font-variant-numeric: tabular-nums;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.run[data-state="running"] {
+  background-color: rgba(120, 14, 30, 0.72);
+}
+
+.runEnvelope {
+  position: relative;
+  flex: none;
+  inline-size: 1.05em;
+  block-size: 1.55em;
+  border: 1.5px solid #f4c24c;
+  border-radius: 2px;
+  background-color: #c8102e;
+}
+
+.runEnvelope::after {
+  content: "";
+  position: absolute;
+  top: 38%;
+  left: 50%;
+  inline-size: 0.42em;
+  block-size: 0.42em;
+  border-radius: 50%;
+  background-color: #f4c24c;
+  transform: translate(-50%, -50%);
+}
+
+.runCount {
+  font-size: 1.35em;
+  font-weight: 700;
+}
+
+.runOf {
+  font-size: 0.72em;
+  font-weight: 500;
+  opacity: 0.75;
+}
+
+.runClock {
+  min-inline-size: 3.2ch;
+  font-size: 1.35em;
+  font-weight: 700;
+  text-align: center;
+}
+
+.runClock[data-low="true"] {
+  color: #ffd257;
+  animation: run-low 1s steps(2, jump-none) infinite;
+}
+
+.runHint {
+  opacity: 0.9;
+}
+
+.runWay {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  white-space: nowrap;
+  opacity: 0.92;
+}
+
+.runArrow {
+  display: inline-flex;
+  color: #f4c24c;
+}
+
+.runEnd {
+  position: absolute;
+  top: 30%;
+  left: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.3rem;
+  margin: 0;
+  padding: 0.9rem 1.6rem;
+  border: 2px solid #f4c24c;
+  border-radius: 14px;
+  background-color: rgba(150, 16, 34, 0.88);
+  color: #fff;
+  font-size: clamp(1.05rem, 2.8vw, 1.5rem);
+  text-align: center;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.runEnd span {
+  font-size: 0.72em;
+  color: #ffe3a1;
+}
+
+@keyframes run-low {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.45;
+  }
+}
+
+@media (max-width: 640px) {
+  .runHint {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .runClock[data-low="true"] {
+    animation: none;
+  }
+}

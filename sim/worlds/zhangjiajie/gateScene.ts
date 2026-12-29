@@ -7,7 +7,7 @@ import { stillPose, type EmoteTrack } from "../../walk/emotes";
 import { FIGURE } from "../../walk/figure";
 import type { PaperPlane } from "../../walk/paperPlane";
 import { TREAT_HAND, type HeldTreat } from "../../walk/treats";
-import { BOOTH, CART, CENTRE, DEPARTURES, feetOf, FLOOR, gust, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, SIGNPOST, STAIRS, stairHeight, STOOL, toLocal, toWorld, WIND } from "./gate";
+import { BOOTH, CART, CENTRE, feetOf, FLOOR, gust, HEADING, PAVILIONS, PEOPLE, PERSON_RADIUS, PLAZA, SIGNPOST, STAIRS, stairHeight, STOOL, toLocal, toWorld, WIND } from "./gate";
 import { createGateBells } from "./gateBells";
 import { createBoothSigns } from "./gateBoothSign";
 import { butterfliesSeen, createButterflies } from "./gateButterflies";
@@ -20,8 +20,9 @@ import { createGateLanterns } from "./gateLanterns";
 import { createGateLeaves } from "./gateLeaves";
 import { createGateLife, joined as joinedGeometry, painted } from "./gateLife";
 import { createGateMonkeys, type GatePlane, type GateTreat } from "./gateMonkeys";
+import { createGateEngraving } from "./gateEngraving";
+import { createGatePlaque } from "./gatePlaque";
 import { createGateSignpost } from "./gateSignpost";
-import { createGateDepartures } from "./gateDepartures";
 import { createGateStone } from "./gateStone";
 import { createGateUndergrowth } from "./gateUndergrowth";
 import { createTreeSway, type TreeSway } from "./gateBreeze";
@@ -270,6 +271,16 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   group.add(cart);
   owned.push(cartBuilt.timber, cartBuilt.shadows, cartSigns, cartSmoke);
 
+  // The slab before the stairs with the picture from cadensun.com engraved on it (gateEngraving.ts).
+  const engraving = createGateEngraving();
+  group.add(engraving.object);
+  owned.push(engraving);
+
+  // The name board over the arch's crown (gatePlaque.ts).
+  const plaque = createGatePlaque();
+  group.add(plaque.mesh);
+  owned.push(plaque);
+
   // The signpost at the foot of the stairs, its boards pointing the way through the arch, to the ticket office and
   // out (gateSignpost.ts). Its shadow is drawn on the paving too.
   const signpostBuilt = createGateSignpost(light);
@@ -282,19 +293,6 @@ export function createGateScene(options: GateSceneOptions): GateScene {
   signpost.add(signpostBuilt.mesh, signpostShadow);
   group.add(signpost);
   owned.push(signpostBuilt);
-
-  // The departures board near the start, which lists where Caden has worked as flights (gateDepartures.ts), and its
-  // shadow drawn on the paving.
-  const departuresBuilt = createGateDepartures(light);
-  const departures = new THREE.Group();
-  departures.name = "gate-departures-group";
-  const departuresShadow = new THREE.Mesh(departuresBuilt.shadow, drawnMaterial);
-  departuresShadow.name = "gate-departures-shadow";
-  departuresShadow.renderOrder = 1;
-  departuresShadow.visible = options.castShadow;
-  departures.add(departuresBuilt.mesh, departuresShadow);
-  group.add(departures);
-  owned.push(departuresBuilt);
 
   // The signs over the booth's window: the board that names it, and the strip of red lights over that (gateBoothSign.ts).
   const boothSigns = createBoothSigns();
@@ -717,7 +715,6 @@ export function createGateScene(options: GateSceneOptions): GateScene {
     if (cart.visible) cartSmoke.update(time, { x: cameraX, y: cameraY, z: cameraZ });
     boothSigns?.update(time);
     signpost.visible = Math.hypot(cameraX - SIGNPOST.x, cameraZ - SIGNPOST.z) < SIGNPOST_SEEN;
-    departures.visible = Math.hypot(cameraX - DEPARTURES.x, cameraZ - DEPARTURES.z) < SIGNPOST_SEEN;
     if (!people.visible) {
       life.update(time, cameraX, cameraZ, null);
       monkeys.update(time, cameraX, cameraZ, null);

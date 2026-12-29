@@ -15,7 +15,7 @@ import type { WalkLight, WalkToPlane } from "../core/types";
 import { ENVELOPE, type EnvelopeHunt, type EnvelopePose } from "./envelopes";
 
 /** The envelope's printing, a face this many pixels across and high; both faces side by side on one canvas. */
-const FACE = { w: 320, h: 512 } as const;
+export const FACE = { w: 320, h: 512 } as const;
 const RED = "#c8102e";
 const RED_DEEP = "#a00b22";
 const GOLD = "#f4c24c";
@@ -339,7 +339,7 @@ export class EnvelopeView {
  * The envelope's shape: a thin card ENVELOPE.width by ENVELOPE.height, its face toward +Z printed with the left half
  * of the printing and its back with the right half, its edges with the red at the printing's edge.
  */
-function createEnvelopeGeometry(): THREE.BufferGeometry {
+export function createEnvelopeGeometry(): THREE.BufferGeometry {
   const geometry = new THREE.BoxGeometry(ENVELOPE.width, ENVELOPE.height, ENVELOPE.thick);
   const uvs = geometry.getAttribute("uv") as THREE.BufferAttribute;
   // BoxGeometry lays its faces out as +X, -X, +Y, -Y, +Z, -Z, four corners each.
@@ -356,7 +356,7 @@ function createEnvelopeGeometry(): THREE.BufferGeometry {
  * Prints both faces of the envelope side by side: red paper with a gold double border; on the face a gold coin over
  * a diamond with 福 in it, on the back the flap with a gold seal. With `mask`, the gold is white and the rest black.
  */
-function paintEnvelope(context: CanvasRenderingContext2D, mask: boolean): void {
+export function paintEnvelope(context: CanvasRenderingContext2D, mask: boolean): void {
   const red = mask ? "#000" : RED;
   const deep = mask ? "#000" : RED_DEEP;
   const gold = mask ? "#fff" : GOLD;

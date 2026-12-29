@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Pointer
 import type { Sim } from "@/sim/core/sim";
 import type { WalkToPlane } from "@/sim/core/types";
 import { vehicles } from "@/sim/flight/profile";
-import type { FlightOptions, FlightReadout, FlightSession, FlightSettings } from "@/sim/flight/session";
+import type { FlightOptions, FlightReadout, FlightSession, FlightSettings, RunReadout } from "@/sim/flight/session";
 import { LOOK_SPEEDS, type Controls, type MenuAction, type PointingMenu } from "@/sim/input/controls";
 import type { BubbleView, MarkView, WalkPrompt, WalkReadout, WalkSession, WalkStage } from "@/sim/walk/session";
 import { awardText, type Badge, type BadgeView } from "@/sim/walk/badges";
@@ -1064,6 +1064,12 @@ function ProximityPrompt({
  * The numbers that change every frame are written straight into the page, so
  * React only renders when a panel opens or closes or the walk moves on.
  */
+/** Seconds as minutes and seconds, such as 2:07. */
+function clockTime(seconds: number): string {
+  const whole = Math.round(seconds);
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+}
+
 export default function FlightHud({
   sim,
   flight,
@@ -1144,6 +1150,16 @@ export default function FlightHud({
   // Red light, green light (sim/walk/redLight.ts): the light while a round is on, and how the last round ended.
   const [gameLight, setGameLight] = useState<WalkReadout["game"]>(null);
   const [gameEnd, setGameEnd] = useState<{ kind: "caught" | "won"; key: number; time: number } | null>(null);
+  // The red envelope run in the air: how many envelopes the world hangs (0 for no run), where the run stands, the
+  // best on record, and how the last one went. What changes every frame is written straight to the page.
+  const [runTotal, setRunTotal] = useState(0);
+  const [runState, setRunState] = useState<RunReadout["state"]>("waiting");
+  const [runBest, setRunBest] = useState(0);
+  const [runEnd, setRunEnd] = useState<{ key: number; found: number; time: number; all: boolean; record: boolean } | null>(null);
+  const runFoundRef = useRef<HTMLSpanElement>(null);
+  const runClockRef = useRef<HTMLSpanElement>(null);
+  const runArrowRef = useRef<HTMLSpanElement>(null);
+  const runAwayRef = useRef<HTMLSpanElement>(null);
   const heldRef = useRef<ToolId | null>(null);
   const aimRef = useRef<HTMLDivElement>(null);
   const lockRef = useRef<HTMLDivElement>(null);
@@ -1980,6 +1996,14 @@ export default function FlightHud({
       prompt: null as WalkPrompt | null,
       game: null as WalkReadout["game"],
       gameEnd: 0,
+      runTotal: 0,
+      runState: "",
+      runBest: -1,
+      runEnd: 0,
+      runFound: "",
+      runClock: "",
+      runArrow: "",
+      runAway: "",
       with: null as string | null,
       worldPrompt: null as WorldPrompt | null,
       proximity: null as HTMLButtonElement | null,
@@ -2023,6 +2047,40 @@ export default function FlightHud({
         flashRef.current.style.opacity = String(fade);
         shown.fade = fade;
       }
+      // The red envelope run: its count, its clock, and an arrow to the nearest envelope still hanging.
+      const run = flight.runReadout();
+      if (run) {
+        if (run.total !== shown.runTotal) setRunTotal((shown.runTotal = run.total));
+        if (run.state !== shown.runState) setRunState((shown.runState = run.state) as RunReadout["state"]);
+        if (run.best !== shown.runBest) setRunBest((shown.runBest = run.best));
+        if (run.result && run.runs !== shown.runEnd) {
+          shown.runEnd = run.runs;
+          setRunEnd({ key: run.runs, ...run.result });
+        }
+        const found = String(run.found);
+        if (!runFoundRef.current) shown.runFound = "";
+        else if (found !== shown.runFound) runFoundRef.current.textContent = shown.runFound = found;
+        const seconds = Math.ceil(run.left);
+        const clock = run.state === "running" ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}${seconds <= 10 ? "!" : ""}` : "";
+        if (!runClockRef.current) shown.runClock = "-";
+        else if (clock !== shown.runClock) {
+          shown.runClock = clock;
+          runClockRef.current.textContent = clock.replace("!", "");
+          runClockRef.current.dataset.low = String(clock.endsWith("!"));
+        }
+        const arrow = run.distance < 0 ? "" : (Math.round((run.bearing * 180) / Math.PI / 3) * 3).toFixed(0);
+        if (!runArrowRef.current) shown.runArrow = "-";
+        else if (arrow !== shown.runArrow) {
+          shown.runArrow = arrow;
+          runArrowRef.current.style.transform = `rotate(${arrow || 0}deg)`;
+          runArrowRef.current.style.visibility = arrow ? "visible" : "hidden";
+        }
+        const rise = Math.round(run.rise / 10) * 10;
+        const away = run.distance < 0 ? "" : `${Math.round(run.distance / 10) * 10} m${Math.abs(rise) >= 30 ? (rise > 0 ? `, ${rise} m higher` : `, ${-rise} m lower`) : ""}`;
+        if (!runAwayRef.current) shown.runAway = "-";
+        else if (away !== shown.runAway) runAwayRef.current.textContent = shown.runAway = away;
+      }
+
       const notice = aloft && readout.edge > 0.2;
       if (notice !== shown.notice && noticeRef.current) {
         noticeRef.current.dataset.on = String(notice);
@@ -2312,6 +2370,38 @@ export default function FlightHud({
             <span className={styles.unit}>m up</span>
           </div>
         </div>
+      )}
+
+      {phase !== "start" && flying && runTotal > 0 && (
+        <div className={styles.run} data-state={runState} data-sim-run role="status">
+          <span className={styles.runEnvelope} aria-hidden="true" />
+          <span className={styles.runCount}>
+            <span ref={runFoundRef}>0</span>
+            <span className={styles.runOf}>/{runTotal}</span>
+          </span>
+          {runState === "running" ? (
+            <span ref={runClockRef} className={styles.runClock} data-sim-run-clock />
+          ) : (
+            <span className={styles.runHint}>
+              {runState === "over" ? "They come back in a moment" : "Fly through a red envelope to start the clock"}
+              {runBest > 0 && runState !== "over" ? ` · Best ${runBest}` : ""}
+            </span>
+          )}
+          <span className={styles.runWay}>
+            <span ref={runArrowRef} className={styles.runArrow} aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18">
+                <path d="M12 3 L19 20 L12 16 L5 20 Z" fill="currentColor" />
+              </svg>
+            </span>
+            <span ref={runAwayRef} data-sim-run-away />
+          </span>
+        </div>
+      )}
+      {phase === "running" && flying && runEnd && runState === "over" && (
+        <p key={runEnd.key} className={styles.runEnd} data-record={runEnd.record} data-sim-run-end aria-live="polite">
+          <strong>{runEnd.all ? `All ${runEnd.found} red envelopes in ${clockTime(runEnd.time)}!` : `Time's up: ${runEnd.found} of ${runTotal} red envelopes`}</strong>
+          <span>{runEnd.record ? "A new best. 恭喜发财!" : `Your best is ${runBest}.`}</span>
+        </p>
       )}
 
       {phase !== "start" && phase !== "dressing" && !flying && (

@@ -163,6 +163,11 @@ export interface WorldModule {
   update(dt: number, time: number): void;
   /** Leave undefined for a world that is only looked at. */
   readonly collision?: CollisionField;
+  /**
+   * Where red envelopes hang in the air for the run flown among them (sim/flight/envelopeRun.ts): world x, y, z,
+   * each with clear air all round it. Leave undefined for a world without the game.
+   */
+  readonly airEnvelopes?: readonly Vec3Tuple[];
   /** For a world whose visit starts on foot: the walk up to the plane (see WalkToPlane). */
   readonly walk?: WalkToPlane;
   /** Leave undefined to have the simulator call renderer.render(scene, camera). */

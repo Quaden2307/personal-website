@@ -60,6 +60,8 @@ const Seats = class extends SeatsOf {
 const touchesSeat = (seat, x, feet, z) => touchesSeatOf(seat, x, feet, z, WALK);
 const gate = await load("sim/worlds/zhangjiajie/gate.ts");
 const { RedLight, RED_LIGHT } = await load("sim/walk/redLight.ts");
+const { EnvelopeRun, ENVELOPE_RUN } = await load("sim/flight/envelopeRun.ts");
+const { AIR_ENVELOPES } = await load("sim/worlds/zhangjiajie/airEnvelopes.ts");
 /**
  * The gate's walk as the browser has it: given the plain's ground and the trees' crowns as drawn, which the ground round
  * the walk takes the higher of with the gate's own bank (see createWalk in gate.ts and index.ts).
@@ -4821,6 +4823,93 @@ check("At Zhangjiajie's gate Click to Move walks from where the visit starts to 
   }
   expect(floorClicks > clicks / 3, `only ${floorClicks} of ${clicks} clicks looking about landed on the floor`);
   return `longest: ${longest.name}, ${fmt(longest.length)} m in ${fmt(longest.time, 1)} s (${longest.waypoints} waypoints, found in ${fmt(longest.took)} ms); ${found} of ${voices.length} people clicked on; ${clicks} clicks looking about: ${Object.entries(kinds).map(([k, n]) => `${n} ${k}`).join(", ")}`;
+});
+
+check("The red envelope run in the air: every envelope hangs in clear air, the first catch starts the clock, each catch adds time, the clock ends a run, the best is kept, and a plane flown round at cruise speed catches them all", () => {
+  const field = zhangjiajie.collision;
+  const { bounds } = zhangjiajie;
+  const spots = AIR_ENVELOPES;
+  expect(spots.length >= 10, `only ${spots.length} envelopes hang in the air`);
+  let tightest = Infinity;
+  let lowest = Infinity;
+  spots.forEach(([x, y, z], i) => {
+    const clear = field.distance(x, y, z);
+    tightest = Math.min(tightest, clear);
+    lowest = Math.min(lowest, y - field.groundHeight(x, z));
+    expect(clear >= 24, `envelope ${i} has only ${fmt(clear)} m of air round it`);
+    expect(y - field.groundHeight(x, z) >= 60, `envelope ${i} hangs only ${fmt(y - field.groundHeight(x, z))} m over the ground`);
+    expect(y < bounds.ceiling - 100, `envelope ${i} hangs at ${y} m, too near the ceiling`);
+    expect(Math.hypot(x - bounds.center[0], z - bounds.center[1]) < bounds.radius * EDGE_WARN - 100, `envelope ${i} hangs where the pilot is told to turn back`);
+    if (i === 0) return;
+    // The straight line from the one before is clear, so the loop can be flown in order without threading rock.
+    const [px, py, pz] = spots[i - 1];
+    const steps = Math.ceil(Math.hypot(x - px, y - py, z - pz) / 6);
+    for (let k = 0; k <= steps; k++) {
+      const t = k / steps;
+      const near = field.distance(px + (x - px) * t, py + (y - py) * t, pz + (z - pz) * t);
+      expect(near >= 10, `between envelopes ${i - 1} and ${i} the rock comes within ${fmt(near)} m of the straight line`);
+    }
+  });
+
+  // The rules, with a point moved by hand. Passing the first starts the clock; waiting lets it run out.
+  let kept = null;
+  const store = { load: () => kept, save: (text) => (kept = text) };
+  const DT = 1 / 60;
+  const idle = new EnvelopeRun(spots, store);
+  const [ax, ay, az] = spots[0];
+  expect(idle.step(DT, ax, ay + 300, az, ax, ay + 290, az, 72) === null && idle.state === "waiting", "passing 290 m over an envelope caught it");
+  expect(idle.step(DT, ax - 1, ay + ENVELOPE_RUN.reach - 1, az, ax + 1, ay + ENVELOPE_RUN.reach - 1, az, 72) === "caught", "passing within reach of the first envelope did not catch it");
+  expect(idle.state === "running" && idle.found === 1 && Math.abs(idle.left - ENVELOPE_RUN.first) < 0.02, `after the first catch the run is ${idle.state} with ${idle.left} s on the clock`);
+  // A step that passes right through one between its ends catches it too, however fast.
+  const [bx, by, bz] = spots[1];
+  expect(idle.step(DT, bx - 40, by, bz, bx + 40, by, bz, 72) === "caught" && idle.left > ENVELOPE_RUN.first, "a step straight through the second envelope did not catch it and add time");
+  let event = null;
+  let waited = 0;
+  while (event === null && waited < 200) {
+    event = idle.step(DT, 0, 800, 0, 0, 800, 0, 72);
+    waited += DT;
+  }
+  expect(event === "timeUp" && idle.state === "over", `left alone the clock did not run out but gave ${event}`);
+  expect(Math.abs(waited - (ENVELOPE_RUN.first + ENVELOPE_RUN.each)) < 0.1, `the clock ran ${fmt(waited)} s, not the ${ENVELOPE_RUN.first + ENVELOPE_RUN.each} it was given`);
+  expect(idle.result && idle.result.found === 2 && !idle.result.all && idle.result.record, "the first run of two caught was not put on record");
+  expect(JSON.parse(kept).found === 2, "the best run was not kept");
+  expect(idle.step(DT, bx - 40, by, bz, bx + 40, by, bz, 72) === null && idle.found === 2, "an envelope was caught after the run was over");
+  for (let t = 0; t < ENVELOPE_RUN.rest + 0.1; t += DT) idle.step(DT, 0, 800, 0, 0, 800, 0, 72);
+  expect(idle.state === "waiting" && idle.found === 0 && idle.caughtAt.every((at) => at < 0), "the envelopes did not all hang there again after a run");
+  expect(new EnvelopeRun(spots, store).best?.found === 2, "a later visit did not find the best run");
+  // A slower vehicle is given more time, in proportion.
+  const slow = new EnvelopeRun(spots, null);
+  slow.step(DT, ax - 1, ay, az, ax + 1, ay, az, 36);
+  expect(Math.abs(slow.left - ENVELOPE_RUN.first * 2) < 0.02, `a vehicle half as fast was given ${slow.left} s, not twice the plane's`);
+
+  // The plane, flown round the loop at cruise speed by a pilot who only turns and pitches toward the next envelope.
+  const run = new EnvelopeRun(spots, null);
+  const s = createFlightState({ x: -14.3, y: 367.5, z: 2061.3, yaw: gate.HEADING }, plane);
+  let leastLeft = Infinity;
+  let outcome = null;
+  let crashes = 0;
+  let time = 0;
+  while (outcome === null && time < 600) {
+    const next = run.caughtAt.findIndex((at) => at < 0);
+    const [tx, ty, tz] = spots[next];
+    const want = Math.atan2(-(tx - s.x), -(tz - s.z));
+    const away = Math.hypot(tx - s.x, tz - s.z);
+    const input = { ...NEUTRAL, turn: Math.max(-1, Math.min(1, wrapAngle(s.yaw - want) * 2.5)), pitch: Math.max(-1, Math.min(1, (Math.atan2(ty - s.y, away) - s.pitch) * 4)) };
+    const fx = s.x;
+    const fy = s.y;
+    const fz = s.z;
+    const events = stepFlight(s, input, plane, zhangjiajie, STEP);
+    if (events.crashed) crashes++;
+    time += STEP;
+    if (events.respawned) continue;
+    const happened = run.step(STEP, fx, fy, fz, s.x, s.y, s.z, plane.boostSpeed);
+    if (run.state === "running") leastLeft = Math.min(leastLeft, run.left);
+    if (happened === "all" || happened === "timeUp") outcome = happened;
+  }
+  expect(crashes === 0, `flying the loop at cruise speed the plane hit rock ${crashes} times`);
+  expect(outcome === "all", `flown round at cruise speed the plane caught ${run.found} of ${spots.length} before the clock ran out`);
+  expect(leastLeft >= 8, `flown round at cruise speed the clock fell to ${fmt(leastLeft)} s: too tight for a first try`);
+  return `${spots.length} envelopes, at least ${fmt(tightest)} m of air round each and ${fmt(lowest)} m over the ground; the plane at cruise caught all in ${fmt(run.result.time)} s with never less than ${fmt(leastLeft)} s on the clock`;
 });
 
 check("Red light, green light: the watcher turns before the light goes red, a walker still moving once they look is out and one standing still is not, the top wins, and the same round goes the same way twice", () => {

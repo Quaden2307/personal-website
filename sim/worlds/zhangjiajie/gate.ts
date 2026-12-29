@@ -233,6 +233,15 @@ export const CART = { x: 17.2, z: 99.5, facing: (3 * Math.PI) / 4, back: 0.8, ha
 export const CART_ALONG: readonly [number, number] = [-Math.cos(CART.facing), Math.sin(CART.facing)];
 export const CART_FRONT: readonly [number, number] = [-Math.sin(CART.facing), -Math.cos(CART.facing)];
 /**
+ * The name board over the arch, as a Chinese gate has one over its opening: gold letters on a dark board in a gold
+ * frame (gatePlaque.ts). `text` is what it says, and is all that needs changing to rename the place. It hangs
+ * `over` metres above the arch's crown, `width` by `height`, its face at z = `front` in the gate's frame, a little
+ * proud of the rock there (which the collision data put at z = 42 to 44 above the crown), and its back sunk `deep`
+ * into the mountain. It leans forward by `lean` radians, as such boards do, to face those who look up at it.
+ */
+export const PLAQUE = { text: "Caden's Eutopia", over: 5, width: 34, height: 8.5, front: 46, deep: 9, lean: 0.16 } as const;
+
+/**
  * A signpost near the foot of the stairs, left of the way up, as Chinese scenic areas have them: boards painted brown and
  * lettered in white, in Chinese and in English, each pointing the way to somewhere (gateSignpost.ts). Where its post
  * stands, half its width and the height of its top over the plaza; how long each board reaches out from the post, how
@@ -260,32 +269,6 @@ export const onCartFrame = (along: number, front: number): { x: number; z: numbe
 });
 
 /** How high the booth's walls stand above the plaza, and a pavilion's columns above its base, metres. */
-/**
- * The departures board near where the visit starts (gateDepartures.ts): a dark board on two posts, facing the start
- * (+z), that lists where Caden has studied and worked as flights. `x` and `z` are its middle, `halfWidth` half its
- * length across the plaza, `half` half its thickness, `foot` and `top` the heights of the board's lower and upper edges
- * over the paving, and `post` half the width of each post, metres.
- */
-export const DEPARTURES = { x: 6.6, z: PLAZA.north + 45, halfWidth: 1.75, half: 0.06, foot: 0.8, top: 2.9, post: 0.06 } as const;
-
-/**
- * The flights on the departures board, top to bottom: when each left, its number (a figure from the work: 500 stocks,
- * 100 calls at once, 11.4 million passages, 3 fixes merged; 2030 the year of graduation), where it goes, as what,
- * and how it stands. `live` rows are still in the air and are lit green.
- */
-export const FLIGHTS: readonly { left: string; flight: string; to: string; as: string; status: string; live?: boolean }[] = [
-  { left: "SEP 2025", flight: "UW 2030", to: "UNIVERSITY OF WATERLOO", as: "COMPUTATIONAL MATHEMATICS", status: "LANDS 2030", live: true },
-  { left: "JAN 2026", flight: "WS 500", to: "WAT STREET", as: "ML ENGINEER", status: "LANDED AUG 2026" },
-  { left: "MAY 2026", flight: "PC 100", to: "PROCOGIA", as: "SOFTWARE ENGINEER (AI) INTERN", status: "LANDED AUG 2026" },
-  { left: "JUN 2026", flight: "CG 114", to: "CASTORINI GROUP", as: "RESEARCH ASSISTANT", status: "IN FLIGHT", live: true },
-  { left: "NOV 2026", flight: "PY 003", to: "PYREFLY (META)", as: "OPEN SOURCE CONTRIBUTOR", status: "IN FLIGHT", live: true },
-];
-
-/** Whether (x, z) in the gate's frame is within `margin` of the departures board or its posts. */
-export function onDepartures(x: number, z: number, margin: number): boolean {
-  return Math.abs(x - DEPARTURES.x) < DEPARTURES.halfWidth + DEPARTURES.post + margin && Math.abs(z - DEPARTURES.z) < DEPARTURES.half + margin;
-}
-
 export const BOOTH_HEIGHT = 2.95;
 export const PAVILION_HEIGHT = 2.45;
 /**
@@ -430,6 +413,20 @@ export const START = { x: 0, z: PLAZA.south - 9 } as const;
  * that it fills), and it stands `height` tall.
  */
 export const STONE = { x: -14, z: PLAZA.north + 32, facing: -2.55, halfWidth: 1.25, halfDepth: 0.8, round: 4, height: 3.1 } as const;
+
+/**
+ * A stone slab on the plaza just before the stairs, right of the way up, with the picture from cadensun.com cut
+ * into its face as an engraving (gateEngraving.ts draws it; tools/engraving/engrave.py makes the picture). Its
+ * middle at (x, z) in the gate's frame; its face looks back down the plaza (+z), toward a walker coming to the
+ * stairs. The slab is `halfWidth` either side and `half` thick, and stands `height` tall on a base `base` tall
+ * that is `foot` wider all round.
+ */
+export const ENGRAVING = { x: 8.8, z: PLAZA.north + 8, halfWidth: 1.08, half: 0.17, height: 3.15, base: 0.28, foot: 0.16 } as const;
+
+/** Whether (x, z) in the gate's frame is within `margin` of the engraved slab's base. */
+export function onEngraving(x: number, z: number, margin: number): boolean {
+  return Math.abs(x - ENGRAVING.x) < ENGRAVING.halfWidth + ENGRAVING.foot + margin && Math.abs(z - ENGRAVING.z) < ENGRAVING.half + ENGRAVING.foot + margin;
+}
 
 /** Whether (x, z) in the gate's frame lies within the stone's foot widened by `margin` all round, metres. */
 export function onStone(x: number, z: number, margin: number): boolean {
@@ -598,7 +595,7 @@ export const PEOPLE: readonly Person[] = [
           { say: "Where does the plane go?", answer: "Out through the arch and over the forest, and you're the pilot!" },
           { say: "Can I fly something else?", answer: "Once you're up you can switch to a magic carpet, or a dragon if you're brave." },
           { say: "How do I get to the plane?", answer: "Up the stairs to the arch. It waits just inside." },
-          { say: "Who built this place?", answer: "Caden Sun, a maths student at Waterloo. The departures board by the start says more." },
+          { say: "Who built this place?", answer: "Caden Sun, a maths student at the University of Waterloo. Built every stone of it!" },
         ]),
       },
     },
@@ -734,30 +731,6 @@ export const PEOPLE: readonly Person[] = [
           { say: "Has anyone flown through before?", answer: "Stunt pilots flew planes through here back in 1999. Now it's your turn!" },
           { say: "Any tips for flying?", answer: "Aim for the middle of the arch. After that, the whole forest is yours!" },
         ]),
-      },
-    },
-  },
-  // Beside the departures board near the start (DEPARTURES), clear of its face and turned to read it: they can say what each flight on it was.
-  {
-    x: DEPARTURES.x + DEPARTURES.halfWidth + 0.9,
-    z: DEPARTURES.z + 1.0,
-    facing: 1.2,
-    size: 1,
-    colour: [0.16, 0.5, 0.5],
-    says: {
-      lines: ["Have you seen the board? Those are Caden's flights."],
-      reach: 5,
-      dialog: {
-        name: "the person reading the departures board",
-        tone: "friendly",
-        prompt: "Every flight on that board is somewhere Caden has worked. Ask me about any!",
-        choices: askAny([
-          { say: "What's flight CG 114?", answer: "Research at Waterloo's Castorini lab: racing AI search engines on 11.4 million passages." },
-          { say: "And PC 100?", answer: "ProCogia. Caden built an AI agent that answers phone calls, and can take 100 at once." },
-          { say: "WS 500?", answer: "Wat Street, the quant finance club. A model that forecasts how jumpy 500 stocks will be." },
-          { say: "PY 003?", answer: "Pyrefly, Meta's Python type checker. Three of Caden's fixes are in it, all in Rust." },
-        ]),
-        goodbye: "Thanks!",
       },
     },
   },
@@ -992,7 +965,7 @@ function standing(x: number, z: number): number | null {
   if (onStone(x, z, 0.35)) return Infinity;
   if (onCenser(x, z, 0.12)) return Infinity;
   if (onCart(x, z, 0.12)) return Infinity;
-  if (onDepartures(x, z, 0.12)) return Infinity;
+  if (onEngraving(x, z, 0.12)) return Infinity;
   if (Math.hypot(x - SIGNPOST.x, z - SIGNPOST.z) < SIGNPOST_FOOT + 0.12) return Infinity;
   let top: number | null = null;
   const reach = (height: number) => {
@@ -1259,7 +1232,7 @@ export function createWalk(offer: () => void = () => {}, around: (x: number, z: 
       stoneSolid(),
       ...censerSolids(),
       ...cartSolids(),
-      solid(DEPARTURES.x - DEPARTURES.halfWidth, PLAZA.y + DEPARTURES.foot, DEPARTURES.z - DEPARTURES.half, DEPARTURES.x + DEPARTURES.halfWidth, PLAZA.y + DEPARTURES.top, DEPARTURES.z + DEPARTURES.half),
+      solid(ENGRAVING.x - ENGRAVING.halfWidth, PLAZA.y, ENGRAVING.z - ENGRAVING.half, ENGRAVING.x + ENGRAVING.halfWidth, PLAZA.y + ENGRAVING.height, ENGRAVING.z + ENGRAVING.half),
     ],
     top(x, z) {
       const [lx, lz] = toLocal(x, z);
