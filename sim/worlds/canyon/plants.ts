@@ -22,6 +22,10 @@ export interface Kind {
   shape: () => THREE.BufferGeometry;
   low: readonly [number, number, number];
   high: readonly [number, number, number];
+  /** The colour of the snow that lies on top of it, if any does. */
+  snow?: readonly [number, number, number];
+  /** The light that comes through it, if it is ice: without it a block in shadow is as dark as a rock. */
+  glow?: readonly [number, number, number];
   casts: boolean;
 }
 
@@ -145,7 +149,9 @@ export class Plants {
     const rock = kind.thing === "boulder";
     const grain = noise3(p.mul(rock ? 1.7 : 3.4)).mul(near);
     const lit = high.mul(0.55).add(tone.mul(0.3)).add(grain.mul(rock ? 0.2 : 0.5)).add(0.08).clamp(0, 1);
-    material.colorNode = mix(vec3(...kind.low), vec3(...kind.high), lit);
+    const bare = mix(vec3(...kind.low), vec3(...kind.high), lit);
+    material.colorNode = kind.snow ? mix(bare, vec3(...kind.snow), smoothstep(0.45, 0.62, normal.y.add(grain.mul(0.25)).add(tone.mul(0.3)).sub(0.15))) : bare;
+    if (kind.glow) material.emissiveNode = vec3(...kind.glow).mul(grain.mul(0.4).add(tone.mul(0.5)).add(0.75));
     // A crown's leaves face every way: its light is broken up by more than its lumps.
     const leaves = rock ? vec3(0) : vec3(noise3(p.mul(5.3)), noise3(p.mul(5.3).add(19.7)), noise3(p.mul(5.3).add(41.3))).mul(near.mul(0.9));
     material.normalNode = transformDirection(normalize(normal.add(leaves)), cameraViewMatrix);

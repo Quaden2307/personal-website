@@ -25,7 +25,8 @@
  * with a soft thump.
  * In the air the plane's engine follows the throttle and the
  * speed, every vehicle has the wind, rising with the airspeed, and rock
- * scrapes or crashes.
+ * scrapes or crashes. Over the glacier the ice creaks and cracks, far off now
+ * and then and close by where some of it is about to fall.
  *
  * A browser lets a page make sound only once the visitor has clicked, tapped
  * or pressed a key on it, so nothing is made until `unlock()` is called from
@@ -52,13 +53,13 @@ interface Voice {
  * speed (m/s); for "paper", a paper plane coming down or striking something, "meow", and "bonk" and "thump", the
  * walker's head and body striking the floor as they fall apart, and "bell", a wind bell's clapper striking it, how
  * loud, 0 to 1; for "crunch" and "munch", a bite of a tanghulu and of a sweet potato, how much is left after it, 0 to
- * 1; for "reel", the kite's line running off its reel or onto it, how long it runs, 0 to 1 (a second and a
+ * 1; for "creak", ice working under its own weight, how loud, 0 to 1; for "reel", the kite's line running off its reel or onto it, how long it runs, 0 to 1 (a second and a
  * half). The others take none.
  */
-export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper" | "light" | "bowl" | "meow" | "purr" | "oof" | "bonk" | "thump" | "find" | "reel" | "tug" | "shutter" | "bell" | "crunch" | "munch" | "paid" | "snatch";
+export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper" | "light" | "bowl" | "meow" | "purr" | "oof" | "bonk" | "thump" | "find" | "reel" | "tug" | "shutter" | "bell" | "crunch" | "munch" | "paid" | "snatch" | "creak";
 
 /** The one-off sounds, for a script to go through. */
-export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper", "light", "bowl", "meow", "purr", "oof", "bonk", "thump", "find", "reel", "tug", "shutter", "bell", "crunch", "munch", "paid", "snatch"];
+export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper", "light", "bowl", "meow", "purr", "oof", "bonk", "thump", "find", "reel", "tug", "shutter", "bell", "crunch", "munch", "paid", "snatch", "creak"];
 
 /** What the steady sounds should be doing, as the walk and the flight say each frame. */
 export interface SoundScene {
@@ -258,6 +259,30 @@ function playFind(voice: Voice): void {
     tone(note, envelope(note, voice.out, last ? 0.035 : 0.025, 0.002, 0.07), "sine", pitch * 2.76, pitch * 2.76, 0, 0.2);
   });
   noiseBand(voice, voice.out, 3800, 1.1, 0.16, 0.01, 0.09, 0.14);
+}
+
+/**
+ * Ice under strain: a groan that slides down and catches, sung through two bands as a great thin sheet would ring it,
+ * then a few cracks, each a sharp tick with a short chirp falling away under it, as cracks sound through ice, where the
+ * high part of a sound arrives first. `strength` 0 to 1. Each is a little different.
+ */
+function playCreak(voice: Voice, strength: number): void {
+  const loud = clamp(strength, 0, 1);
+  if (loud <= 0.01) return;
+  const pitch = 150 * (0.85 + Math.random() * 0.4);
+  const groan = envelope(voice, voice.out, 0.5 * loud, 0.18, 1.5);
+  for (const [band, q] of [[420, 6], [980, 8]]) {
+    const body = filter(voice, groan, "bandpass", band, q);
+    const bow = tone(voice, body, "sawtooth", pitch, pitch * 0.62, 1.1, 1.6);
+    // It catches and slips.
+    for (let i = 1; i <= 5; i++) bow.detune.setValueAtTime((Math.random() - 0.5) * 260, voice.at + i * 0.19);
+  }
+  for (let i = 0; i < 4; i++) {
+    const crack: Voice = { ...voice, at: voice.at + 0.25 + i * 0.17 + Math.random() * 0.14 };
+    const hard = loud * (0.5 + 0.5 * Math.random());
+    noiseBand(crack, voice.out, 3200 + Math.random() * 1600, 1.2, 0.5 * hard, 0.001, 0.05, 0.07);
+    tone(crack, envelope(crack, voice.out, 0.16 * hard, 0.001, 0.22), "sine", 2400, 240, 0.12, 0.26);
+  }
 }
 
 /** The view fading out for boarding: air rushing past, rising and falling away. */
@@ -669,6 +694,7 @@ function play(name: SoundName, voice: Voice, value: number): boolean {
   else if (name === "munch") playMunch(voice, value);
   else if (name === "paid") playPaid(voice);
   else if (name === "snatch") playSnatch(voice);
+  else if (name === "creak") playCreak(voice, value);
   else playCrash(voice, value);
   return true;
 }

@@ -11,9 +11,10 @@
  */
 import * as THREE from "three/webgpu";
 import { attribute, cameraPosition, cos, exp, float, max, mix, positionGeometry, normalGeometry, sin, smoothstep, uniform, uv, varying, vec3 } from "three/tsl";
-import type { Course } from "../core/types";
+import type { Course, WorldModule } from "../core/types";
 import { placeAt, type CourseRun } from "./course";
 import { HazardView } from "./hazardView";
+import { JetView } from "./jetView";
 import { SkimView } from "./skimView";
 import { WindView } from "./windView";
 
@@ -37,7 +38,7 @@ const POP = { grow: 0.45, time: 0.5 } as const;
  */
 const NEXT = [0.04, 1.7, 1.4] as const;
 const PULSE = [0.02, 0.28, 1.5] as const;
-const WAITING = [0.1, 0.42, 0.85] as const;
+const WAITING = { waiting: [0.1, 0.42, 0.85], solid: 0.25 } as const;
 /** A boost and its pulses: a deep gold, as a pale one is lost in the haze. */
 const GOLD = [2.1, 0.95, 0.06] as const;
 const GOLD_PULSE = [1.3, 0.22, 0.01] as const;
@@ -56,6 +57,7 @@ export class CourseView {
   private readonly spot = new THREE.Vector3();
   private readonly hazards: HazardView;
   private readonly winds: WindView;
+  private readonly jets: JetView;
   private readonly skims: SkimView;
   private run: CourseRun | null = null;
   private taken = 0;
@@ -63,7 +65,7 @@ export class CourseView {
   /** The rings have been drawn once, with nothing to see, so that their shaders are ready when a course begins. */
   private warm = false;
 
-  constructor(scene: THREE.Scene, courses: readonly Course[]) {
+  constructor(scene: THREE.Scene, courses: readonly Course[], private readonly rings: NonNullable<WorldModule["rings"]> = WAITING) {
     this.object.name = "course rings";
     const count = Math.max(...courses.map((course) => course.gates.length + (course.boosts?.length ?? 0)));
     this.looks = new Float32Array(count);
@@ -103,7 +105,7 @@ export class CourseView {
     // Three pulses run round it, only on the next ring.
     const round = uv().x.mul(3).sub(this.clock.mul(0.55)).fract();
     const pulse = smoothstep(0.5, 0.82, round).mul(smoothstep(0.82, 1, round).oneMinus()).mul(smoothstep(0.7, 1, look));
-    const light = mix(mix(vec3(...WAITING), vec3(...NEXT), smoothstep(LOOKS[1], 1, look)), vec3(...GOLD), gold);
+    const light = mix(mix(vec3(...rings.waiting), vec3(...NEXT), smoothstep(LOOKS[1], 1, look)), vec3(...GOLD), gold);
     band.colorNode = mix(light, mix(vec3(...PULSE), vec3(...GOLD_PULSE), gold), pulse);
     band.opacityNode = solid;
     this.bands = new THREE.Mesh(instanced(new THREE.TorusGeometry(1, 1, 8, 72)), band);
@@ -133,6 +135,7 @@ export class CourseView {
     scene.add(this.object);
     this.hazards = new HazardView(scene, courses);
     this.winds = new WindView(scene, courses);
+    this.jets = new JetView(scene, courses);
     this.skims = new SkimView(scene, courses);
   }
 
@@ -143,6 +146,7 @@ export class CourseView {
   update(run: CourseRun | null, time: number, clock = 0): void {
     this.hazards.update(run?.course ?? null, clock);
     this.winds.update(run?.course ?? null, clock);
+    this.jets.update(run?.course ?? null, clock);
     this.skims.update(run?.course ?? null, time);
     if (!run) {
       this.run = null;
@@ -185,7 +189,7 @@ export class CourseView {
       places[i * 4 + 3] = gone >= 1 ? 0 : gate.radius * (1 + POP.grow * gone);
       states[i * 4] = gate.heading;
       states[i * 4 + 1] = look;
-      states[i * 4 + 2] = gone >= 1 ? 0 : Math.min(1, 0.25 + look) * (1 - gone);
+      states[i * 4 + 2] = gone >= 1 ? 0 : Math.min(1, this.rings.solid + look) * (1 - gone);
       states[i * 4 + 3] = boost < 0 ? 0 : 1;
     }
     this.places.needsUpdate = true;
@@ -195,6 +199,7 @@ export class CourseView {
   dispose(): void {
     this.hazards.dispose();
     this.winds.dispose();
+    this.jets.dispose();
     this.skims.dispose();
     this.object.removeFromParent();
     for (const mesh of [this.bands, this.halos]) {

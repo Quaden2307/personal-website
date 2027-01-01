@@ -44,6 +44,38 @@ export function toTriangle(px, py, pz, t, o) {
   return q(vb * s, vc * s);
 }
 
+/** Tells of a sample whether it is within what the triangles close in, by what stands straight over it. Each upright line is looked along once, when it is first asked about. */
+function drawnOver(triangles, ox, oz, half, n, oy) {
+  const lines = new Map();
+  let rows = null;
+  return (i, j, k) => {
+    // The triangles by the rows they reach.
+    if (!rows) {
+      rows = Array.from({ length: n }, () => []);
+      for (let t = 0; t < triangles.length; t += 9) {
+        const [a, b, c] = [triangles[t + 2], triangles[t + 5], triangles[t + 8]];
+        for (let r = Math.max(0, Math.floor((Math.min(a, b, c) - oz) / half)); r <= Math.min(n - 1, Math.ceil((Math.max(a, b, c) - oz) / half)); r++) rows[r].push(t);
+      }
+    }
+    let line = lines.get(k * n + i);
+    if (!line) {
+      lines.set(k * n + i, (line = []));
+      // A little aside, so as to meet no edge.
+      const [x, z] = [ox + i * half + 0.013, oz + k * half + 0.017];
+      for (const t of rows[k]) {
+        const [ax, az, bx, bz, cx, cz] = [triangles[t] - x, triangles[t + 2] - z, triangles[t + 3] - x, triangles[t + 5] - z, triangles[t + 6] - x, triangles[t + 8] - z];
+        const [u, v, w] = [bz * cx - bx * cz, cz * ax - cx * az, az * bx - ax * bz];
+        if (!((u > 0 && v > 0 && w > 0) || (u < 0 && v < 0 && w < 0))) continue;
+        line.push((u * triangles[t + 1] + v * triangles[t + 4] + w * triangles[t + 7]) / (u + v + w), Math.sign(u));
+      }
+    }
+    const y = oy + j * half;
+    let depth = 0;
+    for (let c = 0; c < line.length; c += 2) if (line[c] > y) depth += line[c + 1];
+    return depth > 0;
+  };
+}
+
 /** The bricks of one block: [key, 729 bytes] for each that has the surface near, [key, one byte] for each all air or all rock. */
 export function bakeBlock(canyon, bx, bz, triangles, things) {
   const { step, cells, up } = GRID;
@@ -88,6 +120,8 @@ export function bakeBlock(canyon, bx, bz, triangles, things) {
         }
     }
   }
+  /** Whether a sample is within what is drawn: as many of its surfaces are left going up from there as are entered, and one more. */
+  const under = drawnOver(triangles, ox, oz, half, n, oy);
   // What is hard, where that is more than the rock drawn square by square (lava, say).
   const solid = canyon.solid ?? canyon.at;
   for (let k = 0; k < n; k++)
@@ -97,7 +131,10 @@ export function bakeBlock(canyon, bx, bz, triangles, things) {
         const even = !((i | j | k) & 1);
         if (d[m] === 1e6 && !even) continue;
         const value = d[m] === 1e6 ? FAR + SAFE : Math.sqrt(d[m]);
-        d[m] = (solid(c, oy + j * half) < 0 ? -value : value) - SAFE;
+        const air = solid(c, oy + j * half);
+        // Much nearer to the open by the shape than to anything drawn: a blade of rock too thin for the drawing, perhaps.
+        const rock = air < 0 && !(canyon.drop && value > 3 && air > -0.5 * value && !under(i, j, k));
+        d[m] = (rock ? -value : value) - SAFE;
       }
     }
   // The samples kept, lowered where a straight line between them would pass above the truth.

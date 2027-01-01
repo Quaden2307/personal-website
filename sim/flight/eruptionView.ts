@@ -13,7 +13,7 @@ export const MOUND = [[2.1, -1.1], [1.75, -0.42], [1.45, -0.1], [1.12, 0.08], [0
  * fades out where those turn away from the eye: what it has turned through (the cosine) is less than `faint`, and up to
  * `torn` more or less as the streaks have it. What is less than `cut` solid is not drawn.
  */
-const EDGE = { swell: 0.14, sides: 32, faint: [0.02, 0.2], torn: 0.06, cut: 0.3 } as const;
+export const EDGE = { swell: 0.14, sides: 32, faint: [0.02, 0.2], torn: 0.06, cut: 0.3 } as const;
 /** The least and the most a column is drawn out from its middle, as shares of the radius it is felt at, seen from any side. */
 export const drawnWidth = () => {
   // Where the fade comes to `cut`, by halves; and the streaks at their worst.
@@ -40,7 +40,7 @@ const glowing = (heat: FloatNode) => {
 };
 
 /** `count` squares in one geometry, each with four numbers of its own from 0 to 1: the first its place among them, the others scattered. One instance of it is one vent's. */
-function squares(count: number): THREE.InstancedBufferGeometry {
+export function squares(count: number): THREE.InstancedBufferGeometry {
   const corner: number[] = [];
   const own: number[] = [];
   const index: number[] = [];
@@ -60,7 +60,7 @@ function squares(count: number): THREE.InstancedBufferGeometry {
 }
 
 /** `shape` as one instance for each vent. */
-function perVent(shape: THREE.BufferGeometry): THREE.InstancedBufferGeometry {
+export function perVent(shape: THREE.BufferGeometry): THREE.InstancedBufferGeometry {
   const geometry = new THREE.InstancedBufferGeometry();
   geometry.setIndex(shape.index);
   for (const name of ["position", "normal", "uv"]) geometry.setAttribute(name, shape.getAttribute(name));
@@ -223,4 +223,4 @@ export function createEruptions(courses: readonly Course[], clock: THREE.Uniform
 }
 
 /** Where on its square a point is, -1 to 1 either way. */
-const uv0 = Fn(() => positionGeometry.xy.toVarying());
+export const uv0 = Fn(() => positionGeometry.xy.toVarying());

@@ -19,8 +19,8 @@ export function toward({ azimuth, elevation }) {
 const LOW = -14;
 const HIGH = 700;
 
-/** Samples the shape over a square of land and meshes it. Neighbouring squares meet exactly. */
-export function meshSquare(canyon, { x, z, size }, h, hy) {
+/** Samples the shape over a square of land, a row of samples to spare before it: how many across and up, and the values, by height within x within z. */
+function sample(canyon, { x, z, size }, h, hy) {
   const n = Math.round(size / h) + 2;
   const ny = Math.ceil((HIGH - LOW) / hy) + 1;
   const values = new Float32Array(n * ny * n);
@@ -40,6 +40,51 @@ export function meshSquare(canyon, { x, z, size }, h, hy) {
       line[0] = -1;
       for (let j = 0; j < ny; j++) values[k * n * ny + j * n + i] = line[j];
     }
+  return { n, ny, values };
+}
+
+/** Of a square's samples in the rock, those of pieces that do not reach the ground within it, piece by piece, each sample as its place in the whole lattice (LATTICE). */
+export function afloat(canyon, square, h, hy) {
+  const { n, ny, values } = sample(canyon, square, h, hy);
+  const met = new Uint8Array(values.length);
+  const steps = [1, -1, n, -n, n * ny, -n * ny];
+  const list = new Int32Array(values.length);
+  /** Everything joined to a sample, marked as met. */
+  const piece = (from) => {
+    let count = 1;
+    list[0] = from;
+    met[from] = 1;
+    for (let at = 0; at < count; at++) {
+      const v = list[at];
+      const i = v % n, j = Math.floor(v / n) % ny, k = Math.floor(v / (n * ny));
+      const inside = [i < n - 1, i > 0, j < ny - 1, j > 0, k < n - 1, k > 0];
+      for (let s = 0; s < 6; s++) {
+        const to = v + steps[s];
+        if (!inside[s] || met[to] || values[to] >= 0) continue;
+        met[to] = 1;
+        list[count++] = to;
+      }
+    }
+    return list.subarray(0, count);
+  };
+  // The lowest samples are all rock.
+  piece(0);
+  const [i0, k0] = [Math.round(square.x / h) - 1, Math.round(square.z / h) - 1];
+  const pieces = [];
+  for (let v = 0; v < values.length; v++) {
+    if (met[v] || values[v] >= 0) continue;
+    pieces.push(Array.from(piece(v), (at) => LATTICE.key(i0 + (at % n), Math.floor(at / n) % ny, k0 + Math.floor(at / (n * ny)))));
+  }
+  return pieces;
+}
+
+/** One number for a place in the lattice the land flown over is sampled on, counted from the middle and from LOW up. */
+export const LATTICE = { low: LOW, key: (i, j, k) => ((k + 2048) * 4096 + i + 2048) * 1024 + j };
+
+/** Meshes a square of land. Neighbouring squares meet exactly. */
+export function meshSquare(canyon, square, h, hy) {
+  const { n, ny, values } = sample(canyon, square, h, hy);
+  const { x, z } = square;
   const { positions, indices } = surfaceNets({ values, dims: [n, ny, n], origin: [0, 0, 0], h: 1 });
   for (let v = 0; v < positions.length; v += 3) {
     positions[v] = x + (positions[v] - 1) * h;
@@ -161,7 +206,9 @@ export function light(canyon, mesh, land) {
     let sky = 0;
     let bounce = 0;
     let most = 0;
-    for (let a = 0; a < AROUND; a++) {
+    // Where a roof ends the sky comes in at one step. A world may have it eased over some metres along the surface (soft).
+    const level = Math.hypot(nx, nz) || 1;
+    for (const along of canyon.soft ?? [0]) for (let a = 0; a < AROUND; a++) {
       const angle = ((a + 0.5) / AROUND) * 2 * Math.PI;
       const dx = Math.cos(angle);
       const dz = Math.sin(angle);
@@ -169,8 +216,8 @@ export function light(canyon, mesh, land) {
       let lit = 0;
       const faces = dx * nx + dz * nz;
       for (const out of OUT) {
-        const px = x + nx * 2 + dx * out;
-        const pz = z + nz * 2 + dz * out;
+        const px = x + nx * 2 + dx * out - (nz / level) * along;
+        const pz = z + nz * 2 + dz * out + (nx / level) * along;
         const rise = (land.height(px, pz) - y - 1) / out;
         if (rise > horizon) {
           // What comes into view here stands over what was in view before: does the sun reach it?

@@ -16,7 +16,7 @@ import styles from "./Courses.module.css";
 const LEVELS = { 1: "Easy", 2: "Medium", 3: "Hard" } as const;
 const MEDALS = { gold: "Gold", silver: "Silver", bronze: "Bronze" } as const satisfies Record<Medal, string>;
 /** What a pilot put back at a gate ran into. */
-const STRUCK = { rock: "the rock", lantern: "a lantern", kite: "a kite", condor: "a condor", eruption: "an eruption", waterspout: "a waterspout", sea: "the sea" } as const;
+const STRUCK = { rock: "the rock", lantern: "a lantern", kite: "a kite", condor: "a condor", eruption: "an eruption", icefall: "falling ice", waterspout: "a waterspout", sea: "the sea" } as const;
 /** How long after the last gate the flight goes on before the card that says how it went (s). */
 export const SAVOUR = 0.9;
 /** How long the flight has gone on before the hint that there are courses, once the key hints have gone, and how long it stays (ms). */

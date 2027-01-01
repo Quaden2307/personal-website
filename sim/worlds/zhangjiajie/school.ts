@@ -100,7 +100,7 @@ export const SCHOOL: readonly Lesson[] = [
           touch: "Small rings and a tight right turn come next. Hold the Slower button to slow down.",
           pad: "Small rings and a tight right turn come next. Hold [L2] to slow down.",
         },
-        done: ({ speed }) => speed <= 44,
+        done: ({ speed }) => speed <= 40,
         past: 4,
       },
       {

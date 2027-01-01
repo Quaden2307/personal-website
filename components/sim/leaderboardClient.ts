@@ -4,7 +4,7 @@ import { keep as write, kept as read } from "@/sim/core/kept";
 import type { Course } from "@/sim/core/types";
 import { bestKey, loadBest, type CourseBest, type CourseResult } from "@/sim/flight/course";
 import { vehicles } from "@/sim/flight/profile";
-import { isDaily, openDailies } from "@/sim/worlds/daily";
+import { dailyAt, isDaily, openDailies } from "@/sim/worlds/daily";
 import { LEVELS } from "@/sim/worlds/levels";
 import { sendGhost } from "./ghosts";
 
@@ -144,13 +144,17 @@ export function syncClock(): Promise<boolean> {
   }));
 }
 
+/** The date in a challenge's id, and the date by the server's clock. */
+const dayOf = (courseId: string) => courseId.split("/")[1];
+const serverDay = () => dailyAt(serverTime()).day;
+
 /** Sends a challenge's time that could not be sent before, while its day still takes it, and forgets those of days gone by: by the server's clock, and without that not at all. */
 export async function settleDailies(): Promise<void> {
   if (!(await syncClock())) return;
   const open = openDailies(serverTime()).map(({ course }) => course);
   await sendWaiting(open);
   try {
-    for (const key of Object.keys(window.localStorage)) if (key.startsWith("fly:pending:daily/") && !open.some(({ id }) => key.includes(id))) window.localStorage.removeItem(key);
+    for (const key of Object.keys(window.localStorage)) if (key.startsWith("fly:pending:daily/") && dayOf(key) < serverDay() && !open.some(({ id }) => key.includes(id))) window.localStorage.removeItem(key);
   } catch {
     // Storage is switched off: nothing was kept there.
   }
@@ -197,8 +201,11 @@ async function send(course: Course, vehicle: string): Promise<Posted> {
       body: JSON.stringify({ courseId: course.id, vehicle, ...run }),
       keepalive: true,
     });
-    // Too many at once, or the server in trouble: another time. Anything else it says no to, it always will.
-    if (response.status === 400) posted = "refused";
+    // Too many at once, or the server in trouble: another time. Anything else it says no to, it always will, unless it is a challenge of a day still to come, begun by a clock set wrong here: its board will open.
+    if (response.status === 400) {
+      if (isDaily(course.id) && dayOf(course.id) > serverDay()) return "later";
+      posted = "refused";
+    }
     else if (!response.ok) return "later";
     else {
       posted = (await response.json()) as Exclude<Posted, string>;

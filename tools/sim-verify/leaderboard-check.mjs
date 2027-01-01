@@ -176,6 +176,9 @@ await check("Every course has a board in every vehicle: the quickest runs flown 
     "low-water": [61.42, 103.73, 73.02],
     "wreck-and-cave": [69.98, 115.49, 81.61],
     "into-the-storm": [90.81, 152.01, 107.66],
+    "black-ice": [60.34, 97.69, 70.58],
+    "jet-stream": [76.55, 120.5, 87.27],
+    "under-the-seracs": [86.5, 129.78, 94.84],
   };
   let taken = 0;
   let least = Infinity;
@@ -538,7 +541,7 @@ await check("Posts are limited for each pilot, for each address on Vercel and fo
 });
 
 await check("A run in a later level goes up on that course's own board, and nowhere on Zhangjiajie's", async () => {
-  for (const courseId of ["canyon/river-run", "volcano/black-coast", "ocean/low-water"]) {
+  for (const courseId of ["canyon/river-run", "volcano/black-coast", "ocean/low-water", "glacier/black-ice"]) {
     const site = server();
     const run = COURSES.find(({ id }) => id === courseId);
     const { status, body } = await site.post(runOf(randomUUID(), "Ada", 70_000, { courseId, splitsMs: splitsFor(70_000, run.gates.length) }));
@@ -548,7 +551,7 @@ await check("A run in a later level goes up on that course's own board, and nowh
     assert.deepEqual(there.map(({ name, timeMs }) => [name, timeMs]), [["Ada", 70_000]]);
     assert.equal((await site.get(board)).body.rows.length, 0, "it is on Valley Loop's board too");
   }
-  return "first of one on River Run, on Black Coast and on Low Water";
+  return "first of one on River Run, on Black Coast, on Low Water and on Black Ice";
 });
 
 await check("The day's challenge has a board of its own for its day: only that course, with that twist, in that vehicle, on that day, and for a few minutes after midnight", async () => {
@@ -677,6 +680,86 @@ await check("The page goes by the server's day: a challenge's time that waits is
   return "sent at 00:09 with the clock 2 minutes fast and 3 days off either way; kept with the server out of reach; given up at 00:11";
 });
 
+await check("A challenge begun a day early by a clock set wrong, with the server out of reach, waits for its day and goes up on it", async () => {
+  const MINUTE = 60_000;
+  const midnight = Date.UTC(2027, 0, 2);
+  const site = server();
+  site.clock.now = midnight - 30 * MINUTE;
+  const { course } = dailyAt(midnight);
+  const key = `fly:pending:${course.id}:${course.vehicle}`;
+  const waits = (storage) => (storage[key] ?? "null") !== "null";
+  await visit(site, { off: 60 * MINUTE }, async (client, storage) => {
+    const posted = await client.postRun(course, { courseId: course.id, vehicle: course.vehicle, timeMs: 200_000, splitsMs: splitsFor(200_000, course.gates.length) });
+    assert.deepEqual([posted, waits(storage)], ["later", true], "tomorrow's run was given up as refused");
+    await client.settleDailies();
+    assert.ok(waits(storage), "tomorrow's run was forgotten with those of days gone by");
+    site.clock.now = midnight + MINUTE;
+    await client.settleDailies();
+    assert.ok(!waits(storage), "its day has come, and it waits still");
+    assert.equal((await site.get({ course: course.id, vehicle: course.vehicle })).body.rows?.length, 1, "it is not on the board");
+    // One of a day gone by is refused for good.
+    site.clock.now = midnight + 2 * 86_400_000;
+    assert.equal(await client.postRun(course, { courseId: course.id, vehicle: course.vehicle, timeMs: 190_000, splitsMs: splitsFor(190_000, course.gates.length) }), "refused");
+    assert.ok(!waits(storage), "a run for a board that has closed waits");
+  });
+  return "kept at 23:30 the day before, sent at 00:01, and refused once its day is past";
+});
+
+await check("A challenge's time the board will never take is refused on its day, not kept: the day before's, waiting for its last minutes, still goes up", async () => {
+  const MINUTE = 60_000;
+  const midnight = Date.UTC(2027, 0, 2);
+  const site = server();
+  const [yesterday, today] = [dailyAt(midnight - 1).course, dailyAt(midnight).course];
+  const runFor = (course, timeMs) => ({ courseId: course.id, vehicle: course.vehicle, timeMs, splitsMs: splitsFor(timeMs, course.gates.length) });
+  const waits = (storage, course) => (storage[`fly:pending:${course.id}:${course.vehicle}`] ?? "null") !== "null";
+  site.clock.now = midnight + 2 * MINUTE;
+  await visit(site, {}, async (client, storage) => {
+    // Too long for any board.
+    assert.equal(await client.postRun(today, runFor(today, 700_000)), "refused", "the page says the leaderboard is out of reach");
+    assert.ok(!waits(storage, today), "it is kept, to be refused on every visit");
+  });
+  // One kept by the page as it was before: it is sent first, and must not hold up the other.
+  const pilotId = randomUUID();
+  const pending = (course, timeMs) => ({ [`fly:pending:${course.id}:${course.vehicle}`]: JSON.stringify({ ...runFor(course, timeMs), pilotId, name: "Ada" }) });
+  await visit(site, { kept: { ...pending(today, 700_000), ...pending(yesterday, 200_000) } }, async (client, storage) => {
+    await client.settleDailies();
+    assert.deepEqual([waits(storage, today), waits(storage, yesterday)], [false, false], "one of them waits still");
+  });
+  assert.equal((await site.get({ course: yesterday.id, vehicle: yesterday.vehicle })).body.rows?.length, 1, "yesterday's is not on its board");
+  return "700 s refused at 00:02, and yesterday's 200 s taken after it";
+});
+
+await check("What storage would not take is kept for the visit until another tab saves there: then that holds, but of two runs the faster", async () => {
+  const had = globalThis.window;
+  const disk = new Map();
+  let full = false;
+  globalThis.window = { localStorage: { getItem: (key) => disk.get(key) ?? null, setItem: (key, text) => { if (full) throw new Error("full"); disk.set(key, text); } } };
+  try {
+    const { keep, kept } = await load("sim/core/kept.ts", "?check");
+    const run = (timeMs) => JSON.stringify({ timeMs, splitsMs: [0, timeMs] });
+    keep("best", run(60_000));
+    full = true;
+    assert.equal(keep("best", run(55_000)), false);
+    assert.equal(kept("best"), run(55_000), "the storage's older run came back");
+    disk.set("best", run(58_000));
+    assert.equal(kept("best"), run(55_000), "a slower run from another tab won");
+    disk.set("best", run(50_000));
+    assert.equal(kept("best"), run(50_000), "a slower run held here hides a faster one on disk");
+    // What is no run: the newer, and what was sent stays sent until something else is there.
+    keep("best", "null");
+    assert.equal(kept("best"), "null");
+    disk.set("best", run(70_000));
+    assert.equal(kept("best"), run(70_000));
+    keep("name", "Ada");
+    assert.equal(kept("name"), "Ada");
+    disk.set("name", "Bea");
+    assert.equal(kept("name"), "Bea", "an old name hides what another tab saved");
+  } finally {
+    globalThis.window = had;
+  }
+  return "a best, one sent, and a name";
+});
+
 await check("The pilot's place on the day's board counts among their places until that board closes", async () => {
   const site = server();
   const noon = Date.UTC(2027, 0, 1, 12);
@@ -695,7 +778,7 @@ await check("The pilot's place on the day's board counts among their places unti
 });
 
 await check("A level opens with its medals: one counts for each course in each vehicle, whatever the metal; other levels' medals, slow runs and spoiled ones count for nothing", () => {
-  const [first, canyon, volcano, ocean] = ["zhangjiajie", "canyon", "volcano", "ocean"].map((id) => LEVELS.find((level) => level.id === id));
+  const [first, canyon, volcano, ocean, glacier] = ["zhangjiajie", "canyon", "volcano", "ocean", "glacier"].map((id) => LEVELS.find((level) => level.id === id));
   assert.equal(new Set(COURSES.map(({ id }) => id)).size, COURSES.length, "two courses have one id");
   for (const level of LEVELS) {
     assert.ok(level.courses.every(({ id }) => id.startsWith(`${level.id}/`)), `a course of ${level.name} has another level's id`);
@@ -727,6 +810,9 @@ await check("A level opens with its medals: one counts for each course in each v
   assert.deepEqual([lockOf(ocean, look)?.more, lockOf(ocean, look)?.from.id], [3, "volcano"]);
   for (const vehicle of ["plane", "carpet", "dragon"]) keep(volcano.courses[1], vehicle, medalTimes(volcano.courses[1], vehicles[vehicle].boostSpeed).bronze);
   assert.equal(lockOf(ocean, look), null, "three medals on the volcano do not open the ocean");
+  assert.deepEqual([lockOf(glacier, look)?.more, lockOf(glacier, look)?.from.id], [3, "ocean"]);
+  for (const vehicle of ["plane", "carpet", "dragon"]) keep(ocean.courses[2], vehicle, medalTimes(ocean.courses[2], vehicles[vehicle].boostSpeed).bronze);
+  assert.equal(lockOf(glacier, look), null, "three medals on the ocean do not open the glacier");
   return "each locked at 0, 1 and 2 medals in the level before it, open at 3";
 });
 

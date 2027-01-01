@@ -1,5 +1,5 @@
 import { parentPort, workerData } from "node:worker_threads";
-import { light, meshSquare, scatter, skirt, thin } from "./mesh.mjs";
+import { afloat, light, meshSquare, scatter, skirt, thin } from "./mesh.mjs";
 import { createLand, MAPS } from "./land.mjs";
 import { bakeBlock } from "./distance.mjs";
 
@@ -7,6 +7,8 @@ import { bakeBlock } from "./distance.mjs";
 const canyon = (await import(workerData.shape)).createShape(workerData.seed);
 let land;
 const jobs = {
+  afloat: ({ square, h, hy }) => afloat(canyon, square, h, hy),
+  drop: ({ keys }) => canyon.drop(keys),
   rows({ map, from, to }) {
     const { half, count } = MAPS[map];
     const out = new Float32Array((to - from) * count);

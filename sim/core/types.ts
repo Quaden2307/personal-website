@@ -172,6 +172,10 @@ export interface WorldModule {
   readonly courses?: readonly Course[];
   /** How much of the breeze is heard in the air here (SoundScene.breeze), 0 to 1: left out, none. */
   readonly breeze?: number;
+  /** About how often ice is heard creaking far off in the air here (s): left out, never. */
+  readonly creaks?: number;
+  /** How the rings after the next one are drawn, for a world whose own colours they would be lost in: their colour (linear RGB) and the least of them that is solid, 0 to 1. Left out, as everywhere else: CourseView. */
+  readonly rings?: { readonly waiting: readonly [number, number, number]; readonly solid: number };
   /** How high the sea stands as the flight feels it (m), for a world where a crash into it should be told as one. */
   readonly sea?: number;
   /** How much of the sun the sky lets through over a place on the map, 0 to 1, for a world with cloud over part of it: what is flown is lit by it. Left out, all of it everywhere. */
@@ -236,6 +240,8 @@ export interface CourseWind {
   readonly heading: number;
   readonly size: Vec3Tuple;
   readonly velocity: Vec3Tuple;
+  /** A jet stream: a long river of air high up that blows the way it is turned, and so along the way it is flown, or against it. It is drawn as one (sim/flight/jetView.ts) and is a wind like any other. */
+  readonly jet?: true;
 }
 
 /**
@@ -288,6 +294,20 @@ export interface CourseEruption extends HazardBase {
 }
 
 /**
+ * Ice that breaks off a wall on the course's clock, round and round as an eruption does: quiet, then a warning, the
+ * cracks over it lit and powder trickling down, then a fall of blocks from `height` metres over the place it comes down
+ * on (`position`). What ends the attempt is the fall where it is: its front goes down, and its tail after it
+ * (`icefallAt` in sim/flight/course.ts). Its heading is toward the wall behind it, which the land's bake hangs the lip on.
+ */
+export interface CourseIcefall extends HazardBase {
+  readonly kind: "icefall";
+  readonly motion?: undefined;
+  readonly height: number;
+  /** As an eruption's. `standing` is from when the first of it lets go until the last has come down. */
+  readonly cycle: CourseEruption["cycle"];
+}
+
+/**
  * A waterspout: a column of cloud and spray from the water (`position`) up into the cloud `height` metres over it, which
  * wanders round a circle or an ellipse that lies level, as a condor does. `radius` is how wide it is in its middle
  * reaches; how it leans and how wide it is at each height is told by `spoutAt` in sim/flight/course.ts.
@@ -298,8 +318,8 @@ export interface CourseWaterspout extends HazardBase {
   readonly height: number;
 }
 
-/** Something in the air that ends the attempt as rock does, felt as a ball of `radius` metres (an eruption and a waterspout as upright columns): as big as it is drawn. */
-export type CourseHazard = CourseLantern | CourseKite | CourseCondor | CourseEruption | CourseWaterspout;
+/** Something in the air that ends the attempt as rock does, felt as a ball of `radius` metres (an eruption, an icefall and a waterspout as upright columns): as big as it is drawn. */
+export type CourseHazard = CourseLantern | CourseKite | CourseCondor | CourseEruption | CourseIcefall | CourseWaterspout;
 
 /** A course of rings taken in order against the clock, which starts at the first and stops at the last. */
 export interface RingCourse extends CourseBase {

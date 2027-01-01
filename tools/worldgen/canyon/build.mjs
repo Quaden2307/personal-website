@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Bakes a world's scenery, the canyon's, the volcano's or the ocean's, into public/sim/<world>/: scenery.bin (the land, square by square in a
+// Bakes a world's scenery, the canyon's, the volcano's, the ocean's or the glacier's, into public/sim/<world>/: scenery.bin (the land, square by square in a
 // few levels of detail, its plants and boulders, and a map of its heights) and collision.bin (distances to it). Both are gzipped;
 // sim/worlds/canyon/data.ts reads them. check.mjs checks the collision data afterwards.
 //
@@ -32,7 +32,7 @@ const { values: args } = parseArgs({
   },
 });
 /** Where each world's shape is told. */
-const SHAPES = { canyon: "./shape.mjs", volcano: "../volcano/shape.mjs", ocean: "../ocean/shape.mjs" };
+const SHAPES = { canyon: "./shape.mjs", volcano: "../volcano/shape.mjs", ocean: "../ocean/shape.mjs", glacier: "../glacier/shape.mjs" };
 if (!SHAPES[args.world]) throw new Error(`No world "${args.world}": there are ${Object.keys(SHAPES).join(", ")}.`);
 const shape = new URL(SHAPES[args.world], import.meta.url).href;
 const folder = args.out ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../public/sim", args.world);
@@ -69,6 +69,43 @@ async function all(kind, list) {
   return results;
 }
 
+const coarse = args.draft ? 2 : 1;
+const world = (await import(shape)).createShape(seed);
+
+// --- What hangs on nothing -----------------------------------------------------------------------
+// Beds that jut out leave pieces of rock in the air over a crest. A world that can drop them (drop) does so before
+// anything is made of its shape, so that the drawing, the light and the flight never have them.
+if (world.drop) {
+  const { h, hy } = world.fine;
+  const list = [];
+  for (let z = -2400; z < 2400; z += 400) for (let x = -2400; x < 2400; x += 400) list.push({ square: { x, z, size: 400 }, h, hy });
+  const found = await all("afloat", list);
+  // Squares share the samples along their edges: a piece that is part of the ground in the next square stays, and so does what it holds up.
+  const across = Math.round(400 / h);
+  const loose = new Map();
+  found.forEach((pieces, n) => pieces.forEach((keys) => keys.forEach((key) => loose.set(key, (loose.get(key) ?? 0) + 1))));
+  /** In how many squares a sample is: those at an edge and the row to spare are in two, or four. */
+  const shares = (key) => {
+    const i = (Math.floor(key / 1024) % 4096) - 2048, k = Math.floor(key / 4194304) - 2048;
+    const own = (v) => 1 + (((v % across) + across) % across === 0 || (((v + 1) % across) + across) % across === 0 ? 1 : 0);
+    const edge = 2400 / h;
+    const inner = (v) => (v <= -edge || v >= edge - 1 ? 1 : own(v));
+    return inner(i) * inner(k);
+  };
+  let pieces = found.flat();
+  for (let was = -1; was !== pieces.length; ) {
+    was = pieces.length;
+    pieces = pieces.filter((keys) => {
+      const held = keys.some((key) => loose.get(key) < shares(key));
+      if (held) keys.forEach((key) => loose.set(key, loose.get(key) - 1));
+      return !held;
+    });
+  }
+  const keys = [...new Set(pieces.flat())];
+  await Promise.all(workers.map((worker) => ask(worker, "drop", { keys })));
+  say(`${pieces.length} pieces that hung on nothing dropped (${keys.length} samples)`);
+}
+
 // --- The heights ---------------------------------------------------------------------------------
 const heights = [];
 for (const [map, { count }] of MAPS.entries()) {
@@ -81,14 +118,13 @@ for (const [map, { count }] of MAPS.entries()) {
 await Promise.all(workers.map((worker) => ask(worker, "land", { heights })));
 say("heights");
 
-const world = (await import(shape)).createShape(seed);
-
 // --- The land: fine where it is flown over, coarser past the edge, coarse to the horizon -----------
-const coarse = args.draft ? 2 : 1;
+/** How near the drawing keeps to the land past the edge and to the horizon, metres: a world of many peaks keeps less near. */
+const further = world.further ?? [[2.6, 9], [7]];
 const ZONES = [
   { size: 400, half: 2400, inner: 0, h: 4 * coarse, hy: 2.6 * coarse, errors: [0.9 * coarse, 2.4, 7], ...(coarse === 1 ? world.fine : {}), hang: [5, 9, 20], plants: true },
-  { size: 800, half: 4800, inner: 2400, h: 11.1111, hy: 5.5, errors: [2.6, 9], hang: [18, 36], plants: false },
-  { size: 2400, half: 12000, inner: 4800, h: 32, hy: 11, errors: [7], hang: [60], plants: false },
+  { size: 800, half: 4800, inner: 2400, h: 11.1111, hy: 5.5, errors: further[0], hang: [18, 36], plants: false },
+  { size: 2400, half: 12000, inner: 4800, h: 32, hy: 11, errors: further[1], hang: [60], plants: false },
 ];
 const squares = [];
 for (const [zone, { size, half, inner, ...rest }] of ZONES.entries())

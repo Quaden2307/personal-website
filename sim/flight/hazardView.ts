@@ -4,10 +4,10 @@
  * swallow kites as big, painted as the walker's own is (sim/walk/kiteView.ts), each on a line to the ground with two
  * red streamers from its tail. Each fills the ball it is felt as: a lantern from rim to crown, a kite from wing tip
  * to wing tip. And condors, where a world has them, wheeling on the rising air (condor.ts), and vents that erupt
- * (eruptionView.ts), and waterspouts (spoutView.ts).
+ * (eruptionView.ts), ice that falls off a wall (icefallView.ts), and waterspouts (spoutView.ts).
  *
  * Four draws on a course with hazards, however many there are: the lanterns, their glow, the kites, and every line
- * and streamer. In a world with condors one more, in one with eruptions four, in one with waterspouts two. None on any other course.
+ * and streamer. In a world with condors one more, in one with eruptions four, in one with icefalls four, in one with waterspouts two. None on any other course.
  */
 import * as THREE from "three/webgpu";
 import { attribute, cameraPosition, cross, float, frontFacing, mix, normalize, positionGeometry, sin, smoothstep, texture, uniform, uv, varying, vec3 } from "three/tsl";
@@ -16,6 +16,7 @@ import { PICTURE, SHEET, SILK_GLOW, createSheet, paintSwallow } from "../walk/ki
 import { createCondors } from "./condor";
 import { placeAt } from "./course";
 import { createEruptions } from "./eruptionView";
+import { createIcefalls } from "./icefallView";
 import { createSpouts } from "./spoutView";
 
 /** A lantern's outline from its mouth to its crown: how far out and how high, as shares of its radius. */
@@ -48,6 +49,7 @@ export class HazardView {
   /** Null in a world without any. */
   private readonly condors: THREE.InstancedMesh | null;
   private readonly eruptions: ReturnType<typeof createEruptions> | null;
+  private readonly icefalls: ReturnType<typeof createIcefalls> | null;
   private readonly spouts: ReturnType<typeof createSpouts> | null;
   /** Per glow: its middle and size. Per ribbon: where it begins and how wide it is, where it ends and how far it sags (or, below 0, ripples). */
   private readonly places: THREE.InstancedBufferAttribute;
@@ -151,6 +153,8 @@ export class HazardView {
     this.condors = has("condor") ? createCondors(most("condor")) : null;
     this.eruptions = has("eruption") ? createEruptions(courses, this.clock) : null;
     if (this.eruptions) this.object.add(this.eruptions.group);
+    this.icefalls = has("icefall") ? createIcefalls(most("icefall"), this.clock) : null;
+    if (this.icefalls) this.object.add(this.icefalls.group);
     this.spouts = has("waterspout") ? createSpouts(most("waterspout"), this.clock) : null;
 
     for (const mesh of this.meshes()) {
@@ -169,7 +173,7 @@ export class HazardView {
   }
 
   private meshes(): THREE.Mesh[] {
-    return [this.lanterns, this.glows, this.kites, this.ribbons, ...(this.condors ? [this.condors] : []), ...(this.eruptions?.meshes ?? []), ...(this.spouts?.meshes ?? [])];
+    return [this.lanterns, this.glows, this.kites, this.ribbons, ...(this.condors ? [this.condors] : []), ...(this.eruptions?.meshes ?? []), ...(this.icefalls?.meshes ?? []), ...(this.spouts?.meshes ?? [])];
   }
 
   private perInstance(count: number): THREE.InstancedBufferAttribute {
@@ -186,10 +190,15 @@ export class HazardView {
     let kite = 0;
     let condor = 0;
     let eruption = 0;
+    let icefall = 0;
     let spout = 0;
     for (const hazard of hazards) {
       if (hazard.kind === "eruption") {
         this.eruptions?.set(eruption++, hazard, clock);
+        continue;
+      }
+      if (hazard.kind === "icefall") {
+        this.icefalls?.set(icefall++, hazard, clock);
         continue;
       }
       if (hazard.kind === "waterspout") {
@@ -224,6 +233,7 @@ export class HazardView {
       this.condors.instanceMatrix.needsUpdate = true;
     }
     this.eruptions?.show(eruption);
+    this.icefalls?.show(icefall);
     this.spouts?.show(spout);
     (this.glows.geometry as THREE.InstancedBufferGeometry).instanceCount = lantern;
     (this.ribbons.geometry as THREE.InstancedBufferGeometry).instanceCount = kite * RIBBONS;

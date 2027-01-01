@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Checks the collision data of the canyon, of the volcano or of the ocean, against the land as it is drawn, without a browser.
+// Checks the collision data of the canyon, of the volcano, of the ocean or of the glacier, against the land as it is drawn, without a browser.
 //
-//   node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tools/worldgen/canyon/check.mjs [--world volcano|ocean] [--out <folder>]
+//   node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tools/worldgen/canyon/check.mjs [--world volcano|ocean|glacier] [--out <folder>]
 //
 // It reads scenery.bin and collision.bin with the site's own readers (sim/worlds/canyon/data.ts) and builds the field
 // as the world does (collision.ts). The truth is the distance to the very triangles that are drawn up close, and to the
@@ -14,12 +14,14 @@ import { parseArgs } from "node:util";
 import { gunzipSync } from "node:zlib";
 import { createRng } from "../lib/rng.mjs";
 import { toTriangle } from "./distance.mjs";
+import { LATTICE, afloat } from "./mesh.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const { values: args } = parseArgs({ options: { world: { type: "string", default: "canyon" }, out: { type: "string" } } });
-if (!["canyon", "volcano", "ocean"].includes(args.world)) throw new Error(`No world "${args.world}": there are canyon, volcano and ocean.`);
+if (!["canyon", "volcano", "ocean", "glacier"].includes(args.world)) throw new Error(`No world "${args.world}": there are canyon, volcano, ocean and glacier.`);
 const volcano = args.world === "volcano";
 const ocean = args.world === "ocean";
+const glacier = args.world === "glacier";
 const folder = args.out ?? path.join(root, "public/sim", args.world);
 const shape = await import(args.world === "canyon" ? "./shape.mjs" : `../${args.world}/shape.mjs`);
 const { ARCHES } = shape;
@@ -27,8 +29,8 @@ const { readScenery, readLevel, readThings, readColumns, readDistances } = await
 const { createCollisionField, WATER: RIVER } = await import(path.join(root, "sim/worlds/canyon/collision.ts"));
 const unpack = async (name) => new Uint8Array(gunzipSync(await readFile(path.join(folder, name))));
 const scenery = readScenery(await unpack("scenery.bin"));
-/** The height of the river, or of the sea (SEA in the worlds' index.ts). */
-const WATER = volcano || ocean ? 0 : RIVER;
+/** The height of the river, of the sea (SEA in the worlds' index.ts), or of the frozen lake. */
+const WATER = volcano || ocean ? 0 : glacier ? shape.LAKE : RIVER;
 const { BUILT, offBuilt, withBuilt } = await import(path.join(root, "sim/worlds/ocean/built.ts"));
 const bare = createCollisionField(readDistances(await unpack("collision.bin")), WATER);
 const field = ocean ? withBuilt(bare) : bare;
@@ -36,6 +38,8 @@ const land = shape.createShape(1);
 
 /** Nothing flies further from the middle than this (the world's radius), metres. */
 const RADIUS = ocean ? 2450 : 2400;
+/** Nor higher than this: the glacier's peaks go on above its ceiling and the plane's radius over that, and above the grids with them. */
+const TOP = glacier ? 624 : Infinity;
 /** The field may be out by this much: positions are kept to a sixteenth of a metre. */
 const SLACK = 0.1;
 const CELL = 16;
@@ -117,7 +121,7 @@ function onSurface(kind) {
     let [u, v] = [rng(), rng()];
     if (u + v > 1) [u, v] = [1 - u, 1 - v];
     const p = [0, 1, 2].map((c) => soup[t + c] + (soup[t + 3 + c] - soup[t + c]) * u + (soup[t + 6 + c] - soup[t + c]) * v);
-    if (Math.hypot(p[0], p[2]) < RADIUS && p[1] > WATER) return p;
+    if (Math.hypot(p[0], p[2]) < RADIUS && p[1] > WATER && p[1] < TOP) return p;
   }
 }
 /** The most the field says over the truth, at places up to 20 m off the rock; and how far under it, close by. */
@@ -188,7 +192,7 @@ check("every surface drawn is hit", () => {
   return says.join("; ");
 });
 check("trees, bushes and boulders are hit", () => {
-  // What grows on the islands is little and low.
+  // What grows on the islands is little and low, and the glacier carries stones only here and there.
   let [count, worst, where] = [0, -Infinity, null];
   for (const square of scenery.squares) {
     if (!square.things) continue;
@@ -205,11 +209,60 @@ check("trees, bushes and boulders are hit", () => {
       from += n * 4;
     });
   }
-  expect(count > (ocean ? 300 : 1000) && worst < 0, `${count} of them, the field ${fmt(worst)} m at the middle of ${where}`);
+  expect(count > (ocean ? 300 : glacier ? 500 : 1000) && worst < 0, `${count} of them, the field ${fmt(worst)} m at the middle of ${where}`);
   return `${count} of them, the field at most ${fmt(worst)} m at their middles`;
 });
+if (glacier) {
+  /** The pieces of rock drawn that are joined to nothing, by how much there is of each (m3): none is counted that reaches a square's edge, where the next square joins it. */
+  const adrift = (soup, square) => {
+    const ids = new Map(), to = [];
+    const top = (a) => { while (to[a] !== a) a = to[a] = to[to[a]]; return a; };
+    const corner = Uint32Array.from({ length: soup.length / 3 }, (_, c) => {
+      const at = `${soup[c * 3]},${soup[c * 3 + 1]},${soup[c * 3 + 2]}`;
+      if (!ids.has(at)) to.push(ids.set(at, to.length).get(at));
+      return ids.get(at);
+    });
+    for (let c = 0; c < corner.length; c += 3) for (const o of [1, 2]) to[top(corner[c + o])] = top(corner[c]);
+    const pieces = new Map();
+    for (let c = 0; c < corner.length; c += 3) {
+      const t = soup.subarray(c * 3, c * 3 + 9);
+      const id = top(corner[c]);
+      const piece = pieces.get(id) ?? pieces.set(id, { at: [...t.subarray(0, 3)], size: 0, edge: false }).get(id);
+      const [ax, ay, az, bx, by, bz, cx, cy, cz] = t.map((v, n) => v - piece.at[n % 3]);
+      piece.size += (ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)) / 6;
+      for (const o of [0, 3, 6]) if (Math.max(Math.abs(t[o] - square.x), Math.abs(t[o + 2] - square.z)) > square.size / 2 - land.fine.h) piece.edge = true;
+    }
+    return [...pieces.values()].filter(({ edge, size }) => !edge && size > 0);
+  };
+  const squares = scenery.squares.filter((one) => one.zone === 0);
+  check("no rock hangs in the air on nothing", () => {
+    // The thinning of the drawing may part a splinter from its foot; of that size it is taken for a stone.
+    const all = squares.flatMap((square, n) => adrift(soups[n], square)).sort((a, b) => b.size - a.size);
+    expect(!(all[0]?.size > 100), `${all.length} pieces, the largest ${fmt(all[0]?.size ?? 0)} m3 at ${all[0]?.at.map(fmt)}`);
+    return `${all.length} splinters, the largest ${fmt(all[0]?.size ?? 0)} m3`;
+  });
+  check("nor is any felt where such a piece was left out", () => {
+    const { h, hy } = land.fine;
+    let [pieces, places] = [0, 0];
+    for (let z = -2000; z < 2400; z += 800) for (let x = -2000; x < 2400; x += 800) {
+      for (const keys of afloat(land, { x, z, size: 400 }, h, hy)) {
+        const all = keys.map((key) => [((Math.floor(key / 1024) % 4096) - 2048) * h, LATTICE.low + (key % 1024) * hy, (Math.floor(key / 4194304) - 2048) * h]);
+        // One at the square's edge may be joined to the ground in the next.
+        if (all.some(([px, , pz]) => Math.max(Math.abs(px - x - 200), Math.abs(pz - z - 200)) > 200 - h * 1.5)) continue;
+        pieces++;
+        for (const [px, py, pz] of all) {
+          if (Math.hypot(px, pz) > RADIUS || py > TOP || truth(px, py, pz, 7) < 7) continue;
+          places++;
+          expect(field.distance(px, py, pz) > 0, `the flight hits nothing at ${[px, py, pz].map(fmt)}: the field is ${fmt(field.distance(px, py, pz))} m, and what is drawn ${fmt(truth(px, py, pz, 22))} m off`);
+        }
+      }
+    }
+    expect(pieces > 50 && places > 20, `only ${pieces} pieces and ${places} places to go by`);
+    return `${places} places in ${pieces} pieces, all of them air`;
+  });
+}
 /** The middle of the way through the rock, each place with the height of its floor; only the part with a roof over it. */
-const TUNNEL = volcano ? shape.TUBE.slice(2, 9) : ocean ? shape.channel.filter((_, i, { length }) => i > 14 && i < length - 15).map(([x, z]) => [x, z, 0]) : [];
+const TUNNEL = volcano ? shape.TUBE.slice(2, 9) : ocean ? shape.channel.filter((_, i, { length }) => i > 14 && i < length - 15).map(([x, z]) => [x, z, 0]) : glacier ? shape.WAY.slice(2, 7) : [];
 const tunnel = volcano ? "tube" : "cave";
 if (TUNNEL.length) {
   // From the middle of the bore out to what is drawn, all round and all along: the surface met is the roof or a wall.
@@ -248,7 +301,7 @@ if (TUNNEL.length) {
   });
   check(`this check would see a piece of the ${tunnel}'s roof that is not hit`, () => {
     // 20 m of it along the way, over the bore's middle.
-    const [hx, hz, from] = volcano ? [780, -470, 170] : [-770, 330, 30];
+    const [hx, hz, from] = volcano ? [780, -470, 170] : ocean ? [-770, 330, 30] : [-76, 570, 76];
     const { roof } = inside((x, y, z) => (Math.hypot(x - hx, z - hz) < 10 && y > from ? 30 : field.distance(x, y, z)));
     expect(roof[1] > SLACK, "it did not");
     return `it sees ${fmt(roof[1])} m`;
@@ -260,10 +313,10 @@ const room = (x, z, from, to) => {
   for (let y = from; y < to; y += 2) most = Math.max(most, field.distance(x, y, z));
   return most;
 };
-if (volcano || ocean)
+if (volcano || ocean || glacier)
   check(`the arches and the ${tunnel} are open`, () => {
-    const rooms = ARCHES.map((arch) => room(arch.x, arch.z, 0, arch.high));
-    const way = TUNNEL.filter((_, i) => volcano || i % 10 === 0).map(([x, z, y]) => room(x, z, y, y + shape.BORE.high));
+    const rooms = ARCHES.map((arch) => room(arch.x, arch.z, WATER, WATER + arch.high));
+    const way = TUNNEL.filter((_, i) => !ocean || i % 10 === 0).map(([x, z, y]) => room(x, z, y, y + shape.BORE.high));
     expect(Math.min(...rooms) > 20 && Math.min(...way) > 15, `room of ${rooms.map(fmt)} m in the arches, ${way.map(fmt)} m in the ${tunnel}`);
     return `room of ${rooms.map(fmt).join(", ")} m in the arches, ${way.map(fmt).join(", ")} m down the ${tunnel}`;
   });

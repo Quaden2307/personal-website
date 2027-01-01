@@ -23,8 +23,11 @@ export interface Vent {
 
 const rgb = (value: readonly [number, number, number]) => vec3(value[0], value[1], value[2]);
 
-/** The plume over the crater and the steam where lava meets the sea: soft puffs that face the camera, all in one draw. */
-export function createSmoke(vents: readonly Vent[], volume: THREE.Data3DTexture, random: () => number) {
+type FloatNode = THREE.Node<"float">;
+type Rgb = readonly [number, number, number];
+
+/** The plume over the crater and the steam where lava meets the sea: soft puffs that face the camera, all in one draw. `colours` are those of the smoke, the steam and the light on them, where they are another world's. */
+export function createSmoke(vents: readonly Vent[], volume: THREE.Data3DTexture, random: () => number, colours: { smoke: Rgb; steam: Rgb; sun: Rgb } = { smoke: palette.smoke, steam: palette.steam, sun: atmosphere.sun.color }) {
   const quad = new THREE.PlaneGeometry(2, 2);
   const geometry = new THREE.InstancedBufferGeometry();
   geometry.setIndex(quad.index);
@@ -76,7 +79,7 @@ export function createSmoke(vents: readonly Vent[], volume: THREE.Data3DTexture,
     const thick = body.mul(fade).mul(look.z).mul(near);
     // Lit from the sun's side and above, and red from the lava below while it is near it.
     const sunny = clamp(dot(normalize(vec3(at.x.mul(0.8), at.y, 0)), vec3(-0.75, 0.6, 0)).mul(0.5).add(0.5).add(lumps.mul(0.5)), 0, 1);
-    const base = mix(rgb(palette.smoke), rgb(palette.steam), look.w).mul(sunny.mul(0.9).add(0.45)).add(rgb(atmosphere.sun.color).mul(sunny.mul(sunny)).mul(0.1));
+    const base = mix(rgb(colours.smoke), rgb(colours.steam), look.w).mul(sunny.mul(0.9).add(0.45)).add(rgb(colours.sun).mul(sunny.mul(sunny)).mul(0.1));
     const under = exp(positionWorld.y.sub(mid.y.sub(on.mul(big).mul(4))).div(big.mul(2)).negate().min(0.5)).mul(on.mul(-4.5).exp()).mul(tail.x);
     material.colorNode = base.add(rgb(LAVA_AIR).mul(under).mul(lumps.mul(0.8).add(0.9).max(0.1)));
     material.opacityNode = clamp(thick, 0, 1);
@@ -103,8 +106,8 @@ export function createSmoke(vents: readonly Vent[], volume: THREE.Data3DTexture,
 /** The box round the camera that the ash and the embers fill, metres a side. */
 const BOX = 110;
 
-/** Ash and embers adrift round the camera: specks in a box that goes with it, each coming in on one side as it leaves by the other. Only seen: nothing flown feels them. */
-export function createEmbers(count: number, random: () => number) {
+/** Ash and embers adrift round the camera: specks in a box that goes with it, each coming in on one side as it leaves by the other. Only seen: nothing flown feels them. `ash` is the colour of those that do not glow; with `roof`, the height of the land over a place, there are none under it. */
+export function createEmbers(count: number, random: () => number, ash: Rgb = [0.16, 0.14, 0.145], roof?: (x: FloatNode, z: FloatNode) => FloatNode) {
   const quad = new THREE.PlaneGeometry(2, 2);
   const geometry = new THREE.InstancedBufferGeometry();
   geometry.setIndex(quad.index);
@@ -127,10 +130,11 @@ export function createEmbers(count: number, random: () => number) {
   const material = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
   material.name = "embers";
   material.positionNode = middle.add(right.mul(positionGeometry.x).add(cross(toEye, right).mul(positionGeometry.y)).mul(size));
-  const seen = smoothstep(BOX * 0.3, BOX * 0.5, inside.length()).oneMinus().mul(smoothstep(3, 10, inside.length())).toVarying();
+  const about = smoothstep(BOX * 0.3, BOX * 0.5, inside.length()).oneMinus().mul(smoothstep(3, 10, inside.length()));
+  const seen = (roof ? about.mul(smoothstep(-3, 0, middle.y.sub(roof(middle.x, middle.z)))) : about).toVarying();
   const hot = ember.toVarying();
   const pulse = sin(clock.mul(5).add(speck.x.mul(90))).mul(0.3).add(0.8).toVarying();
-  material.colorNode = mix(vec3(0.16, 0.14, 0.145), vec3(9, 2.3, 0.35).mul(pulse), hot);
+  material.colorNode = mix(rgb(ash), vec3(9, 2.3, 0.35).mul(pulse), hot);
   material.opacityNode = seen.mul(mix(float(0.55), float(1), hot)).mul(smoothstep(0.6, 1, positionGeometry.xy.toVarying().length()).oneMinus());
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = "embers";

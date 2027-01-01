@@ -4,6 +4,8 @@
  * the longer, and thin out toward the wind's sides as it weakens, so that where it blows, which way and how hard
  * can be seen before flying into it.
  *
+ * A jet stream (CourseWind.jet) has its threads here and no leaves, which would not be found so high over the ice; the ribbons it is told by are jetView.ts's.
+ *
  * Each thread's place is worked out by the shader from the run's clock alone. Two draws on a course with winds, none on any other.
  */
 import * as THREE from "three/webgpu";
@@ -125,7 +127,7 @@ export class WindView {
     if (course === this.course) return;
     this.course = course;
     this.fill(this.threads, winds, THREADS, (i) => (i < VEILS ? VEIL.wide : THREAD.wide));
-    this.fill(this.leaves, winds, LEAVES, () => LEAF);
+    this.fill(this.leaves, winds.filter(({ jet }) => !jet), LEAVES, () => LEAF);
   }
 
   /** Spreads `each` things through every wind, evenly and in no order that shows. */

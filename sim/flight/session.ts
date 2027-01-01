@@ -375,6 +375,9 @@ export interface ParkedPlane {
 
 export class FlightSession implements Pilot {
   readonly controls: Controls;
+  /** How long until the ice is next heard far off (s), in a world with any, and how many times it has been. */
+  private creakIn = 4;
+  private creaked = 0;
   /** The visit's sounds, the walk's included (sim/audio/sound.ts). Silent until the page unlocks it from a click or a key press. */
   readonly sound: Sound;
 
@@ -510,7 +513,7 @@ export class FlightSession implements Pilot {
       this.envelopesView = new EnvelopeRunView(sim.scene, this.envelopes);
       this.envelopesView.update(0);
     }
-    if (world.courses?.length) this.courseView = new CourseView(sim.scene, world.courses);
+    if (world.courses?.length) this.courseView = new CourseView(sim.scene, world.courses, world.rings);
     this.refresh();
 
     if (sim.ctx.debug && window.__sim) {
@@ -691,6 +694,13 @@ export class FlightSession implements Pilot {
     heard.breeze = this.sim.world.breeze ?? 0;
     heard.rumble = this.courseRun && !crashed ? this.courseRun.rumble(s) : 0;
     this.sound.setScene(heard);
+    const { creaks } = this.sim.world;
+    if (creaks && (this.creakIn -= frameSeconds) < 0) {
+      // Between half as often and half as often again, in no order that shows, from near and far.
+      const turn = (++this.creaked * 0.618034) % 1;
+      this.creakIn = creaks * (0.5 + turn);
+      this.sound.play("creak", 0.12 + 0.2 * ((this.creaked * 0.754878) % 1));
+    }
   }
 
   /** While paused the vehicle hangs still, but the view can still be looked around. */
@@ -954,6 +964,8 @@ export class FlightSession implements Pilot {
       this.controls.rumble(0.5, 0.3, 0.35);
     }
     if (run.misses > misses) this.sound.play("bell", 0.5);
+    const cracks = run.cracks(s);
+    if (cracks > 0) this.sound.play("creak", cracks);
   }
 
   /** The course being flown as the page shows it, or null in free flight. The same object every time. */

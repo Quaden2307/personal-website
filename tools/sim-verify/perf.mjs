@@ -102,6 +102,16 @@ const STRETCHES = {
     // Under the cloud, across the north.
     storm: [-300, 60, -500, 1.35],
   },
+  glacier: {
+    // The start: in over the frozen lake, the river of ice and the aurora ahead.
+    spawn: [420, 150, 1960, 0.28],
+    // In the ice, up the cave from its mouth.
+    cave: [-278, 40, 1170, -0.05],
+    // Low over the glacier toward the icefall, under the hanging ice.
+    ice: [330, 200, 560, 0.35],
+    // Down the whole of it from over the snowfield.
+    snowfield: [-40, 480, -1300, 3.1],
+  },
 };
 const VIEWS = STRETCHES[options.world];
 if (!VIEWS) {

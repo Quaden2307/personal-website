@@ -10,7 +10,7 @@
  *
  * Only arithmetic: session.ts steps it with the flight, courseView.ts draws it, and the page shows its readout.
  */
-import type { CourseEruption, CourseGate, CourseHazard, CourseMotion, CourseSkim, CourseWaterspout, RingCourse, Vec3Like, Vec3Tuple } from "../core/types";
+import type { CourseEruption, CourseGate, CourseHazard, CourseIcefall, CourseMotion, CourseSkim, CourseWaterspout, RingCourse, Vec3Like, Vec3Tuple } from "../core/types";
 import type { RunStore } from "./envelopeRun";
 import type { AirMotion } from "./model";
 
@@ -41,7 +41,9 @@ export const COURSE = {
    * height, and felt up to where those begin, so that what is felt is always seen.
    */
   eruption: { rise: 0.35, fall: 0.5, low: 0.4, dark: 0.08, tear: 2.5 },
-  /** How far off an eruption or a waterspout is heard (m). */
+  /** An icefall: how long each piece of it takes from the lip to the ice below, faster and faster (s). Its front and its tail are torn, and felt, as an eruption's top is (`tear` above). */
+  icefall: { fall: 2.2 },
+  /** How far off an eruption, an icefall or a waterspout is heard (m). */
   heard: 650,
   /** The share of the quickest a course could be flown that is let pass all the same (`quickestTime`), for what steps and rounding may give. */
   margin: 0.98,
@@ -220,7 +222,7 @@ export interface Eruption {
 }
 
 /** How an eruption stands at `time` on the course's clock (s). Writes into `out` and returns it. */
-export function eruptionAt({ cycle }: CourseEruption, time: number, out: Eruption): Eruption {
+export function eruptionAt({ cycle }: Pick<CourseEruption, "cycle">, time: number, out: Eruption): Eruption {
   const { period, phase, warning, standing } = cycle;
   const { rise, fall, low, dark } = COURSE.eruption;
   const turn = time / period + phase;
@@ -246,19 +248,58 @@ export function eruptionAt({ cycle }: CourseEruption, time: number, out: Eruptio
   return out;
 }
 
-/** How far a place is from an eruption's column at `time` on the course's clock, upright and flat on top, as high as it stands then (0 inside it); or from its mouth, if none does. */
-function offColumn(hazard: CourseEruption, time: number, x: number, y: number, z: number): number {
+/** How an icefall stands at a moment: as an eruption as to its stages and its glow (which is that of the cracks over it), and from where to where it is falling. */
+export interface Icefall extends Eruption {
+  /** How far up its height its front and its tail are, 1 at the lip to 0 on the ice. Both 1 while nothing falls. */
+  front: number;
+  tail: number;
+}
+
+/** How an icefall stands at `time` on the course's clock (s). Writes into `out` and returns it. */
+export function icefallAt(icefall: CourseIcefall, time: number, out: Icefall): Icefall {
+  eruptionAt(icefall, time, out);
+  const { fall } = COURSE.icefall;
+  const since = out.stage === "standing" ? icefall.cycle.standing - out.left : 0;
+  const late = Math.max(0, since - (icefall.cycle.standing - fall));
+  out.front = Math.max(0, 1 - (since / fall) ** 2);
+  out.tail = 1 - (late / fall) ** 2;
+  return out;
+}
+
+/** What of an eruption or an icefall stands over its foot at `time` on the course's clock: from how high to how high (m). Nothing, if the second is not above the first. */
+function standsOver(hazard: CourseEruption | CourseIcefall, time: number): void {
+  const { tear } = COURSE.eruption;
+  if (hazard.kind === "eruption") {
+    band.low = 0;
+    band.high = hazard.height * eruptionAt(hazard, time, erupting).high - tear;
+    return;
+  }
+  const { front, tail } = icefallAt(hazard, time, erupting);
+  band.low = front > 0 ? hazard.height * front + tear : 0;
+  band.high = hazard.height * tail - tear;
+}
+
+/** How far a place is from the column of an eruption or an icefall at `time` on the course's clock, upright and flat at its ends, as it stands then (0 inside it); or if none stands, from the mouth or the lip it comes out of. */
+function offColumn(hazard: CourseEruption | CourseIcefall, time: number, x: number, y: number, z: number): number {
   const [footX, footY, footZ] = hazard.position;
-  const top = Math.max(footY, footY + hazard.height * eruptionAt(hazard, time, erupting).high - COURSE.eruption.tear);
-  return Math.hypot(Math.max(0, Math.hypot(x - footX, z - footZ) - hazard.radius), y - Math.min(Math.max(y, footY), top));
+  standsOver(hazard, time);
+  const high = footY + Math.max(0, band.high);
+  const low = Math.min(high, footY + band.low);
+  return Math.hypot(Math.max(0, Math.hypot(x - footX, z - footZ) - hazard.radius), y - Math.min(Math.max(y, low), high));
+}
+
+/** The same for a hit. What of an icefall is too short yet, or still, to be anything between its torn ends is no nearer than a good way off, the further the more it lacks, so that it can be searched. */
+function offSolid(hazard: CourseEruption | CourseIcefall, time: number, x: number, y: number, z: number): number {
+  const off = offColumn(hazard, time, x, y, z);
+  return hazard.kind === "icefall" ? off + 20 * Math.max(0, band.low - band.high) : off;
 }
 
 /**
  * Whether a vehicle that goes in a straight line from one point to the other between two times on the course's clock
- * comes nearer than `near` to an eruption's column. Only the part of the way counts on which the column stands, and at
+ * comes nearer than `near` to the column of an eruption or an icefall. Only the part of the way counts on which the column stands, and at
  * each moment of that the column as high as it is then.
  */
-function strikes(hazard: CourseEruption, near: number, before: number, after: number, fromX: number, fromY: number, fromZ: number, toX: number, toY: number, toZ: number): boolean {
+function strikes(hazard: CourseEruption | CourseIcefall, near: number, before: number, after: number, fromX: number, fromY: number, fromZ: number, toX: number, toY: number, toZ: number): boolean {
   const { position, cycle } = hazard;
   const wayX = toX - fromX;
   const wayY = toY - fromY;
@@ -280,8 +321,8 @@ function strikes(hazard: CourseEruption, near: number, before: number, after: nu
         const third = (high - low) / 3;
         const early = (low + third - before) / long;
         const late = (high - third - before) / long;
-        const offEarly = offColumn(hazard, low + third, fromX + wayX * early, fromY + wayY * early, fromZ + wayZ * early);
-        const offLate = offColumn(hazard, high - third, fromX + wayX * late, fromY + wayY * late, fromZ + wayZ * late);
+        const offEarly = offSolid(hazard, low + third, fromX + wayX * early, fromY + wayY * early, fromZ + wayZ * early);
+        const offLate = offSolid(hazard, high - third, fromX + wayX * late, fromY + wayY * late, fromZ + wayZ * late);
         if (Math.min(offEarly, offLate) < near) return true;
         if (offEarly < offLate) high -= third;
         else low += third;
@@ -399,7 +440,8 @@ const spot = { x: 0, y: 0, z: 0 };
 const spotBefore = { x: 0, y: 0, z: 0 };
 const spoutFoot = { x: 0, y: 0, z: 0 };
 const standing: SpoutAt = { x: 0, z: 0, radius: 0 };
-const erupting: Eruption = { stage: "quiet", high: 0, glow: 0, left: 0 };
+const erupting: Icefall = { stage: "quiet", high: 0, glow: 0, left: 0, front: 1, tail: 1 };
+const band = { low: 0, high: 0 };
 
 export class CourseRun {
   readonly course: RingCourse;
@@ -562,7 +604,7 @@ export class CourseRun {
     const hazards = this.course.hazards;
     if (!hazards || this.state === "finished") return null;
     for (const hazard of hazards) {
-      if (hazard.kind === "eruption") {
+      if (hazard.kind === "eruption" || hazard.kind === "icefall") {
         if (strikes(hazard, this.reach, this.clockBefore, this.clock, fromX, fromY, fromZ, toX, toY, toZ)) return hazard;
         continue;
       }
@@ -586,7 +628,19 @@ export class CourseRun {
     return null;
   }
 
-  /** How loud it rumbles at a place now, 0 to 1. A waterspout roars all the while, the louder the nearer. The ground by a vent: not at all by a vent at rest, more and more through its warning, all of it beside one that has just gone up, and less and less as that one dies down. */
+  /** How loud ice is heard to crack at a place in the step just made, 0 to 1: as the warning of an icefall begins, and at no other time. */
+  cracks(at: Vec3Like): number {
+    let most = 0;
+    if (this.course.hazards && this.state === "running")
+      for (const hazard of this.course.hazards) {
+        if (hazard.kind !== "icefall") continue;
+        if (eruptionAt(hazard, this.clockBefore, erupting).stage !== "quiet" || eruptionAt(hazard, this.clock, erupting).stage !== "warning") continue;
+        most = Math.max(most, 1 - offColumn(hazard, this.clock, at.x, at.y, at.z) / COURSE.heard);
+      }
+    return most * most;
+  }
+
+  /** How loud it rumbles at a place now, 0 to 1. A waterspout roars all the while, the louder the nearer. The ground by a vent: not at all by a vent at rest, more and more through its warning, all of it beside one that has just gone up, and less and less as that one dies down; ice cracking and falling the same. */
   rumble(at: Vec3Like): number {
     let most = 0;
     if (this.course.hazards && this.state === "running")
@@ -596,7 +650,7 @@ export class CourseRun {
           const near = Math.max(0, 1 - Math.max(0, Math.hypot(at.x - x, at.z - z) - radius) / COURSE.heard);
           most = Math.max(most, near ** 4);
         }
-        if (hazard.kind !== "eruption") continue;
+        if (hazard.kind !== "eruption" && hazard.kind !== "icefall") continue;
         const { stage, glow } = eruptionAt(hazard, this.clock, erupting);
         if (stage === "quiet") continue;
         const near = Math.max(0, 1 - offColumn(hazard, this.clock, at.x, at.y, at.z) / COURSE.heard);

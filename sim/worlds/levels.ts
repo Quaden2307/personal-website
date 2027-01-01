@@ -9,6 +9,7 @@ import type { Course, WorldBounds } from "../core/types";
 import { bestKey, loadBest, medalFor, medalTimes, type Medal } from "../flight/course";
 import { vehicles } from "../flight/profile";
 import { BOUNDS as canyonBounds, COURSES as canyon } from "./canyon/courses";
+import { BOUNDS as glacierBounds, COURSES as glacier, NAME as GLACIER } from "./glacier/courses";
 import { BOUNDS as oceanBounds, COURSES as ocean, NAME as OCEAN } from "./ocean/courses";
 import { BOUNDS as volcanoBounds, COURSES as volcano, NAME as VOLCANO } from "./volcano/courses";
 import { BOUNDS as zhangjiajieBounds, COURSES as zhangjiajie } from "./zhangjiajie/courses";
@@ -63,6 +64,15 @@ export const LEVELS: readonly Level[] = [
     courses: ocean,
     bounds: oceanBounds,
     unlock: { medals: 3, from: "volcano" },
+  },
+  {
+    id: "glacier",
+    name: GLACIER,
+    description: "A river of ice under the northern lights, with a cave to fly and falling ice to time.",
+    still: "/sim/levels/glacier.jpg",
+    courses: glacier,
+    bounds: glacierBounds,
+    unlock: { medals: 3, from: "ocean" },
   },
 ];
 
