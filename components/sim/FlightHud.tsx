@@ -18,6 +18,8 @@ import type { Avatar } from "@/sim/walk/avatar";
 import AvatarEditor from "./AvatarEditor";
 import { CaptureButton, CaptureFlash, CaptureList, CaptureViewer, useCaptures, type CaptureView } from "./Captures";
 import { CourseEnd, CourseHud, CourseList, CoursesHint } from "./Courses";
+import { PilotLine, useNaming } from "./Leaderboard";
+import { postRun, sendWaiting, type Posted } from "./leaderboardClient";
 import { createMarkRoom } from "./markRoom";
 import TuningPanel from "./TuningPanel";
 import styles from "./FlightHud.module.css";
@@ -496,9 +498,12 @@ const ARROW_WAYS: Readonly<Record<string, MenuAction>> = {
   ArrowRight: "menu-right",
 };
 
-/** What a controller can pick on a card: its buttons, links, inputs and folded lists that are shown. */
+/**
+ * What a controller can pick on a card: its buttons, links, inputs and folded lists that are shown, and the rows of a
+ * leaderboard, which do nothing but are scrolled to as they are picked.
+ */
 function pickable(card: HTMLElement): HTMLElement[] {
-  return [...card.querySelectorAll<HTMLElement>("button, a[href], input, summary")].filter(
+  return [...card.querySelectorAll<HTMLElement>("button, a[href], input, summary, [data-sim-board-row]")].filter(
     (item) => !(item as HTMLButtonElement).disabled && item.getClientRects().length > 0,
   );
 }
@@ -507,6 +512,15 @@ function pickable(card: HTMLElement): HTMLElement[] {
 function picked(card: HTMLElement): HTMLElement | null {
   const focused = document.activeElement;
   return focused instanceof HTMLElement && card.contains(focused) && pickable(card).includes(focused) ? focused : null;
+}
+
+/** True for a field that is typed in. */
+const isTextField = (item: unknown): item is HTMLInputElement => item instanceof HTMLInputElement && item.type === "text";
+
+/** Presses what is picked with a controller, which cannot type: in a field it is the Enter that takes what is there. */
+function press(item: HTMLElement | null | undefined): void {
+  if (isTextField(item)) item.form?.requestSubmit();
+  else item?.click();
 }
 
 /** Moves a slider by `steps` of its own steps, telling the page as a hand on it would. */
@@ -1171,6 +1185,11 @@ export default function FlightHud({
   const listingRef = useRef(false);
   listingRef.current = listing;
   const [courseEnd, setCourseEnd] = useState<CourseFinish | null>(null);
+  // The best just flown, on its way to the leaderboard.
+  const postingRef = useRef<Promise<Posted> | null>(null);
+  // Who is flying, asked for on the start card the first time.
+  const naming = useNaming();
+  const { settle: settleName, cancel: keepName, field: nameField } = naming;
   const runMarkRef = useRef<HTMLDivElement>(null);
   const runMarkAwayRef = useRef<HTMLSpanElement>(null);
   const runFoundRef = useRef<HTMLSpanElement>(null);
@@ -1210,6 +1229,11 @@ export default function FlightHud({
   const go = useCallback(
     (next: Phase) => {
       if (phaseRef.current === next) return;
+      // The visit starts once the pilot has a name; what was being typed on the pause menu is left.
+      if (next === "running") {
+        if (phaseRef.current !== "start") keepName();
+        else if (!settleName()) return;
+      }
       phaseRef.current = next;
       setRespawnAsked(false);
       viewingRef.current = null;
@@ -1234,21 +1258,25 @@ export default function FlightHud({
       }
       setPhase(next);
     },
-    [sim, flight, walk],
+    [sim, flight, walk, settleName, keepName],
   );
 
   /** Begins a course, from a card. On foot the walk to the plane is skipped. */
   const startCourse = useCallback(
     (id: string) => {
+      if (phaseRef.current === "start" && !settleName()) return;
       if (flight.startCourse(id)) go("running");
     },
-    [flight, go],
+    [flight, go, settleName],
   );
 
   const freeFlight = useCallback(() => {
     flight.leaveCourse();
     go("running");
   }, [flight, go]);
+
+  // Runs the leaderboard could not be given on an earlier visit go now.
+  useEffect(() => void sendWaiting(flight.courses), [flight]);
 
   const endCourse = useCallback(
     (finish: CourseFinish) => {
@@ -1263,12 +1291,27 @@ export default function FlightHud({
     if (listing) document.querySelector<HTMLElement>("[data-sim-start] [data-sim-course]")?.focus({ preventScroll: true });
   }, [listing]);
 
-  // The start card's button has the keys from the first, as autoFocus would give it, but without scrolling a card
+  // The start card's button has the keys from the first (or the field for a new pilot's name, where there is a keyboard
+  // to type it with: a phone would bring its own up over the card), as autoFocus would give it, but without scrolling a card
   // taller than the window (on a phone) down to it: the card opens at its top, with its title and what the visit is.
   const startRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (phase === "start") startRef.current?.focus({ preventScroll: true });
-  }, [phase]);
+    if (phase !== "start") return;
+    const typing = nameField.current !== null && !usingPadRef.current && window.matchMedia("(hover: hover)").matches;
+    (typing ? nameField : startRef).current?.focus({ preventScroll: true });
+  }, [phase, nameField]);
+
+  // A new pilot who types with nothing picked is typing their name. Heard before the controls, for which P is a pause.
+  useEffect(() => {
+    if (phase !== "start" || !naming.asking || listing) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || event.key.length !== 1 || event.key === " " || isTextField(event.target)) return;
+      nameField.current?.focus();
+      event.stopPropagation();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [phase, naming.asking, listing, nameField]);
 
   // The avatar editor: what the walker wears, the card it was opened from (to go back to), and the panel itself,
   // whose room the walker is kept out of.
@@ -1529,6 +1572,14 @@ export default function FlightHud({
     flight.listen({
       onAction(action) {
         const aloft = stageRef.current === "flying";
+        if (action === "pause" || action === "menu-back") {
+          // Esc, B and Start first put away what was opened on a card: a leaderboard, or the field for another name.
+          const back = openCard()?.querySelector<HTMLElement>("[data-sim-back]");
+          if (back) {
+            back.click();
+            return;
+          }
+        }
         if (phaseRef.current === "dressing") {
           // In the avatar editor Esc, B and Start go back to the card it was opened from; the D-pad moves between
           // its tabs and tiles and A presses the one picked, as on a card. With nothing picked, either starts from
@@ -1573,7 +1624,7 @@ export default function FlightHud({
           if (action === "pause" || action === "menu-back") {
             setListing(false);
             card?.querySelector<HTMLElement>("[data-sim-courses-open]")?.focus();
-          } else if (action === "menu-select") (card && (picked(card) ?? pickable(card)[0]))?.click();
+          } else if (action === "menu-select") press(card && (picked(card) ?? card.querySelector<HTMLElement>("[data-sim-course], [data-sim-back]")));
           else if (action.startsWith("menu-") && card) moveOnCard(card, action as MenuAction);
           return;
         }
@@ -1584,7 +1635,7 @@ export default function FlightHud({
           const card = openCard();
           const item = card && picked(card);
           if (!item) go(phaseRef.current === "running" ? "paused" : "running");
-          else if (!(item instanceof HTMLInputElement && item.type === "range")) item.click();
+          else if (!(item instanceof HTMLInputElement && item.type === "range")) press(item);
         } else if (action === "menu-back") {
           // B on Roblox's question before a respawn is "Don't Respawn": back to the menu.
           if (phaseRef.current === "paused" && respawnAskedRef.current) setRespawnAsked(false);
@@ -1645,18 +1696,23 @@ export default function FlightHud({
           setOptions({ ...flight.options });
           // The plane waiting at the gate needs no announcing.
           if (stageRef.current === "flying") setVehicleShown((count) => count + 1);
+        } else if (event === "finish") {
+          // A best goes to the leaderboard at once: the pilot may be off again before the card is up.
+          const finish = flight.courseReadout()?.finish;
+          postingRef.current = finish?.record && flight.course ? postRun(flight.course, finish.result) : null;
         } else if (event === "course") {
           const course = flight.course;
           setOnCourse((was) => course && { course, key: (was?.key ?? 0) + 1 });
           setCourseEnd(null);
           // However it was changed (a card's button, or a script), the card it was changed behind has nothing more to
           // say. The pause menu stays: another vehicle picked there begins the course again.
+          if (course && (phaseRef.current === "start" || phaseRef.current === "dressing")) settleName(true);
           if (phaseRef.current === "finished" || (course && (phaseRef.current === "start" || phaseRef.current === "dressing"))) go("running");
         }
       },
     });
     return () => flight.listen({});
-  }, [flight, walk, go, change, closeChat, openWheel, closeWheel, pickTalk, closeAvatar, takeCapture, closeViewer, startCourse, freeFlight]);
+  }, [flight, walk, go, change, closeChat, openWheel, closeWheel, pickTalk, closeAvatar, takeCapture, closeViewer, startCourse, freeFlight, settleName]);
 
   useEffect(() => {
     flight.controls.listenDevice((pad) => {
@@ -1718,6 +1774,7 @@ export default function FlightHud({
     if (phase !== "start") return;
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || LEFT_ALONE.has(event.key)) return;
+      if (isTextField(event.target)) return;
       if (listing) {
         // Picking a course: the arrows move between the buttons, as the D-pad does, and no other key starts the visit.
         const way = ARROW_WAYS[event.key];
@@ -1734,6 +1791,11 @@ export default function FlightHud({
     };
     const onPointer = (event: PointerEvent) => {
       if (event.target instanceof Element && event.target.closest("[data-sim-ui]")) return;
+      // The press that leaves the name's field does only that, as a phone's keyboard is put away with.
+      if (isTextField(document.activeElement)) {
+        document.activeElement.blur();
+        return;
+      }
       go("running");
     };
     window.addEventListener("keydown", onKey);
@@ -2402,6 +2464,7 @@ export default function FlightHud({
       active instanceof HTMLElement &&
       active !== document.body &&
       !(active instanceof HTMLTextAreaElement) &&
+      !isTextField(active) &&
       !active.closest("[data-sim-chat], [data-sim-avatar], [data-sim-capture-viewer]")
     ) {
       active.blur();
@@ -2994,8 +3057,9 @@ export default function FlightHud({
                   ? "This is a prototype for tuning how flying feels. The scenery is a plain test valley; the real one comes later."
                   : `This is a prototype of flying through ${sim.world.name}. The scenery and the flying are both still being worked on.`}
             </p>
+            <PilotLine naming={naming} onEnter={() => (listing ? settleName() : go("running"))} />
             {listing ? (
-              <CourseList flight={flight} onPick={startCourse} />
+              <CourseList flight={flight} vehicle={options.vehicle} onPick={startCourse} />
             ) : usingPad ? (
               <PadControlsList walking={walk !== null} hovers={hovers} seats={seatsHere} />
             ) : walk ? (
@@ -3012,7 +3076,7 @@ export default function FlightHud({
                   Courses
                 </button>
               )}
-              {!listing && <span className={`${styles.aside} ${usingPad ? "" : styles.pointerOnly}`}>{usingPad ? "or press A" : "or press any key"}</span>}
+              {!listing && <span className={`${styles.aside} ${usingPad ? "" : styles.pointerOnly}`}>{usingPad ? "or press A" : naming.asking ? "or press Enter" : "or press any key"}</span>}
               {walk && stage === "walking" && (
                 <button type="button" className={`${styles.button} ${styles.end}`} data-sim-avatar-open onClick={openAvatar}>
                   Avatar
@@ -3091,6 +3155,8 @@ export default function FlightHud({
                 </button>
               )}
             </div>
+
+            <PilotLine menu naming={naming} onEnter={settleName} />
 
             <div className={styles.slider}>
               <label htmlFor="fly-look-speed">Look speed</label>
@@ -3220,7 +3286,9 @@ export default function FlightHud({
               )}
             </div>
 
-            <CourseList flight={flight} onPick={startCourse} />
+            <PilotLine menu naming={naming} onEnter={settleName} />
+
+            <CourseList flight={flight} vehicle={options.vehicle} onPick={startCourse} />
 
             <div className={styles.field}>
               <span className={styles.fieldLabel}>Vehicle</span>
@@ -3270,7 +3338,7 @@ export default function FlightHud({
 
       {phase === "finished" && onCourse && courseEnd && (
         <div className={styles.centre}>
-          <CourseEnd flight={flight} course={onCourse.course} end={courseEnd} onPick={startCourse} onLeave={freeFlight} />
+          <CourseEnd flight={flight} course={onCourse.course} end={courseEnd} posting={postingRef.current} onPick={startCourse} onLeave={freeFlight} />
         </div>
       )}
 

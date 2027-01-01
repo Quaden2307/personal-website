@@ -1,0 +1,162 @@
+import { createHash, randomBytes } from "node:crypto";
+import { medalTimes } from "@/sim/flight/course";
+import { vehicles } from "@/sim/flight/profile";
+import type { Course } from "@/sim/core/types";
+import { COURSES } from "@/sim/worlds/zhangjiajie/courses";
+import { isBlocked } from "./blocklist";
+import { cleanName, generatedName, isPilotId } from "./names";
+import type { LeaderboardStore } from "./store";
+
+/** How many rows a board shows, and how many either side of the pilot come back with a run. */
+const TOP = 20;
+const AROUND = 2;
+/** The largest body taken (bytes). */
+const BODY_MOST = 2048;
+/** The slowest run taken (ms), and the fastest as a share of the gold time. */
+const SLOWEST = 600_000;
+const FASTEST = 0.7;
+/**
+ * How many posts are taken in a minute: from one pilot; from one address, which a school or a household may share; and
+ * from everyone together, as one sender can have any number of addresses.
+ */
+export const POSTS = { pilot: 12, address: 60, everyone: 600, windowMs: 60_000 } as const;
+
+/** Lets each key through `most` times in a window that opens the first time it is seen. */
+class RateLimit {
+  private readonly seen = new Map<string, { count: number; until: number }>();
+  private readonly most: number;
+
+  constructor(most: number) {
+    this.most = most;
+  }
+
+  allows(key: string, now: number): boolean {
+    // Windows are all as long, so those over are the first in the map: they go, and it holds no more than a minute's.
+    for (const [old, { until }] of this.seen) {
+      if (until > now) break;
+      this.seen.delete(old);
+    }
+    const window = this.seen.get(key) ?? { count: 0, until: now + POSTS.windowMs };
+    this.seen.set(key, window);
+    return ++window.count <= this.most;
+  }
+}
+
+/** Never kept by a browser or anything between: the next look must show the next time. */
+const reply = (body: unknown, status = 200, headers: Record<string, string> = {}) => Response.json(body, { status, headers: { "Cache-Control": "no-store", ...headers } });
+const refuse = (status: number, error: string) => reply({ error }, status, status === 429 ? { "Retry-After": String(POSTS.windowMs / 1000) } : {});
+
+/** The course and the vehicle by these ids, or null unless there are both. */
+function boardOf(courseId: unknown, vehicle: unknown): { course: Course; vehicle: string } | null {
+  const course = COURSES.find((each) => each.id === courseId);
+  return course && typeof vehicle === "string" && Object.hasOwn(vehicles, vehicle) ? { course, vehicle } : null;
+}
+
+/** The body as text, or null if it is longer than is taken, whatever length it claims. */
+async function readBody(request: Request): Promise<string | null> {
+  if (Number(request.headers.get("content-length")) > BODY_MOST) return null;
+  const reader = request.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let text = "";
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    size += value.byteLength;
+    if (size > BODY_MOST) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
+/** What is wrong with a run's times, or null if it could have been flown. */
+function timesProblem(course: Course, vehicle: string, timeMs: unknown, splitsMs: unknown): string | null {
+  if (!Number.isInteger(timeMs)) return "timeMs must be a whole number";
+  const time = timeMs as number;
+  if (time < medalTimes(course, vehicles[vehicle].boostSpeed).gold * FASTEST || time > SLOWEST) return "timeMs is not plausible";
+  if (!Array.isArray(splitsMs) || splitsMs.length !== course.gates.length) return "splitsMs must have one time for each gate";
+  for (let i = 0; i < splitsMs.length; i++) {
+    if (!Number.isInteger(splitsMs[i])) return "splitsMs must be whole numbers";
+    if (i === 0 ? splitsMs[0] !== 0 : splitsMs[i] <= splitsMs[i - 1]) return "splitsMs must rise from 0";
+  }
+  return splitsMs[splitsMs.length - 1] === time ? null : "the last split must be timeMs";
+}
+
+/**
+ * The leaderboard's two requests, over a store. Everything that comes in is checked here and nothing of it is sent
+ * back in an error. The times are the browser's own word: a made-up one that is plausible gets in.
+ */
+export function createHandlers(store: LeaderboardStore, now: () => number = Date.now) {
+  // shortcut: counted in this process's memory, so each running copy of the server counts for itself and a restart
+  // forgets; count in the hosted store once there is one.
+  const byPilot = new RateLimit(POSTS.pilot);
+  const byAddress = new RateLimit(POSTS.address);
+  const together = new RateLimit(POSTS.everyone);
+  const onVercel = Boolean(process.env.VERCEL);
+  // Addresses are only ever held for a minute, in memory, and hashed with a secret that goes with the process.
+  const salt = randomBytes(16);
+  /**
+   * Counts a post with everyone's, and by its address if Vercel gives one, which it lets no sender write; anywhere else
+   * such a header is only the sender's word. The address first: one over its own limit must not use up everyone's.
+   */
+  const allowed = (request: Request) => {
+    const address = onVercel && request.headers.get("x-vercel-forwarded-for");
+    return (!address || byAddress.allows(createHash("sha256").update(salt).update(address).digest("base64"), now())) && together.allows("", now());
+  };
+
+  async function GET(request: Request): Promise<Response> {
+    const query = new URL(request.url).searchParams;
+    const board = boardOf(query.get("course"), query.get("vehicle"));
+    if (!board) return refuse(400, "unknown course or vehicle");
+    const pilot = query.get("pilot");
+    if (pilot !== null && !isPilotId(pilot)) return refuse(400, "pilot must be a UUID");
+    try {
+      return reply(await store.top(board.course.id, board.vehicle, TOP, pilot));
+    } catch (error) {
+      console.error("The leaderboard could not be read:", error);
+      return refuse(503, "the leaderboard is not available");
+    }
+  }
+
+  async function POST(request: Request): Promise<Response> {
+    if (!allowed(request)) return refuse(429, "too many runs, try again in a minute");
+    // Only JSON, which another site's page cannot post here without asking first.
+    if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") return refuse(415, "the body must be JSON");
+    let run: Record<string, unknown>;
+    try {
+      const text = await readBody(request);
+      if (text === null) return refuse(413, "the body is too large");
+      run = JSON.parse(text);
+    } catch {
+      return refuse(400, "the body must be JSON");
+    }
+    if (typeof run !== "object" || run === null) return refuse(400, "the body must be an object");
+    const { pilotId } = run;
+    if (!isPilotId(pilotId)) return refuse(400, "pilotId must be a UUID");
+    const board = boardOf(run.courseId, run.vehicle);
+    if (!board) return refuse(400, "unknown course or vehicle");
+    const problem = timesProblem(board.course, board.vehicle, run.timeMs, run.splitsMs);
+    if (problem) return refuse(400, problem);
+    const name = cleanName(run.name);
+    if (name === null) return refuse(400, "name is not a pilot's name");
+    if (!byPilot.allows(pilotId, now())) return refuse(429, "too many runs, try again in a minute");
+    try {
+      const taken = {
+        pilotId,
+        name: isBlocked(name) ? generatedName(pilotId) : name,
+        timeMs: run.timeMs as number,
+        at: now(),
+      };
+      // With the name that is used for the one sent: the pilot's row can still have another, from an earlier run.
+      return reply({ ...(await store.submit(board.course.id, board.vehicle, taken, AROUND)), name: taken.name });
+    } catch (error) {
+      console.error("The leaderboard could not be written:", error);
+      return refuse(503, "the leaderboard is not available");
+    }
+  }
+
+  return { GET, POST };
+}

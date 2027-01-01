@@ -49,3 +49,6 @@ github-profile/
 
 # still frames written by tools/sim-verify
 .sim-verify/
+
+# the leaderboard's rows in local development
+/.data/

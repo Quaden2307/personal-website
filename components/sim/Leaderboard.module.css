@@ -1,0 +1,228 @@
+/* The leaderboard (Leaderboard.tsx): the pilot's name on the cards, the boards, and where a run puts the pilot. */
+
+.pilot,
+.failed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.7rem;
+  margin: 0 0 1rem;
+}
+
+.failed {
+  margin: 0;
+}
+
+.pilotName {
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.naming {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 1rem;
+  margin: 0 0 1.25rem;
+}
+
+.naming label {
+  /* As wide as the first column of the controls listed under it, so that the field starts where their text does. */
+  min-inline-size: 5rem;
+  font-weight: 600;
+}
+
+.field {
+  flex: 1 1 10rem;
+  min-inline-size: 0;
+  padding: 0.4rem 0.7rem;
+  border: 1px solid rgba(232, 238, 242, 0.34);
+  border-radius: 9px;
+  background-color: rgba(6, 10, 14, 0.5);
+  color: inherit;
+  /* Any smaller and a phone zooms in on it. */
+  font-family: inherit;
+  font-size: 16px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.field[aria-invalid="true"] {
+  border-color: #ff9c8f;
+}
+
+.small {
+  padding: 0.38rem 0.85rem;
+}
+
+.rule {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--soft);
+  font-size: 0.82rem;
+}
+
+.rule[data-bad] {
+  color: #ffb3a8;
+}
+
+/* ----- Under each course in the list: the way to its board ----- */
+
+.open,
+.small,
+.tabs button,
+.pilot button {
+  touch-action: manipulation;
+}
+
+.open {
+  appearance: none;
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  inline-size: 100%;
+  min-block-size: 1.9rem;
+  padding: 0.3rem 0.8rem;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--soft);
+  font: inherit;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  text-align: start;
+  cursor: pointer;
+}
+
+.open:hover {
+  color: var(--ink);
+}
+
+.openName {
+  flex: none;
+  text-decoration: underline;
+  text-decoration-color: rgba(180, 192, 200, 0.5);
+  text-underline-offset: 0.2em;
+}
+
+.leader {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.you {
+  flex: none;
+  color: #7fe9d5;
+  font-weight: 600;
+}
+
+/* ----- A board ----- */
+
+.board {
+  display: grid;
+  justify-items: start;
+  gap: 0.7rem;
+}
+
+.tabs {
+  max-inline-size: 100%;
+}
+
+.rows {
+  inline-size: 100%;
+  margin: 0;
+  padding: 0;
+  font-variant-numeric: tabular-nums;
+  list-style: none;
+}
+
+.rows li {
+  display: grid;
+  grid-template-columns: 1.8rem 1fr auto;
+  gap: 0.6rem;
+  padding: 0.16rem 0.6rem;
+  border-radius: 6px;
+}
+
+/* What is picked is scrolled clear of the buttons that keep to a short window's bottom, and a row of the heading over it. */
+.rows li,
+.board button,
+.open {
+  scroll-margin-block: 3rem 5rem;
+}
+
+/* As the page's own buttons are ringed (FlightHud.module.css), and always with a controller. */
+.rows li:focus-visible,
+[data-pad] .rows li:focus {
+  outline: 2px solid var(--cream);
+  outline-offset: -2px;
+}
+
+.rows li[data-you] {
+  background-color: rgba(88, 220, 196, 0.17);
+  font-weight: 600;
+}
+
+.rank {
+  color: var(--soft);
+  text-align: end;
+}
+
+.who {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.below {
+  inline-size: 100%;
+  margin-block-start: 0.3rem;
+}
+
+.quiet {
+  margin: 0;
+  color: var(--soft);
+}
+
+/* ----- On the card at the end of a course ----- */
+
+.standing {
+  margin-block-start: 1.6rem;
+}
+
+.place {
+  margin: 0 0 0.35rem;
+  font-size: 1.15rem;
+  font-weight: 650;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .open {
+    align-items: center;
+  }
+
+  .open,
+  .field,
+  .small,
+  .tabs button {
+    min-block-size: 2.75rem;
+  }
+
+  /* A finger needs more than the word to hit. */
+  .pilot button,
+  .failed button {
+    padding: 0.8rem 0.6rem;
+    margin: -0.8rem 0;
+  }
+}
+
+@media (max-height: 30rem) {
+  .pilot,
+  .naming {
+    margin-block-end: 0.6rem;
+  }
+}

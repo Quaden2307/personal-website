@@ -6,6 +6,8 @@ import { medalTimes, type CourseFinish, type Medal } from "@/sim/flight/course";
 import { vehicles } from "@/sim/flight/profile";
 import type { FlightSession } from "@/sim/flight/session";
 // The page's own styles first, so that where a course's add to them on one element, a course's win.
+import { BoardButton, CourseBoard, raceTime, RunStanding } from "./Leaderboard";
+import type { Posted } from "./leaderboardClient";
 import { createMarkRoom } from "./markRoom";
 import hud from "./FlightHud.module.css";
 import styles from "./Courses.module.css";
@@ -17,12 +19,6 @@ const SAVOUR = 0.9;
 /** How long the flight has gone on before the hint that there are courses, once the key hints have gone, and how long it stays (ms). */
 const HINT_AFTER = 12500;
 const HINT_TIME = 9000;
-
-/** A time in ms as minutes, seconds and hundredths, such as 1:04.37. */
-function raceTime(ms: number): string {
-  const hundredths = Math.floor(ms / 10);
-  return `${Math.floor(hundredths / 6000)}:${String(Math.floor(hundredths / 100) % 60).padStart(2, "0")}.${String(hundredths % 100).padStart(2, "0")}`;
-}
 
 /** The clock while it runs, to the tenth: hundredths would only be a blur. */
 function clockText(tenths: number): string {
@@ -38,11 +34,32 @@ function MedalDot({ medal }: { medal: Medal }) {
   return <span className={styles.medal} data-medal={medal} aria-hidden="true" />;
 }
 
-/** The world's courses on a card: how hard each is, and the best time and medal in the vehicle being flown. Picking one starts it. */
-export function CourseList({ flight, onPick }: { flight: FlightSession; onPick: (id: string) => void }) {
+/**
+ * The world's courses on a card: how hard each is, and the best time and medal in the vehicle being flown. Picking one
+ * starts it. Under each is the way to its leaderboard, which takes the list's place.
+ */
+export function CourseList({ flight, vehicle, onPick }: { flight: FlightSession; vehicle: string; onPick: (id: string) => void }) {
+  const [boardOf, setBoardOf] = useState<Course | null>(null);
+  const sectionRef = useRef<HTMLElement>(null);
+  /** The course whose board was closed: its button has the keys again. */
+  const closed = useRef<string | null>(null);
+  useEffect(() => {
+    if (boardOf === null && closed.current !== null) sectionRef.current?.querySelector<HTMLElement>(`[data-sim-board-open="${closed.current}"]`)?.focus({ preventScroll: true });
+    closed.current = boardOf?.id ?? null;
+  }, [boardOf]);
   if (flight.courses.length === 0) return null;
+  if (boardOf) {
+    return (
+      <section ref={sectionRef} className={styles.courses} data-sim-courses aria-labelledby="fly-courses-title">
+        <h2 id="fly-courses-title" className={styles.heading}>
+          {boardOf.name} <span className={hud.badgesCount}>leaderboard</span>
+        </h2>
+        <CourseBoard courses={flight.courses} course={boardOf} vehicle={vehicle} onClose={() => setBoardOf(null)} />
+      </section>
+    );
+  }
   return (
-    <section className={styles.courses} data-sim-courses aria-labelledby="fly-courses-title">
+    <section ref={sectionRef} className={styles.courses} data-sim-courses aria-labelledby="fly-courses-title">
       <h2 id="fly-courses-title" className={styles.heading}>
         Courses <span className={hud.badgesCount}>through the rings, against the clock</span>
       </h2>
@@ -73,6 +90,7 @@ export function CourseList({ flight, onPick }: { flight: FlightSession; onPick: 
                 </span>
                 <span className={styles.about}>{course.description}</span>
               </button>
+              <BoardButton key={vehicle} courses={flight.courses} course={course} vehicle={vehicle} onOpen={() => setBoardOf(course)} />
             </li>
           );
         })}
@@ -218,12 +236,15 @@ export function CourseEnd({
   flight,
   course,
   end,
+  posting,
   onPick,
   onLeave,
 }: {
   flight: FlightSession;
   course: Course;
   end: CourseFinish;
+  /** The run on its way to the leaderboard, if it was a best. */
+  posting: Promise<Posted> | null;
   onPick: (id: string) => void;
   onLeave: () => void;
 }) {
@@ -295,6 +316,7 @@ export function CourseEnd({
           Free flight
         </button>
       </div>
+      {posting && <RunStanding posting={posting} />}
     </section>
   );
 }

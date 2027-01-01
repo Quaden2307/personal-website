@@ -1,0 +1,435 @@
+#!/usr/bin/env node
+// Checks the leaderboard: what the server takes and refuses, and what it keeps.
+//
+// Everything that is written is written here, in files in a temporary folder: by
+// the handlers and the store, with a clock set by hand, and by the site's own
+// route. The running site is then asked over HTTP only for what leaves its
+// boards alone (reads, and runs it must refuse), so no visitor's time is at risk.
+//
+//   npm run dev                                  (in one terminal)
+//   npm run sim:leaderboard-check
+//   npm run sim:leaderboard-check -- --url http://localhost:3001
+//
+// Prints one line per check and exits with 1 if any of them fails.
+
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
+
+const { values: options } = parseArgs({ options: { url: { type: "string", default: "http://localhost:3000" } } });
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+// The site's imports leave out ".ts" and write the root as "@", which its bundler knows and Node does not. Anything
+// outside the site's own files, three.js above all, must not be asked for.
+const asked = new Set();
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.startsWith("node:") || !context.parentURL?.endsWith(".ts")) return next(specifier, context);
+    asked.add(specifier);
+    const file = specifier.startsWith("@/") ? pathToFileURL(path.join(root, specifier.slice(2))).href : new URL(specifier, context.parentURL).href;
+    return next(`${file}.ts`, context);
+  },
+});
+const load = (file) => import(pathToFileURL(path.join(root, file)).href);
+const { createHandlers, POSTS } = await load("lib/leaderboard/handlers.ts");
+const { FileStore, MOST } = await load("lib/leaderboard/store.ts");
+const { cleanName, generatedName, isPilotId } = await load("lib/leaderboard/names.ts");
+const { isBlocked } = await load("lib/leaderboard/blocklist.ts");
+const { COURSES } = await load("sim/worlds/zhangjiajie/courses.ts");
+
+const folder = await mkdtemp(path.join(tmpdir(), "leaderboard-check-"));
+let files = 0;
+const freshFile = () => path.join(folder, String(files++), "leaderboard.json");
+
+const [course, other] = COURSES;
+const gates = course.gates.length;
+/** Times at every gate for a run this long. */
+const splitsFor = (timeMs, count = gates) => Array.from({ length: count }, (_, i) => (i === count - 1 ? timeMs : i * 1000));
+const runOf = (pilotId, name, timeMs, more = {}) => ({ courseId: course.id, vehicle: "plane", timeMs, splitsMs: splitsFor(timeMs), name, pilotId, ...more });
+
+/** A server of its own over `file`, asked as the page asks, on Vercel or not. */
+function server(file = freshFile(), { vercel = false } = {}) {
+  const clock = { now: 1_000_000 };
+  const was = process.env.VERCEL;
+  if (vercel) process.env.VERCEL = "1";
+  else delete process.env.VERCEL;
+  const { GET, POST } = createHandlers(new FileStore(file), () => clock.now);
+  if (was === undefined) delete process.env.VERCEL;
+  else process.env.VERCEL = was;
+  const answer = async (response) => ({ status: response.status, body: await response.json(), headers: response.headers });
+  return {
+    file,
+    clock,
+    post: async (body, { type = "application/json", headers = {} } = {}) =>
+      answer(await POST(new Request("http://test/api/leaderboard", { method: "POST", headers: { ...(type && { "content-type": type }), ...headers }, body: typeof body === "string" || body instanceof ReadableStream ? body : JSON.stringify(body), duplex: "half" }))),
+    get: async (query) => answer(await GET(new Request(`http://test/api/leaderboard?${new URLSearchParams(query)}`))),
+  };
+}
+const board = { course: course.id, vehicle: "plane" };
+
+const results = [];
+async function check(name, run) {
+  try {
+    results.push({ name, ok: true, detail: (await run()) ?? "" });
+  } catch (error) {
+    results.push({ name, ok: false, detail: error.message });
+  }
+}
+
+await check("Every kind of run that could not have been flown, or is not one, is refused, and leaves nothing behind", async () => {
+  const site = server();
+  const id = randomUUID();
+  const good = runOf(id, "Ada", 48_000);
+  const swapped = splitsFor(48_000);
+  [swapped[3], swapped[4]] = [swapped[4], swapped[3]];
+  const gold = course.medals.gold * 1000;
+  const cases = [
+    ["an unknown course", { ...good, courseId: "zhangjiajie/nowhere" }],
+    ["a course named __proto__", { ...good, courseId: "__proto__" }],
+    ["an unknown vehicle", { ...good, vehicle: "rocket" }],
+    ["a vehicle named constructor", { ...good, vehicle: "constructor" }],
+    ["a vehicle in a list", { ...good, vehicle: ["plane"] }],
+    ["a split too few", { ...good, splitsMs: splitsFor(48_000, gates - 1) }],
+    ["a split too many", { ...good, splitsMs: splitsFor(48_000, gates + 1) }],
+    ["no splits", { ...good, splitsMs: undefined }],
+    ["splits that are no list", { ...good, splitsMs: { length: gates } }],
+    ["splits out of order", { ...good, splitsMs: swapped }],
+    ["two splits alike", { ...good, splitsMs: splitsFor(48_000).with(4, 3000) }],
+    ["a split that is text", { ...good, splitsMs: splitsFor(48_000).with(4, "4000") }],
+    ["a split that is no whole number", { ...good, splitsMs: splitsFor(48_000).with(4, 4000.5) }],
+    ["a first split after 0", { ...good, splitsMs: splitsFor(48_000).with(0, 10) }],
+    ["a last split that is not the time", { ...good, splitsMs: splitsFor(47_990) }],
+    ["a time that is no whole number", runOf(id, "Ada", 48_000.5)],
+    ["a time that is text", { ...good, timeMs: "48000" }],
+    ["no time", { ...good, timeMs: null }],
+    ["a time under 70% of gold", runOf(id, "Ada", gold * 0.7 - 10)],
+    ["a time over ten minutes", runOf(id, "Ada", 600_010)],
+    ["a negative time", runOf(id, "Ada", -48_000)],
+    ["a pilot id that is no UUID", { ...good, pilotId: "me" }],
+    ["no pilot id", { ...good, pilotId: undefined }],
+    ["a name too short", { ...good, name: "A" }],
+    ["a name too long", { ...good, name: "A".repeat(17) }],
+    ["a name with markup", { ...good, name: "<b>Ada</b>" }],
+    ["a name that is no text", { ...good, name: { toString: "Ada" } }],
+    ["a list", [good]],
+    ["null", "null"],
+    ["text that is no JSON", "{"],
+    ["an empty body", ""],
+  ];
+  for (const [what, body] of cases) {
+    const { status, body: said } = await site.post(body);
+    assert.equal(status, 400, `${what} was answered ${status}`);
+    assert.deepEqual(Object.keys(said), ["error"], `${what}: the answer holds ${Object.keys(said)}`);
+    assert.ok(!/rocket|nowhere|<b>/.test(JSON.stringify(said)), `${what} was sent back: ${said.error}`);
+  }
+  for (const type of ["text/plain", "application/x-www-form-urlencoded", "application/jsonp", null]) {
+    assert.equal((await site.post(JSON.stringify(good), { type })).status, 415, `a body sent as ${type} was not refused`);
+  }
+  const long = JSON.stringify({ ...good, more: "x".repeat(2048) });
+  assert.equal((await site.post(long)).status, 413, "a body over 2 KB was taken");
+  const bytes = new TextEncoder().encode(long);
+  const inPieces = new ReadableStream({ start: (pipe) => (pipe.enqueue(bytes.slice(0, 1500)), pipe.enqueue(bytes.slice(1500)), pipe.close()) });
+  assert.equal((await site.post(inPieces)).status, 413, "a body over 2 KB that does not say how long it is was taken");
+  assert.equal((await site.post(JSON.stringify({ ...good, more: "é".repeat(1000) }))).status, 413, "the body is counted in letters, not bytes");
+  assert.ok(!existsSync(site.file), "a refused run was written");
+  for (const query of [{}, { course: course.id }, { ...board, vehicle: "toString" }, { ...board, course: "x" }, { ...board, pilot: "me" }, { ...board, pilot: "" }]) {
+    assert.equal((await site.get(query)).status, 400, `the query ${JSON.stringify(query)} was taken`);
+  }
+  // At the very edges of what is plausible, and with the charset browsers may add.
+  assert.equal((await site.post(runOf(id, "Ada", 600_000), { type: "Application/JSON; charset=utf-8" })).status, 200, "ten minutes flat was refused");
+  assert.equal((await site.post(runOf(id, "Ada", gold * 0.7))).status, 200, "70% of gold was refused");
+  // The carpet's gold is later, and so is the fastest it can be.
+  assert.equal((await site.post(runOf(id, "Ada", gold * 0.7, { vehicle: "carpet" }))).status, 400, "the carpet was let fly as fast as the plane");
+  return `${cases.length} bad runs, 4 types, 3 long bodies and 6 bad queries refused; 35 s and 600 s taken, 34.99 s and 600.01 s not`;
+});
+
+await check("A board is in order, with a row for each pilot, and only a faster run replaces theirs", async () => {
+  const site = server();
+  const ids = Array.from({ length: 25 }, () => randomUUID());
+  // In no order.
+  for (let i = 0; i < ids.length; i++) {
+    const { status, body } = await site.post(runOf(ids[i], `Flyer ${i}`, 50_000 + ((i * 7) % 25) * 100));
+    assert.equal(status, 200);
+    assert.equal(body.you.total, i + 1);
+  }
+  const top = (await site.get(board)).body;
+  assert.equal(top.rows.length, 20, `${top.rows.length} rows came back`);
+  assert.equal(top.you, null);
+  top.rows.forEach((row, i) => {
+    assert.equal(row.rank, i + 1);
+    assert.equal(row.timeMs, 50_000 + i * 100);
+    assert.deepEqual(Object.keys(row).sort(), ["at", "name", "rank", "timeMs"], `a row gives away ${Object.keys(row)}`);
+  });
+  assert.ok(!ids.some((id) => JSON.stringify(top).includes(id)), "a board gives away a pilot's id");
+  const last = ids[ids.findIndex((_, i) => (i * 7) % 25 === 24)];
+  const theirs = (await site.get({ ...board, pilot: last })).body.you;
+  assert.deepEqual([theirs.rank, theirs.total, theirs.timeMs], [25, 25, 52_400]);
+  // Slower, and level: nothing changes, the name and the day included.
+  site.clock.now += 1000;
+  for (const time of [52_500, 52_400]) {
+    const { body } = await site.post(runOf(last, "Renamed", time));
+    assert.deepEqual(body.you, theirs, `a run of ${time} changed the row to ${JSON.stringify(body.you)}`);
+  }
+  // Faster: into the middle, with the two either side.
+  const { body } = await site.post(runOf(last, "Renamed", 50_450));
+  assert.deepEqual([body.you.rank, body.you.total, body.you.name, body.you.at], [6, 25, "Renamed", site.clock.now]);
+  assert.deepEqual(body.around.map((row) => row.rank), [4, 5, 6, 7, 8]);
+  // Level with another pilot: the earlier stays ahead.
+  const tied = (await site.post(runOf(randomUUID(), "Tied", 50_000))).body;
+  assert.equal(tied.you.rank, 2);
+  assert.deepEqual(tied.around.map((row) => row.rank), [1, 2, 3, 4, 5]);
+  // Other boards know nothing of it.
+  assert.equal((await site.get({ ...board, vehicle: "dragon" })).body.rows.length, 0);
+  assert.equal((await site.get({ ...board, course: other.id })).body.rows.length, 0);
+  // Another server over the same file finds the same.
+  assert.deepEqual((await server(site.file).get(board)).body, (await site.get(board)).body);
+  return "25 pilots, 20 rows shown, slower and level runs left the row alone, a faster one moved it from 25th to 6th";
+});
+
+await check("Many runs at once all go in", async () => {
+  const site = server();
+  await Promise.all(Array.from({ length: 50 }, (_, i) => site.post(runOf(randomUUID(), "Crowd", 50_000 + i * 10))));
+  const held = JSON.parse(await readFile(site.file, "utf8"));
+  assert.equal(held[`${course.id}:plane`].length, 50);
+  assert.deepEqual(await readdir(path.dirname(site.file)), ["leaderboard.json"], "a file half written was left");
+  return "50 posts together, 50 rows, no file left over";
+});
+
+await check("What a run or a board is answered with is of one moment, however many come at once", async () => {
+  const site = server();
+  // Each faster than those before it, so that every one moves the rows the others are answered with.
+  const pilots = Array.from({ length: 40 }, (_, i) => ({ id: randomUUID(), name: `Racer ${i}`, timeMs: 60_000 - i * 100 }));
+  const answers = await Promise.all(pilots.flatMap(({ id, name, timeMs }) => [site.post(runOf(id, name, timeMs)), site.get({ ...board, pilot: id })]));
+  let seen = 0;
+  answers.forEach(({ status, body }, i) => {
+    assert.equal(status, 200);
+    const { name, timeMs } = pilots[i >> 1];
+    if (i % 2 === 1 && body.you === null) return;
+    const mine = (body.around ?? body.rows).find((row) => row.rank === body.you.rank);
+    if (!mine && body.you.rank > 20) return;
+    assert.deepEqual([mine?.name, mine?.timeMs], [name, timeMs], `${name} was shown ${mine?.name}'s row as theirs`);
+    seen++;
+  });
+  assert.ok(seen >= pilots.length, `only ${seen} answers could be told`);
+  return `${pilots.length} runs and ${pilots.length} looks together, each with the pilot's own row at their rank`;
+});
+
+await check("A board of 10,000 is read once, kept in order, and read again when something else changes the file", async () => {
+  const site = server();
+  const many = Array.from({ length: 10_000 }, (_, i) => ({ pilotId: randomUUID(), name: `Flyer ${i}`, timeMs: 40_000 + ((i * 7919) % 10_000) * 10, at: i }));
+  const slow = many.slice(0, 50).map((row) => ({ ...row, timeMs: 500_000 }));
+  await mkdir(path.dirname(site.file), { recursive: true });
+  const put = (rows) => writeFile(site.file, JSON.stringify({ [`${course.id}:plane`]: rows }));
+  await put([...slow, ...many, ...slow]);
+  const last = many.find((row) => row.timeMs === 139_990);
+  const first = performance.now();
+  assert.deepEqual((({ rank, total }) => [rank, total])((await site.get({ ...board, pilot: last.pilotId })).body.you), [10_000, 10_000]);
+  const loaded = performance.now() - first;
+  const then = performance.now();
+  for (let i = 0; i < 200; i++) await site.get({ ...board, pilot: many[i].pilotId });
+  const each = (performance.now() - then) / 200;
+  // About a hundred times what it takes: a file read again for each look takes longer than this.
+  assert.ok(each < 3, `a look took ${each.toFixed(2)} ms`);
+  const { body } = await site.post(runOf(last.pilotId, "Flyer last", 90_005 - 5));
+  assert.deepEqual([body.you.rank, body.you.total], [5002, 10_000]);
+  const held = JSON.parse(await readFile(site.file, "utf8"))[`${course.id}:plane`];
+  assert.ok(held.every((row, i) => i === 0 || row.timeMs >= held[i - 1].timeMs), "the file is out of order");
+  await put(many.slice(0, 3));
+  assert.equal((await site.get(board)).body.rows.length, 3, "a file changed by something else was not read again");
+  return `loaded in ${loaded.toFixed(0)} ms, then ${each.toFixed(3)} ms a look`;
+});
+
+await check(`A full board holds ${MOST} pilots: a faster run takes the slowest one's place, a slower one is told it has none`, async () => {
+  const site = server();
+  const many = Array.from({ length: MOST + 5 }, (_, i) => ({ pilotId: randomUUID(), name: `Flyer ${i}`, timeMs: 50_000 + i * 10, at: i }));
+  await mkdir(path.dirname(site.file), { recursive: true });
+  await writeFile(site.file, JSON.stringify({ [`${course.id}:plane`]: many }));
+  const standing = async (run) => (await site.get({ ...board, pilot: run.pilotId })).body.you;
+  assert.equal((await standing(many[0])).total, MOST, "a longer file was not cut");
+  assert.equal(await standing(many[MOST]), null);
+  const slow = await site.post(runOf(randomUUID(), "Slow", 200_000));
+  assert.deepEqual([slow.status, slow.body.you, slow.body.around], [200, null, []]);
+  const fast = await site.post(runOf(randomUUID(), "Fast", 49_000));
+  assert.deepEqual([fast.body.you.rank, fast.body.you.total], [1, MOST]);
+  assert.equal(await standing(many[MOST - 1]), null, "the slowest is still there");
+  // The one now last gets faster: nobody else has to go.
+  const last = await site.post(runOf(many[MOST - 2].pilotId, "Last", 48_000));
+  assert.deepEqual([last.body.you.rank, last.body.you.total], [1, MOST]);
+  assert.equal((await standing(many[MOST - 3])).rank, MOST);
+  assert.equal(JSON.parse(await readFile(site.file, "utf8"))[`${course.id}:plane`].length, MOST);
+  return "200.00 s turned away, 49.00 s in for the slowest";
+});
+
+await check("Names: any script's letters, digits, space, _ and -, 2 to 16 of them, trimmed; blocked ones are replaced, not refused", async () => {
+  for (const [typed, kept] of [["  Ada   Lovelace ", "Ada Lovelace"], ["天门飞行员", "天门飞行员"], ["Zoë_7-x", "Zoë_7-x"], ["हिन्दी", "हिन्दी"], ["Ωμέγα", "Ωμέγα"], ["e\u0301a", "\u00e9a"], ["𠮷".repeat(16), "𠮷".repeat(16)], ["a\tb", "a b"]]) {
+    assert.equal(cleanName(typed), kept, `"${typed}" became ${cleanName(typed)}`);
+  }
+  for (const bad of ["", " ", "a", " a ", "a".repeat(17), "a.b", "a/b", "a<b", "a&b", "😀😀", "a\u202eb", "a\u200bb", "\u3164\u3164", "a\u0000b", `z${"\u0335".repeat(8)}a`, "\u0301\u0301", "\ud800a", 42, null, undefined, ["Ada"]]) {
+    assert.equal(cleanName(bad), null, `${JSON.stringify(bad)} was taken`);
+  }
+  const blocked = ["fuck", "FUCK", "F_u-c K", "fuuuck", "5h1t", "sh1thead", "n1gg3r", "N1GGA", "a55", "a55h0le", "Ass 99", "big d1ck", "fück", "ｆｕｃｋ", "wh0re", "s1ut", "f u c k you", "5 h 1 t", "fu ck", "Nig ger", "bullshit", "Shitty", "Dick Head", "D1ck", "cuntface", "xXn1ggaXx"];
+  const fine = ["Ada", "Classy", "Dickens", "Cassandra", "Niger", "Raccoon", "Titan", "Assam Tea", "Peacock", "Analyst", "Pilot 4821", "Document", "Grape", "天门", "Hello", "1234", "Matsushita", "Shiitake", "Scunthorpe", "Dick Van Dyke", "Dick", "As 5", "Pilot 455", "Yoshitaka", "Therapist", "Siriporn", "Ana L", "Who Rex"];
+  for (const name of blocked) assert.ok(isBlocked(name), `"${name}" got past`);
+  for (const name of fine) assert.ok(!isBlocked(name), `"${name}" was blocked`);
+  const site = server();
+  const id = randomUUID();
+  const { status, body } = await site.post(runOf(id, "5h1t h3ad", 48_000));
+  assert.equal(status, 200);
+  assert.match(generatedName(id), /^Pilot [1-9]\d{3}$/);
+  assert.equal(body.you.name, generatedName(id));
+  assert.ok(!(await readFile(site.file, "utf8")).includes("5h1t"), "a blocked name was kept");
+  assert.equal(body.name, generatedName(id), "the page is not told the name it got");
+  // The row keeps its name until a faster run, but the page is told what the name just sent is.
+  assert.deepEqual((({ you, name }) => [you.name, name])((await site.post(runOf(id, "Ada", 49_000))).body), [generatedName(id), "Ada"]);
+  for (let i = 1000; i < 10_000; i++) assert.ok(!isBlocked(`Pilot ${i}`), `the made-up name "Pilot ${i}" is blocked`);
+  for (let i = 0; i < 2000; i++) {
+    const each = randomUUID();
+    assert.ok(isPilotId(each) && cleanName(generatedName(each)) === generatedName(each));
+  }
+  return `${blocked.length} blocked, ${fine.length} let by, and "5h1t h3ad" went up as ${body.you.name}`;
+});
+
+await check("A missing or corrupt file is an empty board, a corrupt one is kept aside, and bad rows in a good one are left out", async () => {
+  const site = server();
+  assert.deepEqual((await site.get(board)).body, { rows: [], you: null });
+  const id = randomUUID();
+  await site.post(runOf(id, "Ada", 48_000));
+  for (const bad of ['{"half":[', "", "[]", "null", "7"]) {
+    await writeFile(site.file, bad);
+    assert.deepEqual((await site.get(board)).body.rows, [], `a file holding ${bad} gave rows`);
+    assert.equal((await site.post(runOf(id, "Ada", 48_000))).status, 200);
+    assert.equal(await readFile(`${site.file}.corrupt`, "utf8"), bad);
+    assert.equal((await site.get(board)).body.rows.length, 1);
+  }
+  const row = { pilotId: randomUUID(), name: "Bea", timeMs: 47_000, at: 5 };
+  const rows = [null, 7, {}, { ...row, name: "<i>" }, { ...row, name: null, timeMs: 40_000 }, { ...row, name: 7 }, { ...row, pilotId: "x" }, { ...row, timeMs: "1" }, { ...row, timeMs: -1 }, { ...row, at: null }, { ...row, timeMs: 49_000 }, row];
+  await writeFile(site.file, JSON.stringify({ [`${course.id}:plane`]: rows, [`${course.id}:carpet`]: "none", __proto__: 1 }));
+  assert.deepEqual((await site.get(board)).body.rows, [{ rank: 1, name: "Bea", timeMs: 47_000, at: 5 }]);
+  return "5 broken files and 10 broken rows, one with no name and a better time for the same pilot";
+});
+
+await check("Where the file cannot be written the boards are kept in memory, and go into the file once it can be", async () => {
+  // A file where the folder should be: nothing can be written there, as on a read-only disk.
+  const blocker = path.join(folder, "blocked");
+  const site = server(path.join(blocker, "deeper", "leaderboard.json"));
+  const [ada, bea] = [randomUUID(), randomUUID()];
+  await chmod(folder, 0o500);
+  try {
+    assert.equal((await site.post(runOf(ada, "Ada", 48_000))).status, 200);
+    assert.equal((await site.post(runOf(bea, "Bea", 47_000))).body.you.rank, 1);
+    assert.ok(!existsSync(site.file), "the folder let itself be written to: the check means nothing");
+    assert.deepEqual((await site.get({ ...board, pilot: ada })).body.rows.map((row) => row.name), ["Bea", "Ada"]);
+  } finally {
+    await chmod(folder, 0o700);
+  }
+  // Meanwhile another server has written a better time for one of them: it must not be lost to the older one in memory.
+  const elsewhere = server(path.join(blocker, "deeper", "leaderboard.json"));
+  await elsewhere.post(runOf(ada, "Ada", 46_000));
+  await site.post(runOf(randomUUID(), "Cy", 50_000));
+  const held = JSON.parse(await readFile(site.file, "utf8"))[`${course.id}:plane`];
+  assert.deepEqual(held.map((row) => [row.name, row.timeMs]), [["Ada", 46_000], ["Bea", 47_000], ["Cy", 50_000]]);
+  // A file that is there but cannot be read is not taken for an empty one by a server that has not read it yet.
+  const newcomer = server(site.file);
+  await chmod(site.file, 0o000);
+  const quiet = console.error;
+  console.error = () => {};
+  try {
+    assert.equal((await newcomer.get(board)).status, 503);
+    assert.equal((await newcomer.post(runOf(ada, "Ada", 45_000))).status, 503);
+  } finally {
+    console.error = quiet;
+    await chmod(site.file, 0o600);
+  }
+  assert.equal(JSON.parse(await readFile(site.file, "utf8"))[`${course.id}:plane`].length, 3, "a file that could not be read was written over");
+  return "2 pilots in memory, merged with the file's later; an unreadable file answers 503 and is left alone";
+});
+
+await check("Posts are limited for each pilot, for each address on Vercel and for all together, and let through again a minute later", async () => {
+  const site = server();
+  const id = randomUUID();
+  for (let i = 0; i < POSTS.pilot; i++) assert.equal((await site.post(runOf(id, "Ada", 48_000))).status, 200, `post ${i + 1} was refused`);
+  const over = await site.post(runOf(id, "Ada", 47_000));
+  assert.equal(over.status, 429);
+  assert.equal(over.headers.get("retry-after"), "60");
+  assert.equal((await site.get({ ...board, pilot: id })).body.you.timeMs, 48_000, "a run over the limit was kept");
+  assert.equal((await site.post(runOf(randomUUID(), "Bea", 48_000))).status, 200, "one pilot's limit stopped another");
+  site.clock.now += POSTS.windowMs;
+  assert.equal((await site.post(runOf(id, "Ada", 47_000))).status, 200, "the limit did not lift");
+  // On Vercel by the address it gives, whatever the sender puts in the other header. Bad runs count too.
+  const hosted = server(freshFile(), { vercel: true });
+  const from = (address, i = 0) => ({ headers: { "x-vercel-forwarded-for": address, "x-forwarded-for": `10.0.0.${i}` } });
+  for (let i = 0; i < POSTS.address; i++) assert.equal((await hosted.post("{", from("192.0.2.1", i))).status, 400);
+  assert.equal((await hosted.post(runOf(randomUUID(), "Cy", 48_000), from("192.0.2.1", 99))).status, 429);
+  assert.equal((await hosted.post(runOf(randomUUID(), "Cy", 48_000), from("192.0.2.2"))).status, 200, "one address's limit stopped another");
+  assert.ok(!(await readFile(hosted.file, "utf8")).includes("192.0.2"), "an address was kept");
+  // And with everyone's: a sender with an address and a pilot for every post is stopped too. Those over their own limit do not count.
+  const taken = POSTS.address + 1;
+  for (let i = taken; i < POSTS.everyone; i++) assert.equal((await hosted.post("{", from(`2001:db8::${i}`))).status, 400, `post ${i + 1} was refused`);
+  assert.equal((await hosted.post(runOf(randomUUID(), "Cy", 48_000), from("2001:db8::ffff"))).status, 429, "new addresses got past the limit for everyone");
+  // Anywhere else both headers are the sender's word: a new address each time gets nobody past the limit for everyone.
+  const plain = server();
+  for (let i = 0; i < POSTS.everyone; i++) assert.equal((await plain.post("{", from(`192.0.2.${i}`, i))).status, 400, `post ${i + 1} was refused`);
+  assert.equal((await plain.post(runOf(randomUUID(), "Cy", 48_000), from("198.51.100.1"))).status, 429, "a made-up address got past the limit");
+  plain.clock.now += POSTS.windowMs;
+  assert.equal((await plain.post(runOf(randomUUID(), "Cy", 48_000))).status, 200, "the limit did not lift");
+  return `a minute: ${POSTS.pilot} for a pilot, ${POSTS.address} for an address on Vercel, ${POSTS.everyone} for everyone`;
+});
+
+await check("The server's part asks for nothing but the site's own plain files: no three.js, no packages", () => {
+  const strangers = [...asked].filter((each) => !/^(@\/(sim|lib)\/|\.\/)/.test(each));
+  assert.deepEqual(strangers, []);
+  return [...asked].join(", ");
+});
+
+await check("The site's own route keeps its boards in .data, and two pilots stand in the order of their times", async () => {
+  // The route opens its store in the folder it is started from: here a temporary one.
+  const home = await mkdtemp(path.join(folder, "site-"));
+  process.chdir(home);
+  const { GET, POST } = await load("app/api/leaderboard/route.ts");
+  const post = (body) => POST(new Request("http://test/api/leaderboard", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
+  const look = async (pilot) => (await GET(new Request(`http://test/api/leaderboard?${new URLSearchParams({ ...board, pilot })}`))).json();
+  const [ada, bea, between] = [randomUUID(), randomUUID(), randomUUID()];
+  for (const run of [runOf(ada, "Ada", 35_030), runOf(between, "Cy", 35_020), runOf(bea, "Bea", 35_010)]) assert.equal((await post(run)).status, 200);
+  const [adas, beas] = [await look(ada), await look(bea)];
+  assert.deepEqual([adas.you.name, beas.you.name], ["Ada", "Bea"]);
+  assert.ok(beas.you.rank < adas.you.rank, `Bea, who was faster, is number ${beas.you.rank} and Ada ${adas.you.rank}`);
+  assert.ok(existsSync(path.join(home, ".data", "leaderboard.json")), "nothing was written in .data");
+  process.chdir(root);
+  return `number ${beas.you.rank} and number ${adas.you.rank}, with another pilot between them`;
+});
+
+await check(`Over HTTP, at ${options.url}, without writing anything`, async () => {
+  const api = `${options.url.replace(/\/+$/, "")}/api/leaderboard`;
+  const id = randomUUID();
+  const post = (body, type = "application/json") => fetch(api, { method: "POST", headers: { "content-type": type }, body: JSON.stringify(body) });
+  const got = await fetch(`${api}?${new URLSearchParams({ ...board, pilot: id })}`);
+  assert.equal(got.status, 200);
+  assert.equal(got.headers.get("cache-control"), "no-store");
+  const { rows, you } = await got.json();
+  assert.equal(you, null);
+  assert.ok(rows.length <= 20 && rows.every((row, i) => row.rank === i + 1 && (i === 0 || row.timeMs >= rows[i - 1].timeMs)), "the board is out of order");
+  assert.equal((await fetch(`${api}?course=x&vehicle=plane`)).status, 400);
+  // Everything about this one is right but the name, which is the last thing looked at: the body came through whole.
+  assert.deepEqual(await (await post(runOf(id, "<b>", 48_000))).json(), { error: "name is not a pilot's name" });
+  assert.equal((await post(runOf(id, "Ada", 1000))).status, 400);
+  assert.equal((await post(runOf(id, "Ada", 48_000), "text/plain")).status, 415);
+  assert.equal((await post({ ...runOf(id, "Ada", 48_000), more: "x".repeat(4000) })).status, 413);
+  assert.equal((await fetch(api, { method: "DELETE" })).status, 405);
+  return `${rows.length} rows in order; 400, 415, 413 and 405 as they should be`;
+});
+
+await rm(folder, { recursive: true, force: true });
+
+let failed = 0;
+for (const result of results) {
+  if (!result.ok) failed++;
+  console.log(`${result.ok ? "ok  " : "FAIL"} ${result.name}\n     ${result.detail}`);
+}
+console.log(`\n${results.length - failed} of ${results.length} checks passed.`);
+process.exit(failed > 0 ? 1 : 0);

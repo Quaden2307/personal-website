@@ -52,9 +52,10 @@ export type FlightSettings = Omit<FlightOptions, "vehicle">;
 
 /**
  * Besides what happens to the vehicle: a red envelope of the run in the air was caught ("envelope"), or the run ended
- * ("runOver"); and a course was begun, begun again or left ("course").
+ * ("runOver"); a course was begun, begun again or left ("course"), or its last gate was taken ("finish", within the step
+ * that took it, while `courseReadout` still says how it went).
  */
-export type FlightEvent = "graze" | "crash" | "respawn" | "reset" | "vehicle" | "envelope" | "runOver" | "course";
+export type FlightEvent = "graze" | "crash" | "respawn" | "reset" | "vehicle" | "envelope" | "runOver" | "course" | "finish";
 
 export interface FlightListener {
   /** A one-off key was pressed: pause, reset, next vehicle, tuning panel. */
@@ -826,6 +827,7 @@ export class FlightSession implements Pilot {
     } else if (event === "finish") {
       this.sound.play("chime");
       this.controls.rumble(0.4, 0.7, 0.3);
+      this.listener.onEvent?.("finish");
     }
     if (run.misses > misses) this.sound.play("bell", 0.5);
   }

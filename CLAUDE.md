@@ -18,6 +18,7 @@ Caden Sun's personal site (cadensun.com): Next.js App Router, React, TypeScript,
 
 - `npx tsc --noEmit` type-checks everything.
 - `npm run sim:flight-check` flies the flight model without a browser.
+- `npm run sim:leaderboard-check` checks the leaderboard's server (`lib/leaderboard/`, `app/api/leaderboard/`), directly and then over HTTP, so it needs the site running.
 - `npm run sim:verify -- --world greybox` captures a frame at each camera bookmark. It needs the site running and Playwright. A headless browser usually draws in software, so judge frame rate and the WebGPU path on a real GPU: add `--headed --channel chrome`.
 - `npm run sim:webgpu-check -- --world zhangjiajie --quality low` runs the site on WebGPU, the path Chrome on a Mac takes, in a software renderer, so it works without a GPU. It saves a frame with each vehicle and compiles every shader again to report errors. It needs the site running and Playwright. Software drawing is slow, so start at low quality.
 - `npm run sim:walk-check -- --world zhangjiajie --quality low` goes through the whole visit on foot in the page: it finds its own way across the walk's floor, walks it with the keys, takes the ticket, boards, flies out, and saves a frame at each stop. It needs the site running and Playwright. Run it after any change to the walk or to a world's gate.
