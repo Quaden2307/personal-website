@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import type { Sim } from "@/sim/core/sim";
-import type { WalkToPlane } from "@/sim/core/types";
+import type { Course, WalkToPlane } from "@/sim/core/types";
+import type { CourseFinish } from "@/sim/flight/course";
 import { vehicles } from "@/sim/flight/profile";
 import type { FlightOptions, FlightReadout, FlightSession, FlightSettings, RunReadout } from "@/sim/flight/session";
 import { LOOK_SPEEDS, type Controls, type MenuAction, type PointingMenu } from "@/sim/input/controls";
@@ -16,14 +17,19 @@ import { CHAT_LONGEST } from "@/sim/walk/voices";
 import type { Avatar } from "@/sim/walk/avatar";
 import AvatarEditor from "./AvatarEditor";
 import { CaptureButton, CaptureFlash, CaptureList, CaptureViewer, useCaptures, type CaptureView } from "./Captures";
+import { CourseEnd, CourseHud, CourseList, CoursesHint } from "./Courses";
+import { createMarkRoom } from "./markRoom";
 import TuningPanel from "./TuningPanel";
 import styles from "./FlightHud.module.css";
 
+/** The keys that do not start the visit from the start card: they move between its buttons, or do nothing alone. */
+const LEFT_ALONE = new Set(["Tab", "Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock", "Fn"]);
+
 /**
- * Behind the start card, under way (on foot or in the air), behind the pause menu, or choosing the walker's avatar
- * (opened from the start card or the pause menu, and back to it after).
+ * Behind the start card, under way (on foot or in the air), behind the pause menu, choosing the walker's avatar
+ * (opened from the start card or the pause menu, and back to it after), or behind the card that says how a course went.
  */
-type Phase = "start" | "running" | "paused" | "dressing";
+type Phase = "start" | "running" | "paused" | "dressing" | "finished";
 
 const vehicleIds = Object.keys(vehicles);
 
@@ -478,7 +484,7 @@ const SAME_ROW = 8;
 function openCard(): HTMLElement | null {
   return (
     document.querySelector<HTMLElement>("[data-sim-capture-viewer]") ??
-    document.querySelector<HTMLElement>("[data-sim-start], [data-sim-pause], [data-sim-avatar]")
+    document.querySelector<HTMLElement>("[data-sim-start], [data-sim-pause], [data-sim-avatar], [data-sim-course-end]")
   );
 }
 
@@ -581,7 +587,7 @@ function SpeedButton({ which, controls, children }: { which: "faster" | "slower"
  * The controls while flying. Where a finger is the pointer there are no keys, so the list says what a finger does
  * instead. `paused`: the list is on the pause menu, which itself holds what "Also" would point to.
  */
-function ControlsList({ hovers, paused = false }: { hovers: boolean; paused?: boolean }) {
+function ControlsList({ hovers, paused = false, onCourse = false }: { hovers: boolean; paused?: boolean; onCourse?: boolean }) {
   return (
     <>
       <dl className={`${styles.controls} ${styles.pointerOnly}`}>
@@ -618,7 +624,7 @@ function ControlsList({ hovers, paused = false }: { hovers: boolean; paused?: bo
         </dd>
         <dt>Also</dt>
         <dd>
-          <Key>Esc</Key> pause, <Key>R</Key> start again, <Key>T</Key> tuning, <Key>M</Key> mute
+          <Key>Esc</Key> pause, <Key>R</Key> {onCourse ? "restart the course" : "start again"}, {!onCourse && <><Key>T</Key> tuning, </>}<Key>M</Key> mute
         </dd>
       </dl>
       <dl className={`${styles.controls} ${styles.touchOnly}`}>
@@ -1157,6 +1163,14 @@ export default function FlightHud({
   const [runBest, setRunBest] = useState(0);
   const [runEnd, setRunEnd] = useState<({ key: number } & NonNullable<RunReadout["result"]>) | null>(null);
   const [runGain, setRunGain] = useState<{ key: number; seconds: number } | null>(null);
+  // The course being flown (sim/flight/course.ts), with a number that is new each time one is begun, and how it went
+  // once it is finished.
+  const [onCourse, setOnCourse] = useState<{ course: Course; key: number } | null>(null);
+  // The start card lists the courses in place of the controls.
+  const [listing, setListing] = useState(false);
+  const listingRef = useRef(false);
+  listingRef.current = listing;
+  const [courseEnd, setCourseEnd] = useState<CourseFinish | null>(null);
   const runMarkRef = useRef<HTMLDivElement>(null);
   const runMarkAwayRef = useRef<HTMLSpanElement>(null);
   const runFoundRef = useRef<HTMLSpanElement>(null);
@@ -1201,12 +1215,13 @@ export default function FlightHud({
       viewingRef.current = null;
       setViewing(null);
       // The world goes on behind the start card and the avatar editor (the walker stands still there), and stops
-      // behind the pause menu.
+      // behind the pause menu and the card at the end of a course.
       // Roblox's menu opening ends a Click to Move path (MenuOpened, CleanupPath): so does pausing.
       if (next === "paused") {
         sim.pause();
         walk?.stopWay();
-      } else sim.resume();
+      } else if (next === "finished") sim.pause();
+      else sim.resume();
       flight.controls.setActive(next === "running");
       if (next === "running") {
         // On foot the page takes hold of the mouse here (setActive), and the sound starts, which a browser only
@@ -1221,6 +1236,32 @@ export default function FlightHud({
     },
     [sim, flight, walk],
   );
+
+  /** Begins a course, from a card. On foot the walk to the plane is skipped. */
+  const startCourse = useCallback(
+    (id: string) => {
+      if (flight.startCourse(id)) go("running");
+    },
+    [flight, go],
+  );
+
+  const freeFlight = useCallback(() => {
+    flight.leaveCourse();
+    go("running");
+  }, [flight, go]);
+
+  const endCourse = useCallback(
+    (finish: CourseFinish) => {
+      setCourseEnd(finish);
+      go("finished");
+    },
+    [go],
+  );
+
+  // The courses come up on the start card with the first of them picked.
+  useEffect(() => {
+    if (listing) document.querySelector<HTMLElement>("[data-sim-start] [data-sim-course]")?.focus({ preventScroll: true });
+  }, [listing]);
 
   // The start card's button has the keys from the first, as autoFocus would give it, but without scrolling a card
   // taller than the window (on a phone) down to it: the card opens at its top, with its title and what the visit is.
@@ -1514,6 +1555,28 @@ export default function FlightHud({
           else if (action === "mute") change({ sound: !flight.options.sound });
           return;
         }
+        if (phaseRef.current === "finished") {
+          // On the card at the end of a course Esc, B and Start fly on freely, R flies the course again, the D-pad moves
+          // between the buttons and A presses the one picked, or the first with none picked.
+          const card = openCard();
+          if (action === "pause" || action === "menu-back") freeFlight();
+          else if (action === "reset" && flight.course) startCourse(flight.course.id);
+          else if (action === "menu-select") (card && (picked(card) ?? pickable(card)[0]))?.click();
+          else if (action.startsWith("menu-") && card) moveOnCard(card, action as MenuAction);
+          else if (action === "mute") change({ sound: !flight.options.sound });
+          return;
+        }
+        if (phaseRef.current === "start" && listingRef.current) {
+          // With the courses listed on the start card Esc, B and Start put them away again, the D-pad moves between the
+          // buttons and A presses the one picked, or the first course with none picked.
+          const card = openCard();
+          if (action === "pause" || action === "menu-back") {
+            setListing(false);
+            card?.querySelector<HTMLElement>("[data-sim-courses-open]")?.focus();
+          } else if (action === "menu-select") (card && (picked(card) ?? pickable(card)[0]))?.click();
+          else if (action.startsWith("menu-") && card) moveOnCard(card, action as MenuAction);
+          return;
+        }
         if (action === "pause") go(phaseRef.current === "running" ? "paused" : "running");
         else if (action === "capture") takeCapture();
         else if (action === "menu-select") {
@@ -1570,7 +1633,9 @@ export default function FlightHud({
         }
         // The tuning panel and the other vehicles are for the air.
         if (!aloft) return;
-        if (action === "tuning") setTuningOpen((open) => !open);
+        if (action === "tuning") {
+          if (!flight.course) setTuningOpen((open) => !open);
+        }
         else if (action === "vehicle") {
           flight.setVehicle(vehicleIds[(vehicleIds.indexOf(flight.options.vehicle) + 1) % vehicleIds.length]);
         }
@@ -1580,11 +1645,18 @@ export default function FlightHud({
           setOptions({ ...flight.options });
           // The plane waiting at the gate needs no announcing.
           if (stageRef.current === "flying") setVehicleShown((count) => count + 1);
+        } else if (event === "course") {
+          const course = flight.course;
+          setOnCourse((was) => course && { course, key: (was?.key ?? 0) + 1 });
+          setCourseEnd(null);
+          // However it was changed (a card's button, or a script), the card it was changed behind has nothing more to
+          // say. The pause menu stays: another vehicle picked there begins the course again.
+          if (phaseRef.current === "finished" || (course && (phaseRef.current === "start" || phaseRef.current === "dressing"))) go("running");
         }
       },
     });
     return () => flight.listen({});
-  }, [flight, walk, go, change, closeChat, openWheel, closeWheel, pickTalk, closeAvatar, takeCapture, closeViewer]);
+  }, [flight, walk, go, change, closeChat, openWheel, closeWheel, pickTalk, closeAvatar, takeCapture, closeViewer, startCourse, freeFlight]);
 
   useEffect(() => {
     flight.controls.listenDevice((pad) => {
@@ -1645,8 +1717,19 @@ export default function FlightHud({
   useEffect(() => {
     if (phase !== "start") return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey || event.key === "Tab") return;
-      if ((event.key === "Enter" || event.key === " ") && event.target instanceof HTMLButtonElement) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || LEFT_ALONE.has(event.key)) return;
+      if (listing) {
+        // Picking a course: the arrows move between the buttons, as the D-pad does, and no other key starts the visit.
+        const way = ARROW_WAYS[event.key];
+        const card = openCard();
+        if (!way || !card) return;
+        event.preventDefault();
+        moveOnCard(card, way);
+        // The arrow was the list's: held on as a course begins, it must not steer.
+        flight.controls.releaseAll();
+        return;
+      }
+      if ((event.key === "Enter" || event.key === " ") && event.target instanceof HTMLElement && event.target.matches("button, summary")) return;
       go("running");
     };
     const onPointer = (event: PointerEvent) => {
@@ -1659,7 +1742,7 @@ export default function FlightHud({
       window.removeEventListener("keydown", onKey);
       host.removeEventListener("pointerdown", onPointer);
     };
-  }, [phase, host, go]);
+  }, [phase, host, go, listing, flight]);
 
   // While the avatar editor is up the walker faces the camera in the room the editor leaves: beside it where it stands
   // down the side of the window, above it where it lies along the bottom. Again whenever either changes size.
@@ -2028,6 +2111,7 @@ export default function FlightHud({
       wayMark: "",
       wayMarkAt: "",
     };
+    const keepMarkClear = createMarkRoom();
     let handle = 0;
     const tick = () => {
       handle = requestAnimationFrame(tick);
@@ -2068,11 +2152,14 @@ export default function FlightHud({
         if (run.found > shown.runFoundCount && run.state === "running" && run.found > 1) {
           setRunGain({ key: run.found + run.runs * 1000, seconds: Math.max(0, Math.round(run.left - shown.runLeft)) });
         }
+        // A run over, given up or begun anew leaves no bonus to flash again.
+        else if (run.found < shown.runFoundCount) setRunGain(null);
         shown.runFoundCount = run.found;
         shown.runLeft = run.left;
         // The marker over the nearest envelope, or at the view's edge on the way to it.
         const markOn = aloft && phaseRef.current === "running" && run.distance >= 0 && run.state !== "over";
-        const mark = markOn ? `${(50 + run.markX * 50).toFixed(1)}% ${(50 - run.markY * 50).toFixed(1)}% ${run.markEdge ? Math.round((Math.atan2(run.markX, run.markY) * 180) / Math.PI / 4) * 4 : "on"}` : "";
+        if (markOn) keepMarkClear(run);
+        const mark = markOn ? `${(50 + run.markX * 50).toFixed(1)}% ${(50 - run.markY * 50).toFixed(1)}% ${run.markEdge ? Math.round(run.markTurn / 4) * 4 : "on"}` : "";
         if (!runMarkRef.current) shown.runMark = "-";
         else if (mark !== shown.runMark) {
           shown.runMark = mark;
@@ -2082,7 +2169,7 @@ export default function FlightHud({
             element.style.left = `${(50 + run.markX * 50).toFixed(1)}%`;
             element.style.top = `${(50 - run.markY * 50).toFixed(1)}%`;
             element.dataset.edge = String(run.markEdge);
-            element.style.setProperty("--turn", `${run.markEdge ? (Math.atan2(run.markX, run.markY) * 180) / Math.PI : 0}deg`);
+            element.style.setProperty("--turn", `${run.markTurn}deg`);
           }
         }
         const markAway = markOn ? `${Math.round(run.distance / 10) * 10} m` : "";
@@ -2110,6 +2197,11 @@ export default function FlightHud({
         const away = run.distance < 0 ? "" : `${Math.round(run.distance / 10) * 10} m${Math.abs(rise) >= 30 ? (rise > 0 ? `, ${rise} m higher` : `, ${-rise} m lower`) : ""}`;
         if (!runAwayRef.current) shown.runAway = "-";
         else if (away !== shown.runAway) runAwayRef.current.textContent = shown.runAway = away;
+      } else {
+        // On a course the run is off the page: it is written afresh when it comes back.
+        shown.runMark = shown.runMarkAway = shown.runFound = shown.runClock = shown.runArrow = shown.runAway = "-";
+        if (shown.runFoundCount > 0) setRunGain(null);
+        shown.runFoundCount = 0;
       }
 
       const notice = aloft && readout.edge > 0.2;
@@ -2387,7 +2479,7 @@ export default function FlightHud({
       )}
 
       {phase !== "start" && flying && (
-        <div className={styles.readout} data-sim-readout>
+        <div className={styles.readout} data-sim-readout data-sim-over-view>
           <div>
             <span ref={speedRef} className={styles.value}>
               0
@@ -2403,8 +2495,13 @@ export default function FlightHud({
         </div>
       )}
 
-      {phase !== "start" && flying && runTotal > 0 && (
-        <div className={styles.run} data-state={runState} data-sim-run role="status">
+      {phase !== "start" && phase !== "finished" && flying && onCourse && (
+        <CourseHud key={onCourse.key} flight={flight} course={onCourse.course} running={phase === "running"} onFinish={endCourse} />
+      )}
+      {phase === "running" && flying && !onCourse && <CoursesHint count={flight.courses.length} usingPad={usingPad} />}
+
+      {phase !== "start" && flying && !onCourse && runTotal > 0 && (
+        <div className={styles.run} data-state={runState} data-sim-run data-sim-over-view role="status">
           <span className={styles.runEnvelope} aria-hidden="true" />
           <span className={styles.runCount}>
             <span ref={runFoundRef}>0</span>
@@ -2435,13 +2532,13 @@ export default function FlightHud({
           </span>
         </div>
       )}
-      {phase !== "start" && flying && runTotal > 0 && (
+      {phase !== "start" && flying && !onCourse && runTotal > 0 && (
         <div ref={runMarkRef} className={styles.runMark} data-on="false" data-sim-run-mark aria-hidden="true">
           <span className={styles.runMarkShape} />
           <span ref={runMarkAwayRef} className={styles.runMarkAway} />
         </div>
       )}
-      {phase === "running" && flying && runEnd && runState === "over" && (
+      {phase === "running" && flying && !onCourse && runEnd && runState === "over" && (
         <p key={runEnd.key} className={styles.runEnd} data-record={runEnd.record} data-sim-run-end aria-live="polite">
           <strong>{runEnd.all ? `All ${runEnd.found} red envelopes in ${clockTime(runEnd.time)}!` : `Time's up: ${runEnd.found} of ${runTotal} red envelopes`}</strong>
           {runEnd.medal && (
@@ -2601,9 +2698,9 @@ export default function FlightHud({
         />
       )}
 
-      {phase !== "start" && phase !== "dressing" && (
-        <div className={styles.corner} data-sim-ui>
-          {flying && (
+      {phase !== "start" && phase !== "dressing" && phase !== "finished" && (
+        <div className={styles.corner} data-sim-ui data-sim-over-view>
+          {flying && !onCourse && (
             <button type="button" className={styles.small} aria-pressed={tuningOpen} onClick={() => setTuningOpen((open) => !open)}>
               Tuning
             </button>
@@ -2678,7 +2775,7 @@ export default function FlightHud({
       {phase === "running" && stage !== "boarding" && <CaptureButton onCapture={takeCapture} keyShown={!usingPad} />}
 
       {phase === "running" && flying && (
-        <div className={`${styles.speed} ${styles.touchOnly}`} data-sim-ui>
+        <div className={`${styles.speed} ${styles.touchOnly}`} data-sim-ui data-sim-over-view>
           <SpeedButton which="faster" controls={flight.controls}>
             Faster
           </SpeedButton>
@@ -2882,7 +2979,7 @@ export default function FlightHud({
         </p>
       )}
 
-      {tuningOpen && flying && <TuningPanel key={options.vehicle} flight={flight} onClose={() => setTuningOpen(false)} />}
+      {tuningOpen && flying && !onCourse && <TuningPanel key={options.vehicle} flight={flight} onClose={() => setTuningOpen(false)} />}
 
       {phase === "start" && (
         <div className={styles.centre} data-aside={walk ? "true" : undefined}>
@@ -2897,7 +2994,9 @@ export default function FlightHud({
                   ? "This is a prototype for tuning how flying feels. The scenery is a plain test valley; the real one comes later."
                   : `This is a prototype of flying through ${sim.world.name}. The scenery and the flying are both still being worked on.`}
             </p>
-            {usingPad ? (
+            {listing ? (
+              <CourseList flight={flight} onPick={startCourse} />
+            ) : usingPad ? (
               <PadControlsList walking={walk !== null} hovers={hovers} seats={seatsHere} />
             ) : walk ? (
               <WalkControlsList shiftLock={options.shiftLockSwitch} clickToMove={options.clickToMove} seats={seatsHere} />
@@ -2905,10 +3004,15 @@ export default function FlightHud({
               <ControlsList hovers={hovers} />
             )}
             <div className={styles.actions}>
-              <button type="button" ref={startRef} className={`${styles.button} ${styles.primary}`} onClick={() => go("running")}>
+              <button type="button" ref={startRef} data-sim-begin className={`${styles.button} ${styles.primary}`} onClick={() => go("running")}>
                 {walk ? "Start walking" : "Start flying"}
               </button>
-              <span className={`${styles.aside} ${usingPad ? "" : styles.pointerOnly}`}>{usingPad ? "or press A" : "or press any key"}</span>
+              {flight.courses.length > 0 && (
+                <button type="button" className={styles.button} data-sim-courses-open aria-expanded={listing} onClick={() => setListing(!listing)}>
+                  Courses
+                </button>
+              )}
+              {!listing && <span className={`${styles.aside} ${usingPad ? "" : styles.pointerOnly}`}>{usingPad ? "or press A" : "or press any key"}</span>}
               {walk && stage === "walking" && (
                 <button type="button" className={`${styles.button} ${styles.end}`} data-sim-avatar-open onClick={openAvatar}>
                   Avatar
@@ -3094,8 +3198,13 @@ export default function FlightHud({
                   go("running");
                 }}
               >
-                Start again
+                {onCourse ? "Restart the course" : "Start again"}
               </button>
+              {onCourse && (
+                <button type="button" className={styles.button} data-sim-free-flight onClick={freeFlight}>
+                  Free flight
+                </button>
+              )}
               {walk && (
                 <button
                   type="button"
@@ -3111,6 +3220,8 @@ export default function FlightHud({
               )}
             </div>
 
+            <CourseList flight={flight} onPick={startCourse} />
+
             <div className={styles.field}>
               <span className={styles.fieldLabel}>Vehicle</span>
               <div className={styles.segmented} role="group" aria-label="Vehicle">
@@ -3121,6 +3232,7 @@ export default function FlightHud({
                 ))}
               </div>
             </div>
+            {onCourse && <p className={styles.fieldNote}>Another vehicle restarts the course.</p>}
             <label className={styles.check}>
               <input
                 type="checkbox"
@@ -3136,17 +3248,29 @@ export default function FlightHud({
             {walk && <BadgeList badges={walk.badgeList()} />}
             {captureList}
 
-            {usingPad ? <PadControlsList walking={false} hovers={hovers} /> : <ControlsList hovers={hovers} paused />}
+            {usingPad ? <PadControlsList walking={false} hovers={hovers} /> : <ControlsList hovers={hovers} paused onCourse={onCourse !== null} />}
 
             <div className={styles.links}>
-              <button type="button" className={styles.link} onClick={() => setTuningOpen((open) => !open)}>
-                {tuningOpen ? "Hide the tuning panel" : "Show the tuning panel"}
-              </button>
+              {onCourse ? (
+                <span className={styles.fieldLabel} data-sim-tuning-off>
+                  No tuning on a course: all fly it as shipped
+                </span>
+              ) : (
+                <button type="button" className={styles.link} onClick={() => setTuningOpen((open) => !open)}>
+                  {tuningOpen ? "Hide the tuning panel" : "Show the tuning panel"}
+                </button>
+              )}
               <a className={styles.link} href="/">
                 Back to the main page
               </a>
             </div>
           </section>
+        </div>
+      )}
+
+      {phase === "finished" && onCourse && courseEnd && (
+        <div className={styles.centre}>
+          <CourseEnd flight={flight} course={onCourse.course} end={courseEnd} onPick={startCourse} onLeave={freeFlight} />
         </div>
       )}
 

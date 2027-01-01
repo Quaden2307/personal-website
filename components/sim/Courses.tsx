@@ -1,0 +1,300 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import type { Course } from "@/sim/core/types";
+import { medalTimes, type CourseFinish, type Medal } from "@/sim/flight/course";
+import { vehicles } from "@/sim/flight/profile";
+import type { FlightSession } from "@/sim/flight/session";
+// The page's own styles first, so that where a course's add to them on one element, a course's win.
+import { createMarkRoom } from "./markRoom";
+import hud from "./FlightHud.module.css";
+import styles from "./Courses.module.css";
+
+const LEVELS = { 1: "Easy", 2: "Medium", 3: "Hard" } as const;
+const MEDALS = { gold: "Gold", silver: "Silver", bronze: "Bronze" } as const satisfies Record<Medal, string>;
+/** How long after the last gate the flight goes on before the card that says how it went (s). */
+const SAVOUR = 0.9;
+/** How long the flight has gone on before the hint that there are courses, once the key hints have gone, and how long it stays (ms). */
+const HINT_AFTER = 12500;
+const HINT_TIME = 9000;
+
+/** A time in ms as minutes, seconds and hundredths, such as 1:04.37. */
+function raceTime(ms: number): string {
+  const hundredths = Math.floor(ms / 10);
+  return `${Math.floor(hundredths / 6000)}:${String(Math.floor(hundredths / 100) % 60).padStart(2, "0")}.${String(hundredths % 100).padStart(2, "0")}`;
+}
+
+/** The clock while it runs, to the tenth: hundredths would only be a blur. */
+function clockText(tenths: number): string {
+  return `${Math.floor(tenths / 600)}:${String(Math.floor(tenths / 10) % 60).padStart(2, "0")}.${tenths % 10}`;
+}
+
+/** A difference in ms as seconds with its sign, such as +0.42. */
+function gapText(ms: number): string {
+  return `${ms > 0 ? "+" : ms < 0 ? "\u2212" : "\u00b1"}${(Math.abs(ms) / 1000).toFixed(2)}`;
+}
+
+function MedalDot({ medal }: { medal: Medal }) {
+  return <span className={styles.medal} data-medal={medal} aria-hidden="true" />;
+}
+
+/** The world's courses on a card: how hard each is, and the best time and medal in the vehicle being flown. Picking one starts it. */
+export function CourseList({ flight, onPick }: { flight: FlightSession; onPick: (id: string) => void }) {
+  if (flight.courses.length === 0) return null;
+  return (
+    <section className={styles.courses} data-sim-courses aria-labelledby="fly-courses-title">
+      <h2 id="fly-courses-title" className={styles.heading}>
+        Courses <span className={hud.badgesCount}>through the rings, against the clock</span>
+      </h2>
+      <ul className={styles.list}>
+        {flight.courses.map((course) => {
+          const best = flight.courseBest(course);
+          return (
+            <li key={course.id}>
+              <button type="button" className={`${hud.button} ${styles.course}`} data-sim-course={course.id} data-current={flight.course === course ? "" : undefined} onClick={() => onPick(course.id)}>
+                <span className={styles.name}>
+                  {course.name} <span className={styles.level} data-level={course.difficulty}>{LEVELS[course.difficulty]}</span>
+                </span>
+                <span className={styles.best}>
+                  {best ? (
+                    <>
+                      {best.medal && (
+                        <>
+                          <MedalDot medal={best.medal} />
+                          <span className={hud.visuallyHidden}>{MEDALS[best.medal]} medal, </span>
+                        </>
+                      )}
+                      <span className={hud.visuallyHidden}>best time </span>
+                      {raceTime(best.timeMs)}
+                    </>
+                  ) : (
+                    "Not flown yet"
+                  )}
+                </span>
+                <span className={styles.about}>{course.description}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+/**
+ * What shows while a course is flown: its name, the gate to take, the clock, the time at each gate against the best
+ * run's, a word when a gate is missed, and a marker over the next gate, or at the view's edge on the way to it.
+ */
+export function CourseHud({ flight, course, running, onFinish }: { flight: FlightSession; course: Course; running: boolean; onFinish: (finish: CourseFinish) => void }) {
+  const [flash, setFlash] = useState<{ key: number; text: string; tone: "ahead" | "behind" | "plain" | "missed" } | null>(null);
+  /** How many flashes there have been: each has a number of its own, so that its animation plays. */
+  const flashes = useRef(0);
+  const gateRef = useRef<HTMLSpanElement>(null);
+  const clockRef = useRef<HTMLSpanElement>(null);
+  const markRef = useRef<HTMLDivElement>(null);
+  const awayRef = useRef<HTMLSpanElement>(null);
+
+  // What changes from frame to frame is written straight to the page, and only when what it shows is new. Paused,
+  // it is written once and left.
+  useEffect(() => {
+    const total = course.gates.length;
+    let taken = flight.courseReadout()?.taken ?? 0;
+    let misses = flight.courseReadout()?.misses ?? 0;
+    const shown = { taken: -1, clock: -1, stopped: false, on: false, edge: null as boolean | null, low: null as boolean | null, x: NaN, y: NaN, turn: NaN, away: -1 };
+    if (markRef.current) markRef.current.dataset.on = "false";
+    const say = (text: string, tone: "ahead" | "behind" | "plain" | "missed") => setFlash({ key: ++flashes.current, text, tone });
+    const keepClear = createMarkRoom();
+    let handle = 0;
+    const tick = () => {
+      if (running) handle = requestAnimationFrame(tick);
+      const run = flight.courseReadout();
+      if (!run) return;
+      const took = run.taken === taken ? "" : run.taken === 1 ? "Go!" : run.gapMs === null ? raceTime(run.splitMs) : `${gapText(run.gapMs)} s`;
+      // Both can come between two frames: then both are said.
+      if (run.misses > misses) say(took ? `${took} Missed the next` : "Missed: come round again", "missed");
+      else if (took) say(took, run.taken === 1 || run.gapMs === null ? "plain" : run.gapMs <= 0 ? "ahead" : "behind");
+      taken = run.taken;
+      misses = run.misses;
+      if (gateRef.current && run.taken !== shown.taken) {
+        shown.taken = run.taken;
+        gateRef.current.textContent = `Gate ${Math.min(total, run.taken + 1)} of ${total}`;
+      }
+      // In tenths; stopped, it is the whole time, as on the card to come.
+      const clock = Math.floor(run.time * 10 + 1e-6);
+      const digits = clockRef.current?.firstChild;
+      if (digits && (clock !== shown.clock || (run.finish !== null) !== shown.stopped)) {
+        shown.clock = clock;
+        shown.stopped = run.finish !== null;
+        digits.nodeValue = run.finish ? raceTime(run.finish.result.timeMs) : clockText(clock);
+      }
+      const mark = markRef.current;
+      if (mark) {
+        const on = running && run.distance >= 0;
+        if (on !== shown.on) mark.dataset.on = String((shown.on = on));
+        if (on) {
+          keepClear(run);
+          const low = run.markY < 0;
+          // In tenths of a percent of the view.
+          const x = Math.round(500 + run.markX * 500);
+          const y = Math.round(500 - run.markY * 500);
+          const turn = Math.round(run.markTurn);
+          const away = Math.round(run.distance / 10) * 10;
+          if (run.markEdge !== shown.edge) mark.dataset.edge = String((shown.edge = run.markEdge));
+          if (low !== shown.low) mark.dataset.low = String((shown.low = low));
+          if (x !== shown.x) mark.style.left = `${(shown.x = x) / 10}%`;
+          if (y !== shown.y) mark.style.top = `${(shown.y = y) / 10}%`;
+          if (turn !== shown.turn) mark.style.setProperty("--turn", `${(shown.turn = turn)}deg`);
+          if (awayRef.current && away !== shown.away) awayRef.current.textContent = `${(shown.away = away)} m`;
+        }
+      }
+      if (running && run.finish && run.since >= SAVOUR) onFinish(run.finish);
+    };
+    tick();
+    return () => cancelAnimationFrame(handle);
+  }, [flight, course, running, onFinish]);
+
+  return (
+    <>
+      <div className={`${hud.run} ${styles.pill}`} data-sim-course-hud data-sim-over-view>
+        <span className={styles.pillName}>{course.name}</span>
+        <span ref={gateRef} className={styles.gate} data-sim-course-gate />
+        <span ref={clockRef} className={`${hud.runClock} ${styles.clock}`} data-sim-course-clock>
+          0:00.0
+        </span>
+      </div>
+      <p className={styles.flashes} data-sim-course-flash aria-live="polite">
+        {flash && (
+          <span key={flash.key} className={styles.flash} data-tone={flash.tone}>
+            {flash.text}
+          </span>
+        )}
+      </p>
+      <div ref={markRef} className={`${hud.runMark} ${styles.mark}`} data-sim-course-mark aria-hidden="true">
+        <span className={hud.runMarkShape} />
+        <span ref={awayRef} className={hud.runMarkAway} />
+      </div>
+    </>
+  );
+}
+
+/** Once on a visit, some way into a free flight: that there are courses, and where. */
+let hinted = false;
+export function CoursesHint({ count, usingPad }: { count: number; usingPad: boolean }) {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (hinted || count === 0) return;
+    const up = window.setTimeout(() => {
+      hinted = true;
+      setShown(true);
+    }, HINT_AFTER);
+    const down = window.setTimeout(() => setShown(false), HINT_AFTER + HINT_TIME);
+    return () => {
+      window.clearTimeout(up);
+      window.clearTimeout(down);
+    };
+  }, [count]);
+  if (!shown) return null;
+  return (
+    <p className={styles.hint} data-sim-courses-hint role="status">
+      There are {count} timed courses to fly here:{" "}
+      {usingPad ? (
+        <>
+          press <kbd className={hud.key}>Start</kbd> and pick one
+        </>
+      ) : (
+        <>
+          <span className={hud.pointerOnly}>
+            press <kbd className={hud.key}>Esc</kbd> and pick one
+          </span>
+          <span className={`${hud.touchOnly} ${styles.inline}`}>tap Pause and pick one</span>
+        </>
+      )}
+    </p>
+  );
+}
+
+/** The card at the end of a course: the time, the medal, how it stands against the best, and where to go from here. */
+export function CourseEnd({
+  flight,
+  course,
+  end,
+  onPick,
+  onLeave,
+}: {
+  flight: FlightSession;
+  course: Course;
+  end: CourseFinish;
+  onPick: (id: string) => void;
+  onLeave: () => void;
+}) {
+  // The card itself takes the keys, not its first button: a Space still held from flying would press that.
+  const cardRef = useRef<HTMLElement>(null);
+  useEffect(() => cardRef.current?.focus({ preventScroll: true }), []);
+  const { medal, record, gapMs, result } = end;
+  const times = medalTimes(course, vehicles[result.vehicle].boostSpeed);
+  const next = flight.courses[(flight.courses.indexOf(course) + 1) % flight.courses.length];
+  return (
+    <section
+      ref={cardRef}
+      tabIndex={-1}
+      className={`${hud.card} ${styles.end}`}
+      data-sim-ui
+      data-sim-course-end
+      role="dialog"
+      aria-labelledby="fly-course-end-title"
+      aria-describedby="fly-course-end-how"
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && !event.repeat && event.target === event.currentTarget) onPick(course.id);
+      }}
+    >
+      <h1 id="fly-course-end-title" className={hud.title}>
+        {course.name}
+      </h1>
+      <div id="fly-course-end-how">
+        <p className={styles.result}>
+          <span className={styles.time} data-sim-course-time>
+            {raceTime(result.timeMs)}
+          </span>
+          <span className={styles.won} data-medal={medal ?? undefined} data-sim-course-medal>
+            {medal ? (
+              <>
+                <MedalDot medal={medal} /> {MEDALS[medal]} medal
+              </>
+            ) : (
+              "No medal this time"
+            )}
+          </span>
+        </p>
+        <p className={styles.against} data-tone={record ? "ahead" : "behind"} data-sim-course-against>
+          {gapMs === null
+            ? `Your first time here in the ${vehicles[result.vehicle].name.toLowerCase()}, so your best.`
+            : record
+              ? `A new best, by ${(-gapMs / 1000).toFixed(2)} s.`
+              : gapMs === 0
+                ? "Level with your best."
+                : `${(gapMs / 1000).toFixed(2)} s behind your best of ${raceTime(result.timeMs - gapMs)}.`}
+        </p>
+      </div>
+      <ul className={styles.medals} aria-label="Medal times">
+        {(Object.keys(MEDALS) as Medal[]).map((each) => (
+          <li key={each} data-won={each === medal ? "" : undefined}>
+            <MedalDot medal={each} /> {MEDALS[each]} <span className={styles.medalTime}>{raceTime(times[each])}</span>
+          </li>
+        ))}
+      </ul>
+      <div className={hud.actions}>
+        <button type="button" className={`${hud.button} ${hud.primary}`} data-sim-course-retry onClick={() => onPick(course.id)}>
+          Retry
+        </button>
+        {next !== course && (
+          <button type="button" className={hud.button} data-sim-course-next onClick={() => onPick(next.id)}>
+            Next course
+          </button>
+        )}
+        <button type="button" className={hud.button} data-sim-free-flight onClick={onLeave}>
+          Free flight
+        </button>
+      </div>
+    </section>
+  );
+}

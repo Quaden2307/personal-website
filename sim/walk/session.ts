@@ -737,6 +737,7 @@ export class WalkSession implements Pilot {
     this.wayView = new WayView(sim.scene);
     this.pickWorld = this.createPickWorld();
     this.camera = new WalkCamera(sim.camera, world.collision, route, HEAD_MIDDLE);
+    flight.skipWalk = () => this.skipToAir();
     flight.park(route.plane);
     this.camera.avoid(flight.parkedPlane);
     this.camera.reset(this.state, this.state.heading);
@@ -1419,6 +1420,16 @@ export class WalkSession implements Pilot {
       this.flight.controls.setOnFoot(false);
       this.listener.onEvent?.("boarding");
     }
+  }
+
+  /** Straight into the air from the gate, without the rest of the walk or the fade, as for a course chosen on the start card. */
+  skipToAir(): void {
+    if (this.stage === "flying") return;
+    this.dress(null);
+    this.ticket = true;
+    this.boarding = null;
+    this.arriving = 0;
+    this.takeOff(false);
   }
 
   /** Back to the plaza, on foot and without a ticket, with the plane waiting at the gate again. */
@@ -2783,13 +2794,7 @@ export class WalkSession implements Pilot {
         this.refresh();
       },
       use: (instant) => this.use(instant ?? false),
-      board: () => {
-        if (this.stage === "flying") return;
-        this.ticket = true;
-        this.boarding = null;
-        this.arriving = 0;
-        this.takeOff(false);
-      },
+      board: () => this.skipToAir(),
       restart: () => this.restart(),
       respawn: () => this.respawn(),
       pieces: () => {

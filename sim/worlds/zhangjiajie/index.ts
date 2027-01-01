@@ -10,6 +10,7 @@ import { createSky } from "../../atmosphere/sky";
 import { LeanShadowNode } from "../../core/shadows";
 import type { CollisionField, QualityTier, SimContext, WorldFactory } from "../../core/types";
 import { AIR_ENVELOPES } from "./airEnvelopes";
+import { COURSES } from "./courses";
 import { loadWorldAssets, type WorldAssets } from "./assets";
 import { createCollisionField, GroundMesh } from "./collision";
 import { CrownMap, canopyGrid, crownTopAt, type ChunkArea } from "./crownLayout";
@@ -141,6 +142,7 @@ const createWorld: WorldFactory = () => {
     // spawn, which is 1,700 m from the centre.
     bounds: { center: [0, 0], radius: 2400, ceiling: CEILING },
     airEnvelopes: AIR_ENVELOPES,
+    courses: COURSES,
     // The visit starts on foot at the gate on the plateau behind the viewpoint (see gate.ts). Incense offered at its
     // censer is lit by the gate's scene, once it is built, and what is thrown off the walk comes down on the plain and
     // the trees as they are drawn, once they are loaded.

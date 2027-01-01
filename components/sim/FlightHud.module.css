@@ -1853,6 +1853,13 @@
   color: var(--soft);
 }
 
+/* A line about the setting above it. */
+.fieldNote {
+  margin: -0.35rem 0 0.75rem;
+  color: var(--soft);
+  font-size: 0.85rem;
+}
+
 .segmented {
   display: inline-flex;
 }
@@ -2132,11 +2139,11 @@
 }
 
 /*
- * In a window too short for the start card, such as a phone's, the card opens at its top and scrolls, and its
+ * In a window too short for the start card, such as a phone's either way up, the card opens at its top and scrolls, and its
  * buttons keep to the bottom of the window meanwhile, on a strip of the card's own glass, so that starting is never
  * a scroll away.
  */
-@media (max-height: 44rem) {
+@media (max-height: 44rem), (max-width: 30rem) {
   .card[data-sim-start] {
     padding-block-end: 0;
   }

@@ -188,7 +188,7 @@ function installOffscreenCanvas() {
 }
 
 const problems = [];
-const browser = await chromium.launch({ headless: true, args });
+const browser = await chromium.launch({ headless: true, args: ["--mute-audio", ...args] });
 try {
   const page = await browser.newPage({ viewport: { width, height } });
   const seen = new Map();
@@ -217,7 +217,7 @@ try {
   const info = await page.evaluate(() => window.__sim.info());
   console.log(`${info.world} on ${info.backend} (${info.gpu}), ${info.quality}, ${info.width}x${info.height}`);
   if (info.backend !== "webgpu") problems.push(`the page fell back to ${info.backend}`);
-  await page.click("[data-sim-start] button", { timeout });
+  await page.click("[data-sim-begin]", { timeout });
 
   await mkdir(outDir, { recursive: true });
   // Reads a frame back once the page has drawn a few more, and saves it.

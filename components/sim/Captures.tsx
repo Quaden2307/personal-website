@@ -134,6 +134,7 @@ export function CaptureButton({ onCapture, keyShown }: { onCapture: () => void; 
       className={styles.button}
       data-sim-ui
       data-sim-capture
+      data-sim-over-view
       aria-label="Capture"
       title={keyShown ? "Capture (C)" : "Capture"}
       onClick={onCapture}

@@ -1,0 +1,292 @@
+/* The courses (Courses.tsx): the list on the cards, what shows while one is flown, and the card at its end. */
+
+.courses {
+  margin: 0 0 1.1rem;
+}
+
+.heading {
+  margin: 0 0 0.45rem;
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.list {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.course {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0 0.8rem;
+  align-items: baseline;
+  inline-size: 100%;
+  padding: 0.5rem 0.8rem;
+  text-align: start;
+}
+
+.course[data-current] {
+  border-color: #58dcc4;
+}
+
+.name {
+  font-weight: 600;
+}
+
+.level {
+  margin-inline-start: 0.35rem;
+  color: #7fe3a5;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.level[data-level="2"] {
+  color: #f0c36a;
+}
+
+.level[data-level="3"] {
+  color: #ff9a86;
+}
+
+.best {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--soft);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.about {
+  grid-column: 1 / -1;
+  color: var(--soft);
+  font-size: 0.82rem;
+}
+
+.medal {
+  display: inline-block;
+  flex: none;
+  inline-size: 0.95em;
+  block-size: 0.95em;
+  border: 1.5px solid rgba(0, 0, 0, 0.28);
+  border-radius: 50%;
+  background-color: #f2b632;
+  vertical-align: -0.1em;
+}
+
+.medal[data-medal="silver"] {
+  background-color: #cfd6dd;
+}
+
+.medal[data-medal="bronze"] {
+  background-color: #c9804a;
+}
+
+/* ----- While a course is flown: the pill at the top is the red envelope run's, in the rings' colour ----- */
+
+.pill {
+  gap: 0.9rem;
+  padding-inline: 1.1rem;
+  background-color: rgba(6, 46, 52, 0.74);
+  white-space: nowrap;
+}
+
+.pillName {
+  font-weight: 600;
+}
+
+.gate {
+  opacity: 0.88;
+}
+
+.clock {
+  min-inline-size: 7ch;
+}
+
+.flashes {
+  position: absolute;
+  top: clamp(3.6rem, 12vh, 6.2rem);
+  left: 50%;
+  margin: 0;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.flash {
+  display: block;
+  padding: 0.25rem 1rem;
+  border-radius: 999px;
+  background-color: rgba(13, 18, 23, 0.66);
+  color: #fff;
+  font-size: clamp(1.1rem, 2.6vw, 1.5rem);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  animation: course-flash 2.2s ease-out both;
+}
+
+.flash[data-tone="ahead"] {
+  color: #7df0a4;
+}
+
+.flash[data-tone="behind"] {
+  color: #ff9c8f;
+}
+
+.flash[data-tone="missed"] {
+  background-color: rgba(150, 22, 30, 0.82);
+}
+
+@keyframes course-flash {
+  from {
+    opacity: 0;
+    transform: scale(1.18);
+  }
+  9%,
+  75% {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+/* At the bottom of the view the distance goes over the arrow: under it are the key hints. */
+.mark[data-edge="true"][data-low="true"] > :last-child {
+  top: auto;
+  bottom: calc(100% + 0.25rem);
+}
+
+/* The next gate's ring shows where it is by itself: over it the marker is only the distance, under the ring's middle. */
+.mark[data-edge="false"] > :first-child {
+  visibility: hidden;
+}
+
+.mark[data-edge="true"] > :first-child {
+  border-bottom-color: #58f0d6;
+}
+
+.mark > :last-child {
+  color: #c4fff3;
+}
+
+.hint {
+  position: absolute;
+  top: clamp(3.6rem, 12vh, 6.2rem);
+  left: 50%;
+  inline-size: max-content;
+  max-inline-size: calc(100vw - 2rem);
+  margin: 0;
+  padding: 0.5rem 1rem;
+  border-radius: 14px;
+  background-color: rgba(13, 18, 23, 0.66);
+  text-align: center;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .hint .inline {
+    display: inline;
+  }
+}
+
+/* ----- The card at the end ----- */
+
+.end {
+  inline-size: min(27rem, 100%);
+}
+
+.end:focus {
+  outline: none;
+}
+
+.result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.3rem 1.1rem;
+  margin: 0.2rem 0 0;
+}
+
+.time {
+  font-size: 2.9rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+
+.won {
+  color: var(--soft);
+  font-size: 1.15rem;
+  font-weight: 650;
+}
+
+.won[data-medal="gold"] {
+  color: #ffd257;
+}
+
+.won[data-medal="silver"] {
+  color: #e3e8ee;
+}
+
+.won[data-medal="bronze"] {
+  color: #e2a46f;
+}
+
+.against {
+  margin: 0.15rem 0 0.9rem;
+}
+
+.against[data-tone="ahead"] {
+  color: #7df0a4;
+}
+
+.against[data-tone="behind"] {
+  color: #ffb3a8;
+}
+
+.medals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.2rem;
+  margin: 0 0 1.2rem;
+  padding: 0.7rem 0 0;
+  border-block-start: 1px solid var(--line);
+  color: var(--soft);
+  font-size: 0.88rem;
+  list-style: none;
+}
+
+.medals li[data-won] {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.medalTime {
+  font-variant-numeric: tabular-nums;
+}
+
+/* In a narrow window the corner's buttons reach the middle: the pill goes under them, and what flashes under it. */
+@media (max-width: 48rem) {
+  .pill {
+    top: 3.6rem;
+  }
+
+  .flashes,
+  .hint {
+    top: 7rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flash {
+    animation-timing-function: steps(2, jump-none);
+  }
+}

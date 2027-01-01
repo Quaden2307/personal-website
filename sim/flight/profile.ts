@@ -186,6 +186,11 @@ export const dragon: VehicleProfile = {
 /** Every vehicle, in the order V steps through them. */
 export const vehicles: Record<string, VehicleProfile> = { plane, carpet, dragon };
 
+/** What a vehicle flies with on a course: itself as shipped, whatever the tuning panel says, so that every time is won alike. */
+export function courseProfile(tuned: VehicleProfile): VehicleProfile {
+  return vehicles[tuned.id];
+}
+
 /** The values of a profile that are numbers, which is all of them but its names. */
 export type TunableKey = Exclude<keyof VehicleProfile, "id" | "name">;
 

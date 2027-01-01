@@ -7,12 +7,13 @@ import { Box3, Sphere, Vector3, type Material, type Mesh, type Object3D } from "
 import { ChaseCamera, type VehiclePose } from "../camera/chase";
 import { LookAround } from "../camera/look";
 import type { Pilot, Sim } from "../core/sim";
-import type { SolidBox, SpawnPoint, Vec3Tuple } from "../core/types";
+import type { Course, SolidBox, SpawnPoint, Vec3Tuple } from "../core/types";
 import { Controls, LOOK_SPEEDS, type ControlAction, type ControlOptions, type LookInput, type TouchStick } from "../input/controls";
 import { PATH_LENGTH } from "./dragon/body";
 import {
   CRASH_FADE,
   EDGE_WARN,
+  RESPAWN_GRACE,
   createFlightState,
   resetFlight,
   stepFlight,
@@ -23,7 +24,7 @@ import {
   type FlightState,
 } from "./model";
 import { FlightPath, pullShare } from "./path";
-import { tunables, vehicles, type TunableKey, type VehicleProfile } from "./profile";
+import { courseProfile, tunables, vehicles, type TunableKey, type VehicleProfile } from "./profile";
 import { Trail } from "./trails";
 import { createVehicleMesh, type MeshMotion, type VehicleMesh } from "./vehicle-mesh";
 import { createVehicleLighting, type GroundShadow, type VehicleLighting } from "./lighting";
@@ -31,8 +32,11 @@ import { airSway, type Sway } from "./air";
 import { Settle } from "./settle";
 import { emptyMoment, planTakeoff, takeoffAt, type TakeoffRun } from "./takeoff";
 import { createContactShadow } from "./contact";
-import { EnvelopeRun, type RunResult } from "./envelopeRun";
+import { EnvelopeRun, type RunResult, type RunStore } from "./envelopeRun";
 import { EnvelopeRunView } from "./envelopeRunView";
+import { CourseRun, courseStore, loadBest, medalFor, medalTimes, type CourseFinish, type Medal } from "./course";
+import { CourseView } from "./courseView";
+import { markOnView, type ViewMark } from "./viewMark";
 import { PLANE_FOOTPRINT } from "./plane";
 import { renderSound, Sound, SOUND_NAMES, type SoundName, type SoundScene } from "../audio/sound";
 
@@ -46,8 +50,11 @@ export interface FlightOptions extends ControlOptions {
 /** What the page's menus can change: everything in FlightOptions but the vehicle, which `setVehicle` changes. */
 export type FlightSettings = Omit<FlightOptions, "vehicle">;
 
-/** Besides what happens to the vehicle: a red envelope of the run in the air was caught ("envelope"), or the run ended ("runOver"). */
-export type FlightEvent = "graze" | "crash" | "respawn" | "reset" | "vehicle" | "envelope" | "runOver";
+/**
+ * Besides what happens to the vehicle: a red envelope of the run in the air was caught ("envelope"), or the run ended
+ * ("runOver"); and a course was begun, begun again or left ("course").
+ */
+export type FlightEvent = "graze" | "crash" | "respawn" | "reset" | "vehicle" | "envelope" | "runOver" | "course";
 
 export interface FlightListener {
   /** A one-off key was pressed: pause, reset, next vehicle, tuning panel. */
@@ -71,8 +78,27 @@ export interface FlightReadout {
   edge: number;
 }
 
+/** What the page shows about the course being flown (course.ts). */
+export interface CourseReadout extends ViewMark {
+  state: CourseRun["state"];
+  /** How many gates have been taken, and seconds since the last was. */
+  taken: number;
+  since: number;
+  /** Seconds on the clock. */
+  time: number;
+  /** The time at the last gate taken (ms), and how far behind the best run's that was, or null with nothing to compare. */
+  splitMs: number;
+  gapMs: number | null;
+  /** How many times the next gate has been passed outside its ring on this run. */
+  misses: number;
+  /** How the run went, once finished. */
+  finish: CourseFinish | null;
+  /** How far the next gate is (m), or -1 with none left. */
+  distance: number;
+}
+
 /** What the page shows about the red envelope run in the air (envelopeRun.ts). */
-export interface RunReadout {
+export interface RunReadout extends ViewMark {
   state: "waiting" | "running" | "over";
   found: number;
   total: number;
@@ -91,14 +117,6 @@ export interface RunReadout {
   distance: number;
   bearing: number;
   rise: number;
-  /**
-   * Where that envelope is on the view, for a marker over it: x to the right and y up from the middle, each -1 to
-   * 1 at the view's edges. `markEdge` says it is off the view or behind, and the point is then where on a frame
-   * just inside the view's edge the way to it lies.
-   */
-  markX: number;
-  markY: number;
-  markEdge: boolean;
 }
 
 /** Scripted flying, for checks and for the browser console: window.__sim.flight. */
@@ -110,8 +128,14 @@ export interface FlightDebugHandle {
   /** Puts the vehicle somewhere, level, at cruise speed. Yaw in radians: 0 north, positive left. */
   place(x: number, y: number, z: number, yaw: number): void;
   reset(): void;
-  /** The red envelope run in the air as the page is shown it, with where each envelope hangs; null in a world without it. */
+  /** The red envelope run in the air as the page is shown it, with where each envelope hangs; null in a world without it, and on a course. */
   envelopeRun(): (RunReadout & { spots: readonly Vec3Tuple[] }) | null;
+  /** The world's courses. */
+  courses(): readonly Course[];
+  /** Begins a course as the page's menu does; null leaves the one being flown. Returns false for a course there is none of. */
+  startCourse(id: string | null): boolean;
+  /** The course being flown as the page is shown it, with the times at the gates so far; null in free flight. */
+  course(): (CourseReadout & { id: string; splitsMs: readonly number[] }) | null;
   setVehicle(id: string): void;
   setTuning(key: string, value: number): void;
   /**
@@ -148,9 +172,6 @@ function smooth(from: number, to: number, value: number): number {
   return t * t * (3 - 2 * t);
 }
 
-/** The marker over the nearest red envelope stays within this share of the way from the view's middle to its edges. */
-const RUN_MARK_FRAME = 0.86;
-
 function load(key: string): unknown {
   try {
     const raw = window.localStorage.getItem(key);
@@ -167,6 +188,17 @@ function save(key: string, value: unknown): void {
   } catch {
     // Without storage the choice simply lasts until the page is closed.
   }
+}
+
+/** A place in the browser's storage for a best run. */
+function storeAt(key: string): RunStore {
+  return {
+    load: () => {
+      const kept = load(key);
+      return kept === null ? null : JSON.stringify(kept);
+    },
+    save: (text) => save(key, JSON.parse(text)),
+  };
 }
 
 function loadOptions(): FlightOptions {
@@ -358,8 +390,15 @@ export class FlightSession implements Pilot {
   private readonly envelopes: EnvelopeRun | null = null;
   private readonly envelopesView: EnvelopeRunView | null = null;
   private envelopesClock = 0;
-  private readonly runOut: RunReadout = { state: "waiting", found: 0, total: 0, left: 0, best: 0, bestTime: 0, result: null, runs: 0, distance: -1, bearing: 0, rise: 0, markX: 0, markY: 0, markEdge: false };
-  private readonly runSpot = new Vector3();
+  private readonly runOut: RunReadout = { state: "waiting", found: 0, total: 0, left: 0, best: 0, bestTime: 0, result: null, runs: 0, distance: -1, bearing: 0, rise: 0, markX: 0, markY: 0, markEdge: false, markTurn: 0 };
+  private readonly markSpot = new Vector3();
+  /** The course being flown, or null in free flight, and how the world's courses are drawn. */
+  private courseRun: CourseRun | null = null;
+  private readonly courseView: CourseView | null = null;
+  private courseClock = 0;
+  /** The best runs of this visit, by vehicle and then by course. */
+  private readonly visitBests = new Map<string, Map<string, string>>();
+  private readonly courseOut: CourseReadout = { state: "ready", taken: 0, since: 0, time: 0, splitMs: 0, gapMs: null, misses: 0, finish: null, distance: -1, markX: 0, markY: 0, markEdge: false, markTurn: 0 };
   /** The vehicle was moved by something other than flying, so nothing should be smoothed across the move. */
   private jumped = true;
   /** How the drawn vehicle rides the air this frame (sim/flight/air.ts). */
@@ -368,6 +407,8 @@ export class FlightSession implements Pilot {
   private readonly calm: boolean;
   /** The speed a flight starts at (m/s), from the world's spawn point or the gate's takeoff; the vehicle's cruise speed if not given. */
   private spawnSpeed: number | undefined;
+  /** Takes whoever is still on foot straight into the air; the walk sets it (WalkSession.skipToAir). Aloft already, it does nothing. */
+  skipWalk: (() => void) | null = null;
   /**
    * Where the plane waits on the ground for the walker, its origin raised by its wheels above the `ground` there
    * (see `park`); null while flying.
@@ -433,16 +474,11 @@ export class FlightSession implements Pilot {
     this.chase = new ChaseCamera(sim.camera, world.collision, this.calm);
     if (world.airEnvelopes?.length) {
       const key = `sim.envelopeRun.${world.id}`;
-      this.envelopes = new EnvelopeRun(world.airEnvelopes, {
-        load: () => {
-          const kept = load(key);
-          return kept === null ? null : JSON.stringify(kept);
-        },
-        save: (text) => save(key, JSON.parse(text)),
-      });
+      this.envelopes = new EnvelopeRun(world.airEnvelopes, storeAt(key));
       this.envelopesView = new EnvelopeRunView(sim.scene, this.envelopes);
       this.envelopesView.update(0);
     }
+    if (world.courses?.length) this.courseView = new CourseView(sim.scene, world.courses);
     this.refresh();
 
     if (sim.ctx.debug && window.__sim) {
@@ -470,6 +506,12 @@ export class FlightSession implements Pilot {
       this.jumped = true;
       this.path.reset(s.x, s.y, s.z, s.yaw);
       this.listener.onEvent?.("respawn");
+      // A crash on a course begins it again. After the finish the vehicle is only put back, as in free flight.
+      if (this.courseRun && this.courseRun.state !== "finished") {
+        this.beginCourse(this.courseRun);
+        // As after any crash: the view fades back in, and a hit straight away is not another crash.
+        s.grace = RESPAWN_GRACE;
+      }
     } else {
       // Slow or hovering, the vehicle takes its path with it as it rises, sinks or slides, and drags it round behind
       // it as it turns, so the dragon's body follows without crumpling or folding.
@@ -478,7 +520,8 @@ export class FlightSession implements Pilot {
       this.path.carry(s.x - from.x, s.y - from.y, s.z - from.z, share);
       this.path.record(s.x, s.y, s.z, s.yaw, s.pitch, s.roll);
       if (share > 0) this.path.pullBehind(s.x, s.y, s.z, s.yaw, s.pitch, s.roll, share, dt);
-      this.stepEnvelopes(dt);
+      if (this.courseRun) this.stepCourse(this.courseRun, dt);
+      else this.stepEnvelopes(dt);
     }
     if (events.grazed && !events.respawned) {
       // A bounce turns the heading within this step. Drawn from where it pointed before, the vehicle turns smoothly.
@@ -505,7 +548,9 @@ export class FlightSession implements Pilot {
 
   frame(blend: number, frameSeconds: number): void {
     this.prepare();
-    this.envelopesView?.update((this.envelopesClock += frameSeconds));
+    // On a course the envelopes are out of sight, and wait as they were.
+    if (!this.courseRun) this.envelopesView?.update((this.envelopesClock += frameSeconds));
+    this.courseView?.update(this.courseRun, (this.courseClock += frameSeconds));
     const s = this.state;
     const from = this.previous;
     const pose = this.pose;
@@ -638,6 +683,7 @@ export class FlightSession implements Pilot {
     if (window.__sim?.sound) delete window.__sim.sound;
     this.sound.dispose();
     this.envelopesView?.dispose();
+    this.courseView?.dispose();
     this.liftShadows();
     this.parkedShadow = null;
     if (this.parkedContact) {
@@ -664,7 +710,7 @@ export class FlightSession implements Pilot {
     return this.currentOptions;
   }
 
-  /** The vehicle being flown, with any tuning applied. */
+  /** The vehicle being flown, with any tuning applied; on a course, as shipped. */
   get profile(): Readonly<VehicleProfile> {
     return this.currentProfile;
   }
@@ -692,6 +738,120 @@ export class FlightSession implements Pilot {
     s.speed = clamp(s.speed, this.currentProfile.minSpeed, this.currentProfile.maxSpeed);
     this.refresh();
     this.listener.onEvent?.("vehicle");
+    // A course is flown in one vehicle from start to finish: another one begins it again.
+    if (this.courseRun) this.startCourse(this.courseRun.course.id);
+  }
+
+  // ----- Courses ----------------------------------------------------------------
+
+  /** The courses there are to fly here. */
+  get courses(): readonly Course[] {
+    return this.sim.world.courses ?? [];
+  }
+
+  /** The course being flown, or null in free flight. */
+  get course(): Course | null {
+    return this.courseRun?.course ?? null;
+  }
+
+  /** Where the best run of a vehicle on a course is kept: the browser's storage, and this session in case that fails. */
+  private bestStore(course: Course, vehicle: string): RunStore {
+    let visit = this.visitBests.get(vehicle);
+    if (!visit) this.visitBests.set(vehicle, (visit = new Map()));
+    return courseStore(course, storeAt(`fly:course:${course.id}:${vehicle}`), visit);
+  }
+
+  /** The best time in the vehicle being flown on a course, and the medal it wins, or null for none yet. */
+  courseBest(course: Course): { timeMs: number; medal: Medal | null } | null {
+    const id = this.currentProfile.id;
+    const best = loadBest(course, this.bestStore(course, id));
+    return best && { timeMs: best.timeMs, medal: medalFor(best.timeMs, medalTimes(course, vehicles[id].boostSpeed)) };
+  }
+
+  /**
+   * Begins a course: the vehicle is put at its start, at cruise speed, and flown from there by the pilot alone. The
+   * red envelopes are put away until the course is left. On foot, the rest of the walk to the plane is skipped.
+   * Returns false for a course there is none of.
+   */
+  startCourse(id: string): boolean {
+    const course = this.courses.find((candidate) => candidate.id === id);
+    if (!course) return false;
+    this.skipWalk?.();
+    const vehicle = this.currentProfile.id;
+    this.endRun();
+    this.envelopes?.abandon();
+    if (this.envelopesView) this.envelopesView.object.visible = false;
+    // Flown, and timed for its medals, as shipped.
+    this.currentProfile = courseProfile(this.profiles[vehicle]);
+    this.beginCourse(new CourseRun(course, vehicle, vehicles[vehicle].boostSpeed, this.bestStore(course, vehicle)));
+    return true;
+  }
+
+  /** Back to free flight, from where the vehicle is. */
+  leaveCourse(): void {
+    if (!this.courseRun) return;
+    this.courseRun = null;
+    this.courseView?.update(null, this.courseClock);
+    if (this.envelopesView) this.envelopesView.object.visible = true;
+    // The visitor's own tuning is back.
+    this.currentProfile = this.profiles[this.currentProfile.id];
+    this.state.speed = clamp(this.state.speed, this.currentProfile.minSpeed, this.currentProfile.maxSpeed);
+    this.sim.requestFrame();
+    this.listener.onEvent?.("course");
+  }
+
+  /** The vehicle at the start of a course, with the clock cleared. */
+  private beginCourse(run: CourseRun): void {
+    this.courseRun = run;
+    run.restart();
+    const { position, heading } = run.course.start;
+    const [x, y, z] = position;
+    resetFlight(this.state, { x, y, z, yaw: heading }, this.currentProfile);
+    this.path.reset(x, y, z, heading);
+    this.jumped = true;
+    this.refresh();
+    this.listener.onEvent?.("course");
+  }
+
+  /** The course: what the vehicle's path over this step did on it, heard and felt. */
+  private stepCourse(run: CourseRun, dt: number): void {
+    const from = this.previous;
+    const s = this.state;
+    const { misses } = run;
+    const event = run.step(dt, from.x, from.y, from.z, s.x, s.y, s.z);
+    if (event === "gate") {
+      // Each gate rings a little higher than the last.
+      this.sound.play("find", run.taken / run.course.gates.length);
+      this.controls.rumble(0.2, 0.5, 0.12);
+    } else if (event === "finish") {
+      this.sound.play("chime");
+      this.controls.rumble(0.4, 0.7, 0.3);
+    }
+    if (run.misses > misses) this.sound.play("bell", 0.5);
+  }
+
+  /** The course being flown as the page shows it, or null in free flight. The same object every time. */
+  courseReadout(): CourseReadout | null {
+    const run = this.courseRun;
+    if (!run) return null;
+    const out = this.courseOut;
+    out.state = run.state;
+    out.taken = run.taken;
+    out.since = run.since;
+    out.time = run.time;
+    out.splitMs = run.splitsMs[run.taken - 1] ?? 0;
+    out.gapMs = run.gapMs;
+    out.misses = run.misses;
+    out.finish = run.finish;
+    const next = run.course.gates[run.taken];
+    if (!next) out.distance = -1;
+    else {
+      const [x, y, z] = next.position;
+      const s = this.state;
+      out.distance = Math.hypot(x - s.x, y - s.y, z - s.z);
+      this.mark(x, y, z, out);
+    }
+    return out;
   }
 
   // ----- Waiting at the gate --------------------------------------------------
@@ -731,6 +891,7 @@ export class FlightSession implements Pilot {
     this.planeBox ??= standingBox(this.mesh.object);
     this.planeParts ??= partBoxes(this.mesh.object);
     this.endRun();
+    this.leaveCourse();
     const [x, ground, z] = at.position;
     const y = ground + Math.max(0, -this.planeBox.min.y);
     this.parked = { x, y, z, heading: at.heading, ground };
@@ -764,6 +925,7 @@ export class FlightSession implements Pilot {
   frameParked(frameSeconds: number): void {
     this.prepare();
     this.envelopesView?.update((this.envelopesClock += frameSeconds));
+    this.courseView?.update(null, (this.courseClock += frameSeconds));
     const at = this.parked;
     if (!at) return;
     if (this.jumped) {
@@ -907,8 +1069,13 @@ export class FlightSession implements Pilot {
     return this.prepare();
   }
 
-  /** Back to the world's starting point. */
+  /** Back to the world's starting point, or on a course to the start of that. */
   reset(): void {
+    if (this.courseRun) {
+      this.beginCourse(this.courseRun);
+      this.listener.onEvent?.("reset");
+      return;
+    }
     this.endRun();
     resetFlight(this.state, this.start, this.currentProfile);
     this.applySpawnSpeed();
@@ -919,7 +1086,9 @@ export class FlightSession implements Pilot {
     this.listener.onEvent?.("reset");
   }
 
+  /** On a course this does nothing, as the vehicle is flown as shipped; nor does `resetTuning`. */
   setTuning(key: TunableKey, value: number): void {
+    if (this.courseRun) return;
     const tunable = tunables.find((candidate) => candidate.key === key);
     if (!tunable || !Number.isFinite(value)) return;
     this.currentProfile[key] = clamp(value, tunable.min, tunable.max);
@@ -929,6 +1098,7 @@ export class FlightSession implements Pilot {
   }
 
   resetTuning(): void {
+    if (this.courseRun) return;
     const defaults = vehicles[this.currentProfile.id];
     for (const { key } of tunables) this.currentProfile[key] = defaults[key];
     save(tuningKey(this.currentProfile.id), {});
@@ -1170,10 +1340,17 @@ export class FlightSession implements Pilot {
     if (event === "all" || event === "timeUp") this.listener.onEvent?.("runOver");
   }
 
-  /** The red envelope run as the page shows it, or null in a world without one. The same object every time. */
+  /** Where (x, y, z) is on the view: see ViewMark. */
+  private mark(x: number, y: number, z: number, out: ViewMark): void {
+    const { matrixWorldInverse, projectionMatrix } = this.sim.camera;
+    const at = this.markSpot.set(x, y, z).applyMatrix4(matrixWorldInverse);
+    markOnView(at.x, at.y, -at.z, projectionMatrix.elements[0], projectionMatrix.elements[5], out);
+  }
+
+  /** The red envelope run as the page shows it, or null in a world without one and on a course. The same object every time. */
   runReadout(): RunReadout | null {
     const run = this.envelopes;
-    if (!run) return null;
+    if (!run || this.courseRun) return null;
     const out = this.runOut;
     const s = this.state;
     out.state = run.state;
@@ -1197,22 +1374,7 @@ export class FlightSession implements Pilot {
       // The vehicle points along (-sin yaw, -cos yaw), and its right is (cos yaw, -sin yaw).
       out.bearing = Math.atan2(dx * Math.cos(s.yaw) - dz * Math.sin(s.yaw), -dx * Math.sin(s.yaw) - dz * Math.cos(s.yaw));
       out.rise = y - s.y;
-      // On the view: behind the camera the projection comes out turned about the middle, so it is turned back.
-      const camera = this.sim.camera;
-      const at = this.runSpot.set(x, y, z).applyMatrix4(camera.matrixWorldInverse);
-      const behind = at.z >= 0;
-      at.applyMatrix4(camera.projectionMatrix);
-      let markX = behind ? -at.x : at.x;
-      let markY = behind ? -at.y : at.y;
-      const edge = behind || Math.abs(markX) > RUN_MARK_FRAME || Math.abs(markY) > RUN_MARK_FRAME;
-      if (edge) {
-        const reach = Math.max(Math.abs(markX), Math.abs(markY), 1e-6);
-        markX = (markX / reach) * RUN_MARK_FRAME;
-        markY = (markY / reach) * RUN_MARK_FRAME;
-      }
-      out.markX = markX;
-      out.markY = markY;
-      out.markEdge = edge;
+      this.mark(x, y, z, out);
     }
     return out;
   }
@@ -1256,6 +1418,16 @@ export class FlightSession implements Pilot {
       envelopeRun: () => {
         const readout = this.runReadout();
         return readout && this.envelopes ? { ...readout, spots: this.envelopes.spots } : null;
+      },
+      courses: () => this.courses,
+      startCourse: (id) => {
+        if (id !== null) return this.startCourse(id);
+        this.leaveCourse();
+        return true;
+      },
+      course: () => {
+        const readout = this.courseReadout();
+        return readout && this.courseRun ? { ...readout, id: this.courseRun.course.id, splitsMs: this.courseRun.splitsMs } : null;
       },
       setVehicle: (id) => this.setVehicle(id),
       setTuning: (key, value) => this.setTuning(key as TunableKey, value),

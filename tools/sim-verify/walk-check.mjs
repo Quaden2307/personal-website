@@ -93,7 +93,7 @@ const address = `${options.url.replace(/\/+$/, "")}/fly?${query}`;
 const fmt = (value, digits = 1) => Number(value).toFixed(digits);
 const spot = (s) => `${fmt(s.x)}, ${fmt(s.y)}, ${fmt(s.z)}`;
 
-const browser = await chromium.launch({ headless: !options.headed, channel: options.channel });
+const browser = await chromium.launch({ headless: !options.headed, channel: options.channel, args: ["--mute-audio"] });
 let exitCode = 0;
 try {
   const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 });
@@ -152,7 +152,7 @@ try {
   await frame("start-card", "the card the visit opens with");
   // Starting the walk has the page take hold of the mouse, which a browser run by a script may take for a move to
   // another page and wait on: the click is not waited on.
-  await page.click("[data-sim-start] button", { timeout: 60000, noWaitAfter: true });
+  await page.click("[data-sim-begin]", { timeout: 60000, noWaitAfter: true });
   await page.evaluate(() => window.__sim.pause());
 
   // ----- The way ------------------------------------------------------------

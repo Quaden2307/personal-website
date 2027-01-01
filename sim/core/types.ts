@@ -168,6 +168,8 @@ export interface WorldModule {
    * each with clear air all round it. Leave undefined for a world without the game.
    */
   readonly airEnvelopes?: readonly Vec3Tuple[];
+  /** The courses flown in this world, easiest first (sim/flight/course.ts). Leave undefined for a world with none. */
+  readonly courses?: readonly Course[];
   /** For a world whose visit starts on foot: the walk up to the plane (see WalkToPlane). */
   readonly walk?: WalkToPlane;
   /** Leave undefined to have the simulator call renderer.render(scene, camera). */
@@ -177,6 +179,41 @@ export interface WorldModule {
   /** Frees everything init() made. It may be called after init() has failed part-way. */
   dispose(): void;
 }
+
+/** What every kind of course has. */
+interface CourseBase {
+  /** Never changes once published, as best times are kept under it: "zhangjiajie/valley-loop". */
+  readonly id: string;
+  /** Name shown in menus. */
+  readonly name: string;
+  /** What it is like to fly, in one line. */
+  readonly description: string;
+  /** 1 easy, 2 medium, 3 hard. */
+  readonly difficulty: 1 | 2 | 3;
+  /** Where the vehicle is put, at its cruise speed, when the course is chosen or begun again. Heading as SpawnPoint's. */
+  readonly start: { readonly position: Vec3Tuple; readonly heading: number };
+}
+
+/** A ring to be flown through. It stands upright. */
+export interface CourseGate {
+  /** The middle of the ring. */
+  readonly position: Vec3Tuple;
+  /** The way it is flown through (radians, as SpawnPoint's heading). Flown the other way it does not count. */
+  readonly heading: number;
+  /** Metres. */
+  readonly radius: number;
+}
+
+/** A course of rings taken in order against the clock, which starts at the first and stops at the last. */
+export interface RingCourse extends CourseBase {
+  readonly kind: "rings";
+  readonly gates: readonly CourseGate[];
+  /** The longest time that wins each medal, in seconds, for the plane. A slower vehicle is given more, in proportion. */
+  readonly medals: { readonly gold: number; readonly silver: number; readonly bronze: number };
+}
+
+/** A course flown in a world. More kinds can join, each told apart by its `kind`. */
+export type Course = RingCourse;
 
 /** The default export of sim/worlds/<id>/index.ts. */
 export type WorldFactory = () => WorldModule;

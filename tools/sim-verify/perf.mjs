@@ -82,7 +82,7 @@ const browser = await chromium.launch({
   headless: !options.headed,
   channel: options.channel,
   // Precise timestamps (Chrome rounds them to 0.1 ms otherwise) and the window size asked for.
-  args: ["--enable-webgpu-developer-features", `--window-size=${width},${height + 90}`],
+  args: ["--mute-audio", "--enable-webgpu-developer-features", `--window-size=${width},${height + 90}`],
 });
 const results = { started: new Date().toISOString(), runs: [] };
 
@@ -93,7 +93,7 @@ async function open(query) {
   await page.goto(`${options.url}/fly?${params}`, { waitUntil: "load", timeout: 300_000 });
   await page.waitForFunction(() => window.__sim?.flight, null, { timeout: 300_000 });
   await page.evaluate(() => window.__sim.ready);
-  await page.click("[data-sim-start] button", { timeout: 60_000 });
+  await page.click("[data-sim-begin]", { timeout: 60_000 });
   await page.evaluate(() => window.__sim.flight.setInput({}));
   // Let every vehicle's shaders get ready before anything is measured.
   await wait(4000);

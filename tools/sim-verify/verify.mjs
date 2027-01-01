@@ -86,7 +86,7 @@ const mimeTypes = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/j
 const dataUrl = (buffer, file) => `data:${mimeTypes[path.extname(file).toLowerCase()] ?? "image/png"};base64,${buffer.toString("base64")}`;
 const escapeHtml = (text) => String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
-const browser = await chromium.launch({ headless: !options.headed, channel: options.channel });
+const browser = await chromium.launch({ headless: !options.headed, channel: options.channel, args: ["--mute-audio"] });
 let exitCode = 0;
 try {
   const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 });

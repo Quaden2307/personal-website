@@ -285,7 +285,7 @@ function keyBelongsToPage(event: KeyboardEvent): boolean {
     if (target.type === "checkbox" || target.type === "radio" || target.type === "button") return activates;
     return true;
   }
-  if (target instanceof HTMLButtonElement || target instanceof HTMLAnchorElement) return activates;
+  if (target instanceof HTMLButtonElement || target instanceof HTMLAnchorElement || target.tagName === "SUMMARY") return activates;
   return false;
 }
 
@@ -366,6 +366,8 @@ export class Controls {
   /** The left stick as it is to be used (on foot with Roblox's dead zone, in the air shaped as a finger's stick is), +y up. */
   private padX = 0;
   private padY = 0;
+  /** The left stick has been a card's: it steers only once let back to its middle. */
+  private padStickSpent = false;
   /** The triggers, 0 to 1, and the shoulder buttons as a slide: R1 right, L1 left. */
   private padFaster = 0;
   private padSlower = 0;
@@ -1198,6 +1200,9 @@ export class Controls {
       this.lookYaw -= lookX * PAD_AIR_LOOK * seconds;
       this.lookPitch += lookY * PAD_AIR_LOOK * seconds;
     }
+    if (!this.active) this.padStickSpent = true;
+    else if (this.padX === 0 && this.padY === 0) this.padStickSpent = false;
+    if (this.padStickSpent) this.padX = this.padY = 0;
     this.padFaster = button(PAD.r2);
     this.padSlower = this.onFoot ? 0 : button(PAD.l2);
     this.padRunLeft = this.onFoot ? button(PAD.l2) : 0;

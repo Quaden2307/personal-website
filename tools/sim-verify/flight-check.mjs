@@ -26,7 +26,7 @@ import { keysToward, wayFinder } from "./way.mjs";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const load = (file) => import(path.join(root, file));
 const { createFlightState, stepFlight, resetFlight, wrapAngle, NEUTRAL, CRASH_FADE, EDGE_WARN } = await load("sim/flight/model.ts");
-const { plane, carpet, dragon } = await load("sim/flight/profile.ts");
+const { plane, carpet, dragon, courseProfile } = await load("sim/flight/profile.ts");
 const { FlightPath, pullShare, upVector } = await load("sim/flight/path.ts");
 const { BodyLine, PATH_LENGTH, RINGS, BODY_START, BODY_END } = await load("sim/flight/dragon/body.ts");
 const { buildLayout, createCollision, SPAWN } = await load("sim/worlds/greybox/layout.ts");
@@ -62,6 +62,9 @@ const gate = await load("sim/worlds/zhangjiajie/gate.ts");
 const { RedLight, RED_LIGHT } = await load("sim/walk/redLight.ts");
 const { EnvelopeRun, ENVELOPE_RUN } = await load("sim/flight/envelopeRun.ts");
 const { AIR_ENVELOPES } = await load("sim/worlds/zhangjiajie/airEnvelopes.ts");
+const { CourseRun, COURSE, courseStore, loadBest } = await load("sim/flight/course.ts");
+const { COURSES } = await load("sim/worlds/zhangjiajie/courses.ts");
+const { keepMarkClear, markOnView } = await load("sim/flight/viewMark.ts");
 /**
  * The gate's walk as the browser has it: given the plain's ground and the trees' crowns as drawn, which the ground round
  * the walk takes the higher of with the gate's own bank (see createWalk in gate.ts and index.ts).
@@ -4912,6 +4915,299 @@ check("The red envelope run in the air: every envelope hangs in clear air, the f
   expect(run.result.medal === "gold", `catching them all won ${run.result.medal}, not gold`);
   expect(leastLeft >= 8, `flown round at cruise speed the clock fell to ${fmt(leastLeft)} s: too tight for a first try`);
   return `${spots.length} envelopes, at least ${fmt(tightest)} m of air round each and ${fmt(lowest)} m over the ground; the plane at cruise caught all in ${fmt(run.result.time)} s with never less than ${fmt(leastLeft)} s on the clock`;
+});
+
+check("The rules of a ring course: the clock starts at the first gate and stops at the last, gates count in order and one way only, a pass outside the ring is a miss, no step is too long to be seen, a restart clears it, and the best is kept for each vehicle", () => {
+  // Three gates in a line to the north, 100 m apart, flown by moving a point by hand.
+  const course = {
+    kind: "rings",
+    id: "test/line",
+    name: "",
+    description: "",
+    difficulty: 1,
+    start: { position: [0, 100, 50], heading: 0 },
+    gates: [0, -100, -200].map((z) => ({ position: [0, 100, z], heading: 0, radius: 10 })),
+    medals: { gold: 4, silver: 5, bronze: 6 },
+  };
+  const shelf = new Map();
+  const storeOf = (key) => ({ load: () => shelf.get(key) ?? null, save: (text) => shelf.set(key, text) });
+  const to = (run, dt, a, b) => run.step(dt, ...a, ...b);
+
+  const run = new CourseRun(course, "plane", COURSE.pace, storeOf("plane"));
+  expect(to(run, 1, [0, 100, -90], [0, 100, -110]) === null && run.taken === 0, "the second gate counted before the first");
+  expect(to(run, 1, [0, 100, 40], [0, 100, 20]) === null && run.time === 0 && run.state === "ready", "the clock ran before the first gate");
+  expect(to(run, 1, [0, 100, -10], [0, 100, 10]) === null && run.taken === 0 && run.misses === 0, "a gate flown backwards counted, or was called a miss");
+  expect(to(run, 1, [11, 100, 10], [11, 100, -10]) === "missed" && run.taken === 0 && run.state === "ready", "passing 11 m from the middle of a 10 m ring was not a miss");
+  expect(to(run, 1, [0, 111, 10], [0, 111, -10]) === "missed", "passing over the ring was not a miss");
+  expect(to(run, 1, [2000, 100, 10], [2000, 100, -10]) === "missed" && run.misses === 3, "passing the gate's plane 2 km from the ring was not a miss");
+  // Three quarters of the way through a step: a quarter of it is on the clock.
+  expect(to(run, 1, [9.9, 100, 30], [9.9, 100, -10]) === "gate" && run.taken === 1, "passing 9.9 m from the middle of a 10 m ring did not take it");
+  expect(Math.abs(run.time - 0.25) < 1e-9 && run.splitsMs[0] === 0 && run.state === "running", `after the first gate the clock says ${run.time} s, not the 0.25 s since it was crossed`);
+  expect(to(run, 1, [0, 100, 30], [0, 100, -10]) === null && run.taken === 1, "the first gate counted twice");
+  expect(to(run, 1, [0, 100, -190], [0, 100, -210]) === null && run.taken === 1, "the last gate counted before the second");
+  expect(to(run, 1, [20, 100, -90], [20, 100, -110]) === "missed" && run.state === "running", "a miss on the clock ended the run");
+  expect(Math.abs(run.time - 3.25) < 1e-9, `a miss stopped the clock at ${run.time} s`);
+  expect(to(run, 1, [0, 100, -90], [0, 100, -110]) === "gate" && run.splitsMs[1] === 3750 && run.gapMs === null, `the second gate's time is ${run.splitsMs[1]} ms, not 3750`);
+  expect(to(run, 1, [0, 100, -190], [0, 100, -210]) === "finish" && run.state === "finished", "the last gate did not finish the course");
+  const { result, medal, record, gapMs } = run.finish;
+  expect(result.courseId === "test/line" && result.vehicle === "plane" && result.timeMs === 4750 && String(result.splitsMs) === "0,3750,4750", `the result is ${JSON.stringify(result)}`);
+  expect(medal === "silver" && record && gapMs === null, `4.75 s won ${medal}, record ${record}, gap ${gapMs}`);
+  expect(to(run, 1, [0, 100, 10], [0, 100, -10]) === null && run.time === 4.75, "the clock ran on, or a gate counted, after the finish");
+
+  // A restart clears all but the best, which the next run is measured against at each gate.
+  run.restart();
+  expect(run.state === "ready" && run.taken === 0 && run.time === 0 && run.misses === 0 && run.splitsMs.length === 0 && run.finish === null && run.best.timeMs === 4750, "a restart did not clear the run and keep the best");
+  // One step long enough to pass every gate takes them all, in order.
+  expect(to(run, 6, [0, 100, 50], [0, 100, -250]) === "finish" && String(run.splitsMs) === "0,2000,4000", `a step through all three gates gave ${run.splitsMs}`);
+  expect(run.finish.record && run.finish.gapMs === -750 && run.finish.medal === "gold", `4 s after 4.75 s: ${JSON.stringify(run.finish)}`);
+  const slower = new CourseRun(course, "plane", COURSE.pace, storeOf("plane"));
+  expect(slower.best.timeMs === 4000, "a later visit did not find the best run");
+  to(slower, 1, [0, 100, 10], [0, 100, -10]);
+  to(slower, 2, [0, 100, -90], [0, 100, -110]);
+  expect(slower.gapMs === -500, `at the second gate 1.5 s in, the gap to a best of 2 s there is ${slower.gapMs} ms`);
+  to(slower, 6, [0, 100, -190], [0, 100, -210]);
+  expect(!slower.finish.record && slower.finish.gapMs === 1500 && slower.finish.medal === "bronze" && JSON.parse(shelf.get("plane")).timeMs === 4000, `a slower run: ${JSON.stringify(slower.finish)}, kept ${shelf.get("plane")}`);
+  // Two runs begun on the same best: the slower, finishing last, is measured against the faster and does not replace it.
+  shelf.delete("tabs");
+  const [one, other] = [0, 1].map(() => new CourseRun(course, "plane", COURSE.pace, storeOf("tabs")));
+  to(one, 6, [0, 100, 50], [0, 100, -250]);
+  to(other, 9, [0, 100, 50], [0, 100, -250]);
+  expect(one.finish.record && !other.finish.record && other.finish.gapMs === 2000, `beside a run of 4 s, one of 6 s: ${JSON.stringify(other.finish)}`);
+  expect(shelf.get("tabs") === JSON.stringify({ timeMs: 4000, splitsMs: [0, 2000, 4000] }), `a slower run replaced a faster one: ${shelf.get("tabs")}`);
+  expect(other.gapMs === other.finish.gapMs, `the last split says ${other.gapMs} ms, the finish ${other.finish.gapMs}`);
+  other.restart();
+  expect(other.best.timeMs === 4000 && other.best.splitsMs[1] === 2000, "a restart did not take up the faster run");
+  // Storage that fails and comes back: what was flown meanwhile lasts for the visit, never hides a faster run, and goes in when it can.
+  let open = false;
+  const disk = { text: null };
+  const visit = new Map();
+  const patchy = courseStore(course, { load: () => (open ? disk.text : null), save: (text) => { if (open) disk.text = text; } }, visit);
+  const go = (seconds) => {
+    const run = new CourseRun(course, "plane", COURSE.pace, patchy);
+    to(run, seconds * 1.5, [0, 100, 50], [0, 100, -250]);
+    return run.finish;
+  };
+  const kept = () => JSON.parse(disk.text)?.timeMs;
+  expect(go(6).record && go(7).gapMs === 1000 && disk.text === null, "with storage shut the best did not last from one run to the next");
+  open = true;
+  disk.text = JSON.stringify({ timeMs: 5000, splitsMs: [0, 2500, 5000] });
+  const between = go(5.5);
+  expect(!between.record && between.gapMs === 500 && kept() === 5000, `a run of 5.5 s after another tab's 5 s: ${JSON.stringify(between)}, kept ${kept()}`);
+  open = false;
+  expect(go(4).record, "4 s after 5 s was no record");
+  open = true;
+  expect(!go(8).record && kept() === 4000, `a best flown with storage shut was not put in once it opened: ${kept()} is kept`);
+  // A best only read, as by the list of courses, is remembered too, should storage fail before the run.
+  open = true;
+  disk.text = JSON.stringify({ timeMs: 4000, splitsMs: [0, 2000, 4000] });
+  const readOnly = courseStore(course, { load: () => (open ? disk.text : null), save: () => {} }, new Map());
+  expect(loadBest(course, readOnly)?.timeMs === 4000, "a stored best was not read");
+  open = false;
+  const late = new CourseRun(course, "plane", COURSE.pace, readOnly);
+  to(late, 9, [0, 100, 50], [0, 100, -250]);
+  expect(!late.finish.record && late.finish.gapMs === 2000, `6 s after a best of 4 s read before storage failed: ${JSON.stringify(late.finish)}`);
+  // A medal goes by the time as shown, to the hundredth.
+  for (const [seconds, shown, medal] of [[4.004, 4000, "gold"], [4.009, 4010, "silver"]]) {
+    const close = new CourseRun(course, "plane", COURSE.pace);
+    to(close, seconds, [0, 100, 0.001], [0, 100, -200]);
+    expect(close.finish.result.timeMs === shown && close.finish.result.splitsMs[2] === shown && close.finish.medal === medal, `${seconds} s came to ${close.finish.result.timeMs} ms and ${close.finish.medal}`);
+  }
+  // Each vehicle has its own best, and a slower one more time for a medal.
+  const slow = new CourseRun(course, "carpet", COURSE.pace / 2, storeOf("carpet"));
+  expect(slow.best === null && slow.medals.gold === 8000, `the carpet starts with a best of ${slow.best?.timeMs}, and gold at ${slow.medals.gold} ms`);
+  // A step that takes a gate and misses the next has done both.
+  const mixed = new CourseRun(course, "plane", COURSE.pace);
+  expect(to(mixed, 1, [0, 100, 10], [30, 100, -110]) === "gate" && mixed.taken === 1 && mixed.misses === 1 && mixed.state === "running", `through the first gate and past the second in one step: ${mixed.taken} taken, ${mixed.misses} missed`);
+  // What is kept can be anything: only a run that fits the course is taken.
+  for (const bad of ["", "{", "null", "7", "{}", '{"timeMs":1}', '{"timeMs":4000,"splitsMs":[0,4000]}', '{"timeMs":4000,"splitsMs":[0,5000,4000]}', '{"timeMs":3000,"splitsMs":[0,2000,4000]}', '{"timeMs":0,"splitsMs":[0,0,0]}', '{"timeMs":"4","splitsMs":[0,1,"4"]}', '{"timeMs":4000,"splitsMs":[-1,2000,4000]}', '{"timeMs":1,"splitsMs":[1,1,1]}', '{"timeMs":4000,"splitsMs":[10,2000,4000]}', '{"timeMs":4000,"splitsMs":[0,0,4000]}', '{"timeMs":4000,"splitsMs":[0,4000,4000]}', '{"timeMs":4005,"splitsMs":[0,2000,4005]}', '{"timeMs":4000,"splitsMs":[0,2000.5,4000]}', '{"timeMs":4000,"splitsMs":[0,1000,2000,4000]}']) {
+    expect(loadBest(course, { load: () => bad, save: () => {} }) === null, `a stored best of ${bad} was taken`);
+  }
+  // Storage that is shut must not stop a run from finishing.
+  const shut = new CourseRun(course, "plane", COURSE.pace, { load: () => { throw new Error("shut"); }, save: () => { throw new Error("full"); } });
+  expect(to(shut, 6, [0, 100, 50], [0, 100, -250]) === "finish" && shut.finish.record, "with storage shut the run did not finish");
+  return "order, direction, misses, the clock to a fraction of a step, a step through three gates, restart, splits against the best, medals, and what is kept";
+});
+
+check("The marker on the view: over what is in sight, at the edge on the way to what is not, and never nowhere", () => {
+  const mark = (right, up, ahead) => {
+    const out = { markX: NaN, markY: NaN, markEdge: false };
+    markOnView(right, up, ahead, 1.2, 2, out);
+    return [+out.markX.toFixed(3), +out.markY.toFixed(3), out.markEdge].join();
+  };
+  const cases = [
+    ["ahead, a little right and up", [10, 5, 100], "0.12,0.1,false"],
+    ["far to the left", [-500, 0, 100], "-0.86,0,true"],
+    ["behind and to the right", [50, 0, -100], "0.86,0,true"],
+    ["behind and above", [0, 50, -100], "0,0.86,true"],
+    ["exactly alongside on the left", [-50, 0, 0], "-0.86,0,true"],
+    ["exactly overhead", [0, 50, 0], "0,0.86,true"],
+    ["straight behind", [0, 0, -100], "0,-0.86,true"],
+    ["where the camera is", [0, 0, 0], "0,-0.86,true"],
+    ["a hair in front of the camera's plane", [50, 0, 1e-320], "0.86,0,true"],
+  ];
+  for (const [what, at, wanted] of cases) expect(mark(...at) === wanted, `${what}: ${mark(...at)}, not ${wanted}`);
+  // On the screen an arrow points the way the thing lies, whatever the view's shape.
+  for (const [width, height] of [[1600, 900], [390, 844]]) {
+    for (let way = -180; way < 180; way += 15) {
+      for (const ahead of [0.5, 0, -40]) {
+        const out = {};
+        markOnView(Math.sin(way / DEG) * 90, Math.cos(way / DEG) * 90, ahead, (2 * height) / width, 2, out);
+        const drawn = Math.atan2(out.markX * width, out.markY * height) * DEG;
+        const off = (a, b) => Math.abs(wrapAngle((a - b) / DEG)) * DEG;
+        expect(out.markEdge && off(out.markTurn, way) < 0.01 && off(drawn, way) < 0.01, `in a ${width} by ${height} view a thing ${way} degrees round has an arrow at ${fmt(drawn)} pointing ${fmt(out.markTurn)}`);
+      }
+    }
+  }
+  // On a phone held either way the marker keeps out from under the page's buttons and read-outs, on the same way out from the middle.
+  const phones = [
+    [844, 390, [[746, 200, 820, 368], [757, 142, 809, 195], [14, 332, 190, 374], [672, 13, 831, 47], [270, 10, 560, 46]]],
+    [390, 844, [[292, 654, 366, 822], [303, 596, 355, 649], [14, 786, 190, 828], [218, 13, 377, 47], [50, 58, 340, 94]]],
+  ];
+  for (const [width, height, sides] of phones) {
+    const boxes = sides.map(([left, top, right, bottom]) => ({ left, top, right, bottom }));
+    for (let way = 0; way < 360; way++) {
+      for (const ahead of [60, 120, 0, -40]) {
+        const before = {};
+        markOnView(Math.sin(way / DEG) * 90, Math.cos(way / DEG) * 90, ahead, (2 * height) / width, 2, before);
+        const after = { ...before };
+        keepMarkClear(after, width, height, boxes);
+        const x = ((1 + after.markX) * width) / 2;
+        const y = ((1 - after.markY) * height) / 2;
+        const what = `in a ${width} by ${height} view the marker ${way} degrees round, ${ahead} m ahead,`;
+        expect(boxes.every((box) => x < box.left - 31 || x > box.right + 31 || y < box.top - 45 || y > box.bottom + 45), `${what} lies under the page at ${fmt(x)}, ${fmt(y)}`);
+        const moved = after.markX !== before.markX || after.markY !== before.markY;
+        const turn = Math.atan2(after.markX * width, after.markY * height) * DEG;
+        expect(!moved || (after.markEdge && Math.abs(wrapAngle((after.markTurn - way) / DEG)) * DEG < 0.01 && Math.abs(wrapAngle((turn - way) / DEG)) * DEG < 0.01 && Math.hypot(after.markX, after.markY) > 0.2), `${what} was moved to ${fmt(x)}, ${fmt(y)} and points ${fmt(after.markTurn)}`);
+        expect(moved || after.markEdge === before.markEdge, `${what} was changed where it was clear`);
+      }
+    }
+  }
+  return `${cases.length} places round the camera, markers clear of the page's buttons all round a phone held either way, and arrows every 15 degrees round a wide view and a tall one`;
+});
+
+check("Zhangjiajie's courses: every ring hangs in clear air, the way from each to the next is clear and within the plane's turn, and each is flown inside its bronze time without a miss", () => {
+  const field = zhangjiajie.collision;
+  const { bounds } = zhangjiajie;
+  const between = (a, b) => {
+    const length = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    let least = Infinity;
+    for (let along = 0; along <= length; along += 3) {
+      const t = along / length;
+      least = Math.min(least, field.distance(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t));
+    }
+    return { length, least };
+  };
+  /**
+   * The least air there is anywhere on a gate's disk and round its rim (m). Every point is asked about itself: far from
+   * the rock the field can say there is more room than there is, so what it says at the middle will not do for the rim.
+   */
+  const roomAt = ({ position: [x, y, z], radius, heading }) => {
+    let least = Infinity;
+    const circles = Math.ceil(radius / 2);
+    for (let circle = 0; circle <= circles; circle++) {
+      const out = (circle / circles) * radius;
+      const steps = Math.max(1, Math.ceil(2 * Math.PI * out));
+      for (let i = 0; i < steps; i++) {
+        const round = (i / steps) * 2 * Math.PI;
+        const aside = Math.cos(round) * out;
+        least = Math.min(least, field.distance(x + Math.cos(heading) * aside, y + Math.sin(round) * out, z - Math.sin(heading) * aside));
+      }
+    }
+    return least;
+  };
+  // A gate whose middle has room enough for it by the field, and whose rim has not.
+  const snug = { ...COURSES[1].gates[7], position: [-22, 221, -375], radius: 32 };
+  expect(field.distance(...snug.position) - snug.radius >= plane.radius && roomAt(snug) < plane.radius, `a ring with its rim against the rock was passed, with ${fmt(roomAt(snug))} m`);
+  /** The turn rate the plane holds at full bank and cruise speed (degrees a second). */
+  const turning = ((plane.turnGain * 9.81 * Math.tan(plane.maxBank / DEG)) / plane.cruiseSpeed) * DEG;
+  expect(COURSES.length === 3 && new Set(COURSES.map((course) => course.id)).size === 3, "there are not three courses with an id each");
+  const notes = [];
+  for (const course of COURSES) {
+    const { gates, start, medals, name } = course;
+    expect(course.id.startsWith("zhangjiajie/") && gates.length >= 2, `${name}: its id is ${course.id}, with ${gates.length} gates`);
+    expect(medals.gold < medals.silver && medals.silver < medals.bronze, `${name}: its medal times are out of order`);
+    let tightest = Infinity;
+    let nearest = Infinity;
+    let sharpest = 0;
+    gates.forEach(({ position, heading }, i) => {
+      const [x, y, z] = position;
+      // Room for the plane wherever it goes through, hard by the rim too.
+      const clear = roomAt(gates[i]);
+      tightest = Math.min(tightest, clear);
+      expect(clear >= plane.radius, `${name}: gate ${i + 1} has rock within ${fmt(clear)} m of its ring`);
+      expect(y < bounds.ceiling * 0.85 && Math.hypot(x - bounds.center[0], z - bounds.center[1]) < bounds.radius * EDGE_WARN - 100, `${name}: gate ${i + 1} is too near the edge or the ceiling`);
+      const before = i === 0 ? start : gates[i - 1];
+      const { length, least } = between(before.position, position);
+      nearest = Math.min(nearest, least);
+      expect(least >= plane.radius + 6, `${name}: on the way to gate ${i + 1} the rock comes within ${fmt(least)} m`);
+      // Turning from one gate's heading by way of the line between them to the next's, in the time it takes at cruise.
+      const line = Math.atan2(-(x - before.position[0]), -(z - before.position[2]));
+      const turn = (Math.abs(wrapAngle(line - before.heading)) + Math.abs(wrapAngle(heading - line))) * DEG;
+      const rate = turn / (length / plane.cruiseSpeed);
+      sharpest = Math.max(sharpest, rate);
+      expect(rate <= turning * 0.8, `${name}: getting to gate ${i + 1} takes a turn of ${fmt(rate)}\u00b0/s of the plane's ${fmt(turning)}`);
+      const climb = Math.atan2(y - before.position[1], Math.hypot(x - before.position[0], z - before.position[2])) * DEG;
+      expect(climb < plane.maxClimb * 0.7 && climb > -plane.maxDive * 0.7, `${name}: gate ${i + 1} is ${fmt(climb)}\u00b0 up from the one before`);
+    });
+    // Flown by a pilot who only turns, pitches and works the throttle, aiming at each gate from a little way in front of it.
+    const flown = (profile, throttle, lead = 0.35) => {
+      const run = new CourseRun(course, profile.id, profile.boostSpeed);
+      const s = createFlightState({ x: start.position[0], y: start.position[1], z: start.position[2], yaw: start.heading }, profile);
+      let touched = 0;
+      for (let time = 0; run.state !== "finished" && time < 300; time += STEP) {
+        const gate = gates[run.taken];
+        const [x, y, z] = gate.position;
+        const away = Math.hypot(x - s.x, z - s.z);
+        const short = Math.min(away * lead, 60);
+        const off = wrapAngle(s.yaw - Math.atan2(-(x + Math.sin(gate.heading) * short - s.x), -(z + Math.cos(gate.heading) * short - s.z)));
+        const input = {
+          ...NEUTRAL,
+          turn: Math.max(-1, Math.min(1, off * 2.5)),
+          pitch: Math.max(-1, Math.min(1, (Math.atan2(y - s.y, away) - s.pitch) * 4)),
+          throttle: throttle(Math.abs(off), away),
+        };
+        const { x: fromX, y: fromY, z: fromZ } = s;
+        const events = stepFlight(s, input, profile, zhangjiajie, STEP);
+        if (events.crashed || events.grazed) touched++;
+        run.step(STEP, fromX, fromY, fromZ, s.x, s.y, s.z);
+      }
+      return { run, touched };
+    };
+    const says = [];
+    for (const [who, profile, throttle] of [
+      ["at cruise", plane, () => 0],
+      ["half throttled back", plane, () => -0.5],
+      ["the carpet", carpet, () => 0],
+      ["the dragon", dragon, () => 0],
+    ]) {
+      const { run, touched } = flown(profile, throttle);
+      expect(run.state === "finished", `${name}, ${who}: only ${run.taken} of ${gates.length} gates taken in 300 s`);
+      expect(run.misses === 0 && touched === 0, `${name}, ${who}: ${run.misses} gates missed and rock touched in ${touched} steps`);
+      expect(run.finish.result.timeMs <= run.medals.bronze, `${name}, ${who}: ${fmt(run.time)} s, over the bronze time of ${fmt(run.medals.bronze / 1000)} s`);
+      says.push(`${who} ${fmt(run.time)} s (${run.finish.medal})`);
+    }
+    // Tuning wins nothing: a vehicle whose numbers were changed is flown on a course as shipped.
+    const tuned = { ...plane, cruiseSpeed: 88, boostSpeed: 120, maxSpeed: 140, turnGain: 4 };
+    const [stock, asked, raw] = [plane, courseProfile(tuned), tuned].map((profile) => flown(profile, () => 0).run.time);
+    expect(asked === stock && raw !== stock, `${name}: tuned, the plane takes ${fmt(asked)} s on the course against ${fmt(stock)} s as shipped (${fmt(raw)} s if it were let)`);
+    // Gold is there to be won, but not by cruising: it takes boosting where the way is straight.
+    const quick = [];
+    for (const straight of [0.1, 0.2, 0.35, 0.6]) {
+      for (const far of [0, 60, 110]) {
+        for (const slow of [0, -1]) {
+          for (const lead of [0.2, 0.35, 0.5]) {
+            const { run, touched } = flown(plane, (off, away) => (off < straight && away >= far ? 1 : slow), lead);
+            if (run.state === "finished" && run.misses === 0 && touched === 0) quick.push(run.time);
+          }
+        }
+      }
+    }
+    const best = Math.min(...quick);
+    expect(best <= medals.gold, `${name}: the quickest scripted flight took ${fmt(best)} s, over the gold time of ${medals.gold} s`);
+    expect(flown(plane, () => 0).run.time > medals.gold, `${name}: cruising wins gold`);
+    notes.push(`${name}: ${gates.length} gates, at least ${fmt(tightest)} m from every part of each ring to the rock and ${fmt(nearest)} m on the way between, turns up to ${fmt(sharpest)} of ${fmt(turning)}\u00b0/s; ${says.join(", ")}, quickest ${fmt(best)} s`);
+  }
+  return notes.join("\n     ");
 });
 
 check("Red light, green light: the watcher turns before the light goes red, a walker still moving once they look is out and one standing still is not, the top wins, and the same round goes the same way twice", () => {

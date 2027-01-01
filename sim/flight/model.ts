@@ -96,6 +96,9 @@ export interface StepEvents {
 /** How long the screen takes to fade after a crash, before the vehicle is put back (s). */
 export const CRASH_FADE = 0.7;
 
+/** For this long after the vehicle is put back a hit cannot count as a crash, and the view fades back in (s). */
+export const RESPAWN_GRACE = 1.5;
+
 /** From this share of the world's radius, while the vehicle heads outward, the pilot is told to turn back. */
 export const EDGE_WARN = 0.85;
 
@@ -396,5 +399,5 @@ function respawn(s: FlightState, p: VehicleProfile, env: FlightEnvironment): voi
   s.time = time;
   s.history = history;
   s.historyAt = time;
-  s.grace = 1.5;
+  s.grace = RESPAWN_GRACE;
 }
