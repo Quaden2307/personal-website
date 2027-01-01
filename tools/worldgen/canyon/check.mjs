@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// Checks the collision data of the canyon, or of the volcano, against the land as it is drawn, without a browser.
+// Checks the collision data of the canyon, of the volcano or of the ocean, against the land as it is drawn, without a browser.
 //
-//   node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tools/worldgen/canyon/check.mjs [--world volcano] [--out <folder>]
+//   node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tools/worldgen/canyon/check.mjs [--world volcano|ocean] [--out <folder>]
 //
 // It reads scenery.bin and collision.bin with the site's own readers (sim/worlds/canyon/data.ts) and builds the field
 // as the world does (collision.ts). The truth is the distance to the very triangles that are drawn up close, and to the
-// plants and boulders; on the volcano, to its lava and its basalt columns too. Prints one line per check and exits with 1 if any fails.
+// plants and boulders; on the volcano, to its lava and its basalt columns too;
+// in the ocean, to what is built there. Prints one line per check and exits with 1 if any fails.
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,22 +17,25 @@ import { toTriangle } from "./distance.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const { values: args } = parseArgs({ options: { world: { type: "string", default: "canyon" }, out: { type: "string" } } });
-if (args.world !== "canyon" && args.world !== "volcano") throw new Error(`No world "${args.world}": there are canyon and volcano.`);
+if (!["canyon", "volcano", "ocean"].includes(args.world)) throw new Error(`No world "${args.world}": there are canyon, volcano and ocean.`);
 const volcano = args.world === "volcano";
+const ocean = args.world === "ocean";
 const folder = args.out ?? path.join(root, "public/sim", args.world);
-const shape = await import(volcano ? "../volcano/shape.mjs" : "./shape.mjs");
+const shape = await import(args.world === "canyon" ? "./shape.mjs" : `../${args.world}/shape.mjs`);
 const { ARCHES } = shape;
 const { readScenery, readLevel, readThings, readColumns, readDistances } = await import(path.join(root, "sim/worlds/canyon/data.ts"));
 const { createCollisionField, WATER: RIVER } = await import(path.join(root, "sim/worlds/canyon/collision.ts"));
 const unpack = async (name) => new Uint8Array(gunzipSync(await readFile(path.join(folder, name))));
 const scenery = readScenery(await unpack("scenery.bin"));
-/** The height of the river, or of the sea (SEA in sim/worlds/volcano/index.ts). */
-const WATER = volcano ? 0 : RIVER;
-const field = createCollisionField(readDistances(await unpack("collision.bin")), WATER);
+/** The height of the river, or of the sea (SEA in the worlds' index.ts). */
+const WATER = volcano || ocean ? 0 : RIVER;
+const { BUILT, offBuilt, withBuilt } = await import(path.join(root, "sim/worlds/ocean/built.ts"));
+const bare = createCollisionField(readDistances(await unpack("collision.bin")), WATER);
+const field = ocean ? withBuilt(bare) : bare;
 const land = shape.createShape(1);
 
 /** Nothing flies further from the middle than this (the world's radius), metres. */
-const RADIUS = 2400;
+const RADIUS = ocean ? 2450 : 2400;
 /** The field may be out by this much: positions are kept to a sixteenth of a metre. */
 const SLACK = 0.1;
 const CELL = 16;
@@ -85,6 +89,7 @@ if (volcano) {
   }
   add(Float32Array.from(shape.lavaTriangles().flat(2)), "lava");
 }
+if (ocean) for (const { solids } of BUILT) for (const { triangles } of solids) add(Float32Array.from(triangles), "built");
 /** The distance to the nearest triangle, or `limit` if none is nearer. */
 function truth(x, y, z, limit) {
   let best = limit * limit;
@@ -125,7 +130,7 @@ function compare(distance, count) {
     const reach = 20 * rng() ** 2;
     const [a, b] = [rng() * Math.PI * 2, rng() * 2 - 1];
     const [x, y, z] = [p[0] + Math.cos(a) * Math.sqrt(1 - b * b) * reach, p[1] + b * reach, p[2] + Math.sin(a) * Math.sqrt(1 - b * b) * reach];
-    if (land.at(land.column(x, z), y) < 0.5) continue;
+    if (land.at(land.column(x, z), y) < 0.5 || (ocean && offBuilt(x, y, z, 1) < 0)) continue;
     tested++;
     // The water is as hard as the rock, and not among the triangles.
     const real = Math.min(truth(x, y, z, 22), y - WATER);
@@ -151,7 +156,7 @@ const expect = (fine, message) => {
 };
 const fmt = (n) => n.toFixed(2);
 
-if (!volcano)
+if (args.world === "canyon")
   check("the river stands where it was cut", () => {
     expect(WATER === shape.WATER, `collision.ts has the water at ${WATER} m, shape.mjs at ${shape.WATER} m`);
     return `${WATER} m`;
@@ -183,6 +188,7 @@ check("every surface drawn is hit", () => {
   return says.join("; ");
 });
 check("trees, bushes and boulders are hit", () => {
+  // What grows on the islands is little and low.
   let [count, worst, where] = [0, -Infinity, null];
   for (const square of scenery.squares) {
     if (!square.things) continue;
@@ -199,16 +205,19 @@ check("trees, bushes and boulders are hit", () => {
       from += n * 4;
     });
   }
-  expect(count > 1000 && worst < 0, `${count} of them, the field ${fmt(worst)} m at the middle of ${where}`);
+  expect(count > (ocean ? 300 : 1000) && worst < 0, `${count} of them, the field ${fmt(worst)} m at the middle of ${where}`);
   return `${count} of them, the field at most ${fmt(worst)} m at their middles`;
 });
-if (volcano) {
-  // From the middle of the tube's bore out to what is drawn, all round and all along: the surface met is the roof or a wall.
-  /** The most air the field has on the tube's roof and on its walls, and on how many places of each. */
-  const inTube = (distance) => {
+/** The middle of the way through the rock, each place with the height of its floor; only the part with a roof over it. */
+const TUNNEL = volcano ? shape.TUBE.slice(2, 9) : ocean ? shape.channel.filter((_, i, { length }) => i > 14 && i < length - 15).map(([x, z]) => [x, z, 0]) : [];
+const tunnel = volcano ? "tube" : "cave";
+if (TUNNEL.length) {
+  // From the middle of the bore out to what is drawn, all round and all along: the surface met is the roof or a wall.
+  /** The most air the field has on its roof and on its walls, and on how many places of each. */
+  const inside = (distance) => {
     const found = { roof: [0, -Infinity, null], walls: [0, -Infinity, null] };
-    for (let s = 2; s < 8; s++) {
-      const [[ax, az, ay], [bx, bz, by]] = [shape.TUBE[s], shape.TUBE[s + 1]];
+    for (let s = 0; s < TUNNEL.length - 1; s++) {
+      const [[ax, az, ay], [bx, bz, by]] = [TUNNEL[s], TUNNEL[s + 1]];
       const long = Math.hypot(bx - ax, bz - az);
       for (let along = 0; along < long; along += 4) {
         const t = along / long;
@@ -232,17 +241,51 @@ if (volcano) {
     }
     return found;
   };
-  check("the tube's roof and its walls are hit from inside", () => {
-    const found = inTube(field.distance);
+  check(`the ${tunnel}'s roof and its walls are hit from inside`, () => {
+    const found = inside(field.distance);
     for (const [part, [count, worst, where]] of Object.entries(found)) expect(count > 1500 && worst <= SLACK, `${fmt(worst)} m of air on the ${part} at ${where?.map(fmt)}, of ${count} places`);
     return Object.entries(found).map(([part, [count, worst]]) => `${count} places on the ${part}, the field at most ${fmt(worst)} m`).join("; ");
   });
-  check("this check would see a piece of the tube's roof that is not hit", () => {
-    // 20 m of it along the tube.
-    const { roof } = inTube((x, y, z) => (Math.hypot(x - 780, z + 470) < 10 && y > 170 ? 30 : field.distance(x, y, z)));
+  check(`this check would see a piece of the ${tunnel}'s roof that is not hit`, () => {
+    // 20 m of it along the way, over the bore's middle.
+    const [hx, hz, from] = volcano ? [780, -470, 170] : [-770, 330, 30];
+    const { roof } = inside((x, y, z) => (Math.hypot(x - hx, z - hz) < 10 && y > from ? 30 : field.distance(x, y, z)));
     expect(roof[1] > SLACK, "it did not");
     return `it sees ${fmt(roof[1])} m`;
   });
+}
+/** The most room there is at a place from one height to another. */
+const room = (x, z, from, to) => {
+  let most = -Infinity;
+  for (let y = from; y < to; y += 2) most = Math.max(most, field.distance(x, y, z));
+  return most;
+};
+if (volcano || ocean)
+  check(`the arches and the ${tunnel} are open`, () => {
+    const rooms = ARCHES.map((arch) => room(arch.x, arch.z, 0, arch.high));
+    const way = TUNNEL.filter((_, i) => volcano || i % 10 === 0).map(([x, z, y]) => room(x, z, y, y + shape.BORE.high));
+    expect(Math.min(...rooms) > 20 && Math.min(...way) > 15, `room of ${rooms.map(fmt)} m in the arches, ${way.map(fmt)} m in the ${tunnel}`);
+    return `room of ${rooms.map(fmt).join(", ")} m in the arches, ${way.map(fmt).join(", ")} m down the ${tunnel}`;
+  });
+if (ocean) {
+  check("what is built is hit by its faces and by nothing else", () => {
+    let [count, worst] = [0, 0];
+    for (let n = 0; n < 40000; n++) {
+      const p = onSurface("built").map((v) => v + (rng() - 0.5) * 8);
+      if (p[1] < 0 || offBuilt(...p, 20) < 0) continue;
+      count++;
+      let real = Infinity;
+      for (const { solids } of BUILT) for (const { ball, triangles } of solids) {
+        if (Math.hypot(p[0] - ball[0], p[1] - ball[1], p[2] - ball[2]) - ball[3] > 8) continue;
+        for (let t = 0; t < triangles.length; t += 9) real = Math.min(real, toTriangle(...p, triangles, t));
+      }
+      if (real < 64) worst = Math.max(worst, Math.abs(offBuilt(...p, 20) - Math.sqrt(real)));
+    }
+    expect(count > 10000 && worst < 0.05, `${fmt(worst)} m between what is felt and what is drawn`);
+    return `${count} places up to 4 m from a wall, felt and drawn at most ${fmt(worst)} m apart`;
+  });
+}
+if (volcano) {
   check("the lava is as hard as the rock", () => {
     // The streams run on under the sea's surface at their ends, where the sea is what is hit.
     let [count, worst] = [0, -Infinity];
@@ -255,18 +298,8 @@ if (volcano) {
     expect(count > 30 && worst <= SLACK, `${fmt(worst)} m of air on the lava, at ${count} places`);
     return `${count} places down the middle of it, the field at most ${fmt(worst)} m`;
   });
-  check("the arches and the tube are open", () => {
-    const best = (x, z, from, to) => {
-      let most = -Infinity;
-      for (let y = from; y < to; y += 2) most = Math.max(most, field.distance(x, y, z));
-      return most;
-    };
-    const rooms = ARCHES.map((arch) => best(arch.x, arch.z, 0, arch.high));
-    const tube = shape.TUBE.slice(2, 9).map(([x, z, y]) => best(x, z, y, y + shape.BORE.high));
-    expect(Math.min(...rooms) > 20 && Math.min(...tube) > 15, `room of ${rooms.map(fmt)} m in the arches, ${tube.map(fmt)} m in the tube`);
-    return `room of ${rooms.map(fmt).join(", ")} m in the arches, ${tube.map(fmt).join(", ")} m down the tube`;
-  });
-} else check("the arches and the slot are open", () => {
+}
+if (args.world === "canyon") check("the arches and the slot are open", () => {
   const rooms = ARCHES.map((arch) => {
     let best = -Infinity;
     for (let y = arch.floor; y < arch.floor + arch.high; y += 2) best = Math.max(best, field.distance(arch.x, y, arch.z));

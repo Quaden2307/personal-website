@@ -127,8 +127,8 @@ function walk(out, indices, values, count) {
       done[t] = 1;
       const me = told.length;
       const c = [indices[t * 3], indices[t * 3 + 1], indices[t * 3 + 2]];
-      if (parent < 0) {
-        // A new piece: all three corners are told, each from the one before it.
+      // A new piece, or a neighbour told too long ago for 16 bits to say how long: all three corners are told, each from the one before it.
+      if (parent < 0 || me - parent > 32767) {
         for (const v of c) {
           const last = order.length ? order[order.length - 1] : -1;
           firsts.push(meet(v, (w) => (last < 0 ? 0 : values[last * WIDTH + w])));
@@ -151,6 +151,7 @@ function walk(out, indices, values, count) {
   const planes = (list, stride) => {
     const bytes = new Uint8Array(list.length * 2);
     for (let w = 0, o = 0; w < stride; w++) for (let i = w; i < list.length; i += stride, o++) {
+      if (list[i] !== (list[i] << 16) >> 16) throw new Error(`${list[i]} is more than 16 bits can say.`);
       const folded = ((list[i] << 1) ^ (list[i] >> 31)) & 0xffff;
       bytes[o] = folded & 255;
       bytes[list.length + o] = folded >> 8;

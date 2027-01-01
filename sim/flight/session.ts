@@ -97,7 +97,7 @@ export interface CourseReadout extends ViewMark {
   /** How many boosts have been taken, how many times a crash put the vehicle back at a gate, and what it hit the last time. */
   boosts: number;
   setbacks: number;
-  struck: CourseHazard["kind"] | "rock";
+  struck: CourseHazard["kind"] | "rock" | "sea";
   /** How the run went, once finished. */
   finish: CourseFinish | null;
   /** How far the next gate is (m), or -1 with none left. */
@@ -514,7 +514,7 @@ export class FlightSession implements Pilot {
     const s = this.state;
     const events = stepFlight(s, this.controls.read(this.input), this.currentProfile, this.env, dt, this.courseRun?.air(s.x, s.y, s.z));
     this.surge = events.surge;
-    if (events.crashed) this.struck = "rock";
+    if (events.crashed) this.struck = s.y - this.currentProfile.radius < (this.sim.world.sea ?? -Infinity) + 1 ? "sea" : "rock";
     if (events.respawned) {
       this.jumped = true;
       this.path.reset(s.x, s.y, s.z, s.yaw);
@@ -526,7 +526,7 @@ export class FlightSession implements Pilot {
         const gate = run.setBack(dt);
         if (gate) {
           placeAt(gate, run.clock, this.gateSpot);
-          this.putVehicle(this.gateSpot, gate.heading);
+          this.putVehicle(this.gateSpot, gate.putBack ?? gate.heading);
         } else this.beginCourse(run);
         // As after any crash: the view fades back in, and a hit straight away is not another crash.
         s.grace = RESPAWN_GRACE;
@@ -1221,6 +1221,7 @@ export class FlightSession implements Pilot {
         quality: this.sim.quality,
         collision: this.env.collision,
         ceiling: this.env.bounds.ceiling + 100,
+        sunlight: this.sim.world.sunlight,
       });
       // Where the world's walk says a spot is lit beyond its sun and sky (the gold passage through Zhangjiajie's
       // gate), the plane waiting there, and any vehicle flown through, is lit so too, as the walker is.

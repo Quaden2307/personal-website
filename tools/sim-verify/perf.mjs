@@ -92,6 +92,16 @@ const STRETCHES = {
     // Over the crater, down to its lake of lava.
     crater: [12, 440, 340, 0.26],
   },
+  ocean: {
+    // The start: in from the sea, the arches and the storm ahead.
+    spawn: [1240, 150, 1560, 0.42],
+    // Down on the swell along the eastern cliffs, and through the first arch.
+    cliffs: [1455, 22, 900, -0.055],
+    // Through the gap in the wreck, out under the storm.
+    wreck: [500, 26, 1000, 1.33],
+    // Under the cloud, across the north.
+    storm: [-300, 60, -500, 1.35],
+  },
 };
 const VIEWS = STRETCHES[options.world];
 if (!VIEWS) {

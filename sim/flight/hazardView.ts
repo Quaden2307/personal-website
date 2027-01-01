@@ -4,10 +4,10 @@
  * swallow kites as big, painted as the walker's own is (sim/walk/kiteView.ts), each on a line to the ground with two
  * red streamers from its tail. Each fills the ball it is felt as: a lantern from rim to crown, a kite from wing tip
  * to wing tip. And condors, where a world has them, wheeling on the rising air (condor.ts), and vents that erupt
- * (eruptionView.ts).
+ * (eruptionView.ts), and waterspouts (spoutView.ts).
  *
  * Four draws on a course with hazards, however many there are: the lanterns, their glow, the kites, and every line
- * and streamer. In a world with condors one more, in one with eruptions four. None on any other course.
+ * and streamer. In a world with condors one more, in one with eruptions four, in one with waterspouts two. None on any other course.
  */
 import * as THREE from "three/webgpu";
 import { attribute, cameraPosition, cross, float, frontFacing, mix, normalize, positionGeometry, sin, smoothstep, texture, uniform, uv, varying, vec3 } from "three/tsl";
@@ -16,6 +16,7 @@ import { PICTURE, SHEET, SILK_GLOW, createSheet, paintSwallow } from "../walk/ki
 import { createCondors } from "./condor";
 import { placeAt } from "./course";
 import { createEruptions } from "./eruptionView";
+import { createSpouts } from "./spoutView";
 
 /** A lantern's outline from its mouth to its crown: how far out and how high, as shares of its radius. */
 const LANTERN = [[0.5, -0.86], [0.56, -0.81], [0.74, -0.45], [0.87, 0], [0.92, 0.28], [0.84, 0.53], [0.62, 0.76], [0.33, 0.9], [0, 0.95]] as const;
@@ -47,6 +48,7 @@ export class HazardView {
   /** Null in a world without any. */
   private readonly condors: THREE.InstancedMesh | null;
   private readonly eruptions: ReturnType<typeof createEruptions> | null;
+  private readonly spouts: ReturnType<typeof createSpouts> | null;
   /** Per glow: its middle and size. Per ribbon: where it begins and how wide it is, where it ends and how far it sags (or, below 0, ripples). */
   private readonly places: THREE.InstancedBufferAttribute;
   private readonly begins: THREE.InstancedBufferAttribute;
@@ -149,6 +151,7 @@ export class HazardView {
     this.condors = has("condor") ? createCondors(most("condor")) : null;
     this.eruptions = has("eruption") ? createEruptions(courses, this.clock) : null;
     if (this.eruptions) this.object.add(this.eruptions.group);
+    this.spouts = has("waterspout") ? createSpouts(most("waterspout"), this.clock) : null;
 
     for (const mesh of this.meshes()) {
       // All over the valley.
@@ -166,7 +169,7 @@ export class HazardView {
   }
 
   private meshes(): THREE.Mesh[] {
-    return [this.lanterns, this.glows, this.kites, this.ribbons, ...(this.condors ? [this.condors] : []), ...(this.eruptions?.meshes ?? [])];
+    return [this.lanterns, this.glows, this.kites, this.ribbons, ...(this.condors ? [this.condors] : []), ...(this.eruptions?.meshes ?? []), ...(this.spouts?.meshes ?? [])];
   }
 
   private perInstance(count: number): THREE.InstancedBufferAttribute {
@@ -183,9 +186,14 @@ export class HazardView {
     let kite = 0;
     let condor = 0;
     let eruption = 0;
+    let spout = 0;
     for (const hazard of hazards) {
       if (hazard.kind === "eruption") {
         this.eruptions?.set(eruption++, hazard, clock);
+        continue;
+      }
+      if (hazard.kind === "waterspout") {
+        this.spouts?.set(spout++, hazard, clock);
         continue;
       }
       placeAt(hazard, clock, this.spot);
@@ -216,6 +224,7 @@ export class HazardView {
       this.condors.instanceMatrix.needsUpdate = true;
     }
     this.eruptions?.show(eruption);
+    this.spouts?.show(spout);
     (this.glows.geometry as THREE.InstancedBufferGeometry).instanceCount = lantern;
     (this.ribbons.geometry as THREE.InstancedBufferGeometry).instanceCount = kite * RIBBONS;
     this.lanterns.instanceMatrix.needsUpdate = true;

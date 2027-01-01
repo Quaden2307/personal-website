@@ -111,7 +111,10 @@ export function createShade({ half, count, heights }: HeightMap, toLight: THREE.
     lit: (p: Vec3Node): FloatNode => smoothstep(-4, 7, p.y.sub(at(p.x, p.z).x)),
   };
 }
-export type Shade = ReturnType<typeof createShade>;
+export type Shade = ReturnType<typeof createShade> & {
+  /** How much of the sun the sky lets through at a place, 0 to 1, where that is not all of it everywhere (the ocean, under its storm). */
+  open?: (p: Vec3Node) => FloatNode;
+};
 
 /** From here to there the junipers that are drawn give way to specks painted on the land, metres from the camera. */
 export const PLANTED = [1050, 1400] as const;
@@ -121,8 +124,9 @@ const HANDOVER = [520, 680] as const;
 /** Lets a material take the sun's shadow from the shadow map near the camera and from the land's shade beyond it. */
 export function shadeByLand(material: THREE.NodeMaterial, shade: Shade, facing: FloatNode = float(1)): void {
   const far = smoothstep(HANDOVER[0], HANDOVER[1], positionWorld.sub(cameraPosition).length());
+  const gets = shade.open ? facing.mul(shade.open(positionWorld)) : facing;
   // three's typings have it take nothing; it is handed the shadow map's answer.
-  (material as unknown as { receivedShadowNode: unknown }).receivedShadowNode = Fn(([near]: [FloatNode]) => mix(near, shade.lit(positionWorld), far).mul(facing));
+  (material as unknown as { receivedShadowNode: unknown }).receivedShadowNode = Fn(([near]: [FloatNode]) => mix(near, shade.lit(positionWorld), far).mul(gets));
 }
 
 export interface RockNoise {

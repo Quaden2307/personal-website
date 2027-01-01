@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Bakes a world's scenery, the canyon's or the volcano's, into public/sim/<world>/: scenery.bin (the land, square by square in a few levels of
-// detail, its plants and boulders, and a map of its heights) and collision.bin (distances to it). Both are gzipped;
+// Bakes a world's scenery, the canyon's, the volcano's or the ocean's, into public/sim/<world>/: scenery.bin (the land, square by square in a
+// few levels of detail, its plants and boulders, and a map of its heights) and collision.bin (distances to it). Both are gzipped;
 // sim/worlds/canyon/data.ts reads them. check.mjs checks the collision data afterwards.
 //
 //   node tools/worldgen/canyon/build.mjs                      half a minute to two minutes on a laptop
@@ -32,8 +32,8 @@ const { values: args } = parseArgs({
   },
 });
 /** Where each world's shape is told. */
-const SHAPES = { canyon: "./shape.mjs", volcano: "../volcano/shape.mjs" };
-if (!SHAPES[args.world]) throw new Error(`No world "${args.world}": there are ${Object.keys(SHAPES).join(" and ")}.`);
+const SHAPES = { canyon: "./shape.mjs", volcano: "../volcano/shape.mjs", ocean: "../ocean/shape.mjs" };
+if (!SHAPES[args.world]) throw new Error(`No world "${args.world}": there are ${Object.keys(SHAPES).join(", ")}.`);
 const shape = new URL(SHAPES[args.world], import.meta.url).href;
 const folder = args.out ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../public/sim", args.world);
 const seed = Number(args.seed) >>> 0;

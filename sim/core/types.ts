@@ -172,6 +172,10 @@ export interface WorldModule {
   readonly courses?: readonly Course[];
   /** How much of the breeze is heard in the air here (SoundScene.breeze), 0 to 1: left out, none. */
   readonly breeze?: number;
+  /** How high the sea stands as the flight feels it (m), for a world where a crash into it should be told as one. */
+  readonly sea?: number;
+  /** How much of the sun the sky lets through over a place on the map, 0 to 1, for a world with cloud over part of it: what is flown is lit by it. Left out, all of it everywhere. */
+  sunlight?(x: number, z: number): number;
   /** For a world whose visit starts on foot: the walk up to the plane (see WalkToPlane). */
   readonly walk?: WalkToPlane;
   /** Leave undefined to have the simulator call renderer.render(scene, camera). */
@@ -218,6 +222,8 @@ export interface CourseGate {
   /** Metres. */
   readonly radius: number;
   readonly motion?: CourseMotion;
+  /** The way a vehicle put back here after a crash faces, where the gate's own would take it into rock with the controls let go. */
+  readonly putBack?: number;
 }
 
 /**
@@ -230,6 +236,17 @@ export interface CourseWind {
   readonly heading: number;
   readonly size: Vec3Tuple;
   readonly velocity: Vec3Tuple;
+}
+
+/**
+ * A skim strip: a lane just over the water, `size` metres across, high (from `position` up) and along, turned to
+ * `heading`. It carries whatever flies in it along that heading, at a share of the vehicle's own top speed, and turns nothing.
+ */
+export interface CourseSkim {
+  /** The middle of it, on the water. */
+  readonly position: Vec3Tuple;
+  readonly heading: number;
+  readonly size: Vec3Tuple;
 }
 
 interface HazardBase {
@@ -270,8 +287,19 @@ export interface CourseEruption extends HazardBase {
   readonly cycle: { readonly period: number; readonly phase: number; readonly warning: number; readonly standing: number };
 }
 
-/** Something in the air that ends the attempt as rock does, felt as a ball of `radius` metres (an eruption as an upright one drawn out): as big as it is drawn. */
-export type CourseHazard = CourseLantern | CourseKite | CourseCondor | CourseEruption;
+/**
+ * A waterspout: a column of cloud and spray from the water (`position`) up into the cloud `height` metres over it, which
+ * wanders round a circle or an ellipse that lies level, as a condor does. `radius` is how wide it is in its middle
+ * reaches; how it leans and how wide it is at each height is told by `spoutAt` in sim/flight/course.ts.
+ */
+export interface CourseWaterspout extends HazardBase {
+  readonly kind: "waterspout";
+  readonly motion: CourseMotion & { readonly up: 0; readonly along: number };
+  readonly height: number;
+}
+
+/** Something in the air that ends the attempt as rock does, felt as a ball of `radius` metres (an eruption and a waterspout as upright columns): as big as it is drawn. */
+export type CourseHazard = CourseLantern | CourseKite | CourseCondor | CourseEruption | CourseWaterspout;
 
 /** A course of rings taken in order against the clock, which starts at the first and stops at the last. */
 export interface RingCourse extends CourseBase {
@@ -282,6 +310,7 @@ export interface RingCourse extends CourseBase {
   /** Gold rings off the way, not in any order: each gives a surge of speed, once a run. */
   readonly boosts?: readonly CourseGate[];
   readonly winds?: readonly CourseWind[];
+  readonly skims?: readonly CourseSkim[];
   /** On a course with any, a crash puts the vehicle back at the last gate taken with time added, and not at the start. */
   readonly hazards?: readonly CourseHazard[];
 }

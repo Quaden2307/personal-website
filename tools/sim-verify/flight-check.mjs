@@ -65,12 +65,13 @@ const gate = await load("sim/worlds/zhangjiajie/gate.ts");
 const { RedLight, RED_LIGHT } = await load("sim/walk/redLight.ts");
 const { EnvelopeRun, ENVELOPE_RUN } = await load("sim/flight/envelopeRun.ts");
 const { AIR_ENVELOPES } = await load("sim/worlds/zhangjiajie/airEnvelopes.ts");
-const { CourseRun, COURSE, courseStore, eruptionAt, loadBest, medalTimes, placeAt, quickestTime } = await load("sim/flight/course.ts");
+const { CourseRun, COURSE, courseStore, eruptionAt, loadBest, medalTimes, placeAt, quickestTime, spoutAt } = await load("sim/flight/course.ts");
 const { COURSES } = await load("sim/worlds/zhangjiajie/courses.ts");
 const { COURSES: CANYON } = await load("sim/worlds/canyon/courses.ts");
 const { COURSES: VOLCANO } = await load("sim/worlds/volcano/courses.ts");
+const { COURSES: OCEAN } = await load("sim/worlds/ocean/courses.ts");
 /** Every course of every world. */
-const EVERY = [...COURSES, ...CANYON, ...VOLCANO];
+const EVERY = [...COURSES, ...CANYON, ...VOLCANO, ...OCEAN];
 const nameOf = (id) => EVERY.find((course) => course.id === id).name;
 const { keepMarkClear, markOnView } = await load("sim/flight/viewMark.ts");
 /**
@@ -87,7 +88,10 @@ const hook = registerHooks({
   load: (url, context, next) => (url.startsWith(sims) ? { format: "module", shortCircuit: true, source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ESNext } }).outputText } : next(url, context)),
 });
 const { CourseView } = await load("sim/flight/courseView.ts");
-const { createEruptions, MOUND } = await load("sim/flight/eruptionView.ts");
+const { createEruptions, drawnWidth, MOUND } = await load("sim/flight/eruptionView.ts");
+const { layRings, RINGS: SPOUT_RINGS, WHOLE } = await load("sim/flight/spoutView.ts");
+const { OVER } = await load("sim/flight/skimView.ts");
+const { swellAt } = await load("sim/worlds/ocean/swell.ts");
 const { createEmbers } = await load("sim/worlds/volcano/smoke.ts");
 const { Sunlight } = await load("sim/worlds/baked.ts");
 const { lightDirection } = await load("sim/atmosphere/settings.ts");
@@ -106,9 +110,12 @@ const valley = {
 };
 const openAir = { bounds: { center: [0, 0], radius: 1e9, ceiling: 1e9 }, start: { x: 0, y: 500, z: 0, yaw: 0 } };
 const zhangjiajie = await loadZhangjiajie();
-// As in sim/worlds/canyon/index.ts and sim/worlds/volcano/index.ts.
+// As in sim/worlds/canyon/index.ts, sim/worlds/volcano/index.ts and sim/worlds/ocean/index.ts.
 const canyon = await loadBaked("canyon", undefined, { center: [0, 0], radius: 2400, ceiling: 900 }, { x: 170, y: 400, z: 1900, yaw: 0.35 });
 const volcano = await loadBaked("volcano", 0, { center: [0, 0], radius: 2400, ceiling: 1000 }, { x: 535, y: 330, z: 1940, yaw: 0.28 });
+const { withBuilt } = await load("sim/worlds/ocean/built.ts");
+const ocean = await loadBaked("ocean", 0, { center: [0, 0], radius: 2450, ceiling: 560 }, { x: 1240, y: 150, z: 1560, yaw: 0.42 });
+ocean.collision = withBuilt(ocean.collision);
 
 /**
  * Zhangjiajie's rock, built the way tools/worldgen/check-collision.mjs builds it: the pillars from the
@@ -5122,9 +5129,11 @@ check("The marker on the view: over what is in sight, at the edge on the way to 
 });
 
 /** A smooth way through the gates of a course, each crossed the way it faces, and by its boosts if asked: points 2 m apart, and on past the last gate. */
-function smoothWay({ start, gates, boosts = [] }, byBoosts) {
+function smoothWay({ start, gates, boosts = [], skims = [] }, by) {
   const stops = [start, ...gates];
-  for (const boost of byBoosts ? boosts : []) {
+  // Of a strip, its two ends, low over the water.
+  const ends = skims.flatMap(({ position: [x, y, z], heading, size }) => [-1, 1].map((end) => ({ position: [x - Math.sin(heading) * end * size[2] * 0.45, y + 8, z - Math.cos(heading) * end * size[2] * 0.45], heading })));
+  for (const boost of by === "boosts" ? boosts : by === "skims" ? ends : []) {
     // Where it lengthens the way least is where it belongs.
     const far = (a, b) => Math.hypot(...a.position.map((v, k) => v - b.position[k]));
     const more = stops.slice(1).map((next, i) => far(stops[i], boost) + far(boost, next) - far(stops[i], next));
@@ -5173,23 +5182,43 @@ function guess({ high, glow }, out) {
 }
 
 /** The world a course is flown in, by its id. */
-const worldOf = ({ id }) => ({ canyon, volcano })[id.split("/")[0]] ?? zhangjiajie;
+const worldOf = ({ id }) => ({ canyon, volcano, ocean })[id.split("/")[0]] ?? zhangjiajie;
+
+/** How much faster a boost or a strip takes a vehicle along (m/s). */
+const madeBy = ({ skims }, { surge, x, z }) => surge + (skims ? Math.hypot(x, z) : 0);
+/** How long it takes a pilot to see where a waterspout has got to and act on it (s). */
+const REACTION = 0.65;
+/** Over how long they judge the way it is going (s). */
+const JUDGED = 0.4;
+/** How wide a hazard is at a height (m), and where its middle is there, at a moment of the course's clock: for a waterspout at `y`, for the rest as `placeAt` has it. */
+function wideAt(hazard, y, time, out) {
+  if (hazard.kind !== "waterspout") {
+    placeAt(hazard, time, out);
+    return hazard.radius;
+  }
+  const { x, z, radius } = spoutAt(hazard, Math.min(hazard.height, Math.max(0, y - hazard.position[1])), time, slice);
+  Object.assign(out, { x, y, z });
+  return radius;
+}
+const slice = { x: 0, z: 0, radius: 0 };
 
 /**
  * Flies a course by a pilot who only turns, pitches and works the throttle, aiming at each gate from a little way in
- * front of it: where it will be by then if it moves, and to one side of a hazard that would be in the way, where there is no rock. Everything
- * else is as sim/flight/session.ts has it. `line` "gates" or "boosts" keeps to a smooth way through the gates instead,
- * and by the gold rings or not, looking `lead` seconds ahead along it. `crashes(run, state)` true flies
+ * front of it: where it will be by then if it moves, and to one side of a hazard that would be in the way, where there is no rock.
+ * Of a waterspout they know only what they saw of it `reaction` seconds ago and before: that it goes on as it went then. Everything
+ * else is as sim/flight/session.ts has it. `line` "gates", "boosts" or "skims" keeps to a smooth way through the gates instead,
+ * and by the gold rings, down along the strips, or neither, looking `lead` seconds ahead along it. `crashes(run, state)` true flies
  * into something there and then. `each` is called after every step.
  */
-function flyCourse(course, profile, throttle, { lead = 0.35, line = null, crashes = () => false, each = () => {} } = {}) {
+function flyCourse(course, profile, throttle, { lead = 0.35, line = null, crashes = () => false, each = () => {}, reaction = REACTION } = {}) {
   const { gates, start } = course;
   const { collision: field } = worldOf(course);
   const run = new CourseRun(course, profile.id, profile.boostSpeed, null, profile.radius);
   const s = createFlightState({ x: start.position[0], y: start.position[1], z: start.position[2], yaw: start.heading }, profile);
   const at = { x: 0, y: 0, z: 0 };
   const there = { x: 0, y: 0, z: 0 };
-  const route = line ? smoothWay(course, line === "boosts") : null;
+  const was = { x: 0, y: 0, z: 0 };
+  const route = line ? smoothWay(course, line) : null;
   let along = 0;
   const dodge = { aside: 0, up: 0 };
   const chosen = { aside: 0, up: 0 };
@@ -5199,7 +5228,7 @@ function flyCourse(course, profile, throttle, { lead = 0.35, line = null, crashe
   let steps = 0;
   let touched = 0;
   let hits = 0;
-  for (let time = 0; run.state !== "finished" && time < 300; time += STEP) {
+  for (let time = 0; run.state !== "finished" && time < 480; time += STEP) {
     const gate = gates[run.taken];
     const clock = run.state === "running" ? run.clock : 0;
     const speed = Math.max(10, s.speed);
@@ -5216,7 +5245,7 @@ function flyCourse(course, profile, throttle, { lead = 0.35, line = null, crashe
       // Toward the point of the way `lead` seconds further on than where it is nearest.
       const from = (k) => Math.hypot(route[k][0] - s.x, route[k][1] - s.y, route[k][2] - s.z);
       while (along < route.length - 1 && from(along + 1) <= from(along)) along++;
-      const [x, y, z] = route[Math.min(route.length - 1, along + Math.round((lead * (speed + run.air(s.x, s.y, s.z).surge)) / 2))];
+      const [x, y, z] = route[Math.min(route.length - 1, along + Math.round((lead * (speed + madeBy(course, run.air(s.x, s.y, s.z)))) / 2))];
       heading = Math.atan2(-(x - s.x), -(z - s.z));
       climb = Math.atan2(y - s.y, Math.hypot(x - s.x, z - s.z));
     }
@@ -5236,14 +5265,24 @@ function flyCourse(course, profile, throttle, { lead = 0.35, line = null, crashe
                 there.x = s.x - Math.sin(heading + aside) * reach;
                 there.y = s.y + Math.sin(climb + up) * speed * ahead;
                 there.z = s.z - Math.cos(heading + aside) * reach;
-                placeAt(hazard, clock + ahead, at);
+                let wide = hazard.radius;
+                if (hazard.kind === "waterspout") {
+                  // Before the clock starts it stands still.
+                  const seen = Math.max(0, clock - reaction);
+                  const before = Math.max(0, seen - JUDGED);
+                  wideAt(hazard, there.y, before, was);
+                  wide = wideAt(hazard, there.y, seen, at);
+                  const on = (clock + ahead - seen) / JUDGED;
+                  at.x += seen > before ? (at.x - was.x) * on : 0;
+                  at.z += seen > before ? (at.z - was.z) * on : 0;
+                } else placeAt(hazard, clock + ahead, at);
                 if (hazard.kind === "eruption") {
                   // One that will not stand by then, as it looks now, is nothing to keep clear of. What will is taken to stand at its whole height.
                   const { from, to } = stands.get(hazard);
                   if (ahead < from || ahead > to) continue;
                   at.y = Math.min(Math.max(there.y, at.y), at.y + hazard.height);
                 }
-                room = Math.min(room, Math.hypot(there.x - at.x, there.y - at.y, there.z - at.z) - hazard.radius - profile.radius);
+                room = Math.min(room, Math.hypot(there.x - at.x, there.y - at.y, there.z - at.z) - wide - profile.radius);
               }
             }
             // Nor into the rock on the way round it.
@@ -5282,7 +5321,7 @@ function flyCourse(course, profile, throttle, { lead = 0.35, line = null, crashe
         resetFlight(s, { x: start.position[0], y: start.position[1], z: start.position[2], yaw: start.heading }, profile);
       } else {
         placeAt(back, run.clock, at);
-        resetFlight(s, { ...at, yaw: back.heading }, profile);
+        resetFlight(s, { ...at, yaw: back.putBack ?? back.heading }, profile);
       }
       s.grace = RESPAWN_GRACE;
       // Somewhere else along the way now.
@@ -5300,7 +5339,7 @@ function flyCourse(course, profile, throttle, { lead = 0.35, line = null, crashe
   return { run, touched, hits };
 }
 
-for (const [world, courses, count] of [["zhangjiajie", COURSES, 5], ["canyon", CANYON, 3], ["volcano", VOLCANO, 3]]) check(`${{ zhangjiajie: "Zhangjiajie", canyon: "The canyon", volcano: "The volcano" }[world]}'s courses: every ring hangs in clear air, the way from each to the next is clear and within the plane's turn, and each is flown inside its bronze time without a miss`, () => {
+for (const [world, courses, count] of [["zhangjiajie", COURSES, 5], ["canyon", CANYON, 3], ["volcano", VOLCANO, 3], ["ocean", OCEAN, 3]]) check(`${{ zhangjiajie: "Zhangjiajie", canyon: "The canyon", volcano: "The volcano", ocean: "The ocean" }[world]}'s courses: every ring hangs in clear air, the way from each to the next is clear and within the plane's turn, and each is flown inside its bronze time without a miss`, () => {
   const { collision: field, bounds } = worldOf(courses[0]);
   const between = (a, b) => {
     const length = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
@@ -5388,7 +5427,7 @@ for (const [world, courses, count] of [["zhangjiajie", COURSES, 5], ["canyon", C
       ["the dragon", dragon, () => 0],
     ]) {
       const { run, touched } = flown(profile, throttle);
-      expect(run.state === "finished", `${name}, ${who}: only ${run.taken} of ${gates.length} gates taken in 300 s`);
+      expect(run.state === "finished", `${name}, ${who}: only ${run.taken} of ${gates.length} gates taken in 480 s`);
       expect(run.misses === 0 && touched === 0, `${name}, ${who}: ${run.misses} gates missed and rock touched in ${touched} steps`);
       expect(run.finish.result.timeMs <= run.medals.bronze, `${name}, ${who}: ${fmt(run.time)} s, over the bronze time of ${fmt(run.medals.bronze / 1000)} s`);
       says.push(`${who} ${fmt(run.time)} s (${run.finish.medal})`);
@@ -5682,6 +5721,151 @@ check("A course with hazards: what moves goes round by the clock alone, a hit en
   return "sway and bob by the clock, gates taken where they are, hits at 11 m, 3 s and the last gate after a crash, boosts not given back";
 });
 
+check("A skim strip: within its lane a vehicle is carried along it by three tenths of its own top speed, and nowhere else; two that overlap carry no more than one; what the pilot does and the way the vehicle faces change nothing of it, and it changes nothing of theirs", () => {
+  const strip = { position: [300, 0, -400], heading: 0.7, size: [30, 16, 300] };
+  const course = {
+    kind: "rings", id: "test/skim", name: "", description: "", difficulty: 1,
+    start: { position: [0, 500, 50], heading: 0 },
+    gates: [0, -900].map((z) => ({ position: [0, 500, z], heading: 0, radius: 60 })),
+    skims: [strip],
+    medals: { gold: 14, silver: 15, bronze: 16 },
+  };
+  /** A place by the lane's own axes: across to the right, over the water, and along it. */
+  const at = (across, y, along) => [300 + across * Math.cos(0.7) - along * Math.sin(0.7), y, -400 - across * Math.sin(0.7) - along * Math.cos(0.7)];
+  const said = [];
+  for (const profile of [plane, carpet, dragon]) {
+    const run = new CourseRun(course, profile.id, profile.boostSpeed);
+    const felt = (...place) => ({ ...run.air(...at(...place)) });
+    const full = 0.3 * profile.boostSpeed;
+    for (const [across, y, along] of [[0, 8, 0], [9, 2, 100], [-9, 10, -100], [0, 0.5, 120]]) {
+      const { surge, x, y: up, z } = felt(across, y, along);
+      expect(surge === 0 && up === 0 && Math.abs(x + Math.sin(0.7) * full) < 1e-9 && Math.abs(z + Math.cos(0.7) * full) < 1e-9, `${across} m across, ${y} up and ${along} along a strip the ${profile.id} is carried ${fmt(x, 2)}, ${fmt(up, 2)}, ${fmt(z, 2)} m/s, not ${fmt(full)} along the lane`);
+    }
+    for (const place of [[15.01, 8, 0], [-15.01, 8, 0], [0, 16.01, 0], [0, 8, 150.01], [0, 8, -150.01], [0, -0.01, 0]]) {
+      const { surge, x, y, z } = felt(...place);
+      expect(surge === 0 && x === 0 && y === 0 && z === 0, `the ${profile.id} is carried outside the lane, at ${place}`);
+    }
+    // It comes and goes without a jolt: by less than 4.5 m/s for every half metre, in at an end or a side.
+    for (const way of [(d) => [0, 8, -150 + d], (d) => [-15 + d, 8, 0], (d) => [0, 16 - d, 0]]) {
+      let last = 0;
+      for (let d = 0; d < 15; d += 0.5) {
+        const now = Math.hypot(felt(...way(d)).x, felt(...way(d)).z);
+        expect(now >= last - 1e-9 && now - last < 4.5, `going in, the carry goes from ${fmt(last)} to ${fmt(now)} m/s in half a metre`);
+        last = now;
+      }
+      expect(Math.abs(last - full) < 1e-9, `14.5 m into the lane the ${profile.id} is carried at ${fmt(last)} m/s, not its full ${fmt(full)}`);
+    }
+    // Another strip across it, and the same one twice over: never more than one of them.
+    const crossed = new CourseRun({ ...course, skims: [strip, strip, { ...strip, heading: 2 }] }, profile.id, profile.boostSpeed);
+    const both = crossed.air(...at(0, 8, 0));
+    expect(Math.abs(Math.hypot(both.x, both.z) - full) < 1e-9, `three strips at one place carry the ${profile.id} at ${fmt(Math.hypot(both.x, both.z))} m/s`);
+
+    // Flown along it by the same keys as in still air: the same attitude and airspeed to the last bit, and further on by what it was carried.
+    const fly = (air) => {
+      const [x, y, z] = at(0, 8, -140);
+      const s = createFlightState({ x, y, z, yaw: 0.7 }, profile);
+      for (let i = 0; i < 2 / STEP; i++) stepFlight(s, { ...NEUTRAL, turn: 0.03 * Math.sin(i / 20) }, profile, openAir, STEP, air(s));
+      return s;
+    };
+    const calm = fly(() => undefined);
+    const carried = fly((s) => run.air(s.x, s.y, s.z));
+    for (const key of Object.keys(calm)) if (!["x", "y", "z", "history"].includes(key)) expect(carried[key] === calm[key], `the strip changed the ${profile.id}'s ${key} from ${calm[key]} to ${carried[key]}`);
+    const further = Math.hypot(carried.x - calm.x, carried.z - calm.z);
+    expect(further > 1.6 * full && further <= 2 * full, `2 s along the lane carried the ${profile.id} ${fmt(further)} m`);
+    said.push(`the ${profile.id} ${fmt(full)} m/s`);
+  }
+  // No time under what the leaderboard lets pass: a strip along the whole of the way, flown at the most speed there is.
+  const along = { ...course, gates: [0, -900].map((z) => ({ position: [0, 8, z], heading: 0, radius: 1 })), skims: [{ position: [0, 0, -450], heading: 0, size: [30, 16, 900] }] };
+  for (const profile of [plane, carpet, dragon]) {
+    const run = new CourseRun(along, profile.id, profile.boostSpeed);
+    let z = 1;
+    while (run.state !== "finished") {
+      const next = z - (profile.maxSpeed - run.air(0, 8, z).z) * STEP;
+      run.step(STEP, 0, 8, z, 0, 8, next);
+      z = next;
+    }
+    const least = quickestTime(along, profile);
+    expect(least <= run.time && least > run.time * 0.9, `the ${profile.id} flew the length of a strip in ${fmt(run.time, 2)} s, and no time under ${fmt(least, 2)} s is let pass`);
+  }
+  return said.join(", ");
+});
+
+check("A waterspout: it wanders by the run's clock alone, round the same way every time, and is hit as wide as it is at the height it is met, over the whole of its height and never beyond, however long the step", () => {
+  const spout = { kind: "waterspout", position: [0, 0, -200], heading: 0.4, radius: 14, height: 600, motion: { across: 80, up: 0, along: 50, period: 40, phase: 0.2 } };
+  const course = {
+    kind: "rings", id: "test/spout", name: "", description: "", difficulty: 1, start: { position: [0, 50, 50], heading: 0 },
+    gates: [0, -400].map((z) => ({ position: [0, 50, z], heading: 0, radius: 500 })),
+    hazards: [spout], medals: { gold: 14, silver: 15, bronze: 16 },
+  };
+  const begun = (clock) => {
+    const run = new CourseRun(course, "plane", plane.boostSpeed, null, plane.radius);
+    run.step(STEP, 0, 50, 0.001, 0, 50, 0);
+    run.clock = clock;
+    return run;
+  };
+  const where = (y, clock) => ({ ...spoutAt(spout, y, clock, { x: 0, z: 0, radius: 0 }) });
+  let [widest, narrowest, moved, leans] = [0, Infinity, 0, 0];
+  for (let clock = 0; clock < 40; clock += 1.37) {
+    const foot = where(0, clock);
+    const path = placeAt(spout, clock, { x: 0, y: 0, z: 0 });
+    expect(Math.hypot(foot.x - path.x, foot.z - path.z) < 1e-9, "its foot is not on its way");
+    for (const y of [0, 3, 12, 40, 120, 300, 480, 600]) {
+      const now = where(y, clock);
+      const again = where(y, clock + 80);
+      expect(Math.hypot(now.x - again.x, now.z - again.z) < 1e-6 && now.radius === again.radius, `${y} m up it is somewhere else two rounds on`);
+      const soon = where(y, clock + 0.1);
+      moved = Math.max(moved, Math.hypot(now.x - soon.x, now.z - soon.z) / 0.1);
+      leans = Math.max(leans, Math.hypot(now.x - foot.x, now.z - foot.z));
+      if (y >= 12 && y <= 300) [widest, narrowest] = [Math.max(widest, now.radius), Math.min(narrowest, now.radius)];
+      // Past it on either side, straight and at right angles to that, in a step so short that it stands still: just clear, and just not.
+      for (const turn of [0, 1, 2.2, 4]) {
+        const [c, s] = [Math.cos(turn), Math.sin(turn)];
+        for (const [off, struck] of [[0.03, false], [-0.03, true]]) {
+          const out = now.radius + plane.radius + off;
+          const run = begun(clock);
+          const from = [now.x + c * out - s * 4, Math.max(y, 0.5), now.z + s * out + c * 4];
+          const to = [now.x + c * out + s * 4, Math.max(y, 0.5), now.z + s * out - c * 4];
+          const level = where(from[1], clock);
+          const shift = [level.x - now.x + c * (level.radius - now.radius), level.z - now.z + s * (level.radius - now.radius)];
+          run.step(1e-5, from[0] + shift[0], from[1], from[2] + shift[1], to[0] + shift[0], to[1], to[2] + shift[1]);
+          expect((run.hit(from[0] + shift[0], from[1], from[2] + shift[1], to[0] + shift[0], to[1], to[2] + shift[1]) === spout) === struck, `${y} m up and ${fmt(clock)} s on, passed ${fmt(off, 2)} m from touching it, it is ${struck ? "not " : ""}felt`);
+        }
+      }
+    }
+  }
+  expect(moved < 22, `it goes at up to ${fmt(moved)} m/s`);
+  // However long the step: straight at where it will be, from afar, in one step of two seconds and in many.
+  const rng = createRng(1, "flight-check/waterspout");
+  let [long, struck] = [0, 0];
+  for (let i = 0; i < 400; i++) {
+    const clock = rng() * 40;
+    const aim = where(60, clock + 1);
+    const a = rng() * 6.28;
+    const aside = (rng() - 0.5) * 60;
+    const [dx, dz] = [Math.cos(a), Math.sin(a)];
+    const point = (t) => [aim.x - dz * aside + dx * (t - 1) * 70, 60 + (t - 1) * 20, aim.z + dx * aside + dz * (t - 1) * 70];
+    const once = begun(clock);
+    once.step(2, ...point(0), ...point(2));
+    const one = once.hit(...point(0), ...point(2)) !== null;
+    const often = begun(clock);
+    let many = false;
+    for (let k = 0; k < 480; k++) {
+      often.step(2 / 480, ...point((k * 2) / 480), ...point(((k + 1) * 2) / 480));
+      many ||= often.hit(...point((k * 2) / 480), ...point(((k + 1) * 2) / 480)) !== null;
+    }
+    long++;
+    if (many) struck++;
+    expect(one === many, `a step of 2 s ${one ? "strikes" : "misses"} it where as many short ones ${many ? "strike" : "miss"} it (${i})`);
+  }
+  expect(struck > 60 && struck < 340, `${struck} of ${long} ways struck it`);
+  // Never before the first gate: it waits for the clock, as everything does.
+  const ready = new CourseRun(course, "plane", plane.boostSpeed, null, plane.radius);
+  const first = where(50, 0);
+  ready.step(3, first.x + 40, 50, 300, first.x + 40, 50, 290);
+  expect(ready.clock === 0 && ready.hit(first.x + 40, 50, first.z, first.x + 41, 50, first.z) === null && ready.hit(first.x + 5, 50, first.z, first.x + 6, 50, first.z) === spout, "before the first gate it is not where it waits");
+  return `between 12 and 300 m up ${fmt(narrowest)} to ${fmt(widest)} m from its middle to its side, up to ${fmt(leans)} m aslant, going at up to ${fmt(moved)} m/s; ${struck} of ${long} ways struck it, the same in one step of 2 s as in 480`;
+});
+
 check("An eruption: quiet, then a warning, then a column that stands, by the run's clock alone and the same every time round; only while it stands is it hit, and only where it stands", () => {
   // 10 s round: 6 quiet, 1.5 of warning, 2.5 standing. By the clock: quiet to 6, warning to 7.5, then up to the end.
   const vent = { kind: "eruption", position: [0, 400, -200], heading: 0, radius: 8, height: 200, cycle: { period: 10, phase: 0, warning: 1.5, standing: 2.5 } };
@@ -5721,6 +5905,13 @@ check("An eruption: quiet, then a warning, then a column that stands, by the run
   for (const y of [410, 500, 540]) {
     expect(touched(8.5, ...past(11.9, y)) === "eruption" && touched(8.5, ...past(12.1, y)) === null, `at ${y} m the column is not felt at 8 m and the plane's radius`);
     for (const time of [1, 5, 7.2]) expect(touched(time, ...past(0, y)) === null, `at ${time} s the plane hit what does not stand there yet`);
+  }
+  // At its sides it is drawn as far out as it is felt, on every course that has one: no solid air beside it.
+  const sides = drawnWidth();
+  let bare = 0;
+  for (const { radius, position } of EVERY.flatMap(({ hazards }) => hazards ?? []).filter(({ kind }) => kind === "eruption")) {
+    bare = Math.max(bare, radius * (1 - sides.least));
+    expect(radius * (1 - sides.least) <= 0.3 && radius * (sides.most - 1) <= 1.5, `the column at ${position} is felt at ${radius} m and drawn from ${fmt(radius * sides.least, 2)} to ${fmt(radius * sides.most, 2)} m`);
   }
   // Flat at its top, and no higher than it is drawn: the plane's 4 m over the lowest that its torn top comes to.
   const { tear } = COURSE.eruption;
@@ -5778,7 +5969,7 @@ check("An eruption: quiet, then a warning, then a column that stands, by the run
     expect(felt === least < 4, `${fmt(time, 3)} s in, a step of ${fmt(dt, 4)} s from ${[x, y, z].map((v) => fmt(v, 2))} comes within ${fmt(least, 2)} m of it while it stands and is ${felt ? "a hit" : "none"}`);
   }
   expect(struck > 500 && tried - struck > 500, `only ${struck} of ${tried} steps tried were hits`);
-  return `6 s quiet, 1.5 s of warning, 2.5 s standing, the same 400 turns on; felt at 12 m from mouth to top and only then, its top ${fmt(Math.abs(over), 2)} m under the lowest and ${fmt(-under, 2)} m under the highest it is drawn at, and heard from the warning on`;
+  return `6 s quiet, 1.5 s of warning, 2.5 s standing, the same 400 turns on; felt at 12 m from mouth to top and only then, its top ${fmt(Math.abs(over), 2)} m under the lowest and ${fmt(-under, 2)} m under the highest it is drawn at, its sides at most ${fmt(bare, 2)} m outside what is drawn, and heard from the warning on`;
 });
 
 check("Past a vent by how it looks: on Black Coast two approaches a little apart, one that is struck and one that gets by, look nothing alike when there is still time to choose, and in every course the drawing tells how long there is", () => {
@@ -5887,13 +6078,22 @@ for (const [windy, moving, kinds, { winds = 0, boosts = 0, motions = 0 }] of [
   ["volcano/black-coast", "volcano/black-coast", ["eruption"], { boosts: 5 }],
   ["volcano/fire-tube", "volcano/fire-tube", ["eruption"], { boosts: 4 }],
   ["volcano/crater-rim", "volcano/crater-rim", ["eruption"], { winds: 4, motions: 4 }],
+  ["ocean/wreck-and-cave", "ocean/wreck-and-cave", ["waterspout"], {}],
+  ["ocean/into-the-storm", "ocean/into-the-storm", ["waterspout"], { winds: 3, motions: 3 }],
 ]) check(`${[...new Set([windy, moving])].map(nameOf).join(" and ")}: winds blow across the way and never along it, hazards keep clear of the gates, the rock and a pilot just put back, both go the same way twice, a boosted line beats a plain one, and no crash pays`, () => {
   const [alley, festival] = [windy, moving].map((id) => EVERY.find((course) => course.id === id));
   const field = worldOf(alley).collision;
   const nought = () => ({ x: 0, y: 0, z: 0 });
   const apart = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
-  /** Where a hazard is, seen from `at`: an eruption as if it always stood, the part of its column nearest there. */
+  /** Where a hazard is, seen from `at`: an eruption as if it always stood, the part of its column nearest there; a waterspout at that height, drawn out by as much as it is wider there than its radius. */
   const spotOf = (hazard, time, at, out) => {
+    if (hazard.kind === "waterspout") {
+      const more = wideAt(hazard, at.y, time, out) - hazard.radius;
+      const away = Math.hypot(at.x - out.x, at.z - out.z) || 1;
+      out.x += ((at.x - out.x) / away) * more;
+      out.z += ((at.z - out.z) / away) * more;
+      return out;
+    }
     placeAt(hazard, time, out);
     if (hazard.kind === "eruption") out.y = Math.min(Math.max(at.y, out.y), out.y + hazard.height);
     return out;
@@ -5930,21 +6130,34 @@ for (const [windy, moving, kinds, { winds = 0, boosts = 0, motions = 0 }] of [
   expect(fastest < 20, `a hazard goes at ${fmt(fastest)} m/s`);
   let rockRoom = Infinity;
   let lanes = Infinity;
+  /** How far off a waterspout is, at the least, from the gate it is first met from (m). */
+  let sight = Infinity;
   for (const hazard of hazards) {
     for (let i = 0; i < 24; i++) {
       placeAt(hazard, (i / 24) * (hazard.motion?.period ?? 0), a);
       // Asked all over its ball, not in its middle alone.
-      for (let k = 0; k < 60 && hazard.kind !== "eruption"; k++) {
+      for (let k = 0; k < 60 && hazard.kind !== "eruption" && hazard.kind !== "waterspout"; k++) {
         const high = 1 - (2 * (k + 0.5)) / 60;
         const out = Math.sqrt(1 - high * high) * hazard.radius;
         rockRoom = Math.min(rockRoom, field.distance(a.x + Math.cos(k * 2.4) * out, a.y + high * hazard.radius, a.z + Math.sin(k * 2.4) * out));
+      }
+      // A waterspout all round its side, from just over the water up to where nobody flies.
+      for (let y = 20; hazard.kind === "waterspout" && y < 320; y += 20) {
+        const wide = wideAt(hazard, y, (i / 24) * hazard.motion.period, c);
+        for (let k = 0; k < 12; k++) rockRoom = Math.min(rockRoom, field.distance(c.x + Math.cos(k) * wide, y, c.z + Math.sin(k) * wide));
       }
       // Seen all the way from the gate before the leg it is on: nothing stands in between.
       const leg = gates.slice(1).map((gate, n) => ({ n, near: between(gates[n], gate, a) })).sort((p, q) => p.near - q.near)[0].n;
       placeAt(gates[leg], 0, b);
       // Of a vent what has to be seen is its mouth, which is where it warns; its very middle may lie behind its own lip.
-      placeAt(hazard, 0, a);
-      if (hazard.kind === "eruption") a.y += hazard.radius;
+      if (hazard.kind === "eruption") {
+        placeAt(hazard, 0, a);
+        a.y += hazard.radius;
+      }
+      if (hazard.kind === "waterspout") {
+        a.y = b.y;
+        sight = Math.min(sight, apart(a, b) - hazard.radius);
+      }
       const far = apart(a, b);
       for (let along = 0; along < far - hazard.radius; along += 3) {
         const t = along / far;
@@ -5992,7 +6205,8 @@ for (const [windy, moving, kinds, { winds = 0, boosts = 0, motions = 0 }] of [
         spotOf(hazard, time, placeAt(gate, time, b), a);
         const room = apart(a, b) - hazard.radius - plane.radius;
         near.round = Math.min(near.round, room);
-        const facing = ((a.x - b.x) * -Math.sin(gate.heading) + (a.z - b.z) * -Math.cos(gate.heading)) / apart(a, b);
+        const faces = gate.putBack ?? gate.heading;
+        const facing = ((a.x - b.x) * -Math.sin(faces) + (a.z - b.z) * -Math.cos(faces)) / apart(a, b);
         if (facing > Math.cos(50 / DEG)) near.ahead = Math.min(near.ahead, room);
       }
     }
@@ -6025,10 +6239,11 @@ for (const [windy, moving, kinds, { winds = 0, boosts = 0, motions = 0 }] of [
   // Put back at any gate, at any moment, and not yet touching the controls: nothing in the way.
   for (const profile of [plane, carpet, dragon]) {
     gates.forEach((gate, i) => {
+      const faces = gate.putBack ?? gate.heading;
       for (let time = 0; time < 90; time += 0.5) {
         placeAt(gate, time, b);
         for (let after = 0; after < 2.5; after += 0.1) {
-          const ahead = { x: b.x - Math.sin(gate.heading) * profile.cruiseSpeed * after, y: b.y, z: b.z - Math.cos(gate.heading) * profile.cruiseSpeed * after };
+          const ahead = { x: b.x - Math.sin(faces) * profile.cruiseSpeed * after, y: b.y, z: b.z - Math.cos(faces) * profile.cruiseSpeed * after };
           // Rock stands still and the pilot has just flown here: only as long as they cannot be hurt.
           if (after <= RESPAWN_GRACE) expect(field.distance(ahead.x, ahead.y, ahead.z) > profile.radius, `hands off from gate ${i + 1}, the ${profile.id} is in the rock ${fmt(after)} s later`);
           for (const hazard of hazards) expect(apart(spotOf(hazard, time + after, ahead, a), ahead) > hazard.radius + profile.radius, `hands off from gate ${i + 1} at ${time} s, the ${profile.id} meets a ${hazard.kind} ${fmt(after)} s later`);
@@ -6036,22 +6251,6 @@ for (const [windy, moving, kinds, { winds = 0, boosts = 0, motions = 0 }] of [
       }
     });
   }
-
-  // And flown so, controls let go, the volcano's rock is not touched either.
-  if (kinds.includes("eruption"))
-    for (const profile of [plane, carpet, dragon]) {
-      gates.slice(0, -1).forEach((gate, i) => {
-        for (let time = 0; time < 72; time += gate.motion || festival.winds ? 1.5 : 72) {
-          const run = new CourseRun(festival, profile.id, profile.boostSpeed, null, profile.radius);
-          const s = createFlightState({ ...placeAt(gate, time, b), yaw: gate.heading }, profile);
-          s.grace = RESPAWN_GRACE;
-          for (let after = 0; after < 2.5; after += STEP) {
-            const events = stepFlight(s, NEUTRAL, profile, volcano, STEP, run.air(s.x, s.y, s.z));
-            expect(!events.crashed && !events.grazed, `put back at gate ${i + 1} and let go, the ${profile.id} touches rock ${fmt(after, 2)} s later`);
-          }
-        }
-      });
-    }
 
   // The same pilot flies the same run twice, to the last bit.
   for (const course of new Set([alley, festival])) {
@@ -6074,8 +6273,8 @@ for (const [windy, moving, kinds, { winds = 0, boosts = 0, motions = 0 }] of [
     gold.push(`${fmt(cruise[0].time)} s round ${alley.name} at cruise and ${fmt(cruise[1].time)} s by its boosts (${fmt(round.run.time)} and ${fmt(boosted.run.time)} s with the throttle worked)`);
   }
   // Slower and faster, and so whenever it gets to each vent, a pilot who looks gets by them all without so much as braking.
-  for (const profile of kinds.includes("eruption") ? [plane, carpet, dragon] : []) {
-    // So slow, the carpet is not round in the five minutes a flight is given here.
+  for (const profile of kinds.includes("eruption") || kinds.includes("waterspout") ? [plane, carpet, dragon] : []) {
+    // So slow, the carpet is not round in the eight minutes a flight is given here.
     for (const hold of [...(profile === carpet ? [] : [-0.35]), -0.25, -0.1, 0, 0.1, 0.2]) {
       const { run, hits, touched } = flyCourse(festival, profile, () => hold);
       expect(run.state === "finished" && hits === 0 && touched === 0, `${festival.name} by the ${profile.id} with the throttle at ${hold}: ${run.taken} gates taken, ${hits} vents and ${touched} rocks hit`);
@@ -6101,8 +6300,161 @@ for (const [windy, moving, kinds, { winds = 0, boosts = 0, motions = 0 }] of [
     expect(lost > COURSE.penalty, `a crash at gate ${gate} cost only ${fmt(lost)} s at the next`);
   }
 
-  const air = rockRoom < Infinity ? `${fmt(rockRoom)} m from the rock, at up to ${fmt(fastest)} m/s` : `a lane ${lanes} m wide past every vent with all of them erupting`;
+  const air = sight < Infinity ? `${fmt(rockRoom)} m from the rock, at up to ${fmt(fastest)} m/s, in plain sight from the gate before ${fmt(sight)} m off or more` : rockRoom < Infinity ? `${fmt(rockRoom)} m from the rock, at up to ${fmt(fastest)} m/s` : `a lane ${lanes} m wide past every vent with all of them erupting`;
   return `hazards at least ${fmt(gateRoom)} m from filling a gate and ${air}; ${[...gold, `a crash costs ${fmt(cheapest)} s or more; a pilot put back has ${fmt(near.round)} m round them and ${fmt(near.ahead)} m ahead`].join("; ")}`;
+});
+
+/** Where one waterspout is, and another, at a height. */
+const slot = { x: 0, y: 0, z: 0 };
+const another = { x: 0, z: 0, radius: 0 };
+check("The waterspouts of the ocean are drawn where they are felt and as wide, at every height that can be flown, whenever; and its sea is drawn no more than a wave's height over or under where it is felt, and under the strips", () => {
+  const rings = SPOUT_RINGS.map(() => new THREE.Vector4());
+  const felt = { x: 0, z: 0, radius: 0 };
+  let [beyond, short] = [0, 0];
+  for (const { hazards = [] } of OCEAN)
+    for (const spout of hazards)
+      for (let time = 0; time < spout.motion.period; time += 0.9) {
+        layRings(spout, time, rings, 0);
+        for (let y = 0.5; y <= ocean.bounds.ceiling + plane.radius; y += 1.7) {
+          const i = rings.findIndex((ring) => ring.y > y);
+          expect(i > 0 && i <= WHOLE, `${y} m up a waterspout is not drawn whole`);
+          const ring = rings[i - 1].clone().lerp(rings[i], (y - rings[i - 1].y) / (rings[i].y - rings[i - 1].y));
+          spoutAt(spout, y, time, felt);
+          const off = Math.hypot(ring.x - felt.x, ring.z - felt.z);
+          beyond = Math.max(beyond, off + felt.radius - ring.w);
+          short = Math.max(short, off + ring.w - felt.radius);
+        }
+      }
+  expect(beyond < 0.5 && short < 0.5, `felt up to ${fmt(beyond, 2)} m outside what is drawn, and drawn up to ${fmt(short, 2)} m outside what is felt`);
+  const rng = createRng(1, "flight-check/swell");
+  let [low, high] = [Infinity, -Infinity];
+  for (let n = 0; n < 400000; n++) {
+    const y = swellAt((rng() - 0.5) * 4800, (rng() - 0.5) * 4800, rng() * 600);
+    [low, high] = [Math.min(low, y), Math.max(high, y)];
+  }
+  expect(low > -1 && high < OVER, `the sea is drawn from ${fmt(low, 2)} to ${fmt(high, 2)} m, where it is felt at nought and the strips lie at ${OVER}`);
+  return `waterspouts felt at most ${fmt(beyond, 2)} m outside what is drawn and drawn ${fmt(short, 2)} m outside what is felt; the sea from ${fmt(low, 2)} to ${fmt(high, 2)} m`;
+});
+
+check("Among waterspouts a way is never luck: whenever a pilot comes to them, who sees where each has got to only 0.5 to 0.8 s late and supposes it goes on as it went, they get by every one in any vehicle; and wherever the waterspouts stand there is a lane either side of each", () => {
+  const notes = [];
+  for (const course of EVERY.filter(({ hazards }) => hazards?.some(({ kind }) => kind === "waterspout"))) {
+    const field = worldOf(course).collision;
+    const late = (by) => ({ ...course, hazards: course.hazards.map((hazard) => (hazard.kind === "waterspout" ? { ...hazard, motion: { ...hazard.motion, phase: hazard.motion.phase + by } } : hazard)) });
+    let flights = 0;
+    let closest = Infinity;
+    for (const profile of [plane, carpet, dragon]) {
+      for (const reaction of [0.5, 0.65, 0.8]) {
+        for (const hold of [0, 0.6]) {
+          for (let by = 0; by < 1; by += 0.125) {
+            const shifted = late(by);
+            const { run, hits, touched } = flyCourse(shifted, profile, (off) => (off < 0.15 ? hold : 0), {
+              reaction,
+              each: (now, s) => {
+                for (const hazard of shifted.hazards) {
+                  const wide = wideAt(hazard, s.y, now.clock, slot);
+                  closest = Math.min(closest, Math.hypot(s.x - slot.x, s.z - slot.z) - wide - profile.radius);
+                }
+              },
+            });
+            flights++;
+            expect(run.state === "finished" && hits === 0 && touched === 0 && run.misses === 0, `${course.name} by the ${profile.id} at ${hold}, ${reaction} s late, the waterspouts ${by} of a round on: ${run.taken} gates taken, ${run.misses} missed, ${hits} waterspouts and ${touched} rocks hit`);
+          }
+        }
+      }
+    }
+    // One who never looks does not get by them all: they are in the way.
+    let blind = 0;
+    for (let by = 0; by < 1; by += 0.125) blind += flyCourse(late(by), plane, () => 0, { reaction: 1e9 }).hits;
+    expect(blind > 0, `${course.name}: a pilot who takes the waterspouts to stand where they began hit none in eight flights`);
+    // Every metre to either side of the leg it is on, at every moment: where a vehicle fits, with 4 m to spare.
+    let lane = Infinity;
+    const { gates, hazards } = course;
+    for (const hazard of hazards) {
+      const [x, , z] = hazard.position;
+      const middle = (n) => Math.hypot((gates[n].position[0] + gates[n + 1].position[0]) / 2 - x, (gates[n].position[2] + gates[n + 1].position[2]) / 2 - z);
+      const leg = gates.slice(1).map((_, n) => n).sort((a, b) => middle(a) - middle(b))[0];
+      const [from, to] = [gates[leg].position, gates[leg + 1].position];
+      const long = Math.hypot(to[0] - from[0], to[2] - from[2]);
+      const [ox, oz] = [-(to[2] - from[2]) / long, (to[0] - from[0]) / long];
+      for (let time = 0; time < hazard.motion.period; time += 0.5) {
+        const y = (from[1] + to[1]) / 2;
+        const wide = wideAt(hazard, y, time, slot);
+        for (const side of [-1, 1]) {
+          let free = 0;
+          for (let out = wide + plane.radius; out < wide + 90; out++) {
+            const p = { x: slot.x + ox * out * side, z: slot.z + oz * out * side };
+            let room = field.distance(p.x, y, p.z);
+            for (const other of hazards) {
+              if (other === hazard) continue;
+              spoutAt(other, y, time, another);
+              room = Math.min(room, Math.hypot(p.x - another.x, p.z - another.z) - another.radius);
+            }
+            if (room > plane.radius + 4) free++;
+          }
+          lane = Math.min(lane, free);
+        }
+      }
+    }
+    expect(lane >= 30, `${course.name}: beside a waterspout there are only ${lane} m to get by in`);
+    notes.push(`${course.name}: ${flights} flights, none nearer than ${fmt(closest)} m; not looking, ${blind} hit in 8; at least ${lane} m free on either side`);
+  }
+  return notes.join("\n     ");
+});
+check("The strips of a course: each lies on the open water on its own leg, is no free ride for a pilot who stays up in the middle of the rings, and is worth going down for", () => {
+  const notes = [];
+  for (const course of EVERY.filter(({ skims }) => skims)) {
+    const { collision: field } = worldOf(course);
+    for (const { position: [x, y, z], heading, size } of course.skims) {
+      // Nothing of the lane is in rock: 1 m over the water and up, only the water is near.
+      for (let along = -size[2] / 2; along <= size[2] / 2; along += 4)
+        for (const across of [-size[0] / 2, 0, size[0] / 2])
+          for (const up of [1, 8, 16]) {
+            const room = field.distance(x + Math.cos(heading) * across - Math.sin(heading) * along, y + up, z - Math.sin(heading) * across - Math.cos(heading) * along);
+            expect(room > Math.min(up, plane.radius) - 0.01, `${course.name}: the strip at ${[x, z]} has rock ${fmt(room)} m from it`);
+          }
+      for (const gate of course.gates) expect(Math.hypot(gate.position[0] - x, gate.position[2] - z) > size[2] / 2 + 40, `${course.name}: the strip at ${[x, z]} runs up to a ring, which hides it`);
+    }
+    // The line a pilot keeps to here is laid through rings that stand still.
+    if (course.gates.some(({ motion }) => motion)) continue;
+    const by = (line, hold, lead) => flyCourse(course, plane, () => hold, { line, lead });
+    const [high, low] = ["gates", "skims"].map((line) => by(line, 0, 0.8));
+    for (const { run, touched } of [high, low]) expect(run.state === "finished" && touched === 0 && run.misses === 0, `${course.name}: ${run.taken} gates, ${run.misses} missed, ${touched} touches by the strips or over them`);
+    const won = high.run.time - low.run.time;
+    expect(won > 1.2 * course.skims.length, `${course.name}: its ${course.skims.length} strips are worth ${fmt(won)} s`);
+    notes.push(`${course.name}: ${fmt(high.run.time)} s over its strips and ${fmt(low.run.time)} s along them, at cruise`);
+  }
+  return notes.join("; ");
+});
+
+check("Put where a crash puts a pilot back, in any course of any level, and the controls let go: nothing is touched, or even grazed, for 2.5 s, whatever the vehicle", () => {
+  const spots = [];
+  const b = { x: 0, y: 0, z: 0 };
+  let flown = 0;
+  for (const course of EVERY) {
+    const world = worldOf(course);
+    // At its start, and with hazards on it at every gate but the last.
+    const places = [course.start, ...(course.hazards ? course.gates.slice(0, -1) : [])];
+    for (const profile of [plane, carpet, dragon]) {
+      places.forEach((place, i) => {
+        // Where a gate moves, or the air does, the moment matters.
+        for (let time = 0; time < 72; time += place.motion || course.winds ? 1.5 : 72) {
+          const run = new CourseRun(course, profile.id, profile.boostSpeed, null, profile.radius);
+          const s = createFlightState({ ...placeAt(place, time, b), yaw: place.putBack ?? place.heading }, profile);
+          s.grace = RESPAWN_GRACE;
+          flown++;
+          for (let after = 0; after < 2.5; after += STEP) {
+            const events = stepFlight(s, NEUTRAL, profile, world, STEP, run.air(s.x, s.y, s.z));
+            if (!events.crashed && !events.grazed) continue;
+            spots.push(`${course.name}, ${i === 0 ? "the start" : `gate ${i}`}, the ${profile.id}, ${fmt(after, 2)} s`);
+            break;
+          }
+        }
+      });
+    }
+  }
+  expect(spots.length === 0, `rock is touched: ${spots.join("; ")}`);
+  return `${EVERY.length} courses, ${flown} times put back`;
 });
 
 check("The quickest a course could be flown, which the leaderboard refuses anything under: no way through the rings is shorter than it reckons with, and the best any vehicle is flown by script is well over it", () => {
@@ -6110,7 +6462,7 @@ check("The quickest a course could be flown, which the leaderboard refuses anyth
   // as 2.5 s, 63 m; 10 m/s of wind along the 300 m corner to corner of its box saves 300 x 10 / 98, 30.6 m. Then the 2%.
   const line = { gates: [0, -500, -900].map((z) => ({ position: [0, 500, z], heading: 0, radius: 60 })) };
   const winds = [{ position: [0, 500, -700], heading: 0, size: [200, 100, 200], velocity: [10, 0, 0] }];
-  for (const [more, seconds] of [[{}, 10.02], [{ boosts: [line.gates[0]] }, 9.32], [{ winds }, 9.68], [{ boosts: [line.gates[0]], winds }, 8.98]]) {
+  for (const [more, seconds] of [[{}, 10.02], [{ boosts: [line.gates[0]] }, 9.32], [{ winds }, 9.68], [{ boosts: [line.gates[0]], winds }, 8.98], [{ skims: [{ position: [0, 490, -700], heading: 0, size: [30, 16, 300] }] }, 9.36]]) {
     expect(Math.abs(quickestTime({ ...line, ...more }, plane) - seconds) < 0.006, `three rings in line with ${Object.keys(more).join(" and ") || "nothing"} take ${fmt(quickestTime({ ...line, ...more }, plane), 3)} s at the least, not ${seconds}`);
   }
   const notes = [];
@@ -6119,7 +6471,7 @@ check("The quickest a course could be flown, which the leaderboard refuses anyth
     for (const profile of [plane, carpet, dragon]) {
       const least = quickestTime(course, profile);
       // The ways through the rings themselves, drawn tighter and tighter: none is shorter than the one it goes by.
-      const bare = { ...course, boosts: undefined, winds: undefined };
+      const bare = { ...course, boosts: undefined, winds: undefined, skims: undefined };
       const bound = quickestTime(bare, profile) * profile.maxSpeed;
       const sways = course.gates.map(({ motion }) => motion ?? { across: 0, up: 0 });
       const points = course.gates.map(({ position }) => [...position]);
@@ -6147,7 +6499,7 @@ check("The quickest a course could be flown, which the leaderboard refuses anyth
       }
       expect(through() >= bound && through() < bound * 1.15, `${course.name}: a way of ${fmt(through())} m through its rings, against the least of ${fmt(bound)} m`);
       let quickest = Infinity;
-      for (const line of [null, "gates", ...(course.boosts ? ["boosts"] : [])]) {
+      for (const line of [null, "gates", ...(course.boosts ? ["boosts"] : []), ...(course.skims ? ["skims"] : [])]) {
         for (const lead of line ? [0.5, 0.7, 0.9, 1.2] : [0.2, 0.35, 0.5]) {
           for (const straight of [0.15, 0.3, 0.6, 9]) {
             for (const slow of [0, -1]) {
@@ -6168,6 +6520,14 @@ check("The quickest a course could be flown, which the leaderboard refuses anyth
 });
 
 
+/** The vectors a node is handed in a list that changes from frame to frame: where the rings of a waterspout are. */
+function laid(node, seen = new Set()) {
+  if (!node || seen.has(node)) return [];
+  seen.add(node);
+  if (Array.isArray(node.array) && node.array[0]?.isVector4) return node.array;
+  return [...node.getChildren()].flatMap((child) => laid(child, seen));
+}
+
 check("What a course has in the air is drawn by the run's clock: two runs that waited as long as they liked before the first gate look the same at the same moment of the course", () => {
   const had = globalThis.document;
   globalThis.document = { createElement: () => ({ getContext: () => null }) };
@@ -6187,7 +6547,8 @@ check("What a course has in the air is drawn by the run's clock: two runs that w
       const numbers = [];
       for (const part of [view.winds, view.hazards]) {
         numbers.push(part.clock.value);
-        part.object.traverse(({ geometry, instanceMatrix }) => {
+        part.object.traverse(({ geometry, instanceMatrix, material }) => {
+          for (const { x, y, z, w } of laid(material?.positionNode)) numbers.push(x, y, z, w);
           for (const attribute of [instanceMatrix, ...Object.values(geometry?.attributes ?? {})]) if (attribute) numbers.push(...attribute.array);
         });
       }

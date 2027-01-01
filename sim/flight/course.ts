@@ -4,13 +4,13 @@
  * ring is only a miss: the clock runs on and the pilot comes round for it again. The best time of each vehicle on
  * each course is kept between visits, with its splits.
  *
- * A course may have more in the air than gates (RingCourse): gates that move, boosts, winds and hazards. Where each
+ * A course may have more in the air than gates (RingCourse): gates that move, boosts, winds, skim strips and hazards. Where each
  * of them is goes by the run's clock alone, which starts at the first gate, so every pilot meets the same. Until then
- * all of it waits. None of it turns the vehicle: a boost and a wind only add to the way it makes (AirMotion).
+ * all of it waits. None of it turns the vehicle: a boost, a wind and a strip only add to the way it makes (AirMotion).
  *
  * Only arithmetic: session.ts steps it with the flight, courseView.ts draws it, and the page shows its readout.
  */
-import type { CourseEruption, CourseGate, CourseHazard, CourseMotion, CourseWind, RingCourse, Vec3Like, Vec3Tuple } from "../core/types";
+import type { CourseEruption, CourseGate, CourseHazard, CourseMotion, CourseSkim, CourseWaterspout, CourseWind, RingCourse, Vec3Like, Vec3Tuple } from "../core/types";
 import type { RunStore } from "./envelopeRun";
 import type { AirMotion } from "./model";
 
@@ -26,6 +26,14 @@ export const COURSE = {
   penalty: 3,
   /** How much of a wind's half-width, from each side inward, it takes to come up to its full strength. */
   windEdge: 0.4,
+  /** A skim strip: how fast it carries a vehicle along, as a share of that one's top speed; and how far in from its sides and its top, and from its ends, it is at its full (m). */
+  skim: { share: 0.3, side: 5, end: 12 },
+  /**
+   * A waterspout: how wide it is, as shares of its radius, where it meets the water, above that, in its middle and where
+   * it goes into the cloud; over how much of its height (m) the foot draws in; how far it leans, in its radii, and how
+   * many times it sways for once round its way.
+   */
+  spout: { foot: 1.1, low: 0.7, middle: 1, top: 1.8, draws: 12, lean: 1.3, sways: 2 },
   /**
    * How long an eruption's column takes to go up, and to fall at the end of its time (s). All the while it stands it
    * sinks, down to `low` of its height as it falls, and its glow goes down to `dark`, a vent's at rest: by either a
@@ -33,7 +41,7 @@ export const COURSE = {
    * height, and felt up to where those begin, so that what is felt is always seen.
    */
   eruption: { rise: 0.35, fall: 0.5, low: 0.4, dark: 0.08, tear: 2.5 },
-  /** How far off an eruption is heard (m). */
+  /** How far off an eruption or a waterspout is heard (m). */
   heard: 650,
   /** The share of the quickest a course could be flown that is let pass all the same (`quickestTime`), for what steps and rounding may give. */
   margin: 0.98,
@@ -82,12 +90,12 @@ export function medalTimes(course: RingCourse, topSpeed: number): Record<Medal, 
 
 /**
  * A time (s) no run of a course can be under, which the leaderboard refuses: the shortest way through its rings, less
- * all that its boosts and winds could carry the vehicle, at the most speed it ever reaches, in a dive at full throttle.
+ * all that its boosts, winds and strips could carry the vehicle, at the most speed it ever reaches, in a dive at full throttle.
  *
  * That way is no shorter than what it makes good along the straight lines between the middles of the rings. At each
  * ring those lines turn, and being off its middle, to its rim and as far as it sways, can save only its share of the turn.
  */
-export function quickestTime({ gates, boosts = [], winds = [] }: RingCourse, { boostSpeed, maxSpeed }: { readonly boostSpeed: number; readonly maxSpeed: number }): number {
+export function quickestTime({ gates, boosts = [], winds = [], skims = [] }: RingCourse, { boostSpeed, maxSpeed }: { readonly boostSpeed: number; readonly maxSpeed: number }): number {
   let way = 0;
   let last: Vec3Tuple = [0, 0, 0];
   gates.forEach(({ position: [x, y, z], heading, radius, motion }, i) => {
@@ -110,6 +118,9 @@ export function quickestTime({ gates, boosts = [], winds = [] }: RingCourse, { b
     const speed = Math.hypot(...velocity);
     way -= (Math.hypot(...size) * speed) / (maxSpeed + speed);
   }
+  // A strip along the longest way through its lane.
+  const carry = COURSE.skim.share * boostSpeed;
+  for (const { size } of skims) way -= (Math.hypot(...size) * carry) / (maxSpeed + carry);
   return (way / maxSpeed) * COURSE.margin;
 }
 
@@ -276,6 +287,61 @@ function strikes(hazard: CourseEruption, near: number, before: number, after: nu
   return false;
 }
 
+/** A waterspout at a height over the water: where its middle is on the map, and how wide it is from there to its side (m). */
+export interface SpoutAt {
+  x: number;
+  z: number;
+  radius: number;
+}
+
+/** How a waterspout stands `y` metres over its foot at `time` on the course's clock (s). It is drawn by this and felt by this. Writes into `out` and returns it. */
+export function spoutAt(spout: CourseWaterspout, y: number, time: number, out: SpoutAt): SpoutAt {
+  const { radius, height, motion } = spout;
+  const { foot, low, middle, top, draws, lean, sways } = COURSE.spout;
+  const share = y / height;
+  const { x, z } = placeAt(spout, time, spoutFoot);
+  const sway = 2 * Math.PI * (sways * (time / motion.period + motion.phase) - 0.8 * share);
+  const off = radius * lean * ease(share / 0.45);
+  out.x = x + off * Math.cos(sway);
+  out.z = z + off * Math.sin(sway);
+  out.radius = radius * (low + (foot - low) * ease(1 - y / draws) + (middle - low) * ease(share / 0.4) + (top - middle) * ease((share - 0.5) / 0.5));
+  return out;
+}
+
+/** The longest piece of a step a waterspout is taken to go straight in (s). */
+const SPOUT_PIECE = 1 / 60;
+
+/** Whether a vehicle that goes in a straight line from one point to the other between two times on the course's clock comes nearer than `near` to a waterspout's side, at the height it is at. */
+function inSpout(spout: CourseWaterspout, near: number, before: number, after: number, fromX: number, fromY: number, fromZ: number, toX: number, toY: number, toZ: number): boolean {
+  const { position, radius, motion, height } = spout;
+  const wayX = toX - fromX;
+  const wayY = toY - fromY;
+  const wayZ = toZ - fromZ;
+  // It is never further from its middle than this: for nearly every step that settles it.
+  const level = wayX * wayX + wayZ * wayZ;
+  const at = level > 0 ? Math.min(1, Math.max(0, ((position[0] - fromX) * wayX + (position[2] - fromZ) * wayZ) / level)) : 0;
+  const reach = Math.max(motion.across, motion.along) + radius * (COURSE.spout.top + COURSE.spout.lean);
+  if (Math.hypot(fromX + wayX * at - position[0], fromZ + wayZ * at - position[2]) >= reach + near) return false;
+  const pieces = Math.max(1, Math.ceil((after - before) / SPOUT_PIECE));
+  spoutAt(spout, Math.min(height, fromY - position[1]), before, standing);
+  /** The vehicle from its middle: where it was, and below how that changed. */
+  let dx = fromX - standing.x;
+  let dz = fromZ - standing.z;
+  for (let i = 1; i <= pieces; i++) {
+    const share = i / pieces;
+    const y = fromY + wayY * share - position[1];
+    spoutAt(spout, Math.min(height, y), before + (after - before) * share, standing);
+    const goX = fromX + wayX * share - standing.x - dx;
+    const goZ = fromZ + wayZ * share - standing.z - dz;
+    const long = goX * goX + goZ * goZ;
+    const nearest = long > 0 ? Math.min(1, Math.max(0, -(dx * goX + dz * goZ) / long)) : 0;
+    if (y - near <= height && Math.hypot(dx + goX * nearest, dz + goZ * nearest) < standing.radius + near) return true;
+    dx += goX;
+    dz += goZ;
+  }
+  return false;
+}
+
 /** How much of a boost is left `since` seconds after it was taken, 0 to 1. */
 function surgeAt(since: number): number {
   const { rise, hold, fade } = COURSE.boost;
@@ -304,9 +370,31 @@ function windAt(winds: readonly CourseWind[] | undefined, x: number, y: number, 
   }
 }
 
+/** Carried along by the first of the strips a point is in the lane of, if any, and by that one only: added to `out` (m/s). */
+function skimAt(skims: readonly CourseSkim[] | undefined, topSpeed: number, x: number, y: number, z: number, out: Vec3Like): void {
+  if (!skims) return;
+  const { share, side, end } = COURSE.skim;
+  for (const { position, heading, size } of skims) {
+    const dx = x - position[0];
+    const dz = z - position[2];
+    const sin = Math.sin(heading);
+    const cos = Math.cos(heading);
+    const across = size[0] / 2 - Math.abs(dx * cos - dz * sin);
+    const along = size[2] / 2 - Math.abs(dx * sin + dz * cos);
+    const over = y - position[1];
+    if (across <= 0 || along <= 0 || over < 0 || over >= size[1]) continue;
+    const speed = share * topSpeed * ease(across / side) * ease(along / end) * ease((size[1] - over) / side);
+    out.x -= sin * speed;
+    out.z -= cos * speed;
+    return;
+  }
+}
+
 /** Scratch, so that a step allocates nothing. */
 const spot = { x: 0, y: 0, z: 0 };
 const spotBefore = { x: 0, y: 0, z: 0 };
+const spoutFoot = { x: 0, y: 0, z: 0 };
+const standing: SpoutAt = { x: 0, z: 0, radius: 0 };
 const erupting: Eruption = { stage: "quiet", high: 0, glow: 0, left: 0 };
 
 export class CourseRun {
@@ -457,6 +545,7 @@ export class CourseRun {
   air(x: number, y: number, z: number): AirMotion {
     const out = this.airOut;
     windAt(this.course.winds, x, y, z, out);
+    skimAt(this.course.skims, this.topSpeed, x, y, z, out);
     out.surge = COURSE.boost.share * this.topSpeed * surgeAt(this.surging);
     return out;
   }
@@ -471,6 +560,10 @@ export class CourseRun {
     for (const hazard of hazards) {
       if (hazard.kind === "eruption") {
         if (strikes(hazard, this.reach, this.clockBefore, this.clock, fromX, fromY, fromZ, toX, toY, toZ)) return hazard;
+        continue;
+      }
+      if (hazard.kind === "waterspout") {
+        if (inSpout(hazard, this.reach, this.clockBefore, this.clock, fromX, fromY, fromZ, toX, toY, toZ)) return hazard;
         continue;
       }
       const was = placeAt(hazard, this.clockBefore, spotBefore);
@@ -489,11 +582,16 @@ export class CourseRun {
     return null;
   }
 
-  /** How loud the ground rumbles at a place now, 0 to 1: not at all by a vent at rest, more and more through its warning, all of it beside one that has just gone up, and less and less as that one dies down. */
+  /** How loud it rumbles at a place now, 0 to 1. A waterspout roars all the while, the louder the nearer. The ground by a vent: not at all by a vent at rest, more and more through its warning, all of it beside one that has just gone up, and less and less as that one dies down. */
   rumble(at: Vec3Like): number {
     let most = 0;
     if (this.course.hazards && this.state === "running")
       for (const hazard of this.course.hazards) {
+        if (hazard.kind === "waterspout") {
+          const { x, z, radius } = spoutAt(hazard, Math.min(hazard.height, Math.max(0, at.y - hazard.position[1])), this.clock, standing);
+          const near = Math.max(0, 1 - Math.max(0, Math.hypot(at.x - x, at.z - z) - radius) / COURSE.heard);
+          most = Math.max(most, near ** 4);
+        }
         if (hazard.kind !== "eruption") continue;
         const { stage, glow } = eruptionAt(hazard, this.clock, erupting);
         if (stage === "quiet") continue;

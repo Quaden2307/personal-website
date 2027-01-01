@@ -6,7 +6,7 @@
  * A course's boosts are rings too, smaller and gold, and a ring that moves is drawn where it is on the run's clock.
  *
  * Every ring's band is one instance of one mesh, and every halo and film one of another: two draws however many
- * rings there are. What else a course has in the air is drawn by hazardView.ts and windView.ts. The band is drawn no thinner than a few pixels however far off it is, so that it reads across the
+ * rings there are. What else a course has in the air is drawn by hazardView.ts, windView.ts and skimView.ts. The band is drawn no thinner than a few pixels however far off it is, so that it reads across the
  * valley, and it writes its depth, so that the mist lies over it by its own distance.
  */
 import * as THREE from "three/webgpu";
@@ -14,6 +14,7 @@ import { attribute, cameraPosition, cos, exp, float, max, mix, positionGeometry,
 import type { Course } from "../core/types";
 import { placeAt, type CourseRun } from "./course";
 import { HazardView } from "./hazardView";
+import { SkimView } from "./skimView";
 import { WindView } from "./windView";
 
 /** How bright the next ring is, the one after it, and the rest: 1 is all of its light. */
@@ -55,6 +56,7 @@ export class CourseView {
   private readonly spot = new THREE.Vector3();
   private readonly hazards: HazardView;
   private readonly winds: WindView;
+  private readonly skims: SkimView;
   private run: CourseRun | null = null;
   private taken = 0;
   private time = 0;
@@ -131,6 +133,7 @@ export class CourseView {
     scene.add(this.object);
     this.hazards = new HazardView(scene, courses);
     this.winds = new WindView(scene, courses);
+    this.skims = new SkimView(scene, courses);
   }
 
   /**
@@ -140,6 +143,7 @@ export class CourseView {
   update(run: CourseRun | null, time: number, clock = 0): void {
     this.hazards.update(run?.course ?? null, clock);
     this.winds.update(run?.course ?? null, clock);
+    this.skims.update(run?.course ?? null, time);
     if (!run) {
       this.run = null;
       this.object.visible = !this.warm;
@@ -191,6 +195,7 @@ export class CourseView {
   dispose(): void {
     this.hazards.dispose();
     this.winds.dispose();
+    this.skims.dispose();
     this.object.removeFromParent();
     for (const mesh of [this.bands, this.halos]) {
       mesh.geometry.dispose();

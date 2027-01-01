@@ -8,10 +8,24 @@ type FloatNode = THREE.Node<"float">;
 
 /** The lip of a vent: how far out and how high above its mouth, as shares of its radius. It lies on a cone of rock baked into the land (VENTS in tools/worldgen/volcano/shape.mjs), which is what is hit. */
 export const MOUND = [[2.1, -1.1], [1.75, -0.42], [1.45, -0.1], [1.12, 0.08], [0.94, 0.04], [0.78, -0.04], [0, -0.05]] as const;
-/** How far a column is drawn out from its middle at its foot, at its waist and at its top, as shares of the radius it is felt at. */
-const FOOT = 0.84;
-const WAIST = 0.9;
-const CROWN = 1;
+/**
+ * A column's edge. It is drawn from the radius it is felt at to `swell` of it further out, by `sides` flat faces, and
+ * fades out where those turn away from the eye: what it has turned through (the cosine) is less than `faint`, and up to
+ * `torn` more or less as the streaks have it. What is less than `cut` solid is not drawn.
+ */
+const EDGE = { swell: 0.14, sides: 32, faint: [0.02, 0.2], torn: 0.06, cut: 0.3 } as const;
+/** The least and the most a column is drawn out from its middle, as shares of the radius it is felt at, seen from any side. */
+export const drawnWidth = () => {
+  // Where the fade comes to `cut`, by halves; and the streaks at their worst.
+  let [low, high] = [0, 1];
+  for (let i = 0; i < 30; i++) {
+    const t = (low + high) / 2;
+    if (t * t * (3 - 2 * t) < EDGE.cut) low = t;
+    else high = t;
+  }
+  const turned = EDGE.faint[0] + (EDGE.faint[1] - EDGE.faint[0]) * low + EDGE.torn;
+  return { least: Math.cos(Math.PI / EDGE.sides) * Math.sqrt(1 - turned * turned), most: 1 + EDGE.swell };
+};
 /** How fast lava goes up in a column (m/s), and how many billows of smoke and drops of lava a vent has. */
 const RUSH = 62;
 const BILLOWS = 46;
@@ -99,12 +113,11 @@ export function createEruptions(courses: readonly Course[], clock: THREE.Uniform
   add("vents", perVent(new THREE.LatheGeometry(MOUND.map(([x, y]) => new THREE.Vector2(x, y)), 28)), mound, 0);
 
   // The column: lava thrown up so thick that it cannot be seen through, yellow at its foot and cooling as it goes, torn at its edge and its top.
-  const column = new THREE.MeshBasicNodeMaterial({ transparent: true, side: THREE.DoubleSide, alphaTest: 0.3 });
+  const column = new THREE.MeshBasicNodeMaterial({ transparent: true, side: THREE.DoubleSide, alphaTest: EDGE.cut });
   const up = uv().y;
   const top = tall.mul(high);
-  const wide = mix(mix(float(FOOT), float(WAIST), smoothstep(0, 0.35, up)), float(CROWN), smoothstep(0.55, 1, up));
-  const swell = noise3(vec3(positionGeometry.x.mul(1.3).add(apart), up.mul(tall).sub(clock.mul(RUSH * 0.8)).div(22), positionGeometry.z.mul(1.3))).mul(0.12);
-  column.positionNode = place.xyz.add(vec3(positionGeometry.x.mul(wide.add(swell)).mul(radius), up.mul(top), positionGeometry.z.mul(wide.add(swell)).mul(radius)));
+  const swell = noise3(vec3(positionGeometry.x.mul(1.3).add(apart), up.mul(tall).sub(clock.mul(RUSH * 0.8)).div(11), positionGeometry.z.mul(1.3))).mul(0.5).add(0.5).clamp(0, 1).mul(EDGE.swell);
+  column.positionNode = place.xyz.add(vec3(positionGeometry.x.mul(swell.add(1)).mul(radius), up.mul(top), positionGeometry.z.mul(swell.add(1)).mul(radius)));
   {
     const [share, size, full, stands, seed, lit] = [up.toVarying(), radius.toVarying(), tall.toVarying(), high.toVarying(), apart.toVarying(), glow.toVarying()];
     const toEye = normalize(cameraPosition.sub(positionWorld));
@@ -114,7 +127,7 @@ export function createEruptions(courses: readonly Course[], clock: THREE.Uniform
     const streaks = noise3(vec3(about.x.div(size).mul(2.6).add(seed), about.y.sub(clock.mul(RUSH)).div(size.mul(2.4)), about.z.div(size).mul(2.6))).toVar();
     const clots = noise3(vec3(about.x.div(size).mul(6.2), about.y.sub(clock.mul(RUSH * 0.82)).div(size.mul(0.62)), about.z.div(size).mul(6.2).add(seed))).toVar();
     const torn = streaks.mul(0.6).add(clots.mul(0.5)).toVar();
-    const body = smoothstep(0.06, 0.34, facing.add(torn.mul(0.3)).sub(smoothstep(0.72, 1, share).mul(0.2)));
+    const body = smoothstep(EDGE.faint[0], EDGE.faint[1], facing.add(clamp(torn.mul(0.2), -EDGE.torn, EDGE.torn)));
     // It cools all the while it stands, so that near by, where its top is out of sight, it still tells how long it will.
     const heat = float(0.46).add(lit.mul(0.3)).sub(share.mul(full).div(full.add(60)).mul(0.34)).add(torn.mul(0.72)).sub(facing.oneMinus().mul(0.36));
     column.colorNode = glowing(heat).add(vec3(0.03, 0.02, 0.02));
@@ -122,7 +135,7 @@ export function createEruptions(courses: readonly Course[], clock: THREE.Uniform
     const end = share.oneMinus().mul(full).mul(stands).sub(clamp(clots.mul(1.5).add(streaks.mul(0.6)), -0.5, 0.5).add(0.5).mul(COURSE.eruption.tear - 0.5));
     column.opacityNode = clamp(body.mul(smoothstep(0, 0.5, end)), 0, 1).mul(smoothstep(0, 0.02, stands));
   }
-  const tube = new THREE.CylinderGeometry(1, 1, 1, 26, 30, true);
+  const tube = new THREE.CylinderGeometry(1, 1, 1, EDGE.sides, 60, true);
   add("columns", perVent(tube), column, 4);
 
   // Smoke: a thread over a vent at rest, lit from under as far up as the column will stand; billows off the column; and what hangs in the air when it has fallen.

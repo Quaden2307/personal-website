@@ -87,6 +87,8 @@ export interface VehicleLightingOptions {
   collision?: CollisionField | null;
   /** Nothing in the world stands higher than this, metres: the search for shade stops above it. */
   ceiling: number;
+  /** How much of the sun the sky lets through over a place (WorldModule.sunlight). */
+  sunlight?: (x: number, z: number) => number;
 }
 
 /** The layer the vehicle's parts are on as well as the default one, so its own shadow map can see them alone. */
@@ -383,7 +385,7 @@ export function createVehicleLighting(scene: THREE.Scene, options: VehicleLighti
         lightHere();
       }
       if (!sun) return;
-      const sunlit = options.collision ? sunlightAt(options.collision, center, sunDirection, radius, options.ceiling) : 1;
+      const sunlit = (options.collision ? sunlightAt(options.collision, center, sunDirection, radius, options.ceiling) : 1) * (options.sunlight?.(center.x, center.z) ?? 1);
       shade += (sunlit - shade) * (1 - Math.exp(-dt / SHADE_TIME));
       own.color.copy(sun.color);
       own.intensity = sun.intensity * shade;

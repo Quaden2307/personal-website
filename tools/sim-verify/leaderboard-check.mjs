@@ -169,6 +169,9 @@ await check("Every course has a board in every vehicle: the quickest runs flown 
     "black-coast": [66.2, 112.46, 77.36],
     "fire-tube": [63.51, 107.17, 78.32],
     "crater-rim": [66.02, 106.31, 75.33],
+    "low-water": [61.42, 103.73, 73.02],
+    "wreck-and-cave": [69.98, 115.49, 81.61],
+    "into-the-storm": [90.81, 152.01, 107.66],
   };
   let taken = 0;
   let least = Infinity;
@@ -426,7 +429,7 @@ await check("Posts are limited for each pilot, for each address on Vercel and fo
 });
 
 await check("A run in a later level goes up on that course's own board, and nowhere on Zhangjiajie's", async () => {
-  for (const courseId of ["canyon/river-run", "volcano/black-coast"]) {
+  for (const courseId of ["canyon/river-run", "volcano/black-coast", "ocean/low-water"]) {
     const site = server();
     const run = COURSES.find(({ id }) => id === courseId);
     const { status, body } = await site.post(runOf(randomUUID(), "Ada", 70_000, { courseId, splitsMs: splitsFor(70_000, run.gates.length) }));
@@ -436,11 +439,11 @@ await check("A run in a later level goes up on that course's own board, and nowh
     assert.deepEqual(there.map(({ name, timeMs }) => [name, timeMs]), [["Ada", 70_000]]);
     assert.equal((await site.get(board)).body.rows.length, 0, "it is on Valley Loop's board too");
   }
-  return "first of one on River Run and on Black Coast";
+  return "first of one on River Run, on Black Coast and on Low Water";
 });
 
 await check("A level opens with its medals: one counts for each course in each vehicle, whatever the metal; other levels' medals, slow runs and spoiled ones count for nothing", () => {
-  const [first, canyon, volcano] = ["zhangjiajie", "canyon", "volcano"].map((id) => LEVELS.find((level) => level.id === id));
+  const [first, canyon, volcano, ocean] = ["zhangjiajie", "canyon", "volcano", "ocean"].map((id) => LEVELS.find((level) => level.id === id));
   assert.equal(new Set(COURSES.map(({ id }) => id)).size, COURSES.length, "two courses have one id");
   for (const level of LEVELS) {
     assert.ok(level.courses.every(({ id }) => id.startsWith(`${level.id}/`)), `a course of ${level.name} has another level's id`);
@@ -468,6 +471,10 @@ await check("A level opens with its medals: one counts for each course in each v
   assert.deepEqual([lockOf(volcano, look)?.more, lockOf(volcano, look)?.from.id], [2, "canyon"]);
   for (const vehicle of ["carpet", "dragon"]) keep(canyon.courses[0], vehicle, medalTimes(canyon.courses[0], vehicles[vehicle].boostSpeed).bronze);
   assert.equal(lockOf(volcano, look), null, "three medals in the canyon do not open the volcano");
+  // Nor do the canyon's three count for the ocean, and the volcano's own do.
+  assert.deepEqual([lockOf(ocean, look)?.more, lockOf(ocean, look)?.from.id], [3, "volcano"]);
+  for (const vehicle of ["plane", "carpet", "dragon"]) keep(volcano.courses[1], vehicle, medalTimes(volcano.courses[1], vehicles[vehicle].boostSpeed).bronze);
+  assert.equal(lockOf(ocean, look), null, "three medals on the volcano do not open the ocean");
   return "each locked at 0, 1 and 2 medals in the level before it, open at 3";
 });
 
