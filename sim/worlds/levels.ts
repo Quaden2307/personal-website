@@ -6,7 +6,7 @@
  * (lib/leaderboard/handlers.ts), so a course of a level has its boards without a word more.
  */
 import type { Course, WorldBounds } from "../core/types";
-import { bestKey, loadBest, medalFor, medalTimes } from "../flight/course";
+import { bestKey, loadBest, medalFor, medalTimes, type Medal } from "../flight/course";
 import { vehicles } from "../flight/profile";
 import { BOUNDS as canyonBounds, COURSES as canyon } from "./canyon/courses";
 import { BOUNDS as oceanBounds, COURSES as ocean, NAME as OCEAN } from "./ocean/courses";
@@ -69,14 +69,19 @@ export const LEVELS: readonly Level[] = [
 /** What the browser keeps under a name, or null. */
 export type Kept = (key: string) => string | null;
 
-/** The medals held of those on offer on a level's courses: one for each course in each vehicle, of whatever metal. */
-export function medalsOf(level: Level, kept: Kept): { held: number; offered: number } {
-  const all = level.courses.flatMap((course) =>
+/** The medals on offer on a level's courses, one for each course in each vehicle: the metal held, or null for none. */
+export function metalsOf(level: Level, kept: Kept): (Medal | null)[] {
+  return level.courses.flatMap((course) =>
     Object.values(vehicles).map((vehicle) => {
       const best = loadBest(course, { load: () => kept(bestKey(course, vehicle.id)), save: () => {} });
-      return best !== null && medalFor(best.timeMs, medalTimes(course, vehicle.boostSpeed)) !== null;
+      return best && medalFor(best.timeMs, medalTimes(course, vehicle.boostSpeed));
     }),
   );
+}
+
+/** How many of them are held, of whatever metal. */
+export function medalsOf(level: Level, kept: Kept): { held: number; offered: number } {
+  const all = metalsOf(level, kept);
   return { held: all.filter(Boolean).length, offered: all.length };
 }
 

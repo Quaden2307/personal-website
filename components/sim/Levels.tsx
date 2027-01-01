@@ -1,12 +1,12 @@
 "use client";
 
+import { kept } from "@/sim/core/kept";
 import { LEVELS, lockOf, medalsOf, type Level } from "@/sim/worlds/levels";
-import { read } from "./leaderboardClient";
 import hud from "./FlightHud.module.css";
 import styles from "./Levels.module.css";
 
 /** The address of a level's world: this page's, with whatever else it asks for (quality, seed), but for where and when to stand in the world that is open. */
-function addressOf(level: Level): string {
+export function addressOf(level: Level): string {
   const query = new URLSearchParams(window.location.search);
   for (const name of ["bm", "t", "walk"]) query.delete(name);
   query.set("world", level.id);
@@ -19,7 +19,7 @@ function addressOf(level: Level): string {
  * left: false keeps the visitor here (the name is not settled yet).
  */
 export function LevelList({ current, onLeave }: { current: string; onLeave?: () => boolean }) {
-  const held = (level: Level) => medalsOf(level, read).held > 0;
+  const held = (level: Level) => medalsOf(level, kept).held > 0;
   return (
     <section className={styles.levels} data-sim-levels aria-labelledby="fly-levels-title">
       <h2 id="fly-levels-title" className={styles.heading}>
@@ -27,8 +27,8 @@ export function LevelList({ current, onLeave }: { current: string; onLeave?: () 
       </h2>
       <ul className={styles.list}>
         {LEVELS.map((level) => {
-          const lock = lockOf(level, read);
-          const medals = medalsOf(level, read);
+          const lock = lockOf(level, kept);
+          const medals = medalsOf(level, kept);
           const here = level.id === current;
           const shown = (
             <>

@@ -10,7 +10,7 @@
  *
  * Only arithmetic: session.ts steps it with the flight, courseView.ts draws it, and the page shows its readout.
  */
-import type { CourseEruption, CourseGate, CourseHazard, CourseMotion, CourseSkim, CourseWaterspout, CourseWind, RingCourse, Vec3Like, Vec3Tuple } from "../core/types";
+import type { CourseEruption, CourseGate, CourseHazard, CourseMotion, CourseSkim, CourseWaterspout, RingCourse, Vec3Like, Vec3Tuple } from "../core/types";
 import type { RunStore } from "./envelopeRun";
 import type { AirMotion } from "./model";
 
@@ -48,6 +48,9 @@ export const COURSE = {
 } as const;
 
 export type Medal = "gold" | "silver" | "bronze";
+
+/** For a course that gives no medals: no run is as short as this. */
+export const NO_MEDALS = { gold: 0, silver: 0, bronze: 0 } as const satisfies Record<Medal, number>;
 
 /** A finished run, as a leaderboard would take it. The splits are the times at every gate, from 0 at the first to the whole time at the last. */
 export interface CourseResult {
@@ -95,7 +98,7 @@ export function medalTimes(course: RingCourse, topSpeed: number): Record<Medal, 
  * That way is no shorter than what it makes good along the straight lines between the middles of the rings. At each
  * ring those lines turn, and being off its middle, to its rim and as far as it sways, can save only its share of the turn.
  */
-export function quickestTime({ gates, boosts = [], winds = [], skims = [] }: RingCourse, { boostSpeed, maxSpeed }: { readonly boostSpeed: number; readonly maxSpeed: number }): number {
+export function quickestTime({ gates, boosts = [], winds = [], skims = [], crosswind = [0, 0, 0] }: RingCourse, { boostSpeed, maxSpeed }: { readonly boostSpeed: number; readonly maxSpeed: number }): number {
   let way = 0;
   let last: Vec3Tuple = [0, 0, 0];
   gates.forEach(({ position: [x, y, z], heading, radius, motion }, i) => {
@@ -121,7 +124,8 @@ export function quickestTime({ gates, boosts = [], winds = [], skims = [] }: Rin
   // A strip along the longest way through its lane.
   const carry = COURSE.skim.share * boostSpeed;
   for (const { size } of skims) way -= (Math.hypot(...size) * carry) / (maxSpeed + carry);
-  return (way / maxSpeed) * COURSE.margin;
+  // A wind over the whole course can be at the vehicle's back all the way.
+  return (way / (maxSpeed + Math.hypot(...crosswind))) * COURSE.margin;
 }
 
 export function medalFor(timeMs: number, times: Record<Medal, number>): Medal | null {
@@ -352,10 +356,10 @@ function surgeAt(since: number): number {
 const inward = (off: number, whole: number) => ease((1 - Math.abs(off) / (whole / 2)) / COURSE.windEdge);
 
 /** How the air moves at a point (m/s), all the winds there together. Writes into `out`. */
-function windAt(winds: readonly CourseWind[] | undefined, x: number, y: number, z: number, out: Vec3Like): void {
-  out.x = 0;
-  out.y = 0;
-  out.z = 0;
+function windAt({ winds, crosswind }: RingCourse, x: number, y: number, z: number, out: Vec3Like): void {
+  out.x = crosswind ? crosswind[0] : 0;
+  out.y = crosswind ? crosswind[1] : 0;
+  out.z = crosswind ? crosswind[2] : 0;
   if (!winds) return;
   for (const { position, heading, size, velocity } of winds) {
     const dx = x - position[0];
@@ -544,7 +548,7 @@ export class CourseRun {
   /** What the course does to the vehicle's way through the world at a point, now. The same object every time. */
   air(x: number, y: number, z: number): AirMotion {
     const out = this.airOut;
-    windAt(this.course.winds, x, y, z, out);
+    windAt(this.course, x, y, z, out);
     skimAt(this.course.skims, this.topSpeed, x, y, z, out);
     out.surge = COURSE.boost.share * this.topSpeed * surgeAt(this.surging);
     return out;

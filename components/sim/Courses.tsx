@@ -18,7 +18,7 @@ const MEDALS = { gold: "Gold", silver: "Silver", bronze: "Bronze" } as const sat
 /** What a pilot put back at a gate ran into. */
 const STRUCK = { rock: "the rock", lantern: "a lantern", kite: "a kite", condor: "a condor", eruption: "an eruption", waterspout: "a waterspout", sea: "the sea" } as const;
 /** How long after the last gate the flight goes on before the card that says how it went (s). */
-const SAVOUR = 0.9;
+export const SAVOUR = 0.9;
 /** How long the flight has gone on before the hint that there are courses, once the key hints have gone, and how long it stays (ms). */
 const HINT_AFTER = 12500;
 const HINT_TIME = 9000;
@@ -65,15 +65,15 @@ function RivalName({ rival }: { rival: Rival }) {
   return rival.name === null ? "your best" : <bdi translate="no">{rival.name}</bdi>;
 }
 
-function MedalDot({ medal }: { medal: Medal }) {
+export function MedalDot({ medal }: { medal: Medal }) {
   return <span className={styles.medal} data-medal={medal} aria-hidden="true" />;
 }
 
 /**
- * The world's courses on a card: how hard each is, and the best time and medal in the vehicle being flown. Picking one
+ * The world's courses on a card: how hard each is, and the best time and medal in the vehicle it would be flown in. Picking one
  * starts it. Under each is the way to its leaderboard, which takes the list's place.
  */
-export function CourseList({ flight, vehicle, onPick }: { flight: FlightSession; vehicle: string; onPick: (id: string) => void }) {
+export function CourseList({ flight, onPick }: { flight: FlightSession; onPick: (id: string) => void }) {
   const [boardOf, setBoardOf] = useState<Course | null>(null);
   const sectionRef = useRef<HTMLElement>(null);
   /** The course whose board was closed: its button has the keys again. */
@@ -89,7 +89,7 @@ export function CourseList({ flight, vehicle, onPick }: { flight: FlightSession;
         <h2 id="fly-courses-title" className={styles.heading}>
           {boardOf.name} <span className={hud.badgesCount}>leaderboard</span>
         </h2>
-        <CourseBoard courses={flight.courses} course={boardOf} vehicle={vehicle} onClose={() => setBoardOf(null)} />
+        <CourseBoard courses={flight.courses} course={boardOf} vehicle={flight.vehicleFor(boardOf)} onClose={() => setBoardOf(null)} />
       </section>
     );
   }
@@ -102,6 +102,7 @@ export function CourseList({ flight, vehicle, onPick }: { flight: FlightSession;
       <ul className={styles.list}>
         {flight.courses.map((course) => {
           const best = flight.courseBest(course);
+          const vehicle = flight.vehicleFor(course);
           return (
             <li key={course.id}>
               <button type="button" className={`${hud.button} ${styles.course}`} data-sim-course={course.id} data-current={flight.course === course ? "" : undefined} onClick={() => onPick(course.id)}>
@@ -157,6 +158,7 @@ export function CourseHud({ flight, course, running, onFinish }: { flight: Fligh
     let misses = flight.courseReadout()?.misses ?? 0;
     let boosts = flight.courseReadout()?.boosts ?? 0;
     let setbacks = flight.courseReadout()?.setbacks ?? 0;
+    let raced: Rival | null | undefined;
     const shown = { taken: -1, clock: -1, stopped: false, on: false, edge: null as boolean | null, low: null as boolean | null, x: NaN, y: NaN, turn: NaN, away: -1 };
     if (markRef.current) markRef.current.dataset.on = "false";
     const say = (text: string, tone: "ahead" | "behind" | "plain" | "missed" | "boost") => setFlash({ key: ++flashes.current, text, tone });
@@ -166,8 +168,7 @@ export function CourseHud({ flight, course, running, onFinish }: { flight: Fligh
       if (running) handle = requestAnimationFrame(tick);
       const run = flight.courseReadout();
       if (!run) return;
-      // The same object while the same ghost is raced, so this is nothing new to React.
-      setRival(run.rival);
+      if (run.rival !== raced) setRival((raced = run.rival));
       const gap = run.rival ? run.rivalGapMs : run.gapMs;
       const took = run.taken === taken ? "" : run.taken === 1 ? "Go!" : gap === null ? raceTime(run.splitMs) : `${gapText(gap)} s`;
       if (run.setbacks > setbacks) say(`Hit ${STRUCK[run.struck]}: +${COURSE.penalty} s`, "missed");

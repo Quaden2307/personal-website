@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Pointer
 import type { Sim } from "@/sim/core/sim";
 import type { Course, WalkToPlane } from "@/sim/core/types";
 import type { CourseFinish } from "@/sim/flight/course";
+import type { Lesson } from "@/sim/flight/school";
 import { vehicles } from "@/sim/flight/profile";
 import type { FlightOptions, FlightReadout, FlightSession, FlightSettings, RunReadout } from "@/sim/flight/session";
 import { LOOK_SPEEDS, type Controls, type MenuAction, type PointingMenu } from "@/sim/input/controls";
@@ -15,15 +16,20 @@ import { EMOTE_NAMES, EMOTES, WHEEL, wheelSlot as slotPointedAt } from "@/sim/wa
 import type { TalkView } from "@/sim/walk/talk";
 import { CHAT_LONGEST } from "@/sim/walk/voices";
 import type { Avatar } from "@/sim/walk/avatar";
+import { isDaily, mayBegin } from "@/sim/worlds/daily";
 import { LEVELS } from "@/sim/worlds/levels";
+import { SCHOOL } from "@/sim/worlds/zhangjiajie/school";
 import AvatarEditor from "./AvatarEditor";
 import { CaptureButton, CaptureFlash, CaptureList, CaptureViewer, useCaptures, type CaptureView } from "./Captures";
 import { CourseEnd, CourseHud, CourseList, CoursesHint } from "./Courses";
+import { countDaily, DailyCard, DailyEnd } from "./Daily";
 import { keepGhost, race } from "./ghosts";
 import { PilotLine, useNaming } from "./Leaderboard";
-import { postRun, sendWaiting, type Posted } from "./leaderboardClient";
+import { postRun, sendWaiting, serverTime, settleDailies, type Posted } from "./leaderboardClient";
 import { LevelList } from "./Levels";
 import { createMarkRoom } from "./markRoom";
+import { noMedals, PilotPanel } from "./PilotPanel";
+import { LessonEnd, SchoolHud, SchoolList } from "./School";
 import TuningPanel from "./TuningPanel";
 import styles from "./FlightHud.module.css";
 
@@ -38,10 +44,21 @@ type Phase = "start" | "running" | "paused" | "dressing" | "finished";
 
 const vehicleIds = Object.keys(vehicles);
 
+/** The options as the page shows them: with the vehicle that is flown, which a course may have lent the pilot. */
+const shownOptions = (flight: FlightSession): FlightOptions => ({ ...flight.options, vehicle: flight.profile.id });
+
+/** A day's challenge is begun, or begun again, only on its day, wherever that is asked for. */
+const mayBeginNow = (course: Course) => mayBegin(course, serverTime());
+
+/** The end of a lesson's course is for the lesson to say (SchoolHud). */
+const nothing = () => {};
+
 /** How long the key hints stay up after the walk or the flight starts or resumes (ms). */
 const HINT_TIME = 12000;
 /** How long the name of a newly chosen vehicle stays up (ms). */
 const VEHICLE_NAME_TIME = 1600;
+/** How long it says that a day's challenge has closed (ms). */
+const CLOSED_TIME = 5000;
 /** The gap between one speaker's stacked bubbles (CSS pixels; Roblox's BubblesSpacing). */
 const BUBBLE_GAP = 6;
 /** The browser gives the mouse back on the Esc that closes the chat: within this long of that (ms), it is that same press, not a pause. */
@@ -1114,7 +1131,7 @@ export default function FlightHud({
   // question before a respawn from the pause menu, up in place of the menu.
   const [fallen, setFallen] = useState(false);
   const [respawnAsked, setRespawnAsked] = useState(false);
-  const [options, setOptions] = useState<FlightOptions>(() => ({ ...flight.options }));
+  const [options, setOptions] = useState(() => shownOptions(flight));
   const [tuningOpen, setTuningOpen] = useState(false);
   const [hintsShown, setHintsShown] = useState(false);
   const [vehicleShown, setVehicleShown] = useState(0);
@@ -1184,6 +1201,15 @@ export default function FlightHud({
   // once it is finished.
   const [onCourse, setOnCourse] = useState<{ course: Course; key: number } | null>(null);
   // The start card lists the courses in place of the controls.
+  // To a pilot with no medals the start card offers flight school first.
+  const [newcomer] = useState(noMedals);
+  // A day's challenge was to begin again after its day: said for a while, by a number that is new each time.
+  const [closed, setClosed] = useState(0);
+  useEffect(() => {
+    if (closed === 0) return;
+    const timer = window.setTimeout(() => setClosed(0), CLOSED_TIME);
+    return () => window.clearTimeout(timer);
+  }, [closed]);
   const [listing, setListing] = useState(false);
   const listingRef = useRef(false);
   listingRef.current = listing;
@@ -1230,6 +1256,7 @@ export default function FlightHud({
   const flying = stage === "flying";
   /** The level this world is, if it is one of the game's. */
   const level = LEVELS.find(({ id }) => id === sim.world.id);
+  const lesson = onCourse && SCHOOL.find(({ course }) => course === onCourse.course);
 
   const go = useCallback(
     (next: Phase) => {
@@ -1268,12 +1295,14 @@ export default function FlightHud({
 
   /** Begins a course, from a card. On foot the walk to the plane is skipped. */
   const startCourse = useCallback(
-    (id: string) => {
+    (course: string | Course) => {
       if (phaseRef.current === "start" && !settleName()) return;
-      if (flight.startCourse(id)) go("running");
+      if (flight.startCourse(course)) go("running");
     },
     [flight, go, settleName],
   );
+
+  const startLesson = useCallback(({ course }: Lesson) => startCourse(course), [startCourse]);
 
   const freeFlight = useCallback(() => {
     flight.leaveCourse();
@@ -1281,7 +1310,7 @@ export default function FlightHud({
   }, [flight, go]);
 
   // Runs the leaderboard could not be given on an earlier visit go now.
-  useEffect(() => void sendWaiting(flight.courses), [flight]);
+  useEffect(() => void sendWaiting(flight.courses).then(settleDailies), [flight]);
 
   const endCourse = useCallback(
     (finish: CourseFinish) => {
@@ -1513,7 +1542,7 @@ export default function FlightHud({
   const change = useCallback(
     (next: Partial<FlightSettings>) => {
       flight.setOptions(next);
-      setOptions({ ...flight.options });
+      setOptions(shownOptions(flight));
     },
     [flight],
   );
@@ -1616,7 +1645,7 @@ export default function FlightHud({
           // between the buttons and A presses the one picked, or the first with none picked.
           const card = openCard();
           if (action === "pause" || action === "menu-back") freeFlight();
-          else if (action === "reset" && flight.course) startCourse(flight.course.id);
+          else if (action === "reset" && flight.course && mayBeginNow(flight.course)) startCourse(flight.course);
           else if (action === "menu-select") (card && (picked(card) ?? pickable(card)[0]))?.click();
           else if (action.startsWith("menu-") && card) moveOnCard(card, action as MenuAction);
           else if (action === "mute") change({ sound: !flight.options.sound });
@@ -1693,20 +1722,29 @@ export default function FlightHud({
           if (!flight.course) setTuningOpen((open) => !open);
         }
         else if (action === "vehicle") {
-          flight.setVehicle(vehicleIds[(vehicleIds.indexOf(flight.options.vehicle) + 1) % vehicleIds.length]);
+          // A course flown in one vehicle keeps to it: its name comes up, to say so.
+          if (flight.course?.vehicle) setVehicleShown((count) => count + 1);
+          else flight.setVehicle(vehicleIds[(vehicleIds.indexOf(flight.options.vehicle) + 1) % vehicleIds.length]);
         }
       },
+      mayBegin: mayBeginNow,
       onEvent(event) {
-        if (event === "vehicle") {
-          setOptions({ ...flight.options });
+        if (event === "closed") setClosed((count) => count + 1);
+        else if (event === "vehicle") {
+          setOptions(shownOptions(flight));
           // The plane waiting at the gate needs no announcing.
           if (stageRef.current === "flying") setVehicleShown((count) => count + 1);
         } else if (event === "finish") {
           // A best goes to the leaderboard at once: the pilot may be off again before the card is up.
           const finish = flight.courseReadout()?.finish;
+          const { course } = flight;
+          if (!finish || !course) return;
+          const daily = isDaily(course.id);
+          const counts = finish.record && (daily || flight.courses.includes(course));
+          if (daily) countDaily(course);
           // Before it is sent: the leaderboard asks for the recording of a run that goes to its top.
-          if (finish?.record && flight.course) keepGhost(flight.course, finish.result.vehicle, flight.recording);
-          postingRef.current = finish?.record && flight.course ? postRun(flight.course, finish.result) : null;
+          else if (counts) keepGhost(course, finish.result.vehicle, flight.recording);
+          postingRef.current = counts ? postRun(course, finish.result) : null;
         } else if (event === "course") {
           const course = flight.course;
           setOnCourse((was) => course && { course, key: (was?.key ?? 0) + 1 });
@@ -2544,10 +2582,14 @@ export default function FlightHud({
       </p>
 
       {phase !== "start" && flying && (
-        <p className={styles.vehicleName} data-on={vehicleShown > 0} data-sim-vehicle-name aria-live="polite">
+        <p className={styles.vehicleName} data-on={vehicleShown > 0 && closed === 0} data-sim-vehicle-name aria-live="polite">
           {vehicles[options.vehicle]?.name}
         </p>
       )}
+
+      <p className={styles.vehicleName} data-on={closed > 0} data-sim-closed role="status">
+        {closed > 0 && "That challenge has closed: a new day\u2019s is up"}
+      </p>
 
       {phase !== "start" && flying && (
         <div className={styles.readout} data-sim-readout data-sim-over-view>
@@ -2567,7 +2609,10 @@ export default function FlightHud({
       )}
 
       {phase !== "start" && phase !== "finished" && flying && onCourse && (
-        <CourseHud key={onCourse.key} flight={flight} course={onCourse.course} running={phase === "running"} onFinish={endCourse} />
+        <CourseHud key={onCourse.key} flight={flight} course={onCourse.course} running={phase === "running"} onFinish={lesson ? nothing : endCourse} />
+      )}
+      {phase !== "start" && phase !== "finished" && flying && lesson && (
+        <SchoolHud key={lesson.course.id} flight={flight} lesson={lesson} running={phase === "running"} usingPad={usingPad} inverted={options.invertPitch} onDone={endCourse} onLeave={freeFlight} />
       )}
       {phase === "running" && flying && !onCourse && <CoursesHint count={flight.courses.length} usingPad={usingPad} />}
 
@@ -2942,7 +2987,7 @@ export default function FlightHud({
         </p>
       )}
 
-      {phase === "running" && flying && usingPad && (
+      {phase === "running" && flying && !lesson && usingPad && (
         <p className={styles.hints} data-on={hintsShown} data-above="readout" aria-hidden="true">
           <span>Left stick steers</span>
           <span>Right stick looks</span>
@@ -2961,7 +3006,7 @@ export default function FlightHud({
         </p>
       )}
 
-      {phase === "running" && flying && !usingPad && (
+      {phase === "running" && flying && !lesson && !usingPad && (
         <p className={styles.hints} data-on={hintsShown} data-above="readout" aria-hidden="true">
           <span className={styles.pointerOnly}>
             <Key>W</Key> <Key>A</Key> <Key>S</Key> <Key>D</Key> steer
@@ -3066,9 +3111,17 @@ export default function FlightHud({
                   : "A plain test valley for tuning how flying feels."}
             </p>
             <PilotLine naming={naming} onEnter={() => (listing ? settleName() : go("running"))} />
-            {level && !listing && <LevelList current={level.id} onLeave={settleName} />}
+            {level && !listing && (
+              <>
+                {newcomer && <SchoolList current={level.id} flying={undefined} onPick={startLesson} onLeave={settleName} />}
+                <DailyCard current={level.id} onPick={startCourse} onLeave={settleName} />
+                <PilotPanel name={naming.pilot?.name} />
+                <LevelList current={level.id} onLeave={settleName} />
+                {!newcomer && <SchoolList current={level.id} flying={undefined} onPick={startLesson} onLeave={settleName} />}
+              </>
+            )}
             {listing ? (
-              <CourseList flight={flight} vehicle={options.vehicle} onPick={startCourse} />
+              <CourseList flight={flight} onPick={startCourse} />
             ) : usingPad ? (
               <PadControlsList walking={walk !== null} hovers={hovers} seats={seatsHere} />
             ) : walk ? (
@@ -3239,6 +3292,7 @@ export default function FlightHud({
             )}
             {walk && <BadgeList badges={walk.badgeList()} />}
             {captureList}
+            {level && <PilotPanel name={naming.pilot?.name} />}
             {level && <LevelList current={level.id} />}
 
             {usingPad ? (
@@ -3269,12 +3323,14 @@ export default function FlightHud({
               <button
                 type="button"
                 className={styles.button}
+                data-sim-restart
+                disabled={onCourse !== null && !mayBeginNow(onCourse.course)}
                 onClick={() => {
                   flight.reset();
                   go("running");
                 }}
               >
-                {onCourse ? "Restart the course" : "Start again"}
+                {lesson ? "Restart the lesson" : onCourse ? "Restart the course" : "Start again"}
               </button>
               {onCourse && (
                 <button type="button" className={styles.button} data-sim-free-flight onClick={freeFlight}>
@@ -3298,7 +3354,13 @@ export default function FlightHud({
 
             <PilotLine menu naming={naming} onEnter={settleName} />
 
-            <CourseList flight={flight} vehicle={options.vehicle} onPick={startCourse} />
+            {level && <PilotPanel name={naming.pilot?.name} />}
+
+            {level && <DailyCard current={level.id} onPick={startCourse} />}
+
+            <CourseList flight={flight} onPick={startCourse} />
+
+            {level && <SchoolList current={level.id} flying={lesson?.course.id} onPick={startLesson} />}
 
             {level && <LevelList current={level.id} />}
 
@@ -3306,13 +3368,13 @@ export default function FlightHud({
               <span className={styles.fieldLabel}>Vehicle</span>
               <div className={styles.segmented} role="group" aria-label="Vehicle">
                 {vehicleIds.map((id) => (
-                  <button key={id} type="button" aria-pressed={options.vehicle === id} onClick={() => flight.setVehicle(id)}>
+                  <button key={id} type="button" aria-pressed={options.vehicle === id} disabled={onCourse?.course.vehicle !== undefined} onClick={() => flight.setVehicle(id)}>
                     {vehicles[id].name}
                   </button>
                 ))}
               </div>
             </div>
-            {onCourse && <p className={styles.fieldNote}>Another vehicle restarts the course.</p>}
+            {onCourse && <p className={styles.fieldNote}>{onCourse.course.vehicle ? `This one is flown in the ${vehicles[onCourse.course.vehicle].name.toLowerCase()}.` : "Another vehicle restarts the course."}</p>}
             <label className={styles.check}>
               <input
                 type="checkbox"
@@ -3350,7 +3412,13 @@ export default function FlightHud({
 
       {phase === "finished" && onCourse && courseEnd && (
         <div className={styles.centre}>
-          <CourseEnd flight={flight} course={onCourse.course} end={courseEnd} posting={postingRef.current} onPick={startCourse} onLeave={freeFlight} />
+          {lesson ? (
+            <LessonEnd lesson={lesson} onPick={startLesson} onLeave={freeFlight} />
+          ) : isDaily(onCourse.course.id) ? (
+            <DailyEnd course={onCourse.course} end={courseEnd} posting={postingRef.current} onPick={startCourse} onLeave={freeFlight} />
+          ) : (
+            <CourseEnd flight={flight} course={onCourse.course} end={courseEnd} posting={postingRef.current} onPick={startCourse} onLeave={freeFlight} />
+          )}
         </div>
       )}
 

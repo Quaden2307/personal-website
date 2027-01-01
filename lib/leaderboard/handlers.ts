@@ -3,6 +3,7 @@ import { quickestTime } from "@/sim/flight/course";
 import { GHOST, readTrack } from "@/sim/flight/ghost";
 import { vehicles } from "@/sim/flight/profile";
 import type { Course } from "@/sim/core/types";
+import { isDaily, openDailies } from "@/sim/worlds/daily";
 import { LEVELS } from "@/sim/worlds/levels";
 import { isBlocked } from "./blocklist";
 import { cleanName, generatedName, isPilotId } from "./names";
@@ -14,9 +15,9 @@ const AROUND = 2;
 /** The largest body taken (bytes): a run's, and a ghost's, which is 16 characters for each tenth of a second. */
 const BODY_MOST = 2048;
 const GHOST_MOST = BODY_MOST + 16 * (GHOST.most * GHOST.rate + 1);
-/** Every course of every level has a board. */
+/** Every course of every level has a board, and so has the day's challenge. */
 const COURSES = LEVELS.flatMap((level) => level.courses);
-/** The slowest run taken, and the fastest for each course in each vehicle: what nothing could beat (ms). */
+/** The slowest run taken, and the fastest for each level's course in each vehicle: what nothing could beat (ms). */
 const SLOWEST = 600_000;
 const FASTEST = new Map(COURSES.map((course) => [course, new Map(Object.entries(vehicles).map(([id, profile]) => [id, quickestTime(course, profile) * 1000]))]));
 /**
@@ -50,9 +51,9 @@ class RateLimit {
 const reply = (body: unknown, status = 200, headers: Record<string, string> = {}) => Response.json(body, { status, headers: { "Cache-Control": "no-store", ...headers } });
 const refuse = (status: number, error: string) => reply({ error }, status, status === 429 ? { "Retry-After": String(POSTS.windowMs / 1000) } : {});
 
-/** The course and the vehicle by these ids, or null unless there are both. */
-function boardOf(courseId: unknown, vehicle: unknown): { course: Course; vehicle: string } | null {
-  const course = COURSES.find((each) => each.id === courseId);
+/** The course and the vehicle by these ids, or null unless there is a board of both at this time: a day's challenge has one for its day, in its own vehicle. */
+function boardOf(courseId: unknown, vehicle: unknown, time: number): { course: Course; vehicle: string } | null {
+  const course = COURSES.find((each) => each.id === courseId) ?? openDailies(time).find(({ course }) => course.id === courseId && course.vehicle === vehicle)?.course;
   return course && typeof vehicle === "string" && Object.hasOwn(vehicles, vehicle) ? { course, vehicle } : null;
 }
 
@@ -80,7 +81,7 @@ async function readBody(request: Request, most: number): Promise<string | null> 
 function timesProblem(course: Course, vehicle: string, timeMs: unknown, splitsMs: unknown): string | null {
   if (!Number.isInteger(timeMs)) return "timeMs must be a whole number";
   const time = timeMs as number;
-  if (time < (FASTEST.get(course)?.get(vehicle) ?? Infinity) || time > SLOWEST) return "timeMs is not plausible";
+  if (time < (FASTEST.get(course)?.get(vehicle) ?? quickestTime(course, vehicles[vehicle]) * 1000) || time > SLOWEST) return "timeMs is not plausible";
   if (!Array.isArray(splitsMs) || splitsMs.length !== course.gates.length) return "splitsMs must have one time for each gate";
   for (let i = 0; i < splitsMs.length; i++) {
     if (!Number.isInteger(splitsMs[i])) return "splitsMs must be whole numbers";
@@ -115,7 +116,7 @@ export function createHandlers(store: LeaderboardStore, now: () => number = Date
 
   async function GET(request: Request): Promise<Response> {
     const query = new URL(request.url).searchParams;
-    const board = boardOf(query.get("course"), query.get("vehicle"));
+    const board = boardOf(query.get("course"), query.get("vehicle"), now());
     if (!board) return refuse(400, "unknown course or vehicle");
     const pilot = query.get("pilot");
     if (pilot !== null && !isPilotId(pilot)) return refuse(400, "pilot must be a UUID");
@@ -144,7 +145,7 @@ export function createHandlers(store: LeaderboardStore, now: () => number = Date
     if (typeof run !== "object" || run === null) return refuse(400, "the body must be an object");
     const { pilotId } = run;
     if (!isPilotId(pilotId)) return refuse(400, "pilotId must be a UUID");
-    const board = boardOf(run.courseId, run.vehicle);
+    const board = boardOf(run.courseId, run.vehicle, now());
     if (!board) return refuse(400, "unknown course or vehicle");
     const problem = timesProblem(board.course, board.vehicle, run.timeMs, run.splitsMs);
     if (problem) return refuse(400, problem);
@@ -177,6 +178,7 @@ export function createHandlers(store: LeaderboardStore, now: () => number = Date
     const sent = await receive(request, GHOST_MOST);
     if (sent instanceof Response) return sent;
     const { run, pilotId, course, vehicle, timeMs } = sent;
+    if (isDaily(course.id)) return refuse(400, "a day's challenge keeps no ghosts");
     const level = LEVELS.find(({ courses }) => courses.includes(course))!;
     if (!readTrack(run.track, timeMs, level.bounds)) return refuse(400, "track is not a recording of that run");
     if (!byPilot.allows(pilotId, now())) return refuse(429, "too many runs, try again in a minute");

@@ -1,0 +1,104 @@
+/* Flight school (School.tsx): the lessons on the cards, and what a lesson says while it is flown. */
+
+.school {
+  margin: 0 0 1.1rem;
+}
+
+.lessons {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lessons li {
+  display: grid;
+}
+
+.lesson {
+  display: grid;
+  align-content: start;
+  padding: 0.45rem 0.8rem;
+  text-align: start;
+  touch-action: manipulation;
+}
+
+.lesson[data-current] {
+  border-color: #58dcc4;
+}
+
+.name {
+  font-weight: 600;
+}
+
+.done {
+  color: #7fe3a5;
+  font-size: 0.78rem;
+}
+
+.teaches {
+  color: var(--soft);
+  font-size: 0.82rem;
+}
+
+/* Over the speed and height, where the key hints are in a free flight, and clear of Faster and Slower on a phone. */
+.say {
+  position: absolute;
+  bottom: max(1rem, env(safe-area-inset-bottom));
+  left: 50%;
+  display: grid;
+  justify-items: center;
+  gap: 0.3rem;
+  inline-size: max-content;
+  max-inline-size: min(34rem, calc(100% - 27rem));
+  padding: 0.65rem 1.1rem 0.6rem;
+  border-radius: 14px;
+  background-color: rgba(6, 46, 52, 0.82);
+  text-align: center;
+  transform: translateX(-50%);
+}
+
+.words {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 600;
+  text-wrap: balance;
+}
+
+.leave {
+  min-block-size: 1.5rem;
+  touch-action: manipulation;
+}
+
+@media (pointer: coarse) {
+  .leave {
+    min-block-size: 2.4rem;
+  }
+}
+
+/* A phone on its side: between the speed and the buttons. */
+@media (max-width: 56rem) {
+  .say {
+    right: 8rem;
+    left: 14.5rem;
+    inline-size: auto;
+    max-inline-size: none;
+    padding: 0.5rem 0.9rem;
+    transform: none;
+  }
+
+  .words {
+    font-size: 0.95rem;
+  }
+}
+
+/* Upright: over the speed, beside the buttons. */
+@media (max-width: 40rem) {
+  .say {
+    right: 7rem;
+    bottom: calc(max(1rem, env(safe-area-inset-bottom)) + 4.2rem);
+    left: 1rem;
+  }
+}

@@ -14,6 +14,7 @@
     "sim:leaderboard-check": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tools/sim-verify/leaderboard-check.mjs",
     "sim:webgpu-check": "node tools/sim-verify/webgpu-check.mjs",
     "sim:walk-check": "node tools/sim-verify/walk-check.mjs",
+    "sim:school-check": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tools/sim-verify/school-check.mjs",
     "sim:perf": "node tools/sim-verify/perf.mjs"
   },
   "dependencies": {

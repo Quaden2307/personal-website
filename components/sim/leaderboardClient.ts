@@ -1,8 +1,11 @@
 import type { BoardRow, Standing } from "@/lib/leaderboard/store";
 import { cleanName, generatedName, isPilotId } from "@/lib/leaderboard/names";
+import { keep as write, kept as read } from "@/sim/core/kept";
 import type { Course } from "@/sim/core/types";
 import { bestKey, loadBest, type CourseBest, type CourseResult } from "@/sim/flight/course";
 import { vehicles } from "@/sim/flight/profile";
+import { isDaily, openDailies } from "@/sim/worlds/daily";
+import { LEVELS } from "@/sim/worlds/levels";
 import { sendGhost } from "./ghosts";
 
 /*
@@ -26,26 +29,6 @@ export type Posted = { you: Standing | null; around: BoardRow[]; name: string } 
 
 /** How long the server is waited for (ms). */
 const PATIENCE = 8000;
-
-/** What the browser keeps under `key`, or null. */
-export function read(key: string): string | null {
-  try {
-    return window.localStorage.getItem(key);
-  } catch {
-    // Storage can be switched off: then the visit has only what is kept below.
-    return null;
-  }
-}
-
-/** Says whether the storage took it. If not, what was to be kept lasts for the visit. */
-export function write(key: string, text: string): boolean {
-  try {
-    window.localStorage.setItem(key, text);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 // ----- The pilot --------------------------------------------------------------
 
@@ -132,8 +115,75 @@ function savePending(course: Course, vehicle: string, run: Pending | null): void
   else waiting.set(key, text);
 }
 
+/** How far the server's clock is ahead of this computer's (ms), by its last answer; null before the first. */
+let ahead: number | null = null;
+
+/** The time by the server's clock, as the day's challenge goes by it and not by a clock set wrong here. */
+export const serverTime = () => Date.now() + (ahead ?? 0);
+
 export async function ask(query: string, options: RequestInit = {}): Promise<Response> {
-  return fetch(`/api/leaderboard${query}`, { ...options, signal: AbortSignal.timeout(PATIENCE) });
+  const response = await fetch(`/api/leaderboard${query}`, { ...options, signal: AbortSignal.timeout(PATIENCE) });
+  const at = Date.parse(response.headers.get("date") ?? "");
+  if (at) ahead = at - Date.now();
+  return response;
+}
+
+let asking: Promise<boolean> | null = null;
+
+/** Sees to it that `serverTime` is the server's, by asking it for a board if it has answered nothing yet. False if it cannot be reached. */
+export function syncClock(): Promise<boolean> {
+  return (asking ??= (async () => {
+    try {
+      if (ahead === null) await ask(`?${new URLSearchParams({ course: LEVELS[0].courses[0].id, vehicle: "plane" })}`);
+    } catch {
+      // Out of reach.
+    }
+    return ahead !== null;
+  })().finally(() => {
+    asking = null;
+  }));
+}
+
+/** Sends a challenge's time that could not be sent before, while its day still takes it, and forgets those of days gone by: by the server's clock, and without that not at all. */
+export async function settleDailies(): Promise<void> {
+  if (!(await syncClock())) return;
+  const open = openDailies(serverTime()).map(({ course }) => course);
+  await sendWaiting(open);
+  try {
+    for (const key of Object.keys(window.localStorage)) if (key.startsWith("fly:pending:daily/") && !open.some(({ id }) => key.includes(id))) window.localStorage.removeItem(key);
+  } catch {
+    // Storage is switched off: nothing was kept there.
+  }
+}
+
+// ----- The best place held ----------------------------------------------------
+
+const PLACES = "fly:places";
+/** The pilot's place on each board when it was last seen, by the board's key. */
+const places = (): Record<string, number> => {
+  try {
+    const kept: unknown = JSON.parse(read(PLACES) ?? "{}");
+    return Object.fromEntries(Object.entries(kept ?? {}).filter(([, rank]) => Number.isInteger(rank) && rank > 0));
+  } catch {
+    return {};
+  }
+};
+
+function notePlace(course: Course, vehicle: string, rank: number | undefined): void {
+  const { [boardKey(course, vehicle)]: was, ...others } = places();
+  if (was === rank) return;
+  // A day's challenge goes once its board has closed.
+  const open = openDailies(serverTime());
+  const still = Object.entries(others).filter(([key]) => !isDaily(key) || open.some((each) => key.startsWith(`${each.course.id}:`)));
+  write(PLACES, JSON.stringify({ ...Object.fromEntries(still), ...(rank && { [boardKey(course, vehicle)]: rank }) }));
+}
+
+/** The best place the pilot had on any of these courses' boards when it was last seen, or null for none. */
+export function bestPlace(courses: readonly Course[]): { rank: number; course: Course; vehicle: string } | null {
+  const held = places();
+  const all = courses.flatMap((course) => Object.keys(vehicles).map((vehicle) => ({ rank: held[boardKey(course, vehicle)] ?? Infinity, course, vehicle })));
+  const best = all.reduce((a, b) => (b.rank < a.rank ? b : a));
+  return best.rank < Infinity ? best : null;
 }
 
 async function send(course: Course, vehicle: string): Promise<Posted> {
@@ -158,6 +208,7 @@ async function send(course: Course, vehicle: string): Promise<Posted> {
       const pilot = loadPilot();
       const name = cleanName(posted.name);
       if (name !== null && name !== run.name && pilot?.id === run.pilotId && pilot.name === run.name) onRenamed?.(keepPilot({ ...pilot, name }));
+      notePlace(course, vehicle, posted.you?.rank);
       if (posted.you?.rank === 1 && posted.you.timeMs === run.timeMs) void sendGhost(course, vehicle, run.pilotId, run.timeMs);
     }
   } catch {
@@ -232,6 +283,7 @@ export async function fetchBoard(course: Course, vehicle: string, offer = true):
     // Asked for once more, and only once: on Vercel another copy of the server may answer, which has not got it either.
     if (offer && pilot && board.you === null && (await offerBest(course, vehicle))) return (await fetchBoard(course, vehicle, false)) ?? board;
     seen.set(boardKey(course, vehicle), board);
+    if (pilot) notePlace(course, vehicle, board.you?.rank);
     return board;
   } catch {
     return null;

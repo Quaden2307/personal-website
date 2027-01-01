@@ -130,16 +130,17 @@ export function ghostAt({ timeMs, track }: Ghost, time: number, out: GhostPose):
     out.shown *= left && right ? 0 : left ? Math.min(1, share) : Math.max(0, 1 - share);
     share = left ? 1 : 0;
   }
-  const between = (k: number) => track[a + k] + (track[b + k] - track[a + k]) * share;
-  const turned = (k: number) => track[a + k] / RADIAN + wrapAngle((track[b + k] - track[a + k]) / RADIAN) * share;
-  out.x = between(0) / METRE;
-  out.y = between(1) / METRE;
-  out.z = between(2) / METRE;
-  out.yaw = turned(3);
-  out.pitch = turned(4);
-  out.roll = left && right ? 0 : turned(5);
+  out.x = (track[a] + (track[b] - track[a]) * share) / METRE;
+  out.y = (track[a + 1] + (track[b + 1] - track[a + 1]) * share) / METRE;
+  out.z = (track[a + 2] + (track[b + 2] - track[a + 2]) * share) / METRE;
+  out.yaw = turned(track[a + 3], track[b + 3], share);
+  out.pitch = turned(track[a + 4], track[b + 4], share);
+  out.roll = left && right ? 0 : turned(track[a + 5], track[b + 5], share);
   return out;
 }
+
+/** The angle a share of the way from one sample's to the next's, the shorter way round. */
+const turned = (from: number, to: number, share: number) => from / RADIAN + wrapAngle((to - from) / RADIAN) * share;
 
 export function storeGhost({ timeMs, splitsMs, track }: Ghost): StoredGhost {
   const bytes = new Uint8Array(track.buffer, track.byteOffset, track.byteLength);

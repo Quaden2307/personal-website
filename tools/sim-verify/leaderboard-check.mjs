@@ -30,18 +30,20 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 const asked = new Set();
 registerHooks({
   resolve(specifier, context, next) {
-    if (specifier.startsWith("node:") || !context.parentURL?.endsWith(".ts")) return next(specifier, context);
+    if (specifier.startsWith("node:") || !/\.ts(\?|$)/.test(context.parentURL ?? "")) return next(specifier, context);
     asked.add(specifier);
     const file = specifier.startsWith("@/") ? pathToFileURL(path.join(root, specifier.slice(2))).href : new URL(specifier, context.parentURL).href;
     return next(`${file}.ts`, context);
   },
 });
-const load = (file) => import(pathToFileURL(path.join(root, file)).href);
+const load = (file, query = "") => import(pathToFileURL(path.join(root, file)).href + query);
 const { createHandlers, POSTS } = await load("lib/leaderboard/handlers.ts");
 const { FileStore, MOST } = await load("lib/leaderboard/store.ts");
 const { cleanName, generatedName, isPilotId } = await load("lib/leaderboard/names.ts");
 const { isBlocked } = await load("lib/leaderboard/blocklist.ts");
 const { LEVELS, lockOf, medalsOf } = await load("sim/worlds/levels.ts");
+const { SCHOOL } = await load("sim/worlds/zhangjiajie/school.ts");
+const { CHALLENGES, DAILY_GRACE, dailyAt, mayBegin } = await load("sim/worlds/daily.ts");
 /** Every level's courses, Zhangjiajie's first. */
 const COURSES = LEVELS.flatMap((level) => level.courses);
 const { bestKey, medalTimes, quickestTime } = await load("sim/flight/course.ts");
@@ -95,6 +97,8 @@ await check("Every kind of run that could not have been flown, or is not one, is
   const floor = (vehicle) => Math.ceil(quickestTime(course, vehicles[vehicle]) * 1000);
   const cases = [
     ["an unknown course", { ...good, courseId: "zhangjiajie/nowhere" }],
+    // As long and with as many gates as the lesson has, so that only what it is can be refused.
+    ...SCHOOL.map(({ course }) => [`the lesson ${course.name}`, { ...good, courseId: course.id, timeMs: 30_000, splitsMs: splitsFor(30_000, course.gates.length) }]),
     ["a course named __proto__", { ...good, courseId: "__proto__" }],
     ["an unknown vehicle", { ...good, vehicle: "rocket" }],
     ["a vehicle named constructor", { ...good, vehicle: "constructor" }],
@@ -545,6 +549,149 @@ await check("A run in a later level goes up on that course's own board, and nowh
     assert.equal((await site.get(board)).body.rows.length, 0, "it is on Valley Loop's board too");
   }
   return "first of one on River Run, on Black Coast and on Low Water";
+});
+
+await check("The day's challenge has a board of its own for its day: only that course, with that twist, in that vehicle, on that day, and for a few minutes after midnight", async () => {
+  const site = server();
+  const DAY = 86_400_000;
+  const noon = Date.UTC(2027, 0, 1, 12);
+  const [before, today, after] = [-1, 0, 1].map((n) => dailyAt(noon + n * DAY).course);
+  /** A run on a challenge that nothing is wrong with but what `more` changes. */
+  const daily = (course, more = {}, timeMs = 200_000) => runOf(randomUUID(), "Ada", timeMs, { courseId: course.id, vehicle: course.vehicle, splitsMs: splitsFor(timeMs, course.gates.length), ...more });
+  const post = async (run, at = noon, more) => {
+    // Each in a minute of its own, as far as the limits go.
+    site.clock.now = at;
+    return (await site.post(run, more)).status;
+  };
+  assert.equal(await post(daily(today)), 200, "today's was refused");
+  assert.equal(await post(daily(before)), 400, "yesterday's was taken at noon");
+  assert.equal(await post(daily(after)), 400, "tomorrow's was taken");
+  const [, day] = today.id.split("/");
+  const named = ({ level, base, twist }) => `daily/${day}/${base.id}/${twist.id}`;
+  const wrong = CHALLENGES.map(named).filter((id) => id !== today.id);
+  assert.equal(wrong.length, CHALLENGES.length - 1);
+  for (const courseId of wrong) assert.equal(await post(daily(today, { courseId, splitsMs: splitsFor(200_000, COURSES.find(({ id }) => courseId.includes(`/${id}/`)).gates.length) })), 400, `${courseId} was taken on the day of ${today.id}`);
+  for (const vehicle of Object.keys(vehicles).filter((id) => id !== today.vehicle)) assert.equal(await post(daily(today, { vehicle })), 400, `it was taken in the ${vehicle}`);
+  for (const courseId of ["daily", "daily/", `daily/${day}`, `${today.id}/`, "__proto__"]) assert.equal(await post(daily(today, { courseId })), 400, `${courseId} was taken`);
+  // Flown as it is, twist and all: the floor of this very course in this very vehicle.
+  for (const at of Array.from({ length: CHALLENGES.length }, (_, n) => noon + n * DAY)) {
+    const { course } = dailyAt(at);
+    const floor = Math.ceil(quickestTime(course, vehicles[course.vehicle]) * 1000);
+    // A wind behind can carry a run faster than still air lets it go, so a time a little too quick for that must be taken.
+    const { crosswind, ...still } = course;
+    if (crosswind) assert.equal(await post(daily(course, {}, Math.ceil(quickestTime(still, vehicles[course.vehicle]) * 1000) - 100), at), 200, `a run with the wind behind was refused on ${course.id}`);
+    assert.equal(await post(daily(course, {}, floor - 1), at), 400, `${floor - 1} ms on ${course.id} was taken`);
+    assert.equal(await post(daily(course, {}, floor), at), 200, `${floor} ms on ${course.id} was refused`);
+    const straight = course.gates.slice(1).reduce((sum, { position }, n) => sum + Math.hypot(...position.map((v, k) => v - course.gates[n].position[k])), 0);
+    assert.equal(await post(daily(course, {}, Math.round((straight / (2 * vehicles[course.vehicle].maxSpeed)) * 1000)), at), 400, `${course.id} at twice the vehicle's top speed was taken`);
+  }
+  // Around midnight: what was in the air goes on the board of the day it was begun on.
+  const midnight = Date.UTC(2027, 0, 2);
+  assert.ok(DAILY_GRACE >= 60_000 && DAILY_GRACE <= 15 * 60_000, `the day before is open for ${DAILY_GRACE} ms`);
+  assert.equal(await post(daily(after), midnight - 1), 400, "the next day's was taken a moment early");
+  assert.equal(await post(daily(after), midnight), 200, "the new day's was refused at midnight");
+  assert.equal(await post(daily(today), midnight), 200, "a run over midnight was refused");
+  assert.equal(await post(daily(today), midnight + DAILY_GRACE - 1), 200, "a run a few minutes after midnight was refused");
+  assert.equal(await post(daily(today), midnight + DAILY_GRACE), 400, "the day before stayed open");
+  assert.equal(await post(daily(before), midnight), 400, "the day before yesterday was open at midnight");
+  return `${wrong.length} other challenges, 2 other days and 2 other vehicles refused; floors of all ${CHALLENGES.length}; the day before open for ${DAILY_GRACE / 60_000} minutes`;
+});
+
+await check("A challenge's board starts empty each day, old days' make way, and it keeps no ghost and touches no other board", async () => {
+  const site = server();
+  const DAY = 86_400_000;
+  await site.post(runOf(randomUUID(), "Ada", 48_000));
+  for (let n = 0; n < 40; n++) {
+    site.clock.now = Date.UTC(2027, 0, 1 + n, 12);
+    const { course } = dailyAt(site.clock.now);
+    const query = { course: course.id, vehicle: course.vehicle };
+    assert.deepEqual((await site.get(query)).body, { rows: [], you: null }, `${course.id} did not start empty`);
+    const pilotId = randomUUID();
+    const run = runOf(pilotId, "Ada", 200_000, { courseId: course.id, vehicle: course.vehicle, splitsMs: splitsFor(200_000, course.gates.length) });
+    assert.equal((await site.post(run)).body.you.rank, 1);
+    assert.equal((await site.get({ ...query, pilot: pilotId })).body.you.rank, 1);
+    const { status, body } = await site.post({ ...run, track: trackOf(200_000) }, { put: true });
+    assert.deepEqual([status, Object.keys(body)], [400, ["error"]], "a challenge's ghost was kept");
+  }
+  const held = Object.keys(JSON.parse(await readFile(site.file, "utf8")));
+  assert.ok(held.length <= 3 && held.includes(`${course.id}:plane`), `after 40 days the file holds ${held}`);
+  assert.equal((await site.get(board)).body.rows.length, 1, "a course's own board was touched");
+  return `after 40 days the file holds ${held.length} boards, one of them a course's own`;
+});
+
+let visits = 0;
+/** One visit to the page, as far as its side of the leaderboard goes: with what its storage holds, a clock that is `off` the server's by so much (ms), and a server that may be out of reach. */
+async function visit(site, { kept = {}, off = 0, reach = true }, run) {
+  const had = { window: globalThis.window, fetch: globalThis.fetch, now: Date.now };
+  const storage = Object.assign(Object.create({ getItem(key) { return Object.hasOwn(this, key) ? this[key] : null; }, setItem(key, text) { this[key] = String(text); }, removeItem(key) { delete this[key]; } }), kept);
+  const asked = [];
+  globalThis.window = { localStorage: storage };
+  Date.now = () => site.clock.now + off;
+  globalThis.fetch = async (address, { method = "GET", body } = {}) => {
+    asked.push(method);
+    if (!reach) throw new TypeError("fetch failed");
+    const { status, body: said } = method === "GET" ? await site.get(Object.fromEntries(new URL(address, "http://test").searchParams)) : await site.post(body, { put: method === "PUT" });
+    return Response.json(said, { status, headers: { date: new Date(site.clock.now).toUTCString() } });
+  };
+  try {
+    return await run(await load("components/sim/leaderboardClient.ts", `?visit=${++visits}`), storage, asked);
+  } finally {
+    Object.assign(globalThis, { window: had.window, fetch: had.fetch });
+    Date.now = had.now;
+  }
+}
+
+await check("The page goes by the server's day: a challenge's time that waits is sent while its board is open, however wrong the computer's clock, and given up only once the server's says that the board has closed", async () => {
+  const MINUTE = 60_000;
+  const midnight = Date.UTC(2027, 0, 2);
+  const { course } = dailyAt(midnight - MINUTE);
+  const key = `fly:pending:${course.id}:${course.vehicle}`;
+  const kept = () => ({ [key]: JSON.stringify({ timeMs: 200_000, splitsMs: splitsFor(200_000, course.gates.length), pilotId: randomUUID(), name: "Ada" }) });
+  const waits = (storage) => (storage[key] ?? "null") !== "null";
+  const rows = async (site) => (await site.get({ course: course.id, vehicle: course.vehicle })).body.rows?.length;
+  // 00:09, and the computer's clock a little fast, far fast and far slow.
+  for (const off of [2 * MINUTE, 3 * 86_400_000, -3 * 86_400_000]) {
+    const site = server();
+    site.clock.now = midnight + 9 * MINUTE;
+    await visit(site, { kept: kept(), off }, async (client, storage) => {
+      await client.settleDailies();
+      assert.equal(await rows(site), 1, `with the clock ${off / MINUTE} minutes off, the time was not sent`);
+      assert.ok(!waits(storage), "it was sent, and waits still");
+    });
+  }
+  // Out of reach there is no telling what day it is.
+  const site = server();
+  site.clock.now = midnight + 9 * MINUTE;
+  await visit(site, { kept: kept(), off: 3 * 86_400_000, reach: false }, async (client, storage) => {
+    await client.settleDailies();
+    assert.ok(waits(storage), "a time was given up without the server being asked");
+  });
+  site.clock.now = midnight + 11 * MINUTE;
+  await visit(site, { kept: kept(), off: -5 * MINUTE }, async (client, storage, asked) => {
+    await client.settleDailies();
+    assert.deepEqual([key in storage, asked], [false, ["GET"]], "a time for a board that has closed was kept, or sent");
+  });
+  // Begun, or begun again, only on its day; anything else whenever.
+  assert.deepEqual([midnight - 1, midnight, midnight + MINUTE].map((at) => mayBegin(course, at)), [true, false, false], "a challenge may be begun after its day");
+  assert.ok(mayBegin(COURSES[0], midnight), "a course of a level may not be begun");
+  return "sent at 00:09 with the clock 2 minutes fast and 3 days off either way; kept with the server out of reach; given up at 00:11";
+});
+
+await check("The pilot's place on the day's board counts among their places until that board closes", async () => {
+  const site = server();
+  const noon = Date.UTC(2027, 0, 1, 12);
+  site.clock.now = noon;
+  const { course: daily } = dailyAt(noon);
+  await visit(site, {}, async (client, storage) => {
+    client.namePilot("Ada");
+    const posted = await client.postRun(daily, { courseId: daily.id, vehicle: daily.vehicle, timeMs: 200_000, splitsMs: splitsFor(200_000, daily.gates.length) });
+    assert.equal(posted.you?.rank, 1);
+    assert.deepEqual([client.bestPlace([...COURSES, daily])?.rank, client.bestPlace([...COURSES, daily])?.course.id, client.bestPlace(COURSES)], [1, daily.id, null], "the place on the day's board is not among them");
+    site.clock.now = noon + 86_400_000;
+    await client.postRun(course, { courseId: course.id, vehicle: "plane", timeMs: 48_000, splitsMs: splitsFor(48_000) });
+    assert.deepEqual(Object.keys(JSON.parse(storage["fly:places"])), [`${course.id}:plane`], "the place on a board that has closed is still kept");
+  });
+  return "first on the day's board, and the day after only on a course's own";
 });
 
 await check("A level opens with its medals: one counts for each course in each vehicle, whatever the metal; other levels' medals, slow runs and spoiled ones count for nothing", () => {

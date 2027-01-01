@@ -1,10 +1,11 @@
 import { cleanName } from "@/lib/leaderboard/names";
+import { keep as write, kept as read } from "@/sim/core/kept";
 import type { Course } from "@/sim/core/types";
-import { loadBest } from "@/sim/flight/course";
+import { loadBest, NO_MEDALS } from "@/sim/flight/course";
 import { readTrack, storeGhost, type Ghost } from "@/sim/flight/ghost";
 import type { FlightSession, Rival } from "@/sim/flight/session";
 import { LEVELS } from "@/sim/worlds/levels";
-import { ask, read, write } from "./leaderboardClient";
+import { ask } from "./leaderboardClient";
 
 /*
  * Whose ghost a course is raced against: the visitor's own best, kept in the browser beside its time, or the
@@ -114,7 +115,8 @@ let races = 0;
 export async function race(flight: FlightSession): Promise<void> {
   const ours = ++races;
   const { course } = flight;
-  if (!course) return;
+  // A lesson and the day's challenge are flown alone.
+  if (!course || course.medals === NO_MEDALS) return;
   const choice = raceChoice();
   const vehicle = flight.profile.id;
   const own = choice === "none" ? null : keptGhost(course, vehicle, flight.courseBest(course)?.timeMs);

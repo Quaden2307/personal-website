@@ -310,9 +310,13 @@ export interface RingCourse extends CourseBase {
   /** Gold rings off the way, not in any order: each gives a surge of speed, once a run. */
   readonly boosts?: readonly CourseGate[];
   readonly winds?: readonly CourseWind[];
+  /** A steady wind over the whole course, on top of its winds (m/s, in the world's axes). It carries as they do and turns nothing. */
+  readonly crosswind?: Vec3Tuple;
   readonly skims?: readonly CourseSkim[];
   /** On a course with any, a crash puts the vehicle back at the last gate taken with time added, and not at the start. */
   readonly hazards?: readonly CourseHazard[];
+  /** The one vehicle it is flown in, by its id, whichever the visitor had. Left out, any. */
+  readonly vehicle?: string;
 }
 
 /** A course flown in a world. More kinds can join, each told apart by its `kind`. */

@@ -1644,12 +1644,14 @@
   border-color: rgba(232, 238, 242, 0.3);
 }
 
-.button:disabled {
+.button:disabled,
+.segmented button:disabled {
   opacity: 0.45;
   cursor: default;
 }
 
-.button:disabled:hover {
+.button:disabled:hover,
+.segmented button:disabled:not([aria-pressed="true"]):hover {
   background-color: rgba(232, 238, 242, 0.08);
 }
 

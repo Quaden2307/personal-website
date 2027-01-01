@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { StoredGhost } from "@/sim/flight/ghost";
+import { isDaily } from "@/sim/worlds/daily";
 import { cleanName, isPilotId } from "./names";
 
 /** A pilot's best run on one course in one vehicle. */
@@ -211,6 +212,9 @@ export class FileStore implements LeaderboardStore {
   async submit(course: string, vehicle: string, run: Run, around: number): Promise<{ you: Standing | null; around: BoardRow[] }> {
     const boards = this.read();
     const key = boardKey(course, vehicle);
+    // The challenges of days gone by make way, so that they cannot pile up: yesterday's stays, which may still get a run.
+    const yesterday = `daily/${new Date(run.at - 86_400_000).toISOString().slice(0, 10)}`;
+    if (isDaily(course)) for (const old of boards.keys()) if (isDaily(old) && old < yesterday) boards.delete(old);
     let board = boards.get(key);
     if (!board) boards.set(key, (board = new Board()));
     if (board.place(run)) this.write();

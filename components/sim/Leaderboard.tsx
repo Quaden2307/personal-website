@@ -211,7 +211,8 @@ export function BoardButton({ courses, course, vehicle, onOpen }: { courses: rea
   );
 }
 
-function BoardRows({ courses, course, vehicle }: { courses: readonly Course[]; course: Course; vehicle: string }) {
+/** A board's rows, or why there are none. */
+export function BoardRows({ courses, course, vehicle }: { courses: readonly Course[]; course: Course; vehicle: string }) {
   const { board, failed, retry } = useBoard(courses, course, vehicle);
   const rows = board?.rows ?? [];
   const you = board?.you ?? null;
