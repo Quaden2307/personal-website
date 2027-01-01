@@ -84,6 +84,20 @@ export interface FlightEnvironment {
   start: FlightStart;
 }
 
+/** What moves the vehicle besides its own flying (course.ts), without touching its controls, its attitude or its airspeed. */
+export interface AirMotion {
+  /** Speed added along the way the vehicle is going (m/s). */
+  surge: number;
+  /** How the air itself moves (m/s). */
+  x: number;
+  y: number;
+  z: number;
+}
+
+const STILL: Readonly<AirMotion> = { surge: 0, x: 0, y: 0, z: 0 };
+/** Below this speed (m/s) a surge fades out with it: what hangs still has no way it is going. */
+const SURGE_FULL = 10;
+
 export interface StepEvents {
   /** Scraped rock and bounced off. */
   grazed: boolean;
@@ -91,6 +105,8 @@ export interface StepEvents {
   crashed: boolean;
   /** Put back on an earlier, safe part of the path. */
   respawned: boolean;
+  /** The speed a boost added over this step (m/s): all of AirMotion's, or less when slowed nearly to a stop. */
+  surge: number;
 }
 
 /** How long the screen takes to fade after a crash, before the vehicle is put back (s). */
@@ -197,6 +213,15 @@ function maxClimbNow(p: VehicleProfile, env: FlightEnvironment, s: FlightState):
   return p.maxClimb * RAD * (0.25 + 0.75 * lift) * ceiling;
 }
 
+/** Ends the flight where it is, as hitting rock head-on does: the fade starts, and the vehicle is put back after it. */
+export function crash(s: FlightState): void {
+  s.crash = CRASH_FADE;
+  s.shake = 1;
+  s.vx = 0;
+  s.vy = 0;
+  s.vz = 0;
+}
+
 /** Advances the flight by one step of `dt` seconds. */
 export function stepFlight(
   s: FlightState,
@@ -204,8 +229,9 @@ export function stepFlight(
   p: VehicleProfile,
   env: FlightEnvironment,
   dt: number,
+  air: Readonly<AirMotion> = STILL,
 ): StepEvents {
-  const events: StepEvents = { grazed: false, crashed: false, respawned: false };
+  const events: StepEvents = { grazed: false, crashed: false, respawned: false, surge: 0 };
   s.time += dt;
   s.shake = Math.max(0, s.shake - dt * 2.4);
   s.grace = Math.max(0, s.grace - dt);
@@ -273,6 +299,14 @@ export function stepFlight(
   s.vx += (wantX - s.vx) * catchUp;
   s.vy += (wantY - s.vy) * catchUp;
   s.vz += (wantZ - s.vz) * catchUp;
+  // What the air adds to the way made through the world. It is kept apart from the velocity flown, which the attitude,
+  // the speed and the turn go by, so that nothing of it ever steers.
+  const flown = Math.hypot(s.vx, s.vy, s.vz);
+  const along = air.surge / Math.max(SURGE_FULL, flown);
+  events.surge = flown * along;
+  const addX = s.vx * along + air.x;
+  const addY = s.vy * along + air.y;
+  const addZ = s.vz * along + air.z;
 
   // ----- The edge of the world and the ceiling: walls that do not steer --------------
   // Motion toward either is held to WALL_RATE times the distance left, so the vehicle slows against them and can slide
@@ -284,7 +318,7 @@ export function stepFlight(
   if (fromCentre > 1e-6) {
     const outX = fromCentreX / fromCentre;
     const outZ = fromCentreZ / fromCentre;
-    const outward = s.vx * outX + s.vz * outZ;
+    const outward = (s.vx + addX) * outX + (s.vz + addZ) * outZ;
     const allowed = (env.bounds.radius - fromCentre) * WALL_RATE;
     if (outward > allowed) {
       s.vx -= outX * (outward - allowed);
@@ -297,12 +331,15 @@ export function stepFlight(
       s.edge = clamp((fromCentre - warn) / (env.bounds.radius - warn), 0, 1) * smoothstep(-0.6, -0.1, facing);
     }
   }
-  const upAllowed = (env.bounds.ceiling - s.y) * WALL_RATE;
+  const upAllowed = (env.bounds.ceiling - s.y) * WALL_RATE - addY;
   if (s.vy > upAllowed) s.vy = upAllowed;
 
-  s.x += s.vx * dt;
-  s.y += s.vy * dt;
-  s.z += s.vz * dt;
+  const goX = s.vx + addX;
+  const goY = s.vy + addY;
+  const goZ = s.vz + addZ;
+  s.x += goX * dt;
+  s.y += goY * dt;
+  s.z += goZ * dt;
 
   // ----- Hitting rock ----------------------------------------------------------------
   s.proximity = 0;
@@ -311,24 +348,28 @@ export function stepFlight(
     s.proximity = clamp(1 - distance / NEAR_ROCK, 0, 1);
     if (distance < p.radius) {
       field.normal(s.x, s.y, s.z, normal);
-      const speedNow = Math.hypot(s.vx, s.vy, s.vz);
-      const into = speedNow > 0.01 ? -(s.vx * normal.x + s.vy * normal.y + s.vz * normal.z) / speedNow : 0;
+      const speedNow = Math.hypot(goX, goY, goZ);
+      const into = speedNow > 0.01 ? -(goX * normal.x + goY * normal.y + goZ * normal.z) / speedNow : 0;
       if (into > CRASH_STEEPNESS && speedNow > 12 && s.grace <= 0) {
-        s.crash = CRASH_FADE;
-        s.shake = 1;
-        s.vx = 0;
-        s.vy = 0;
-        s.vz = 0;
+        crash(s);
+        events.surge = 0;
         events.crashed = true;
         return events;
       }
+      events.grazed = true;
+      // What the vehicle bounces off with is its own flying alone. Only carried onto the rock, by a wind, it is kept out
+      // of it and flies on as it was: nothing turns, tilts, slows or shakes it, however long it is held there.
+      const flownNow = Math.hypot(s.vx, s.vy, s.vz);
+      const flownInto = flownNow > 0.01 ? -(s.vx * normal.x + s.vy * normal.y + s.vz * normal.z) / flownNow : 0;
+      const carried = flownInto <= 0 && (addX !== 0 || addY !== 0 || addZ !== 0);
       // A graze: step back out of the rock, keep the part of the motion that runs along the surface, and bounce a little.
-      const out = p.radius - distance + 0.3;
+      const out = p.radius - distance + (carried ? 0 : 0.3);
       s.x += normal.x * out;
       s.y += normal.y * out;
       s.z += normal.z * out;
-      if (into > 0) {
-        const bounce = 1.35 * into * speedNow;
+      if (carried) return remember(s, events);
+      if (flownInto > 0) {
+        const bounce = 1.35 * flownInto * flownNow;
         s.vx += normal.x * bounce;
         s.vy += normal.y * bounce;
         s.vz += normal.z * bounce;
@@ -352,11 +393,13 @@ export function stepFlight(
       // The wing nearest the rock flicks up.
       s.rollVelocity += (normal.x * Math.cos(s.yaw) - normal.z * Math.sin(s.yaw)) * 2.5;
       s.shake = 1;
-      events.grazed = true;
     }
   }
+  return remember(s, events);
+}
 
-  // ----- Remember the path, for putting the vehicle back after a crash -------------------
+/** Remembers the path, for putting the vehicle back after a crash. */
+function remember(s: FlightState, events: StepEvents): StepEvents {
   if (s.time - s.historyAt >= 0.25) {
     s.historyAt = s.time;
     s.history.push({ x: s.x, y: s.y, z: s.z, yaw: s.yaw, time: s.time });

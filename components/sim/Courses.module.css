@@ -137,6 +137,10 @@
   color: #ff9c8f;
 }
 
+.flash[data-tone="boost"] {
+  color: #ffd257;
+}
+
 .flash[data-tone="missed"] {
   background-color: rgba(150, 22, 30, 0.82);
 }
@@ -250,6 +254,11 @@
 
 .against[data-tone="behind"] {
   color: #ffb3a8;
+}
+
+.penalty {
+  display: block;
+  color: var(--soft);
 }
 
 .medals {

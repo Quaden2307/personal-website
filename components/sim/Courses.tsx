@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { Course } from "@/sim/core/types";
-import { medalTimes, type CourseFinish, type Medal } from "@/sim/flight/course";
+import { COURSE, medalTimes, type CourseFinish, type Medal } from "@/sim/flight/course";
 import { vehicles } from "@/sim/flight/profile";
 import type { FlightSession } from "@/sim/flight/session";
 // The page's own styles first, so that where a course's add to them on one element, a course's win.
@@ -14,6 +14,8 @@ import styles from "./Courses.module.css";
 
 const LEVELS = { 1: "Easy", 2: "Medium", 3: "Hard" } as const;
 const MEDALS = { gold: "Gold", silver: "Silver", bronze: "Bronze" } as const satisfies Record<Medal, string>;
+/** What a pilot put back at a gate ran into. */
+const STRUCK = { rock: "the rock", lantern: "a lantern", kite: "a kite" } as const;
 /** How long after the last gate the flight goes on before the card that says how it went (s). */
 const SAVOUR = 0.9;
 /** How long the flight has gone on before the hint that there are courses, once the key hints have gone, and how long it stays (ms). */
@@ -101,10 +103,10 @@ export function CourseList({ flight, vehicle, onPick }: { flight: FlightSession;
 
 /**
  * What shows while a course is flown: its name, the gate to take, the clock, the time at each gate against the best
- * run's, a word when a gate is missed, and a marker over the next gate, or at the view's edge on the way to it.
+ * run's, a word when a gate is missed, a boost taken or something hit, and a marker over the next gate, or at the view's edge on the way to it.
  */
 export function CourseHud({ flight, course, running, onFinish }: { flight: FlightSession; course: Course; running: boolean; onFinish: (finish: CourseFinish) => void }) {
-  const [flash, setFlash] = useState<{ key: number; text: string; tone: "ahead" | "behind" | "plain" | "missed" } | null>(null);
+  const [flash, setFlash] = useState<{ key: number; text: string; tone: "ahead" | "behind" | "plain" | "missed" | "boost" } | null>(null);
   /** How many flashes there have been: each has a number of its own, so that its animation plays. */
   const flashes = useRef(0);
   const gateRef = useRef<HTMLSpanElement>(null);
@@ -118,9 +120,11 @@ export function CourseHud({ flight, course, running, onFinish }: { flight: Fligh
     const total = course.gates.length;
     let taken = flight.courseReadout()?.taken ?? 0;
     let misses = flight.courseReadout()?.misses ?? 0;
+    let boosts = flight.courseReadout()?.boosts ?? 0;
+    let setbacks = flight.courseReadout()?.setbacks ?? 0;
     const shown = { taken: -1, clock: -1, stopped: false, on: false, edge: null as boolean | null, low: null as boolean | null, x: NaN, y: NaN, turn: NaN, away: -1 };
     if (markRef.current) markRef.current.dataset.on = "false";
-    const say = (text: string, tone: "ahead" | "behind" | "plain" | "missed") => setFlash({ key: ++flashes.current, text, tone });
+    const say = (text: string, tone: "ahead" | "behind" | "plain" | "missed" | "boost") => setFlash({ key: ++flashes.current, text, tone });
     const keepClear = createMarkRoom();
     let handle = 0;
     const tick = () => {
@@ -128,11 +132,15 @@ export function CourseHud({ flight, course, running, onFinish }: { flight: Fligh
       const run = flight.courseReadout();
       if (!run) return;
       const took = run.taken === taken ? "" : run.taken === 1 ? "Go!" : run.gapMs === null ? raceTime(run.splitMs) : `${gapText(run.gapMs)} s`;
+      if (run.setbacks > setbacks) say(`Hit ${STRUCK[run.struck]}: +${COURSE.penalty} s`, "missed");
       // Both can come between two frames: then both are said.
-      if (run.misses > misses) say(took ? `${took} Missed the next` : "Missed: come round again", "missed");
+      else if (run.misses > misses) say(took ? `${took} Missed the next` : "Missed: come round again", "missed");
       else if (took) say(took, run.taken === 1 || run.gapMs === null ? "plain" : run.gapMs <= 0 ? "ahead" : "behind");
+      else if (run.boosts > boosts) say("Boost!", "boost");
       taken = run.taken;
       misses = run.misses;
+      boosts = run.boosts;
+      setbacks = run.setbacks;
       if (gateRef.current && run.taken !== shown.taken) {
         shown.taken = run.taken;
         gateRef.current.textContent = `Gate ${Math.min(total, run.taken + 1)} of ${total}`;
@@ -251,7 +259,7 @@ export function CourseEnd({
   // The card itself takes the keys, not its first button: a Space still held from flying would press that.
   const cardRef = useRef<HTMLElement>(null);
   useEffect(() => cardRef.current?.focus({ preventScroll: true }), []);
-  const { medal, record, gapMs, result } = end;
+  const { medal, record, gapMs, result, setbacks } = end;
   const times = medalTimes(course, vehicles[result.vehicle].boostSpeed);
   const next = flight.courses[(flight.courses.indexOf(course) + 1) % flight.courses.length];
   return (
@@ -294,6 +302,11 @@ export function CourseEnd({
               : gapMs === 0
                 ? "Level with your best."
                 : `${(gapMs / 1000).toFixed(2)} s behind your best of ${raceTime(result.timeMs - gapMs)}.`}
+          {setbacks > 0 && (
+            <span className={styles.penalty} data-sim-course-penalty>
+              {setbacks * COURSE.penalty} s of it {setbacks === 1 ? "for a crash" : `for ${setbacks} crashes`}.
+            </span>
+          )}
         </p>
       </div>
       <ul className={styles.medals} aria-label="Medal times">

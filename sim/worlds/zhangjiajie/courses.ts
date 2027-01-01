@@ -4,9 +4,9 @@ import type { Course } from "../../core/types";
  * The courses of Zhangjiajie, easiest first (sim/flight/course.ts has the rules). World x, y, z in metres.
  *
  * The gates were picked against the baked rock, so check them again after a rebake or after moving one:
- * `npm run sim:flight-check` does, and flies each course. That scripted flight takes 64, 53 and 56 s at cruise speed
- * and 45, 48 and 52 s with the throttle worked, which the medal times go by: gold is a little slower than the
- * quickest of those, and bronze is slower than flying round with the throttle half back.
+ * `npm run sim:flight-check` does, and flies each course. That scripted flight takes 64, 53, 59, 56 and 58 s at cruise
+ * speed, and 45, 48, 51, 52 and 53 s with the throttle worked, which the medal times go by: gold is no quicker than
+ * that, and bronze is slower than flying round with the throttle half back.
  */
 export const COURSES: readonly Course[] = [
   {
@@ -56,6 +56,44 @@ export const COURSES: readonly Course[] = [
   },
   {
     kind: "rings",
+    id: "zhangjiajie/updraft-alley",
+    name: "Updraft Alley",
+    description: "Side winds in the gaps and updrafts off the cliffs, with gold rings off the line that give a burst of speed.",
+    difficulty: 2,
+    start: { position: [-469, 227, 962], heading: 0.118 },
+    medals: { gold: 52, silver: 59, bronze: 80 },
+    gates: [
+      { position: [-500, 283, 701], heading: -0.002, radius: 18 },
+      { position: [-472, 209, 472], heading: -0.016, radius: 18 },
+      { position: [-500, 257, 160], heading: -0.298, radius: 18 },
+      { position: [-371, 289, 2], heading: -0.157, radius: 18 },
+      { position: [-490, 350, -304], heading: 0.416, radius: 18 },
+      { position: [-588, 308, -501], heading: 0.887, radius: 18 },
+      { position: [-841, 315, -568], heading: 2.175, radius: 18 },
+      { position: [-865, 274, -337], heading: -2.944, radius: 18 },
+      { position: [-793, 253, -174], heading: 2.95, radius: 18 },
+      { position: [-840, 247, 93], heading: 2.96, radius: 18 },
+      { position: [-864, 250, 375], heading: 2.999, radius: 18 },
+      { position: [-931, 316, 705], heading: 2.941, radius: 18 },
+    ],
+    boosts: [
+      { position: [-505, 236, 310], heading: 0.037, radius: 9 },
+      { position: [-395, 311, -109], heading: 0.381, radius: 9 },
+      { position: [-867, 301, -490], heading: 3.054, radius: 9 },
+      { position: [-788, 246, -67], heading: 2.9, radius: 9 },
+      { position: [-878, 280, 533], heading: 2.906, radius: 9 },
+    ],
+    // Every side wind blows straight across the way from one gate to the next, so that none of them is a tail wind.
+    winds: [
+      { position: [-486, 233, 316], heading: 0.09, size: [110, 90, 120], velocity: [10, 0, -0.9] },
+      { position: [-435, 273, 81], heading: -0.685, size: [80, 130, 130], velocity: [0, 12, 0] },
+      { position: [-539, 329, -402], heading: 0.462, size: [120, 100, 130], velocity: [-9.8, 0, 4.9] },
+      { position: [-829, 264, -256], heading: -2.726, size: [120, 90, 120], velocity: [-9.2, 0, 4] },
+      { position: [-897, 283, 540], heading: 2.941, size: [100, 140, 150], velocity: [0, 12, 0] },
+    ],
+  },
+  {
+    kind: "rings",
     id: "zhangjiajie/stone-needles",
     name: "Stone Needles",
     description: "Small rings that dive to the valley floor and climb back out, twice.",
@@ -77,6 +115,47 @@ export const COURSES: readonly Course[] = [
       { position: [573, 285, -381], heading: 0.743, radius: 14 },
       { position: [406, 340, -471], heading: 0.749, radius: 14 },
       { position: [328, 400, -645], heading: 0.421, radius: 14 },
+    ],
+  },
+  {
+    kind: "rings",
+    id: "zhangjiajie/lantern-festival",
+    name: "Lantern Festival",
+    description: "Rings that sway, among sky lanterns and kites. Hit one and you are back at the last ring, with 3 s added.",
+    difficulty: 3,
+    start: { position: [14, 357, 1809], heading: 0.789 },
+    medals: { gold: 54, silver: 62, bronze: 85 },
+    gates: [
+      { position: [-131, 309, 1665], heading: 0.777, radius: 16 },
+      { position: [-276, 285, 1514], heading: 0.484, radius: 16, motion: { across: 14, up: 0, period: 9, phase: 0 } },
+      { position: [-301, 245, 1301], heading: -0.4, radius: 18 },
+      { position: [-131, 245, 1242], heading: -1.476, radius: 16, motion: { across: 10, up: 10, period: 11, phase: 0.25 } },
+      { position: [58, 250, 1234], heading: -1.218, radius: 16 },
+      { position: [208, 266, 1117], heading: -0.697, radius: 16, motion: { across: 0, up: 14, period: 8, phase: 0.5 } },
+      { position: [306, 260, 931], heading: -1.001, radius: 16 },
+      { position: [491, 269, 921], heading: -1.546, radius: 16 },
+      { position: [701, 279, 922], heading: -2.249, radius: 16, motion: { across: 14, up: 0, period: 10, phase: 0.6 } },
+      { position: [750, 288, 1141], heading: 3.018, radius: 16 },
+      { position: [663, 264, 1313], heading: 2.237, radius: 16, motion: { across: 11, up: 8, period: 12, phase: 0.1 } },
+      { position: [457, 319, 1361], heading: 1.766, radius: 16 },
+      { position: [225, 318, 1399], heading: 2.208, radius: 16, motion: { across: 14, up: 0, period: 9, phase: 0.8 } },
+      { position: [109, 289, 1634], heading: 2.683, radius: 16 },
+    ],
+    hazards: [
+      { kind: "kite", position: [-281, 271, 1391], heading: -3.025, radius: 11, motion: { across: 11, up: 2, period: 12, phase: 0.47 }, tether: [-300, 168, 1491] },
+      { kind: "lantern", position: [-277, 261, 1366], heading: 0.117, radius: 7, motion: { across: 17, up: 3, period: 16, phase: 0.04 } },
+      { kind: "lantern", position: [-194, 252, 1252], heading: -1.237, radius: 7, motion: { across: 16, up: 4, period: 15, phase: 0.99 } },
+      { kind: "lantern", position: [148, 257, 1161], heading: -0.908, radius: 7, motion: { across: 17, up: 5, period: 13, phase: 0.16 } },
+      { kind: "lantern", position: [285, 255, 992], heading: -0.485, radius: 7, motion: { across: 18, up: 8, period: 16, phase: 0.71 } },
+      { kind: "lantern", position: [636, 271, 936], heading: -1.576, radius: 7, motion: { across: 15, up: 4, period: 17, phase: 0.43 } },
+      { kind: "kite", position: [755, 288, 1033], heading: 0.22, radius: 11, motion: { across: 7, up: 3, period: 10, phase: 0.52 }, tether: [752, 147, 943] },
+      { kind: "lantern", position: [707, 274, 1251], heading: 2.673, radius: 7, motion: { across: 15, up: 4, period: 15, phase: 0.38 } },
+      { kind: "lantern", position: [676, 268, 1256], heading: 2.673, radius: 7, motion: { across: 14, up: 4, period: 17, phase: 0.68 } },
+      { kind: "kite", position: [554, 304, 1352], heading: -1.342, radius: 11, motion: { across: 12, up: 3, period: 12, phase: 0.07 }, tether: [634, 133, 1339] },
+      { kind: "lantern", position: [534, 302, 1359], heading: 1.8, radius: 7, motion: { across: 19, up: 6, period: 13, phase: 0.3 } },
+      { kind: "lantern", position: [306, 321, 1379], heading: 1.733, radius: 7, motion: { across: 13, up: 3, period: 16, phase: 0.96 } },
+      { kind: "lantern", position: [137, 302, 1547], heading: 2.683, radius: 7, motion: { across: 20, up: 2, period: 13, phase: 0.74 } },
+      { kind: "lantern", position: [161, 307, 1509], heading: 2.683, radius: 7, motion: { across: 15, up: 6, period: 12, phase: 0.34 } },
     ],
   },
 ];

@@ -194,15 +194,63 @@ interface CourseBase {
   readonly start: { readonly position: Vec3Tuple; readonly heading: number };
 }
 
+/**
+ * How something in the air on a course goes round and round, for ever: an ellipse in the upright plane that faces its
+ * heading, `across` metres to either side of its middle and `up` metres above and below it. With one of them 0 it sways
+ * or bobs. Where it is depends on the course's clock and on nothing else (`placeAt` in sim/flight/course.ts).
+ */
+export interface CourseMotion {
+  readonly across: number;
+  readonly up: number;
+  /** How long once round takes (s), and the share of the way round it is at as the clock starts (0 to 1). */
+  readonly period: number;
+  readonly phase: number;
+}
+
 /** A ring to be flown through. It stands upright. */
 export interface CourseGate {
-  /** The middle of the ring. */
+  /** The middle of the ring, or with `motion` the middle of the way it goes. */
   readonly position: Vec3Tuple;
   /** The way it is flown through (radians, as SpawnPoint's heading). Flown the other way it does not count. */
   readonly heading: number;
   /** Metres. */
   readonly radius: number;
+  readonly motion?: CourseMotion;
 }
+
+/**
+ * A stretch of moving air: a box standing upright, turned to `heading`, `size` metres across, high and along. It
+ * carries whatever flies in it with it, at `velocity` (m/s, in the world's axes) in its middle and less toward its
+ * sides, and turns nothing.
+ */
+export interface CourseWind {
+  readonly position: Vec3Tuple;
+  readonly heading: number;
+  readonly size: Vec3Tuple;
+  readonly velocity: Vec3Tuple;
+}
+
+interface HazardBase {
+  /** The middle of it, or with `motion` the middle of the way it goes, across its heading. */
+  readonly position: Vec3Tuple;
+  readonly heading: number;
+  readonly radius: number;
+  readonly motion?: CourseMotion;
+}
+
+/** A sky lantern, drifting. */
+export interface CourseLantern extends HazardBase {
+  readonly kind: "lantern";
+}
+
+/** A big kite, its face the way of its heading. Its line, to the ground at `tether`, and its streamers are only string and silk: they stop nothing. */
+export interface CourseKite extends HazardBase {
+  readonly kind: "kite";
+  readonly tether: Vec3Tuple;
+}
+
+/** Something in the air that ends the attempt as rock does, felt as a ball of `radius` metres: as big as it is drawn. */
+export type CourseHazard = CourseLantern | CourseKite;
 
 /** A course of rings taken in order against the clock, which starts at the first and stops at the last. */
 export interface RingCourse extends CourseBase {
@@ -210,6 +258,11 @@ export interface RingCourse extends CourseBase {
   readonly gates: readonly CourseGate[];
   /** The longest time that wins each medal, in seconds, for the plane. A slower vehicle is given more, in proportion. */
   readonly medals: { readonly gold: number; readonly silver: number; readonly bronze: number };
+  /** Gold rings off the way, not in any order: each gives a surge of speed, once a run. */
+  readonly boosts?: readonly CourseGate[];
+  readonly winds?: readonly CourseWind[];
+  /** On a course with any, a crash puts the vehicle back at the last gate taken with time added, and not at the start. */
+  readonly hazards?: readonly CourseHazard[];
 }
 
 /** A course flown in a world. More kinds can join, each told apart by its `kind`. */

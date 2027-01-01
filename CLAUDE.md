@@ -12,7 +12,7 @@ Caden Sun's personal site (cadensun.com): Next.js App Router, React, TypeScript,
 - `/fly` is a 3D flight simulator in progress: plain TypeScript on three.js under `sim/`, with the page around the canvas in `components/sim/`.
 - Read `sim/README.md` before touching it. It has the layout, the conventions (units, axes, imports, random numbers), the URL options, the controls, and the debug handle `window.__sim`.
 - `sim/core/types.ts` is the contract between the parts. Change it only together with everything that depends on it.
-- The work happens on the `flight-sim` branch and branches cut from it. `main` is the live site.
+- The game is built on the `flight-game` branch (cut from `flight-sim`). `main` is the live site.
 
 ## Checks
 
@@ -28,7 +28,13 @@ Caden Sun's personal site (cadensun.com): Next.js App Router, React, TypeScript,
 
 ## Rules
 
+- Test browsers run headless and muted (`--mute-audio`), never in a visible window, unless Caden says so for that run: headless Chrome with `--channel chrome` reaches this Mac's real GPU. Ask before using `--headed`.
 - Never push to `main`, and open a pull request only when asked.
 - Commit messages are one plain subject line, with a body only when it helps. No trailers of any kind.
 - Reference photos are stock images and are never committed. Neither is anything under `.claude/` or `.sim-verify/`.
 - Comments and documentation say what the code does and why, in plain English.
+
+## The wiki
+
+- `docs/wiki/` is the project's wiki, written and kept by Claude: why things are the way they are, how the parts connect, and what reviews and bugs taught. `sim/README.md` and the code stay the source of truth for what the code does, so the wiki links to them and never restates them.
+- Before a task, read `docs/wiki/index.md` and the pages the task touches. After it, update the pages it changed, add pages for new systems, decisions and lessons, list every page in `index.md` with one line, and append to `log.md` a line starting `## [YYYY-MM-DD] <kind> | <title>`.

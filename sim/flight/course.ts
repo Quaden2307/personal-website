@@ -4,14 +4,30 @@
  * ring is only a miss: the clock runs on and the pilot comes round for it again. The best time of each vehicle on
  * each course is kept between visits, with its splits.
  *
+ * A course may have more in the air than gates (RingCourse): gates that move, boosts, winds and hazards. Where each
+ * of them is goes by the run's clock alone, which starts at the first gate, so every pilot meets the same. Until then
+ * all of it waits. None of it turns the vehicle: a boost and a wind only add to the way it makes (AirMotion).
+ *
  * Only arithmetic: session.ts steps it with the flight, courseView.ts draws it, and the page shows its readout.
  */
-import type { CourseGate, RingCourse } from "../core/types";
+import type { CourseGate, CourseHazard, CourseMotion, CourseWind, RingCourse, Vec3Like, Vec3Tuple } from "../core/types";
 import type { RunStore } from "./envelopeRun";
+import type { AirMotion } from "./model";
 
 export const COURSE = {
   /** The top speed (m/s, the plane's) the medal times are set for: a slower vehicle is given that much more time, in proportion. */
   pace: 72,
+  /**
+   * A boost: the speed it adds as a share of the vehicle's top speed, so that it is worth as much to each; how long it
+   * takes to come, how long it lasts, and how long it takes to go (s). Another taken meanwhile starts it afresh.
+   */
+  boost: { share: 0.35, rise: 0.2, hold: 2, fade: 1.2 },
+  /** Added to the time for being put back at the last gate (s), besides the time the crash itself takes. */
+  penalty: 3,
+  /** How much of a wind's half-width, from each side inward, it takes to come up to its full strength. */
+  windEdge: 0.4,
+  /** The share of the quickest a course could be flown that is let pass all the same (`quickestTime`), for what steps and rounding may give. */
+  margin: 0.98,
 } as const;
 
 export type Medal = "gold" | "silver" | "bronze";
@@ -32,6 +48,8 @@ export interface CourseFinish {
   record: boolean;
   /** How far behind the best before it (ms, negative ahead of it), or null if it was the first. */
   gapMs: number | null;
+  /** How many times the vehicle was put back at a gate: COURSE.penalty of the time for each. */
+  setbacks: number;
 }
 
 /** The best run kept for one vehicle on one course. */
@@ -51,6 +69,39 @@ export function medalTimes(course: RingCourse, topSpeed: number): Record<Medal, 
   const generous = Math.max(1, COURSE.pace / Math.max(1, topSpeed));
   const ms = (seconds: number) => hundredths(seconds * generous);
   return { gold: ms(course.medals.gold), silver: ms(course.medals.silver), bronze: ms(course.medals.bronze) };
+}
+
+/**
+ * A time (s) no run of a course can be under, which the leaderboard refuses: the shortest way through its rings, less
+ * all that its boosts and winds could carry the vehicle, at the most speed it ever reaches, in a dive at full throttle.
+ *
+ * That way is no shorter than what it makes good along the straight lines between the middles of the rings. At each
+ * ring those lines turn, and being off its middle, to its rim and as far as it sways, can save only its share of the turn.
+ */
+export function quickestTime({ gates, boosts = [], winds = [] }: RingCourse, { boostSpeed, maxSpeed }: { readonly boostSpeed: number; readonly maxSpeed: number }): number {
+  let way = 0;
+  let last: Vec3Tuple = [0, 0, 0];
+  gates.forEach(({ position: [x, y, z], heading, radius, motion }, i) => {
+    let next: Vec3Tuple = [0, 0, 0];
+    if (i < gates.length - 1) {
+      const to = gates[i + 1].position;
+      const length = Math.hypot(to[0] - x, to[1] - y, to[2] - z);
+      way += length;
+      next = [(to[0] - x) / length, (to[1] - y) / length, (to[2] - z) / length];
+    }
+    const aside = (last[0] - next[0]) * Math.cos(heading) - (last[2] - next[2]) * Math.sin(heading);
+    const up = last[1] - next[1];
+    way -= radius * Math.hypot(aside, up) + (motion ? Math.hypot(aside * motion.across, up * motion.up) : 0);
+    last = next;
+  });
+  // Each boost's speed added up over the time it lasts, and each wind blowing along the longest way through it.
+  const { share, rise, hold, fade } = COURSE.boost;
+  way -= boosts.length * share * boostSpeed * (hold + (fade - rise) / 2);
+  for (const { size, velocity } of winds) {
+    const speed = Math.hypot(...velocity);
+    way -= (Math.hypot(...size) * speed) / (maxSpeed + speed);
+  }
+  return (way / maxSpeed) * COURSE.margin;
 }
 
 export function medalFor(timeMs: number, times: Record<Medal, number>): Medal | null {
@@ -108,6 +159,59 @@ function crossing(gate: CourseGate, ax: number, az: number, bx: number, bz: numb
   return before < 0 && after >= 0 ? before / (before - after) : -1;
 }
 
+const ease = (share: number) => {
+  const t = Math.min(1, Math.max(0, share));
+  return t * t * (3 - 2 * t);
+};
+
+/** Where something that may move is at `time` on the course's clock (s). Writes into `out` and returns it. */
+export function placeAt<T extends Vec3Like>(thing: { readonly position: Vec3Tuple; readonly heading: number; readonly motion?: CourseMotion }, time: number, out: T): T {
+  const { position, motion, heading } = thing;
+  out.x = position[0];
+  out.y = position[1];
+  out.z = position[2];
+  if (motion) {
+    const turn = 2 * Math.PI * (time / motion.period + motion.phase);
+    const aside = motion.across * Math.sin(turn);
+    out.x += Math.cos(heading) * aside;
+    out.y += motion.up * Math.cos(turn);
+    out.z -= Math.sin(heading) * aside;
+  }
+  return out;
+}
+
+/** How much of a boost is left `since` seconds after it was taken, 0 to 1. */
+function surgeAt(since: number): number {
+  const { rise, hold, fade } = COURSE.boost;
+  return since < rise ? ease(since / rise) : 1 - ease((since - hold) / fade);
+}
+
+/** A wind's strength `off` metres to one side of its middle, of its `whole` width: 1 in the middle, 0 from its side on. */
+const inward = (off: number, whole: number) => ease((1 - Math.abs(off) / (whole / 2)) / COURSE.windEdge);
+
+/** How the air moves at a point (m/s), all the winds there together. Writes into `out`. */
+function windAt(winds: readonly CourseWind[] | undefined, x: number, y: number, z: number, out: Vec3Like): void {
+  out.x = 0;
+  out.y = 0;
+  out.z = 0;
+  if (!winds) return;
+  for (const { position, heading, size, velocity } of winds) {
+    const dx = x - position[0];
+    const dz = z - position[2];
+    const share =
+      inward(dx * Math.cos(heading) - dz * Math.sin(heading), size[0]) *
+      inward(y - position[1], size[1]) *
+      inward(dx * Math.sin(heading) + dz * Math.cos(heading), size[2]);
+    out.x += velocity[0] * share;
+    out.y += velocity[1] * share;
+    out.z += velocity[2] * share;
+  }
+}
+
+/** Scratch, so that a step allocates nothing. */
+const spot = { x: 0, y: 0, z: 0 };
+const spotBefore = { x: 0, y: 0, z: 0 };
+
 export class CourseRun {
   readonly course: RingCourse;
   readonly vehicle: string;
@@ -120,6 +224,23 @@ export class CourseRun {
   time = 0;
   since = 0;
   misses = 0;
+  /**
+   * The clock everything in the air goes by: seconds flown since the first gate, 0 before it. Unlike `time` it takes no
+   * penalties, and runs on after the finish.
+   */
+  clock = 0;
+  /** What the clock was as the last step began. */
+  private clockBefore = 0;
+  /** Which of the course's boosts have been taken, and how many: each is there once a run. */
+  readonly boosted: boolean[];
+  boosts = 0;
+  /** How many times the vehicle has been put back at a gate. */
+  setbacks = 0;
+  /** Seconds since the last boost was taken. */
+  private surging = Infinity;
+  private readonly topSpeed: number;
+  private readonly reach: number;
+  private readonly airOut: AirMotion = { surge: 0, x: 0, y: 0, z: 0 };
   /** The time at each gate taken (ms), and how far behind the best run's the last was (null at the first gate, and with no best). */
   splitsMs: number[] = [];
   gapMs: number | null = null;
@@ -128,12 +249,15 @@ export class CourseRun {
   finish: CourseFinish | null = null;
   private readonly store: RunStore | null;
 
-  /** `topSpeed` is the vehicle's (m/s), which its medal times go by. */
-  constructor(course: RingCourse, vehicle: string, topSpeed: number, store: RunStore | null = null) {
+  /** `topSpeed` is the vehicle's (m/s), which its medal times and its boosts go by, and `reach` its radius (m), for hazards. */
+  constructor(course: RingCourse, vehicle: string, topSpeed: number, store: RunStore | null = null, reach = 0) {
     this.course = course;
     this.vehicle = vehicle;
     this.medals = medalTimes(course, topSpeed);
     this.store = store;
+    this.topSpeed = topSpeed;
+    this.reach = reach;
+    this.boosted = (course.boosts ?? []).map(() => false);
     this.best = loadBest(course, store);
   }
 
@@ -151,6 +275,12 @@ export class CourseRun {
     this.time = 0;
     this.since = 0;
     this.misses = 0;
+    this.clock = 0;
+    this.clockBefore = 0;
+    this.boosted.fill(false);
+    this.boosts = 0;
+    this.setbacks = 0;
+    this.surging = Infinity;
     this.splitsMs = [];
     this.gapMs = null;
     this.finish = null;
@@ -159,7 +289,12 @@ export class CourseRun {
   /** One step of the flight, `dt` seconds long, in which the vehicle went in a straight line from one point to the other. */
   step(dt: number, fromX: number, fromY: number, fromZ: number, toX: number, toY: number, toZ: number): CourseEvent {
     this.since += dt;
-    if (this.state === "finished") return null;
+    this.surging += dt;
+    this.clockBefore = this.clock;
+    if (this.state === "finished") {
+      this.clock += dt;
+      return null;
+    }
     const { gates } = this.course;
     const began = this.time;
     /** Where along the step the clock was running from: its beginning, or where it crossed the first gate. */
@@ -171,7 +306,7 @@ export class CourseRun {
       const gate = gates[this.taken];
       const at = crossing(gate, fromX, fromZ, toX, toZ);
       if (at < along) break;
-      const [x, y, z] = gate.position;
+      const { x, y, z } = placeAt(gate, from < 0 ? 0 : this.clock + (at - from) * dt, spot);
       const away = Math.hypot(fromX + (toX - fromX) * at - x, fromY + (toY - fromY) * at - y, fromZ + (toZ - fromZ) * at - z);
       if (away > gate.radius) {
         this.misses++;
@@ -190,6 +325,10 @@ export class CourseRun {
       this.since = (1 - at) * dt;
       event = "gate";
     }
+    if (from >= 0) {
+      this.takeBoosts(dt, from, fromX, fromY, fromZ, toX, toY, toZ);
+      this.clock += (1 - from) * dt;
+    }
     if (this.taken === gates.length) {
       this.end();
       return "finish";
@@ -199,6 +338,69 @@ export class CourseRun {
       this.time = began + (1 - from) * dt;
     }
     return event;
+  }
+
+  /** Takes the boosts flown through since the clock started, `from` (0 to 1) along a step. */
+  private takeBoosts(dt: number, from: number, fromX: number, fromY: number, fromZ: number, toX: number, toY: number, toZ: number): void {
+    const boosts = this.course.boosts;
+    if (!boosts) return;
+    for (let i = 0; i < boosts.length; i++) {
+      if (this.boosted[i]) continue;
+      const at = crossing(boosts[i], fromX, fromZ, toX, toZ);
+      if (at < from) continue;
+      const { x, y, z } = placeAt(boosts[i], this.clock + (at - from) * dt, spot);
+      if (Math.hypot(fromX + (toX - fromX) * at - x, fromY + (toY - fromY) * at - y, fromZ + (toZ - fromZ) * at - z) > boosts[i].radius) continue;
+      this.boosted[i] = true;
+      this.boosts++;
+      this.surging = Math.min(this.surging, (1 - at) * dt);
+    }
+  }
+
+  /** What the course does to the vehicle's way through the world at a point, now. The same object every time. */
+  air(x: number, y: number, z: number): AirMotion {
+    const out = this.airOut;
+    windAt(this.course.winds, x, y, z, out);
+    out.surge = COURSE.boost.share * this.topSpeed * surgeAt(this.surging);
+    return out;
+  }
+
+  /**
+   * The hazard the vehicle touched in the step just taken (`step`), in which it went in a straight line from one point
+   * to the other, or null. The hazard moved meanwhile, so what counts is how near the two were at one moment.
+   */
+  hit(fromX: number, fromY: number, fromZ: number, toX: number, toY: number, toZ: number): CourseHazard | null {
+    const hazards = this.course.hazards;
+    if (!hazards || this.state === "finished") return null;
+    for (const hazard of hazards) {
+      const was = placeAt(hazard, this.clockBefore, spotBefore);
+      const now = placeAt(hazard, this.clock, spot);
+      // The vehicle from the hazard: where it was, and how that changed.
+      const x = fromX - was.x;
+      const y = fromY - was.y;
+      const z = fromZ - was.z;
+      const wayX = toX - now.x - x;
+      const wayY = toY - now.y - y;
+      const wayZ = toZ - now.z - z;
+      const length = wayX * wayX + wayY * wayY + wayZ * wayZ;
+      const at = length > 0 ? Math.min(1, Math.max(0, -(x * wayX + y * wayY + z * wayZ) / length)) : 0;
+      if (Math.hypot(x + wayX * at, y + wayY * at, z + wayZ * at) < hazard.radius + this.reach) return hazard;
+    }
+    return null;
+  }
+
+  /**
+   * After a crash, in the step (`dt`) that puts the vehicle back: on a course with hazards, the last gate taken, where
+   * it goes on from, with the penalty on the clock. Null if it must begin again.
+   */
+  setBack(dt: number): CourseGate | null {
+    if (!this.course.hazards?.length || this.state !== "running") return null;
+    this.since += dt;
+    this.clock += dt;
+    this.time += dt + COURSE.penalty;
+    this.setbacks++;
+    // What was left of a boost is lost, and the ring it came from stays taken.
+    this.surging = Infinity;
+    return this.course.gates[this.taken - 1];
   }
 
   private end(): void {
@@ -212,6 +414,7 @@ export class CourseRun {
       medal: medalFor(timeMs, this.medals),
       record,
       gapMs,
+      setbacks: this.setbacks,
     };
     if (record) this.best = { timeMs, splitsMs };
     // Kept whether or not it is new: a best that storage would not take before may go in now.

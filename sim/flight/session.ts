@@ -6,14 +6,16 @@
 import { Box3, Sphere, Vector3, type Material, type Mesh, type Object3D } from "three/webgpu";
 import { ChaseCamera, type VehiclePose } from "../camera/chase";
 import { LookAround } from "../camera/look";
+import { STEP } from "../core/loop";
 import type { Pilot, Sim } from "../core/sim";
-import type { Course, SolidBox, SpawnPoint, Vec3Tuple } from "../core/types";
+import type { Course, CourseHazard, SolidBox, SpawnPoint, Vec3Tuple } from "../core/types";
 import { Controls, LOOK_SPEEDS, type ControlAction, type ControlOptions, type LookInput, type TouchStick } from "../input/controls";
 import { PATH_LENGTH } from "./dragon/body";
 import {
   CRASH_FADE,
   EDGE_WARN,
   RESPAWN_GRACE,
+  crash,
   createFlightState,
   resetFlight,
   stepFlight,
@@ -34,7 +36,7 @@ import { emptyMoment, planTakeoff, takeoffAt, type TakeoffRun } from "./takeoff"
 import { createContactShadow } from "./contact";
 import { EnvelopeRun, type RunResult, type RunStore } from "./envelopeRun";
 import { EnvelopeRunView } from "./envelopeRunView";
-import { CourseRun, courseStore, loadBest, medalFor, medalTimes, type CourseFinish, type Medal } from "./course";
+import { CourseRun, courseStore, loadBest, medalFor, medalTimes, placeAt, type CourseFinish, type Medal } from "./course";
 import { CourseView } from "./courseView";
 import { markOnView, type ViewMark } from "./viewMark";
 import { PLANE_FOOTPRINT } from "./plane";
@@ -92,6 +94,10 @@ export interface CourseReadout extends ViewMark {
   gapMs: number | null;
   /** How many times the next gate has been passed outside its ring on this run. */
   misses: number;
+  /** How many boosts have been taken, how many times a crash put the vehicle back at a gate, and what it hit the last time. */
+  boosts: number;
+  setbacks: number;
+  struck: CourseHazard["kind"] | "rock";
   /** How the run went, once finished. */
   finish: CourseFinish | null;
   /** How far the next gate is (m), or -1 with none left. */
@@ -393,13 +399,17 @@ export class FlightSession implements Pilot {
   private envelopesClock = 0;
   private readonly runOut: RunReadout = { state: "waiting", found: 0, total: 0, left: 0, best: 0, bestTime: 0, result: null, runs: 0, distance: -1, bearing: 0, rise: 0, markX: 0, markY: 0, markEdge: false, markTurn: 0 };
   private readonly markSpot = new Vector3();
+  private readonly gateSpot = new Vector3();
   /** The course being flown, or null in free flight, and how the world's courses are drawn. */
   private courseRun: CourseRun | null = null;
   private readonly courseView: CourseView | null = null;
   private courseClock = 0;
+  /** The speed a boost added over the last step (m/s), and what the vehicle last crashed into. */
+  private surge = 0;
+  private struck: CourseReadout["struck"] = "rock";
   /** The best runs of this visit, by vehicle and then by course. */
   private readonly visitBests = new Map<string, Map<string, string>>();
-  private readonly courseOut: CourseReadout = { state: "ready", taken: 0, since: 0, time: 0, splitMs: 0, gapMs: null, misses: 0, finish: null, distance: -1, markX: 0, markY: 0, markEdge: false, markTurn: 0 };
+  private readonly courseOut: CourseReadout = { state: "ready", taken: 0, since: 0, time: 0, splitMs: 0, gapMs: null, misses: 0, boosts: 0, setbacks: 0, struck: "rock", finish: null, distance: -1, markX: 0, markY: 0, markEdge: false, markTurn: 0 };
   /** The vehicle was moved by something other than flying, so nothing should be smoothed across the move. */
   private jumped = true;
   /** How the drawn vehicle rides the air this frame (sim/flight/air.ts). */
@@ -502,14 +512,22 @@ export class FlightSession implements Pilot {
       return;
     }
     const s = this.state;
-    const events = stepFlight(s, this.controls.read(this.input), this.currentProfile, this.env, dt);
+    const events = stepFlight(s, this.controls.read(this.input), this.currentProfile, this.env, dt, this.courseRun?.air(s.x, s.y, s.z));
+    this.surge = events.surge;
+    if (events.crashed) this.struck = "rock";
     if (events.respawned) {
       this.jumped = true;
       this.path.reset(s.x, s.y, s.z, s.yaw);
       this.listener.onEvent?.("respawn");
-      // A crash on a course begins it again. After the finish the vehicle is only put back, as in free flight.
-      if (this.courseRun && this.courseRun.state !== "finished") {
-        this.beginCourse(this.courseRun);
+      // A crash on a course begins it again, or where there are hazards puts the vehicle back at the last gate. After
+      // the finish the vehicle is only put back, as in free flight.
+      const run = this.courseRun;
+      if (run && run.state !== "finished") {
+        const gate = run.setBack(dt);
+        if (gate) {
+          placeAt(gate, run.clock, this.gateSpot);
+          this.putVehicle(this.gateSpot, gate.heading);
+        } else this.beginCourse(run);
         // As after any crash: the view fades back in, and a hit straight away is not another crash.
         s.grace = RESPAWN_GRACE;
       }
@@ -521,8 +539,16 @@ export class FlightSession implements Pilot {
       this.path.carry(s.x - from.x, s.y - from.y, s.z - from.z, share);
       this.path.record(s.x, s.y, s.z, s.yaw, s.pitch, s.roll);
       if (share > 0) this.path.pullBehind(s.x, s.y, s.z, s.yaw, s.pitch, s.roll, share, dt);
-      if (this.courseRun) this.stepCourse(this.courseRun, dt);
-      else this.stepEnvelopes(dt);
+      if (this.courseRun) {
+        this.stepCourse(this.courseRun, dt);
+        const hazard = s.crash === 0 && s.grace <= 0 ? this.courseRun.hit(from.x, from.y, from.z, s.x, s.y, s.z) : null;
+        if (hazard) {
+          crash(s);
+          this.surge = 0;
+          events.crashed = true;
+          this.struck = hazard.kind;
+        }
+      } else this.stepEnvelopes(dt);
     }
     if (events.grazed && !events.respawned) {
       // A bounce turns the heading within this step. Drawn from where it pointed before, the vehicle turns smoothly.
@@ -551,7 +577,8 @@ export class FlightSession implements Pilot {
     this.prepare();
     // On a course the envelopes are out of sight, and wait as they were.
     if (!this.courseRun) this.envelopesView?.update((this.envelopesClock += frameSeconds));
-    this.courseView?.update(this.courseRun, (this.courseClock += frameSeconds));
+    // What moves on a course is drawn where it was at the moment the vehicle is drawn at, between the last two steps.
+    this.courseView?.update(this.courseRun, (this.courseClock += frameSeconds), this.courseRun ? Math.max(0, this.courseRun.clock - (1 - blend) * STEP) : 0);
     const s = this.state;
     const from = this.previous;
     const pose = this.pose;
@@ -571,12 +598,14 @@ export class FlightSession implements Pilot {
     pose.yaw = from.yaw + wrapAngle(s.yaw - from.yaw) * blend + this.settle.yaw;
     pose.pitch = from.pitch + (s.pitch - from.pitch) * blend + this.settle.pitch;
     pose.roll = from.roll + (s.roll - from.roll) * blend;
-    pose.speed = s.speed;
+    // A boost is seen and heard as speed.
+    const speed = s.speed + this.surge;
+    pose.speed = speed;
     pose.shake = s.shake;
     pose.time = s.time;
 
     const p = this.currentProfile;
-    const pace = s.speed / Math.max(1, p.cruiseSpeed);
+    const pace = speed / Math.max(1, p.cruiseSpeed);
     // The vehicle is drawn riding a little unsteady air; the camera keeps to the smooth path. On its run at the gate
     // nothing rocks the plane while its wheels are on the ground: the air comes in as it leaves the ground.
     const run = this.run;
@@ -589,9 +618,9 @@ export class FlightSession implements Pilot {
     const motion = this.motion;
     motion.dt = frameSeconds;
     motion.time = s.time;
-    motion.speed = s.speed;
+    motion.speed = speed;
     motion.pace = pace;
-    motion.boost = clamp((s.speed - p.cruiseSpeed) / Math.max(1, p.boostSpeed - p.cruiseSpeed), -1, 1.5);
+    motion.boost = clamp((speed - p.cruiseSpeed) / Math.max(1, p.boostSpeed - p.cruiseSpeed), -1, 1.5);
     this.mesh.update(motion);
     this.mesh.bounds(this.reach);
     if (run) {
@@ -635,7 +664,7 @@ export class FlightSession implements Pilot {
     const crashed = s.crash > 0;
     heard.engine = p.id === "plane" && !crashed ? 1 : 0;
     heard.power = run ? smooth(-RUN_WAIT, 0, run.time) : clamp(POWER_CRUISE + POWER_THROTTLE * this.input.throttle, 0, 1);
-    heard.airspeed = crashed ? 0 : run ? this.runMoment.speed : s.speed;
+    heard.airspeed = crashed ? 0 : run ? this.runMoment.speed : speed;
     heard.breeze = 0;
     this.sound.setScene(heard);
   }
@@ -784,7 +813,7 @@ export class FlightSession implements Pilot {
     if (this.envelopesView) this.envelopesView.object.visible = false;
     // Flown, and timed for its medals, as shipped.
     this.currentProfile = courseProfile(this.profiles[vehicle]);
-    this.beginCourse(new CourseRun(course, vehicle, vehicles[vehicle].boostSpeed, this.bestStore(course, vehicle)));
+    this.beginCourse(new CourseRun(course, vehicle, vehicles[vehicle].boostSpeed, this.bestStore(course, vehicle), vehicles[vehicle].radius));
     return true;
   }
 
@@ -792,6 +821,7 @@ export class FlightSession implements Pilot {
   leaveCourse(): void {
     if (!this.courseRun) return;
     this.courseRun = null;
+    this.surge = 0;
     this.courseView?.update(null, this.courseClock);
     if (this.envelopesView) this.envelopesView.object.visible = true;
     // The visitor's own tuning is back.
@@ -806,19 +836,24 @@ export class FlightSession implements Pilot {
     this.courseRun = run;
     run.restart();
     const { position, heading } = run.course.start;
-    const [x, y, z] = position;
-    resetFlight(this.state, { x, y, z, yaw: heading }, this.currentProfile);
-    this.path.reset(x, y, z, heading);
+    this.putVehicle(this.gateSpot.set(position[0], position[1], position[2]), heading);
+    this.listener.onEvent?.("course");
+  }
+
+  /** Puts the vehicle somewhere on a course, level, at cruise speed. */
+  private putVehicle({ x, y, z }: Vector3, yaw: number): void {
+    this.surge = 0;
+    resetFlight(this.state, { x, y, z, yaw }, this.currentProfile);
+    this.path.reset(x, y, z, yaw);
     this.jumped = true;
     this.refresh();
-    this.listener.onEvent?.("course");
   }
 
   /** The course: what the vehicle's path over this step did on it, heard and felt. */
   private stepCourse(run: CourseRun, dt: number): void {
     const from = this.previous;
     const s = this.state;
-    const { misses } = run;
+    const { misses, boosts } = run;
     const event = run.step(dt, from.x, from.y, from.z, s.x, s.y, s.z);
     if (event === "gate") {
       // Each gate rings a little higher than the last.
@@ -828,6 +863,10 @@ export class FlightSession implements Pilot {
       this.sound.play("chime");
       this.controls.rumble(0.4, 0.7, 0.3);
       this.listener.onEvent?.("finish");
+    }
+    if (run.boosts > boosts) {
+      this.sound.play("rush");
+      this.controls.rumble(0.5, 0.3, 0.35);
     }
     if (run.misses > misses) this.sound.play("bell", 0.5);
   }
@@ -844,11 +883,14 @@ export class FlightSession implements Pilot {
     out.splitMs = run.splitsMs[run.taken - 1] ?? 0;
     out.gapMs = run.gapMs;
     out.misses = run.misses;
+    out.boosts = run.boosts;
+    out.setbacks = run.setbacks;
+    out.struck = this.struck;
     out.finish = run.finish;
     const next = run.course.gates[run.taken];
     if (!next) out.distance = -1;
     else {
-      const [x, y, z] = next.position;
+      const { x, y, z } = placeAt(next, run.clock, this.gateSpot);
       const s = this.state;
       out.distance = Math.hypot(x - s.x, y - s.y, z - s.z);
       this.mark(x, y, z, out);
@@ -1119,7 +1161,7 @@ export class FlightSession implements Pilot {
 
   readout(out: FlightReadout): FlightReadout {
     const s = this.state;
-    out.speed = Math.hypot(s.vx, s.vy, s.vz);
+    out.speed = Math.hypot(s.vx, s.vy, s.vz) + this.surge;
     out.altitude = this.altitude();
     out.heading = this.heading();
     out.throttle = this.input.throttle;

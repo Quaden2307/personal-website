@@ -42,6 +42,8 @@ const { FileStore, MOST } = await load("lib/leaderboard/store.ts");
 const { cleanName, generatedName, isPilotId } = await load("lib/leaderboard/names.ts");
 const { isBlocked } = await load("lib/leaderboard/blocklist.ts");
 const { COURSES } = await load("sim/worlds/zhangjiajie/courses.ts");
+const { quickestTime } = await load("sim/flight/course.ts");
+const { vehicles } = await load("sim/flight/profile.ts");
 
 const folder = await mkdtemp(path.join(tmpdir(), "leaderboard-check-"));
 let files = 0;
@@ -88,7 +90,7 @@ await check("Every kind of run that could not have been flown, or is not one, is
   const good = runOf(id, "Ada", 48_000);
   const swapped = splitsFor(48_000);
   [swapped[3], swapped[4]] = [swapped[4], swapped[3]];
-  const gold = course.medals.gold * 1000;
+  const floor = (vehicle) => Math.ceil(quickestTime(course, vehicles[vehicle]) * 1000);
   const cases = [
     ["an unknown course", { ...good, courseId: "zhangjiajie/nowhere" }],
     ["a course named __proto__", { ...good, courseId: "__proto__" }],
@@ -108,7 +110,7 @@ await check("Every kind of run that could not have been flown, or is not one, is
     ["a time that is no whole number", runOf(id, "Ada", 48_000.5)],
     ["a time that is text", { ...good, timeMs: "48000" }],
     ["no time", { ...good, timeMs: null }],
-    ["a time under 70% of gold", runOf(id, "Ada", gold * 0.7 - 10)],
+    ["a time nothing could fly", runOf(id, "Ada", floor("plane") - 1)],
     ["a time over ten minutes", runOf(id, "Ada", 600_010)],
     ["a negative time", runOf(id, "Ada", -48_000)],
     ["a pilot id that is no UUID", { ...good, pilotId: "me" }],
@@ -143,10 +145,44 @@ await check("Every kind of run that could not have been flown, or is not one, is
   }
   // At the very edges of what is plausible, and with the charset browsers may add.
   assert.equal((await site.post(runOf(id, "Ada", 600_000), { type: "Application/JSON; charset=utf-8" })).status, 200, "ten minutes flat was refused");
-  assert.equal((await site.post(runOf(id, "Ada", gold * 0.7))).status, 200, "70% of gold was refused");
-  // The carpet's gold is later, and so is the fastest it can be.
-  assert.equal((await site.post(runOf(id, "Ada", gold * 0.7, { vehicle: "carpet" }))).status, 400, "the carpet was let fly as fast as the plane");
-  return `${cases.length} bad runs, 4 types, 3 long bodies and 6 bad queries refused; 35 s and 600 s taken, 34.99 s and 600.01 s not`;
+  assert.equal((await site.post(runOf(id, "Ada", floor("plane")))).status, 200, "the quickest there could be was refused");
+  // What was taken when the limit was 70% of gold still is.
+  assert.equal((await site.post(runOf(id, "Ada", 35_000))).status, 200, "35 s was refused");
+  // The carpet is slower.
+  assert.equal((await site.post(runOf(id, "Ada", 40_000, { vehicle: "carpet" }))).status, 400, "the carpet was let fly as fast as the plane");
+  return `${cases.length} bad runs, 4 types, 3 long bodies and 6 bad queries refused; ${floor("plane") / 1000} s and 600 s taken, a thousandth less and 600.01 s not`;
+});
+
+await check("Every course has a board in every vehicle: the quickest runs flown by script are taken, and what no vehicle could fly is not", async () => {
+  // The quickest that tools/sim-verify/flight-check.mjs flies: plane, carpet and dragon. The judge's own carpet was round Lantern Festival in 64.02 s.
+  const quickest = {
+    "valley-loop": [44.89, 75.9, 53.66],
+    "pillar-slalom": [44.8, 62.95, 48.89],
+    "updraft-alley": [43.01, 68.69, 50.05],
+    "stone-needles": [47.07, 66.17, 53.48],
+    "lantern-festival": [52.7, 64.02, 54.17],
+  };
+  let taken = 0;
+  let least = Infinity;
+  for (const each of COURSES) {
+    // A server each: one lets through only so many posts a minute.
+    const site = server();
+    for (const [i, vehicle] of ["plane", "carpet", "dragon"].entries()) {
+      const post = async (timeMs) => (await site.post(runOf(randomUUID(), "Ada", timeMs, { courseId: each.id, vehicle, splitsMs: splitsFor(timeMs, each.gates.length) }))).status;
+      const timeMs = Math.round(quickest[each.id.split("/")[1]][i] * 1000);
+      assert.equal(await post(timeMs), 200, `${timeMs / 1000} s on ${each.name} in the ${vehicle} was refused`);
+      assert.equal(await post(Math.round(timeMs * 0.85)), 200, `a run 15% quicker than any flown on ${each.name} in the ${vehicle} was refused`);
+      const floor = Math.ceil(quickestTime(each, vehicles[vehicle]) * 1000);
+      assert.equal(await post(floor - 1), 400, `${(floor - 1) / 1000} s on ${each.name} in the ${vehicle} was taken`);
+      assert.equal(await post(floor), 200, `${floor / 1000} s on ${each.name} in the ${vehicle} was refused`);
+      // By hand, and not by the same sum: the straight ways between the rings at twice the vehicle's top speed.
+      const straight = each.gates.slice(1).reduce((sum, { position }, n) => sum + Math.hypot(...position.map((v, k) => v - each.gates[n].position[k])), 0);
+      assert.equal(await post(Math.round((straight / (2 * vehicles[vehicle].maxSpeed)) * 1000)), 400, `${each.name} at twice the ${vehicle}'s top speed was taken`);
+      least = Math.min(least, timeMs / floor);
+      taken++;
+    }
+  }
+  return `${taken} boards; the quickest flown are at least ${Math.round((least - 1) * 100)}% over what is refused`;
 });
 
 await check("A board is in order, with a row for each pilot, and only a faster run replaces theirs", async () => {

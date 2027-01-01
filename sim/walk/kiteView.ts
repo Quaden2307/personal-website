@@ -21,8 +21,8 @@ import { KITE } from "./kite";
  * The painting: a canvas this many pixels square, laid over a sheet this wide and high (m), the kite in the middle
  * of it with a little room round. The painting's own lengths are metres on that sheet, from its middle, y up.
  */
-const PICTURE = 512;
-const SHEET = { w: 1.52, h: 1.62 } as const;
+export const PICTURE = 512;
+export const SHEET = { w: 1.52, h: 1.62 } as const;
 /** How far the wing tips bow back from the middle (m), as the spar across them bends in the wind. */
 const BOW = 0.12;
 /** Where the line is tied on, in front of the kite's face (m, the painting's), where its bridle meets. */
@@ -31,7 +31,7 @@ const BRIDLE = 0.18;
  * How much the silk glows with the sky's light through it, as a share of the light falling on it: a kite seen
  * against the sky shows its colours even in shade. The streamers, of thicker cloth, a little less.
  */
-const SILK_GLOW = 0.3;
+export const SILK_GLOW = 0.3;
 const CLOTH_GLOW = 0.18;
 /**
  * The line: drawn LINE_PIXELS pixels of the page wide all along, near or far (a real thread so near the eye in first
@@ -66,7 +66,7 @@ type Point = readonly [number, number] | readonly [number, number, number, numbe
  * Paints the swallow kite on `context`, `size` pixels square: from in front, or from `behind`, where the painting
  * shows faintly through the silk, the bamboo frame across it.
  */
-function paintSwallow(context: CanvasRenderingContext2D, size: number, behind: boolean): void {
+export function paintSwallow(context: CanvasRenderingContext2D, size: number, behind: boolean): void {
   const X = (x: number) => (x / SHEET.w + 0.5) * size;
   const Y = (y: number) => (0.5 - y / SHEET.h) * size;
   const M = size / SHEET.w;
@@ -235,7 +235,7 @@ function paintSwallow(context: CanvasRenderingContext2D, size: number, behind: b
 }
 
 /** The kite's sheet: facing -Z with +Y up toward its head and +X toward its right wing, bowed back at the wing tips. */
-function createSheet(): THREE.BufferGeometry {
+export function createSheet(): THREE.BufferGeometry {
   const geometry = new THREE.PlaneGeometry(SHEET.w, SHEET.h, 12, 6);
   // A plane faces +Z: turned round to face -Z, as everything does, which also lays the painting the right way round
   // for someone in front of it.

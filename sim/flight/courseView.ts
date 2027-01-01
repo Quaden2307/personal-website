@@ -3,17 +3,23 @@
  * thing in the air: a thick band of light with pulses of blue running round it, a close halo, and a faint film of light across it.
  * The one after it is a dimmer blue, those after that are thin and faint, and one flown through opens out and is gone.
  *
+ * A course's boosts are rings too, smaller and gold, and a ring that moves is drawn where it is on the run's clock.
+ *
  * Every ring's band is one instance of one mesh, and every halo and film one of another: two draws however many
- * gates there are. The band is drawn no thinner than a few pixels however far off it is, so that it reads across the
+ * rings there are. What else a course has in the air is drawn by hazardView.ts and windView.ts. The band is drawn no thinner than a few pixels however far off it is, so that it reads across the
  * valley, and it writes its depth, so that the mist lies over it by its own distance.
  */
 import * as THREE from "three/webgpu";
 import { attribute, cameraPosition, cos, exp, float, max, mix, positionGeometry, normalGeometry, sin, smoothstep, uniform, uv, varying, vec3 } from "three/tsl";
 import type { Course } from "../core/types";
-import type { CourseRun } from "./course";
+import { placeAt, type CourseRun } from "./course";
+import { HazardView } from "./hazardView";
+import { WindView } from "./windView";
 
 /** How bright the next ring is, the one after it, and the rest: 1 is all of its light. */
 const LOOKS = [1, 0.42, 0.14] as const;
+/** How bright a boost is, all the time it is there. */
+const BOOST_LOOK = 0.9;
 /** How quickly a ring brightens as its turn comes (1/s). */
 const BRIGHTEN = 6;
 /** The band's half-thickness (m), and the least it is drawn at, as a share of its distance: about a pixel and a half. */
@@ -31,18 +37,24 @@ const POP = { grow: 0.45, time: 0.5 } as const;
 const NEXT = [0.04, 1.7, 1.4] as const;
 const PULSE = [0.02, 0.28, 1.5] as const;
 const WAITING = [0.1, 0.42, 0.85] as const;
+/** A boost and its pulses: a deep gold, as a pale one is lost in the haze. */
+const GOLD = [2.1, 0.95, 0.06] as const;
+const GOLD_PULSE = [1.3, 0.22, 0.01] as const;
 
 export class CourseView {
   readonly object = new THREE.Group();
   private readonly bands: THREE.Mesh;
   private readonly halos: THREE.Mesh;
-  /** Per ring: its middle and radius (xyz, w); and its heading, how bright it is and how solid (x, y, z). */
+  /** Per ring: its middle and radius (xyz, w); and its heading, how bright it is, how solid, and whether it is a boost (x, y, z, w). */
   private readonly places: THREE.InstancedBufferAttribute;
   private readonly states: THREE.InstancedBufferAttribute;
   private readonly clock = uniform(0);
   /** How bright each ring is drawn now, and when it was first drawn taken, on this view's clock, or -1. */
   private readonly looks: Float32Array;
   private readonly takenAt: Float32Array;
+  private readonly spot = new THREE.Vector3();
+  private readonly hazards: HazardView;
+  private readonly winds: WindView;
   private run: CourseRun | null = null;
   private taken = 0;
   private time = 0;
@@ -51,18 +63,19 @@ export class CourseView {
 
   constructor(scene: THREE.Scene, courses: readonly Course[]) {
     this.object.name = "course rings";
-    const count = Math.max(...courses.map((course) => course.gates.length));
+    const count = Math.max(...courses.map((course) => course.gates.length + (course.boosts?.length ?? 0)));
     this.looks = new Float32Array(count);
     this.takenAt = new Float32Array(count);
     this.places = new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4);
-    this.states = new THREE.InstancedBufferAttribute(new Float32Array(count * 3), 3);
+    this.states = new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4);
     this.places.setUsage(THREE.DynamicDrawUsage);
     this.states.setUsage(THREE.DynamicDrawUsage);
 
     const place = attribute("place", "vec4");
-    const state = attribute("state", "vec3");
+    const state = attribute("state", "vec4");
     const look = varying(state.y);
     const solid = varying(state.z);
+    const gold = varying(state.w);
     /** From a ring's own frame (+X right, +Y up, -Z the way it is flown) to the world. */
     const turned = (at: THREE.Node<"vec3">) => {
       const c = cos(state.x);
@@ -88,7 +101,8 @@ export class CourseView {
     // Three pulses run round it, only on the next ring.
     const round = uv().x.mul(3).sub(this.clock.mul(0.55)).fract();
     const pulse = smoothstep(0.5, 0.82, round).mul(smoothstep(0.82, 1, round).oneMinus()).mul(smoothstep(0.7, 1, look));
-    band.colorNode = mix(mix(vec3(...WAITING), vec3(...NEXT), smoothstep(LOOKS[1], 1, look)), vec3(...PULSE), pulse);
+    const light = mix(mix(vec3(...WAITING), vec3(...NEXT), smoothstep(LOOKS[1], 1, look)), vec3(...GOLD), gold);
+    band.colorNode = mix(light, mix(vec3(...PULSE), vec3(...GOLD_PULSE), gold), pulse);
     band.opacityNode = solid;
     this.bands = new THREE.Mesh(instanced(new THREE.TorusGeometry(1, 1, 8, 72)), band);
     this.bands.name = "course rings: band";
@@ -100,7 +114,7 @@ export class CourseView {
     const glow = exp(out.sub(1).abs().mul(-11)).mul(smoothstep(1.1, 1 + HALO, out).oneMinus());
     const ripple = sin(out.mul(16).add(this.clock.mul(3.2))).mul(0.5).add(0.5);
     const film = smoothstep(0.96, 1, out).oneMinus().mul(ripple.mul(0.05).add(0.05)).mul(smoothstep(0.7, 1, look));
-    halo.colorNode = mix(vec3(...WAITING), vec3(...NEXT), smoothstep(LOOKS[1], 1, look));
+    halo.colorNode = light;
     halo.opacityNode = glow.mul(0.55).mul(look).add(film).mul(solid).min(1);
     this.halos = new THREE.Mesh(instanced(new THREE.PlaneGeometry(2 * (1 + HALO), 2 * (1 + HALO))), halo);
     this.halos.name = "course rings: halo";
@@ -115,17 +129,24 @@ export class CourseView {
       this.object.add(mesh);
     }
     scene.add(this.object);
+    this.hazards = new HazardView(scene, courses);
+    this.winds = new WindView(scene, courses);
   }
 
-  /** Draws the rings of `run` as they are at `time` (s, a clock that only runs while the sim does), or none of them with null. */
-  update(run: CourseRun | null, time: number): void {
+  /**
+   * Draws what `run` has in the air as it is at `time` (s, a clock that only runs while the sim does), or nothing with
+   * null. All that moves, and the winds, are drawn as they are at `clock` on the run's own clock, the same on every run.
+   */
+  update(run: CourseRun | null, time: number, clock = 0): void {
+    this.hazards.update(run?.course ?? null, clock);
+    this.winds.update(run?.course ?? null, clock);
     if (!run) {
       this.run = null;
       this.object.visible = !this.warm;
       return;
     }
     this.object.visible = true;
-    const { gates } = run.course;
+    const { gates, boosts } = run.course;
     // A run just begun, or begun again, is drawn as it stands: nothing brightens or opens out.
     const fresh = run !== this.run || run.taken < this.taken;
     const ease = fresh ? 1 : 1 - Math.exp(-BRIGHTEN * (time - this.time));
@@ -136,38 +157,40 @@ export class CourseView {
     const places = this.places.array as Float32Array;
     const states = this.states.array as Float32Array;
     for (let i = 0; i < this.looks.length; i++) {
-      const gate = gates[i];
+      const boost = i - gates.length;
+      const gate = boost < 0 ? gates[i] : boosts?.[boost];
       if (fresh) {
         this.looks[i] = 0;
         this.takenAt[i] = -1;
       }
       if (!gate) {
         places[i * 4 + 3] = 0;
-        states[i * 3 + 2] = 0;
+        states[i * 4 + 2] = 0;
         continue;
       }
       let gone = 0;
-      if (i < run.taken) {
+      if (boost < 0 ? i < run.taken : run.boosted[boost]) {
         if (this.takenAt[i] < 0) this.takenAt[i] = time;
         gone = Math.min(1, (time - this.takenAt[i]) / POP.time);
       } else {
-        const wanted = LOOKS[Math.min(LOOKS.length - 1, i - run.taken)];
+        const wanted = boost < 0 ? LOOKS[Math.min(LOOKS.length - 1, i - run.taken)] : BOOST_LOOK;
         this.looks[i] += (wanted - this.looks[i]) * ease;
       }
       const look = this.looks[i];
-      places[i * 4] = gate.position[0];
-      places[i * 4 + 1] = gate.position[1];
-      places[i * 4 + 2] = gate.position[2];
+      placeAt(gate, clock, this.spot).toArray(places, i * 4);
       places[i * 4 + 3] = gone >= 1 ? 0 : gate.radius * (1 + POP.grow * gone);
-      states[i * 3] = gate.heading;
-      states[i * 3 + 1] = look;
-      states[i * 3 + 2] = gone >= 1 ? 0 : Math.min(1, 0.25 + look) * (1 - gone);
+      states[i * 4] = gate.heading;
+      states[i * 4 + 1] = look;
+      states[i * 4 + 2] = gone >= 1 ? 0 : Math.min(1, 0.25 + look) * (1 - gone);
+      states[i * 4 + 3] = boost < 0 ? 0 : 1;
     }
     this.places.needsUpdate = true;
     this.states.needsUpdate = true;
   }
 
   dispose(): void {
+    this.hazards.dispose();
+    this.winds.dispose();
     this.object.removeFromParent();
     for (const mesh of [this.bands, this.halos]) {
       mesh.geometry.dispose();

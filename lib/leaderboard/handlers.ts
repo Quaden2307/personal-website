@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { medalTimes } from "@/sim/flight/course";
+import { quickestTime } from "@/sim/flight/course";
 import { vehicles } from "@/sim/flight/profile";
 import type { Course } from "@/sim/core/types";
 import { COURSES } from "@/sim/worlds/zhangjiajie/courses";
@@ -12,9 +12,9 @@ const TOP = 20;
 const AROUND = 2;
 /** The largest body taken (bytes). */
 const BODY_MOST = 2048;
-/** The slowest run taken (ms), and the fastest as a share of the gold time. */
+/** The slowest run taken, and the fastest for each course in each vehicle: what nothing could beat (ms). */
 const SLOWEST = 600_000;
-const FASTEST = 0.7;
+const FASTEST = new Map(COURSES.map((course) => [course, new Map(Object.entries(vehicles).map(([id, profile]) => [id, quickestTime(course, profile) * 1000]))]));
 /**
  * How many posts are taken in a minute: from one pilot; from one address, which a school or a household may share; and
  * from everyone together, as one sender can have any number of addresses.
@@ -76,7 +76,7 @@ async function readBody(request: Request): Promise<string | null> {
 function timesProblem(course: Course, vehicle: string, timeMs: unknown, splitsMs: unknown): string | null {
   if (!Number.isInteger(timeMs)) return "timeMs must be a whole number";
   const time = timeMs as number;
-  if (time < medalTimes(course, vehicles[vehicle].boostSpeed).gold * FASTEST || time > SLOWEST) return "timeMs is not plausible";
+  if (time < (FASTEST.get(course)?.get(vehicle) ?? Infinity) || time > SLOWEST) return "timeMs is not plausible";
   if (!Array.isArray(splitsMs) || splitsMs.length !== course.gates.length) return "splitsMs must have one time for each gate";
   for (let i = 0; i < splitsMs.length; i++) {
     if (!Number.isInteger(splitsMs[i])) return "splitsMs must be whole numbers";
