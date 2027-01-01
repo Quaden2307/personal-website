@@ -1,4 +1,4 @@
-/* The levels to choose between, on the start card and in the pause menu (Levels.tsx). */
+/* The levels to choose between, on the start card and in the pause menu (Levels.tsx): a row each, picture beside words. */
 
 .levels {
   margin: 0 0 1.1rem;
@@ -12,7 +12,6 @@
 
 .list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
   gap: 0.6rem;
   margin: 0;
   padding: 0;
@@ -25,7 +24,6 @@
 
 .level {
   display: flex;
-  flex-direction: column;
   padding: 0;
   overflow: hidden;
   border: 1px solid rgba(232, 238, 242, 0.24);
@@ -41,9 +39,9 @@
 
 .still {
   display: block;
-  inline-size: 100%;
+  flex: none;
+  inline-size: 10.5rem;
   block-size: auto;
-  aspect-ratio: 16 / 9;
   object-fit: cover;
 }
 
@@ -79,20 +77,8 @@
   color: #f0c36a;
 }
 
-/* On a narrow card, and on a phone held sideways, a level is a row: picture beside words. */
 @media (max-width: 30rem), (max-height: 32rem) {
-  .list {
-    grid-template-columns: 1fr;
-  }
-
-  .level {
-    flex-direction: row;
-  }
-
   .still {
-    flex: none;
     inline-size: 7.5rem;
-    block-size: auto;
-    aspect-ratio: auto;
   }
 }

@@ -449,7 +449,7 @@ export class FlightSession implements Pilot {
   /** Seconds until rock may scrape and shake the controller again (BUMP_EVERY). */
   private bumpWait = 0;
   /** What the engine and the wind should sound like this frame, in the air and while the plane waits. */
-  private readonly flyingSound: SoundScene = { engine: 0, power: 0, airspeed: 0, breeze: 0 };
+  private readonly flyingSound: SoundScene = { engine: 0, power: 0, airspeed: 0, breeze: 0, rumble: 0 };
   private readonly waitingSound: Pick<SoundScene, "engine" | "power"> = { engine: 0, power: 0 };
 
   constructor(sim: Sim, host: HTMLElement) {
@@ -666,6 +666,7 @@ export class FlightSession implements Pilot {
     heard.power = run ? smooth(-RUN_WAIT, 0, run.time) : clamp(POWER_CRUISE + POWER_THROTTLE * this.input.throttle, 0, 1);
     heard.airspeed = crashed ? 0 : run ? this.runMoment.speed : speed;
     heard.breeze = this.sim.world.breeze ?? 0;
+    heard.rumble = this.courseRun && !crashed ? this.courseRun.rumble(s) : 0;
     this.sound.setScene(heard);
   }
 

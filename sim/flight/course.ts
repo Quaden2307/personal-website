@@ -10,7 +10,7 @@
  *
  * Only arithmetic: session.ts steps it with the flight, courseView.ts draws it, and the page shows its readout.
  */
-import type { CourseGate, CourseHazard, CourseMotion, CourseWind, RingCourse, Vec3Like, Vec3Tuple } from "../core/types";
+import type { CourseEruption, CourseGate, CourseHazard, CourseMotion, CourseWind, RingCourse, Vec3Like, Vec3Tuple } from "../core/types";
 import type { RunStore } from "./envelopeRun";
 import type { AirMotion } from "./model";
 
@@ -26,6 +26,15 @@ export const COURSE = {
   penalty: 3,
   /** How much of a wind's half-width, from each side inward, it takes to come up to its full strength. */
   windEdge: 0.4,
+  /**
+   * How long an eruption's column takes to go up, and to fall at the end of its time (s). All the while it stands it
+   * sinks, down to `low` of its height as it falls, and its glow goes down to `dark`, a vent's at rest: by either a
+   * pilot sees how long it will still stand. Its top is torn: drawn up to anywhere in the last `tear` metres of its
+   * height, and felt up to where those begin, so that what is felt is always seen.
+   */
+  eruption: { rise: 0.35, fall: 0.5, low: 0.4, dark: 0.08, tear: 2.5 },
+  /** How far off an eruption is heard (m). */
+  heard: 650,
   /** The share of the quickest a course could be flown that is let pass all the same (`quickestTime`), for what steps and rounding may give. */
   margin: 0.98,
 } as const;
@@ -184,6 +193,89 @@ export function placeAt<T extends Vec3Like>(thing: { readonly position: Vec3Tupl
   return out;
 }
 
+/** How an eruption stands at a moment. */
+export interface Eruption {
+  stage: "quiet" | "warning" | "standing";
+  /** How much of its height the column stands at, 0 to 1. */
+  high: number;
+  /** How brightly the vent glows, 0 to 1: it grows all the way from one eruption to the next, slowly and then fast, and goes down all the way through an eruption, so that how long there is left can be seen. */
+  glow: number;
+  /** Seconds until the next stage. */
+  left: number;
+}
+
+/** How an eruption stands at `time` on the course's clock (s). Writes into `out` and returns it. */
+export function eruptionAt({ cycle }: CourseEruption, time: number, out: Eruption): Eruption {
+  const { period, phase, warning, standing } = cycle;
+  const { rise, fall, low, dark } = COURSE.eruption;
+  const turn = time / period + phase;
+  const since = (turn - Math.floor(turn)) * period;
+  const warns = period - standing - warning;
+  const stands = period - standing;
+  out.high = 0;
+  if (since < warns) {
+    out.stage = "quiet";
+    out.left = warns - since;
+    out.glow = dark + ((0.35 - dark) * since) / warns;
+  } else if (since < stands) {
+    out.stage = "warning";
+    out.left = stands - since;
+    out.glow = 0.35 + (0.65 * (since - warns)) / warning;
+  } else {
+    out.stage = "standing";
+    out.left = period - since;
+    const yet = out.left / standing;
+    out.high = ease((since - stands) / rise) * ease(out.left / fall) * (low + (1 - low) * yet);
+    out.glow = dark + (1 - dark) * yet;
+  }
+  return out;
+}
+
+/** How far a place is from an eruption's column at `time` on the course's clock, upright and flat on top, as high as it stands then (0 inside it); or from its mouth, if none does. */
+function offColumn(hazard: CourseEruption, time: number, x: number, y: number, z: number): number {
+  const [footX, footY, footZ] = hazard.position;
+  const top = Math.max(footY, footY + hazard.height * eruptionAt(hazard, time, erupting).high - COURSE.eruption.tear);
+  return Math.hypot(Math.max(0, Math.hypot(x - footX, z - footZ) - hazard.radius), y - Math.min(Math.max(y, footY), top));
+}
+
+/**
+ * Whether a vehicle that goes in a straight line from one point to the other between two times on the course's clock
+ * comes nearer than `near` to an eruption's column. Only the part of the way counts on which the column stands, and at
+ * each moment of that the column as high as it is then.
+ */
+function strikes(hazard: CourseEruption, near: number, before: number, after: number, fromX: number, fromY: number, fromZ: number, toX: number, toY: number, toZ: number): boolean {
+  const { position, cycle } = hazard;
+  const wayX = toX - fromX;
+  const wayY = toY - fromY;
+  const wayZ = toZ - fromZ;
+  // It is never nearer than it is on the map: for nearly every vent at nearly every step that settles it.
+  const level = wayX * wayX + wayZ * wayZ;
+  const at = level > 0 ? Math.min(1, Math.max(0, ((position[0] - fromX) * wayX + (position[2] - fromZ) * wayZ) / level)) : 0;
+  if (Math.hypot(fromX + wayX * at - position[0], fromZ + wayZ * at - position[2]) >= hazard.radius + near) return false;
+  const long = after - before;
+  for (let turn = Math.floor(before / cycle.period + cycle.phase); turn <= Math.floor(after / cycle.period + cycle.phase); turn++) {
+    const ends = (turn + 1 - cycle.phase) * cycle.period;
+    const begins = Math.max(before, ends - cycle.standing);
+    const pieces = Math.ceil((Math.min(after, ends) - begins) * 120);
+    for (let i = 0; i < pieces; i++) {
+      // In so short a time the column's top goes as good as straight, so the two come together and then part: what is nearest lies between any two looks on the side of the nearer.
+      let low = begins + i / 120;
+      let high = Math.min(low + 1 / 120, after, ends);
+      for (let k = 0; k < 18; k++) {
+        const third = (high - low) / 3;
+        const early = (low + third - before) / long;
+        const late = (high - third - before) / long;
+        const offEarly = offColumn(hazard, low + third, fromX + wayX * early, fromY + wayY * early, fromZ + wayZ * early);
+        const offLate = offColumn(hazard, high - third, fromX + wayX * late, fromY + wayY * late, fromZ + wayZ * late);
+        if (Math.min(offEarly, offLate) < near) return true;
+        if (offEarly < offLate) high -= third;
+        else low += third;
+      }
+    }
+  }
+  return false;
+}
+
 /** How much of a boost is left `since` seconds after it was taken, 0 to 1. */
 function surgeAt(since: number): number {
   const { rise, hold, fade } = COURSE.boost;
@@ -215,6 +307,7 @@ function windAt(winds: readonly CourseWind[] | undefined, x: number, y: number, 
 /** Scratch, so that a step allocates nothing. */
 const spot = { x: 0, y: 0, z: 0 };
 const spotBefore = { x: 0, y: 0, z: 0 };
+const erupting: Eruption = { stage: "quiet", high: 0, glow: 0, left: 0 };
 
 export class CourseRun {
   readonly course: RingCourse;
@@ -376,6 +469,10 @@ export class CourseRun {
     const hazards = this.course.hazards;
     if (!hazards || this.state === "finished") return null;
     for (const hazard of hazards) {
+      if (hazard.kind === "eruption") {
+        if (strikes(hazard, this.reach, this.clockBefore, this.clock, fromX, fromY, fromZ, toX, toY, toZ)) return hazard;
+        continue;
+      }
       const was = placeAt(hazard, this.clockBefore, spotBefore);
       const now = placeAt(hazard, this.clock, spot);
       // The vehicle from the hazard: where it was, and how that changed.
@@ -390,6 +487,20 @@ export class CourseRun {
       if (Math.hypot(x + wayX * at, y + wayY * at, z + wayZ * at) < hazard.radius + this.reach) return hazard;
     }
     return null;
+  }
+
+  /** How loud the ground rumbles at a place now, 0 to 1: not at all by a vent at rest, more and more through its warning, all of it beside one that has just gone up, and less and less as that one dies down. */
+  rumble(at: Vec3Like): number {
+    let most = 0;
+    if (this.course.hazards && this.state === "running")
+      for (const hazard of this.course.hazards) {
+        if (hazard.kind !== "eruption") continue;
+        const { stage, glow } = eruptionAt(hazard, this.clock, erupting);
+        if (stage === "quiet") continue;
+        const near = Math.max(0, 1 - offColumn(hazard, this.clock, at.x, at.y, at.z) / COURSE.heard);
+        most = Math.max(most, near * near * glow * (stage === "warning" ? 0.6 : 1));
+      }
+    return most;
   }
 
   /**

@@ -1,14 +1,15 @@
 #!/usr/bin/env node
-// Bakes the canyon's scenery into public/sim/canyon/: scenery.bin (the land, square by square in a few levels of
+// Bakes a world's scenery, the canyon's or the volcano's, into public/sim/<world>/: scenery.bin (the land, square by square in a few levels of
 // detail, its plants and boulders, and a map of its heights) and collision.bin (distances to it). Both are gzipped;
-// sim/worlds/canyon/data.ts reads them. `node tools/worldgen/canyon/check.mjs` checks the collision data afterwards.
+// sim/worlds/canyon/data.ts reads them. check.mjs checks the collision data afterwards.
 //
-//   node tools/worldgen/canyon/build.mjs                 about two minutes on a laptop
-//   node tools/worldgen/canyon/build.mjs --draft         coarser, for quick looks
+//   node tools/worldgen/canyon/build.mjs                      half a minute to two minutes on a laptop
+//   node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tools/worldgen/canyon/build.mjs --world volcano
+//   node tools/worldgen/canyon/build.mjs --draft              coarser, for quick looks
 //
 // Options
 //   --seed <integer>   Seed for everything random (1)
-//   --out <folder>     Where to write (public/sim/canyon)
+//   --out <folder>     Where to write (public/sim/<world>)
 //
 // It needs nothing installed beyond the site itself: the mesh simplifier comes with three.js.
 import { mkdir, writeFile } from "node:fs/promises";
@@ -21,20 +22,25 @@ import { gzipSync } from "node:zlib";
 import { MAPS } from "./land.mjs";
 import { BLOCK, BYTE, GRID } from "./distance.mjs";
 import { packCollision, packScenery } from "./pack.mjs";
-import { createCanyon } from "./shape.mjs";
 
 const { values: args } = parseArgs({
   options: {
     seed: { type: "string", default: "1" },
     draft: { type: "boolean", default: false },
-    out: { type: "string", default: path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../public/sim/canyon") },
+    world: { type: "string", default: "canyon" },
+    out: { type: "string" },
   },
 });
+/** Where each world's shape is told. */
+const SHAPES = { canyon: "./shape.mjs", volcano: "../volcano/shape.mjs" };
+if (!SHAPES[args.world]) throw new Error(`No world "${args.world}": there are ${Object.keys(SHAPES).join(" and ")}.`);
+const shape = new URL(SHAPES[args.world], import.meta.url).href;
+const folder = args.out ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../public/sim", args.world);
 const seed = Number(args.seed) >>> 0;
 const started = performance.now();
 const say = (text) => console.log(`${((performance.now() - started) / 1000).toFixed(1).padStart(6)} s  ${text}`);
 
-const workers = Array.from({ length: Math.max(1, os.cpus().length - 2) }, () => new Worker(new URL("./worker.mjs", import.meta.url), { workerData: { seed } }));
+const workers = Array.from({ length: Math.max(1, os.cpus().length - 2) }, () => new Worker(new URL("./worker.mjs", import.meta.url), { workerData: { seed, shape } }));
 let next = 0;
 const ask = (worker, kind, job) =>
   new Promise((resolve, reject) => {
@@ -75,10 +81,12 @@ for (const [map, { count }] of MAPS.entries()) {
 await Promise.all(workers.map((worker) => ask(worker, "land", { heights })));
 say("heights");
 
+const world = (await import(shape)).createShape(seed);
+
 // --- The land: fine where it is flown over, coarser past the edge, coarse to the horizon -----------
 const coarse = args.draft ? 2 : 1;
 const ZONES = [
-  { size: 400, half: 2400, inner: 0, h: 4 * coarse, hy: 2.6 * coarse, errors: [0.9 * coarse, 2.4, 7], hang: [5, 9, 20], plants: true },
+  { size: 400, half: 2400, inner: 0, h: 4 * coarse, hy: 2.6 * coarse, errors: [0.9 * coarse, 2.4, 7], ...(coarse === 1 ? world.fine : {}), hang: [5, 9, 20], plants: true },
   { size: 800, half: 4800, inner: 2400, h: 11.1111, hy: 5.5, errors: [2.6, 9], hang: [18, 36], plants: false },
   { size: 2400, half: 12000, inner: 4800, h: 32, hy: 11, errors: [7], hang: [60], plants: false },
 ];
@@ -91,11 +99,15 @@ for (const [zone, { size, half, inner, ...rest }] of ZONES.entries())
     }
 const land = await all("square", squares);
 land.forEach((piece, i) => (piece.zone = squares[i].zone));
+// Squares that lie wholly under the water show nothing.
+for (const piece of land) if (piece.levels[0] && piece.levels[0].positions.every((v, i) => i % 3 !== 1 || v < -2)) piece.levels = [];
 const triangles = (level, zone) => land.reduce((sum, piece) => sum + (piece.zone === zone && piece.levels[level] ? piece.levels[level].indices.length / 3 : 0), 0);
 say(`${land.length} squares; triangles by level: near ${[0, 1, 2].map((l) => triangles(l, 0)).join(" / ")}, middle ${[0, 1].map((l) => triangles(l, 1)).join(" / ")}, far ${triangles(0, 2)}; before thinning ${land.reduce((s, p) => s + p.full, 0)}`);
 
 // --- What the flight feels -------------------------------------------------------------------------
 const near = land.filter((piece) => piece.zone < 2 && piece.levels[0]);
+// What is hard besides the land's own squares.
+near.push(...(world.hard?.() ?? []));
 const reach = BYTE.far + 4;
 const side = BLOCK * GRID.cells * GRID.step;
 const blocks = [];
@@ -126,9 +138,9 @@ const bricks = (await all("block", blocks)).flat();
 say(`${bricks.length} bricks, ${bricks.filter(([, b]) => b.length > 1).length} with the surface near`);
 await Promise.all(workers.map((worker) => worker.terminate()));
 
-await mkdir(args.out, { recursive: true });
-for (const [name, bytes] of [["scenery.bin", packScenery(seed, land, heights, createCanyon(seed).channels[0].points)], ["collision.bin", packCollision(bricks)]]) {
+await mkdir(folder, { recursive: true });
+for (const [name, bytes] of [["scenery.bin", packScenery(seed, land, heights, world.extra)], ["collision.bin", packCollision(bricks)]]) {
   const packed = gzipSync(bytes, { level: 9 });
-  await writeFile(path.join(args.out, name), packed);
+  await writeFile(path.join(folder, name), packed);
   say(`${name}: ${(packed.length / 1e6).toFixed(2)} MB (${(bytes.length / 1e6).toFixed(1)} MB unpacked)`);
 }

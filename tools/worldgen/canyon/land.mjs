@@ -1,12 +1,11 @@
 /** The land as a map of heights, without its arches, and how high the shade of it stands over each place. */
 import { clamp } from "../lib/noise.mjs";
-import { toLight } from "./mesh.mjs";
 
 /** Two maps: the land flown over, and the whole of it, coarser. `half` metres to each side of the middle. */
 export const MAPS = [{ half: 4800, count: 1024 }, { half: 12288, count: 512 }];
 
-export function createLand(maps) {
-  const shades = maps.map(({ half, count, heights }) => shadeOf(heights, half, count));
+export function createLand(maps, toLight) {
+  const shades = maps.map(({ half, count, heights }) => shadeOf(heights, half, count, toLight));
   const read = (lists) => (x, z) => {
     const m = Math.max(Math.abs(x), Math.abs(z)) < maps[0].half - 12 ? 0 : 1;
     const { half, count } = maps[m];
@@ -20,7 +19,7 @@ export function createLand(maps) {
 }
 
 /** Walks each place's line toward the light: the highest that what stands on it, less the light's own rise, comes to. */
-function shadeOf(heights, half, count) {
+function shadeOf(heights, half, count, toLight) {
   const cell = (2 * half) / count;
   const shade = new Float32Array(heights.length).fill(-100);
   const level = Math.hypot(toLight[0], toLight[2]);

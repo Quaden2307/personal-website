@@ -1,10 +1,10 @@
 import { parentPort, workerData } from "node:worker_threads";
-import { createCanyon } from "./shape.mjs";
 import { light, meshSquare, scatter, skirt, thin } from "./mesh.mjs";
 import { createLand, MAPS } from "./land.mjs";
 import { bakeBlock } from "./distance.mjs";
 
-const canyon = createCanyon(workerData.seed);
+// The world's shape: see build.mjs.
+const canyon = (await import(workerData.shape)).createShape(workerData.seed);
 let land;
 const jobs = {
   rows({ map, from, to }) {
@@ -14,7 +14,7 @@ const jobs = {
     return out;
   },
   land({ heights }) {
-    land = createLand(MAPS.map((map, m) => ({ ...map, heights: heights[m] })));
+    land = createLand(MAPS.map((map, m) => ({ ...map, heights: heights[m] })), canyon.toLight);
   },
   async square({ square, h, hy, errors, hang, plants, key }) {
     const full = meshSquare(canyon, square, h, hy);

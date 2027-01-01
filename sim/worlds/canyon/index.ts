@@ -3,11 +3,9 @@ import { createFog, type Fog } from "../../atmosphere/fog";
 import { createNoise3Volume } from "../../atmosphere/noise";
 import { createNoiseVolume } from "../../atmosphere/noiseVolume";
 import { createAtmospherePipeline } from "../../atmosphere/pipeline";
-import { lightDirection } from "../../atmosphere/settings";
 import { createSky } from "../../atmosphere/sky";
-import { sunShadowFilter } from "../../atmosphere/sunShadow";
-import { LeanShadowNode } from "../../core/shadows";
 import type { CollisionField, QualityTier, SimContext, WorldFactory } from "../../core/types";
+import { DETAIL, Sunlight, load } from "../baked";
 import { createCollisionField } from "./collision";
 import { COURSES } from "./courses";
 import { readDistances, readScenery, type Scenery } from "./data";
@@ -19,9 +17,6 @@ import { createRiver } from "./river";
 
 /** Nothing stands higher than this, metres. */
 const CEILING = 900;
-/** Half the width of the ground round the camera that takes its shadows from the shadow map, metres; past it the land's own shade does (see shadeByLand). */
-const SHADOW_REACH = 720;
-const SHADOW_MAP: Record<QualityTier, number> = { low: 0, medium: 2048, high: 4096, ultra: 4096 };
 /** Steps along each ray through the dust, and the share of the frame's width it is traced at: it is thin and even, so few will do. */
 const DUST: Record<QualityTier, { steps: number; scale: number; light: number }> = {
   low: { steps: 8, scale: 0.34, light: 1 },
@@ -29,17 +24,6 @@ const DUST: Record<QualityTier, { steps: number; scale: number; light: number }>
   high: { steps: 16, scale: 0.5, light: 1 },
   ultra: { steps: 32, scale: 0.6, light: 2 },
 };
-/** How much further off than usual the land keeps its detail. */
-const DETAIL: Record<QualityTier, number> = { low: 0.6, medium: 0.8, high: 1, ultra: 1.5 };
-
-/** Fetches one of the baked files and unpacks it: a server may have unpacked it on the way, so only if it still starts as gzip does. */
-async function load(url: string): Promise<Uint8Array> {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Could not load ${url} (${response.status}).`);
-  const packed = new Uint8Array(await response.arrayBuffer());
-  if (packed[0] !== 0x1f || packed[1] !== 0x8b) return packed;
-  return new Uint8Array(await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
-}
 
 /**
  * The canyon: a river gorge through a desert plateau, late in the day. The land is baked by tools/worldgen/canyon into
@@ -51,16 +35,9 @@ const createWorld: WorldFactory = () => {
   let river: ReturnType<typeof createRiver> | null = null;
   let plants: Plants | null = null;
   let fog: Fog | null = null;
-  let sun: THREE.DirectionalLight | null = null;
+  let sun: Sunlight | null = null;
   let collision: CollisionField | undefined;
-  const toLight = new THREE.Vector3(...lightDirection(atmosphere));
-  const forward = new THREE.Vector3();
-  const focus = new THREE.Vector3();
-  const across = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), toLight).normalize();
-  const up = new THREE.Vector3().crossVectors(toLight, across);
-  let texel = 0;
   const owned: { dispose(): void }[] = [];
-  const added: THREE.Object3D[] = [];
 
   return {
     id: "canyon",
@@ -100,36 +77,19 @@ const createWorld: WorldFactory = () => {
 
       const sky = createSky(atmosphere);
       scene.backgroundNode = sky.background();
-      sun = new THREE.DirectionalLight(new THREE.Color().setRGB(...atmosphere.sun.color), atmosphere.sun.intensity);
-      const size = SHADOW_MAP[ctx.quality];
-      if (size > 0) {
-        renderer.shadowMap.enabled = true;
-        sun.castShadow = true;
-        sun.shadow.mapSize.set(size, size);
-        texel = (2 * SHADOW_REACH) / size;
-        Object.assign(sun.shadow.camera, { left: -SHADOW_REACH, right: SHADOW_REACH, top: SHADOW_REACH, bottom: -SHADOW_REACH, near: 50, far: 4200 });
-        sun.shadow.camera.updateProjectionMatrix();
-        sun.shadow.bias = -0.0006;
-        sun.shadow.normalBias = 1.5;
-        // three takes a light's own shadow filter and shadow node where they are given (not in its typings).
-        const own = sun.shadow as THREE.LightShadow & { filterNode?: typeof sunShadowFilter; shadowNode?: THREE.ShadowNode };
-        own.filterNode = sunShadowFilter;
-        own.shadowNode = new LeanShadowNode(sun, sun.shadow);
-      }
-      const ambient = new THREE.HemisphereLight(new THREE.Color().setRGB(...atmosphere.sky.ambient), new THREE.Color().setRGB(...atmosphere.sky.bounce), atmosphere.sky.ambientIntensity);
-      scene.add(sun, sun.target, ambient);
-      added.push(sun, sun.target, ambient);
+      sun = new Sunlight(ctx, atmosphere, 320);
+      const { toLight, shadows } = sun;
 
       const volume = await createNoise3Volume();
       const painted = paintBeds(ctx.rng("canyon/beds"));
       const shade = createShade(scenery.maps[0], toLight);
       const rock = createLandMaterial({ volume, ...painted }, shade, toLight);
       owned.push(volume, painted.beds, painted.fine, shade.texture, rock);
-      land = new Land(scenery, rock, size > 0, DETAIL[ctx.quality]);
+      land = new Land(scenery, rock, shadows, DETAIL[ctx.quality]);
       scene.add(land.group);
       river = createRiver(scenery.river, volume, painted.beds, shade, sky, toLight);
       scene.add(river.mesh);
-      plants = new Plants(scenery, shade, size > 0, DETAIL[ctx.quality]);
+      plants = new Plants(scenery, shade, shadows, DETAIL[ctx.quality]);
       scene.add(plants.group);
       ctx.reportProgress(0.8, "Raising the dust");
 
@@ -154,27 +114,13 @@ const createWorld: WorldFactory = () => {
       land?.update(camera);
       river?.update(time);
       plants?.update(camera);
-      if (!sun?.castShadow) return;
-      // The shadows follow the camera, a little ahead of it, in whole texels of the map, so that their edges keep still.
-      camera.getWorldDirection(forward);
-      forward.y = 0;
-      if (forward.lengthSq() > 1e-6) forward.normalize();
-      focus.copy(camera.position).addScaledVector(forward, SHADOW_REACH * 0.4);
-      focus.y = Math.min(focus.y, 320);
-      const a = Math.round(focus.dot(across) / texel) * texel;
-      const b = Math.round(focus.dot(up) / texel) * texel;
-      const c = focus.dot(toLight);
-      focus.copy(across).multiplyScalar(a).addScaledVector(up, b).addScaledVector(toLight, c);
-      sun.target.position.copy(focus);
-      sun.position.copy(focus).addScaledVector(toLight, 2100);
-      sun.target.updateMatrixWorld();
+      sun?.follow(camera);
     },
 
     debugInfo: () => ({ ...(land?.info() ?? {}), ...(plants?.info() ?? {}), collision: collision ? "on" : "off" }),
 
     dispose() {
-      for (const object of added) object.removeFromParent();
-      added.length = 0;
+      sun?.dispose();
       land?.dispose();
       land = null;
       river?.dispose();

@@ -1,5 +1,5 @@
 /**
- * Reads the files the canyon is baked into (tools/worldgen/canyon, whose pack.mjs writes them): a line of JSON that
+ * Reads the files the canyon and the volcano are baked into (tools/worldgen/canyon, whose pack.mjs writes them): a line of JSON that
  * says what is where, then lists of numbers, each kept as its change from what those before it make likely. Only arithmetic, so that
  * the checks read the same files the same way without a browser.
  */
@@ -51,13 +51,17 @@ export interface Scenery {
   maps: HeightMap[];
   /** The middle of the river, x and z, from the south to the north. */
   river: [number, number][];
+  /** The volcano's lava: the lake, and the middles of its streams (x, z, height) with half the width of each. */
+  lava?: { lake: { x: number; z: number; y: number; reach: number }; lines: { half: number; points: [number, number, number][] }[] };
+  /** The volcano's basalt columns: how many, their radius, and where their list starts (see readColumns). */
+  columns?: { count: number; radius: number; at: number };
   bytes: Uint8Array;
 }
 
 /** Splits a file into its line of JSON and the numbers after it. */
 function split<T>(file: Uint8Array): { head: T; bytes: Uint8Array } {
   const end = file.indexOf(10);
-  if (end < 0) throw new Error("The canyon's data does not begin as it should. Re-run tools/worldgen/canyon/build.mjs.");
+  if (end < 0) throw new Error("The world's data does not begin as it should. Re-run tools/worldgen/canyon/build.mjs.");
   return { head: JSON.parse(new TextDecoder().decode(file.subarray(0, end))) as T, bytes: file.subarray(end + 1) };
 }
 
@@ -77,12 +81,9 @@ function changes(bytes: Uint8Array, at: number, items: number, width: number, st
 }
 
 export function readScenery(file: Uint8Array): Scenery {
-  const { head, bytes } = split<{ level: number; coarse: Scenery["coarse"]; squares: SquareData[]; maps: { half: number; count: number; at: number }[]; river: [number, number][] }>(file);
+  const { head, bytes } = split<Omit<Scenery, "maps" | "bytes"> & { maps: { half: number; count: number; at: number }[] }>(file);
   return {
-    level: head.level,
-    coarse: head.coarse,
-    squares: head.squares,
-    river: head.river,
+    ...head,
     bytes,
     maps: head.maps.map(({ half, count, at }) => ({ half, count, heights: Float32Array.from(changes(bytes, at, count * count, 1), (h) => h / 10) })),
   };
@@ -175,6 +176,11 @@ export function readThings({ bytes, level }: Scenery, square: SquareData): Float
     out[i + 3] = packed[i + 3] / 100;
   }
   return out;
+}
+
+/** The volcano's basalt columns: x, z and top of each, metres. */
+export function readColumns({ bytes, columns }: Scenery): Float32Array {
+  return columns ? Float32Array.from(changes(bytes, columns.at, columns.count, 3), (v, i) => v / (i % 3 === 2 ? 20 : 10)) : new Float32Array(0);
 }
 
 /** The distances to the rock, as tools/worldgen/canyon/distance.mjs lays them out. */

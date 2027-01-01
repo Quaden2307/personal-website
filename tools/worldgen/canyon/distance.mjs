@@ -88,6 +88,8 @@ export function bakeBlock(canyon, bx, bz, triangles, things) {
         }
     }
   }
+  // What is hard, where that is more than the rock drawn square by square (lava, say).
+  const solid = canyon.solid ?? canyon.at;
   for (let k = 0; k < n; k++)
     for (let i = 0; i < n; i++) {
       const c = canyon.column(ox + i * half, oz + k * half);
@@ -95,7 +97,7 @@ export function bakeBlock(canyon, bx, bz, triangles, things) {
         const even = !((i | j | k) & 1);
         if (d[m] === 1e6 && !even) continue;
         const value = d[m] === 1e6 ? FAR + SAFE : Math.sqrt(d[m]);
-        d[m] = (canyon.at(c, oy + j * half) < 0 ? -value : value) - SAFE;
+        d[m] = (solid(c, oy + j * half) < 0 ? -value : value) - SAFE;
       }
     }
   // The samples kept, lowered where a straight line between them would pass above the truth.

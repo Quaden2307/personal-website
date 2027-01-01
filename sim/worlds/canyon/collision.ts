@@ -7,10 +7,10 @@ export const WATER = 6;
 const RISE = 3;
 
 /**
- * The canyon as the flight feels it: distances to the rock, its trees and its boulders, baked on a grid from the
+ * The canyon (or the volcano, with its sea at `water`) as the flight feels it: distances to the rock, its trees and its boulders, baked on a grid from the
  * surface as it is drawn (tools/worldgen/canyon/distance.mjs), read in straight lines between the samples.
  */
-export function createCollisionField(data: DistanceData): CollisionField {
+export function createCollisionField(data: DistanceData, water = WATER): CollisionField {
   const { step, cells, across, up, bricks, samples, low, unit } = data;
   const side = cells + 1;
   const size = side ** 3;
@@ -46,8 +46,8 @@ export function createCollisionField(data: DistanceData): CollisionField {
     return low + (near + (plane(at + side * side) - near) * fz) * unit;
   };
 
-  // The river is as hard as the rock.
-  const distance = (x: number, y: number, z: number) => Math.min(toRock(x, y, z), y - WATER);
+  // The water is as hard as the rock.
+  const distance = (x: number, y: number, z: number) => Math.min(toRock(x, y, z), y - water);
 
   return {
     distance,
@@ -67,9 +67,9 @@ export function createCollisionField(data: DistanceData): CollisionField {
     groundHeight(x, z) {
       const top = data.y + height * step;
       let before = 0;
-      for (let y = WATER; y < top; y += RISE) {
+      for (let y = water; y < top; y += RISE) {
         const free = distance(x, y, z);
-        if (free > 0) return y === WATER ? y : y - (RISE * free) / (free - before);
+        if (free > 0) return y === water ? y : y - (RISE * free) / (free - before);
         before = free;
       }
       return top;

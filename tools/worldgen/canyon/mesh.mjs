@@ -1,21 +1,19 @@
 /**
- * Turns the canyon's shape (shape.mjs) into what is drawn: a square of land at a time, each meshed from samples of the
- * shape, thinned to a few levels of detail, and given the light of its place (how much open sky each point sees, and
- * how much sunlight comes back to it off the walls across from it).
+ * Turns a world's shape (shape.mjs here, or the volcano's) into what is drawn: a square of land at a time, each meshed
+ * from samples of the shape, thinned to a few levels of detail, and given the light of its place (how much open sky each
+ * point sees, and how much light comes to it off the walls across from it, or off what glows).
  */
 import { MeshoptSimplifier } from "three/examples/jsm/libs/meshopt_simplifier.module.js";
 import { rngFor } from "../lib/rng.mjs";
 import { orientOutward, surfaceNets } from "../lib/mesher.mjs";
 import { clamp, smoothstep } from "../lib/noise.mjs";
-import { bedLift, WATER } from "./shape.mjs";
 
-/** Toward the light on the rock, as sim/worlds/canyon/look.ts has it: degrees clockwise from north, and up. */
-export const LIGHT = { azimuth: -72, elevation: 33 };
-export const toLight = (() => {
-  const a = (LIGHT.azimuth * Math.PI) / 180;
-  const e = (LIGHT.elevation * Math.PI) / 180;
+/** Toward a light: degrees clockwise from north, and up. */
+export function toward({ azimuth, elevation }) {
+  const a = (azimuth * Math.PI) / 180;
+  const e = (elevation * Math.PI) / 180;
   return [Math.sin(a) * Math.cos(e), Math.sin(e), -Math.cos(a) * Math.cos(e)];
-})();
+}
 
 /** Nothing is drawn below this, nor is there any rock above the top, metres. */
 const LOW = -14;
@@ -152,8 +150,9 @@ export function skirt(mesh, depth) {
 const AROUND = 16;
 const OUT = [5, 12, 24, 42, 68, 105, 155, 225, 320, 450, 640, 900];
 
-/** The light of each point: open sky, sunlight back off the walls, how hollow the place is, and how far it is from level. Bytes. */
+/** The light of each point: open sky, sunlight back off the walls (or, where a world glows by itself, the light of that), how hollow the place is, and how far it is from level. Bytes. */
 export function light(canyon, mesh, land) {
+  const { toLight } = canyon;
   const count = mesh.positions.length / 3;
   const masks = new Uint8Array(count * 4);
   for (let v = 0; v < count; v++) {
@@ -195,14 +194,14 @@ export function light(canyon, mesh, land) {
     const c = canyon.column(x + nx * 5, z + nz * 5);
     const open = canyon.at(c, y + ny * 5);
     masks[v * 4] = Math.round(255 * clamp(most > 0 ? sky / most : 1, 0, 1));
-    masks[v * 4 + 1] = Math.round(255 * clamp(bounce / 5, 0, 1));
+    masks[v * 4 + 1] = Math.round(255 * clamp(canyon.glow ? canyon.glow([x, y, z], [nx, ny, nz], land) : bounce / 5, 0, 1));
     masks[v * 4 + 2] = Math.round(255 * clamp(0.5 + (open - 5) / 16, 0, 1));
     masks[v * 4 + 3] = 255;
   }
   return masks;
 }
 
-/** What grows and lies on a square of land: a list of x, y, z, size, kind (0 juniper, 1 sage, 2 bush by the water, 3 boulder). */
+/** What grows and lies on a square of land: a list of x, y, z, size, kind (numbered as THINGS in sim/worlds/canyon/data.ts). */
 export function scatter(canyon, mesh, seed, key) {
   const random = rngFor(seed, `canyon/plants/${key}`);
   const out = [];
@@ -216,24 +215,15 @@ export function scatter(canyon, mesh, seed, key) {
     const level = cy / (twice || 1);
     if (level < 0.62) continue;
     const mx = (p[a] + p[b] + p[c]) / 3, my = (p[a + 1] + p[b + 1] + p[c + 1]) / 3, mz = (p[a + 2] + p[b + 2] + p[c + 2]) / 3;
-    const bed = my - bedLift(mx, mz);
-    if (my < WATER + 0.8) continue;
-    // So many to a hectare, by the bed it stands on, and in stands with open ground between.
-    const stand = smoothstep(-0.25, 0.5, canyon.patch(mx, mz));
-    const rim = bed > 430 && level > 0.85;
-    const bench = bed > 128 && bed < 182;
-    const wants = [
-      rim ? 4 + 62 * stand : bench ? 1 + 5 * stand : bed > 286 ? 9 : 2,
-      rim ? 40 : bench ? 110 + 130 * stand : 40,
-      my < WATER + 9 ? 150 * stand + 20 : 0,
-      level < 0.9 && !rim ? 46 : bench ? 12 : 1.5,
-    ];
+    // So many of each kind to a hectare.
+    const wants = canyon.grows(mx, my, mz, level);
+    if (!wants) continue;
     for (let kind = 0; kind < 4; kind++) {
       let count = (wants[kind] * twice * 0.5) / 10000;
       for (count += random(); count >= 1; count--) {
         let r = random(), s = random();
         if (r + s > 1) [r, s] = [1 - r, 1 - s];
-        const size = [2.1 + 2.3 * random(), 0.7 + 0.7 * random(), 1.5 + 2.2 * random(), 0.7 + 3.4 * random() ** 3][kind];
+        const size = canyon.sizes(random)[kind];
         out.push(p[a] + ux * r + vx * s, p[a + 1] + uy * r + vy * s, p[a + 2] + uz * r + vz * s, size, kind);
       }
     }

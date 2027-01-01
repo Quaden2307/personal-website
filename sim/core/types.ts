@@ -257,8 +257,21 @@ export interface CourseCondor extends HazardBase {
   readonly motion: CourseMotion & { readonly along: number };
 }
 
-/** Something in the air that ends the attempt as rock does, felt as a ball of `radius` metres: as big as it is drawn. */
-export type CourseHazard = CourseLantern | CourseKite | CourseCondor;
+/**
+ * A vent in the ground that erupts on the course's clock, round and round: quiet, then a warning, its glow growing all
+ * the while, then a column of lava `height` metres tall over its mouth (`position`), which is what ends the attempt
+ * (`eruptionAt` in sim/flight/course.ts). Before and after that there is nothing over it to touch.
+ */
+export interface CourseEruption extends HazardBase {
+  readonly kind: "eruption";
+  readonly motion?: undefined;
+  readonly height: number;
+  /** How long once round takes, the warning and the time it stands in it (s), and the share of the way round it is at as the clock starts (0 to 1, from the end of an eruption). */
+  readonly cycle: { readonly period: number; readonly phase: number; readonly warning: number; readonly standing: number };
+}
+
+/** Something in the air that ends the attempt as rock does, felt as a ball of `radius` metres (an eruption as an upright one drawn out): as big as it is drawn. */
+export type CourseHazard = CourseLantern | CourseKite | CourseCondor | CourseEruption;
 
 /** A course of rings taken in order against the clock, which starts at the first and stops at the last. */
 export interface RingCourse extends CourseBase {

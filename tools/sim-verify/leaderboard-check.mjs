@@ -166,6 +166,9 @@ await check("Every course has a board in every vehicle: the quickest runs flown 
     "river-run": [51.96, 88.38, 61.6],
     arches: [58.84, 96.69, 70.43],
     "rim-thermals": [73.2, 105.87, 78.35],
+    "black-coast": [66.2, 112.46, 77.36],
+    "fire-tube": [63.51, 107.17, 78.32],
+    "crater-rim": [66.02, 106.31, 75.33],
   };
   let taken = 0;
   let least = Infinity;
@@ -422,20 +425,22 @@ await check("Posts are limited for each pilot, for each address on Vercel and fo
   return `a minute: ${POSTS.pilot} for a pilot, ${POSTS.address} for an address on Vercel, ${POSTS.everyone} for everyone`;
 });
 
-await check("A run in the canyon goes up on the canyon's own board, and nowhere on Zhangjiajie's", async () => {
-  const site = server();
-  const [pilot, run] = [randomUUID(), LEVELS.find(({ id }) => id === "canyon").courses[0]];
-  const { status, body } = await site.post(runOf(pilot, "Ada", 70_000, { courseId: "canyon/river-run", splitsMs: splitsFor(70_000, run.gates.length) }));
-  assert.equal(status, 200, `a run on River Run was refused: ${body.error}`);
-  assert.equal(body.you.rank, 1);
-  const there = (await site.get({ course: "canyon/river-run", vehicle: "plane" })).body.rows;
-  assert.deepEqual(there.map(({ name, timeMs }) => [name, timeMs]), [["Ada", 70_000]]);
-  assert.equal((await site.get(board)).body.rows.length, 0, "it is on Valley Loop's board too");
-  return "first of one on River Run";
+await check("A run in a later level goes up on that course's own board, and nowhere on Zhangjiajie's", async () => {
+  for (const courseId of ["canyon/river-run", "volcano/black-coast"]) {
+    const site = server();
+    const run = COURSES.find(({ id }) => id === courseId);
+    const { status, body } = await site.post(runOf(randomUUID(), "Ada", 70_000, { courseId, splitsMs: splitsFor(70_000, run.gates.length) }));
+    assert.equal(status, 200, `a run on ${run.name} was refused: ${body.error}`);
+    assert.equal(body.you.rank, 1);
+    const there = (await site.get({ course: courseId, vehicle: "plane" })).body.rows;
+    assert.deepEqual(there.map(({ name, timeMs }) => [name, timeMs]), [["Ada", 70_000]]);
+    assert.equal((await site.get(board)).body.rows.length, 0, "it is on Valley Loop's board too");
+  }
+  return "first of one on River Run and on Black Coast";
 });
 
 await check("A level opens with its medals: one counts for each course in each vehicle, whatever the metal; other levels' medals, slow runs and spoiled ones count for nothing", () => {
-  const [first, canyon] = ["zhangjiajie", "canyon"].map((id) => LEVELS.find((level) => level.id === id));
+  const [first, canyon, volcano] = ["zhangjiajie", "canyon", "volcano"].map((id) => LEVELS.find((level) => level.id === id));
   assert.equal(new Set(COURSES.map(({ id }) => id)).size, COURSES.length, "two courses have one id");
   for (const level of LEVELS) {
     assert.ok(level.courses.every(({ id }) => id.startsWith(`${level.id}/`)), `a course of ${level.name} has another level's id`);
@@ -459,7 +464,11 @@ await check("A level opens with its medals: one counts for each course in each v
   assert.equal(more(), 1, "something unreadable counted");
   keep(b, "plane", medalTimes(b, vehicles.plane.boostSpeed).bronze);
   assert.equal(lockOf(canyon, look), null, "three medals do not open the canyon");
-  return "locked at 0, 1 and 2 medals, open at 3";
+  // The one medal in the canyon so far counts for the next level, and Zhangjiajie's three do not.
+  assert.deepEqual([lockOf(volcano, look)?.more, lockOf(volcano, look)?.from.id], [2, "canyon"]);
+  for (const vehicle of ["carpet", "dragon"]) keep(canyon.courses[0], vehicle, medalTimes(canyon.courses[0], vehicles[vehicle].boostSpeed).bronze);
+  assert.equal(lockOf(volcano, look), null, "three medals in the canyon do not open the volcano");
+  return "each locked at 0, 1 and 2 medals in the level before it, open at 3";
 });
 
 await check("The server's part asks for nothing but the site's own plain files: no three.js, no packages", () => {

@@ -3,10 +3,11 @@
  * lanterns, the paper kind let go at a festival, tall as a house, lit from inside by the flame at their mouth; and
  * swallow kites as big, painted as the walker's own is (sim/walk/kiteView.ts), each on a line to the ground with two
  * red streamers from its tail. Each fills the ball it is felt as: a lantern from rim to crown, a kite from wing tip
- * to wing tip. And condors, where a world has them, wheeling on the rising air (condor.ts).
+ * to wing tip. And condors, where a world has them, wheeling on the rising air (condor.ts), and vents that erupt
+ * (eruptionView.ts).
  *
  * Four draws on a course with hazards, however many there are: the lanterns, their glow, the kites, and every line
- * and streamer. In a world with condors one more. None on any other course.
+ * and streamer. In a world with condors one more, in one with eruptions four. None on any other course.
  */
 import * as THREE from "three/webgpu";
 import { attribute, cameraPosition, cross, float, frontFacing, mix, normalize, positionGeometry, sin, smoothstep, texture, uniform, uv, varying, vec3 } from "three/tsl";
@@ -14,6 +15,7 @@ import type { Course, CourseHazard, CourseKite } from "../core/types";
 import { PICTURE, SHEET, SILK_GLOW, createSheet, paintSwallow } from "../walk/kiteView";
 import { createCondors } from "./condor";
 import { placeAt } from "./course";
+import { createEruptions } from "./eruptionView";
 
 /** A lantern's outline from its mouth to its crown: how far out and how high, as shares of its radius. */
 const LANTERN = [[0.5, -0.86], [0.56, -0.81], [0.74, -0.45], [0.87, 0], [0.92, 0.28], [0.84, 0.53], [0.62, 0.76], [0.33, 0.9], [0, 0.95]] as const;
@@ -44,6 +46,7 @@ export class HazardView {
   private readonly ribbons: THREE.Mesh;
   /** Null in a world without any. */
   private readonly condors: THREE.InstancedMesh | null;
+  private readonly eruptions: ReturnType<typeof createEruptions> | null;
   /** Per glow: its middle and size. Per ribbon: where it begins and how wide it is, where it ends and how far it sags (or, below 0, ripples). */
   private readonly places: THREE.InstancedBufferAttribute;
   private readonly begins: THREE.InstancedBufferAttribute;
@@ -142,12 +145,15 @@ export class HazardView {
     this.ribbons = new THREE.Mesh(strip, ribbon);
     this.ribbons.name = "course hazards: lines and streamers";
 
-    this.condors = courses.some((course) => course.hazards?.some((hazard) => hazard.kind === "condor")) ? createCondors(most("condor")) : null;
+    const has = (kind: CourseHazard["kind"]) => courses.some((course) => course.hazards?.some((hazard) => hazard.kind === kind));
+    this.condors = has("condor") ? createCondors(most("condor")) : null;
+    this.eruptions = has("eruption") ? createEruptions(courses, this.clock) : null;
+    if (this.eruptions) this.object.add(this.eruptions.group);
 
     for (const mesh of this.meshes()) {
       // All over the valley.
       mesh.frustumCulled = false;
-      this.object.add(mesh);
+      if (!mesh.parent) this.object.add(mesh);
     }
     for (const mesh of this.condors ? [this.lanterns, this.kites, this.condors] : [this.lanterns, this.kites]) {
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -160,7 +166,7 @@ export class HazardView {
   }
 
   private meshes(): THREE.Mesh[] {
-    return [this.lanterns, this.glows, this.kites, this.ribbons, ...(this.condors ? [this.condors] : [])];
+    return [this.lanterns, this.glows, this.kites, this.ribbons, ...(this.condors ? [this.condors] : []), ...(this.eruptions?.meshes ?? [])];
   }
 
   private perInstance(count: number): THREE.InstancedBufferAttribute {
@@ -176,7 +182,12 @@ export class HazardView {
     let lantern = 0;
     let kite = 0;
     let condor = 0;
+    let eruption = 0;
     for (const hazard of hazards) {
+      if (hazard.kind === "eruption") {
+        this.eruptions?.set(eruption++, hazard, clock);
+        continue;
+      }
       placeAt(hazard, clock, this.spot);
       const { motion, heading, radius } = hazard;
       // It leans the way it is going.
@@ -204,6 +215,7 @@ export class HazardView {
       this.condors.count = condor;
       this.condors.instanceMatrix.needsUpdate = true;
     }
+    this.eruptions?.show(eruption);
     (this.glows.geometry as THREE.InstancedBufferGeometry).instanceCount = lantern;
     (this.ribbons.geometry as THREE.InstancedBufferGeometry).instanceCount = kite * RIBBONS;
     this.lanterns.instanceMatrix.needsUpdate = true;

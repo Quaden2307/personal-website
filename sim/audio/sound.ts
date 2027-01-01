@@ -70,6 +70,8 @@ export interface SoundScene {
   airspeed: number;
   /** How much of the breeze to hear, 0 to 1: all of it on foot; in the air none, or what the world gives (WorldModule.breeze). */
   breeze: number;
+  /** How much of the ground's rumble to hear, 0 to 1: a vent near the vehicle about to erupt, or erupting. */
+  rumble: number;
 }
 
 /** How loud everything is together, 0 to 1. Each sound's own level is set against this. */
@@ -122,6 +124,8 @@ const WIND_LEVEL = 0.14;
 const WIND_GROWTH = 1.3;
 /** The breeze on foot: how loud it is. */
 const BREEZE_LEVEL = 0.045;
+/** How loud an eruption right beside the vehicle is. */
+const RUMBLE_LEVEL = 0.5;
 
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 
@@ -682,6 +686,7 @@ class Steady {
   readonly windGain: GainNode;
   private readonly windBand: BiquadFilterNode;
   readonly breezeGain: GainNode;
+  readonly rumbleGain: GainNode;
   private readonly sources: AudioScheduledSourceNode[] = [];
 
   constructor(context: BaseAudioContext, out: AudioNode, noise: AudioBuffer) {
@@ -792,6 +797,39 @@ class Steady {
     breeze.start(now);
     gust.start(now);
     this.sources.push(breeze, gust);
+
+    // The ground's rumble: the noise played slow through two bands, one too low for a phone's speaker and one it can
+    // play, beating unevenly as rock breaking up does.
+    this.rumbleGain = context.createGain();
+    this.rumbleGain.gain.setValueAtTime(0, now);
+    this.rumbleGain.connect(out);
+    const quake = context.createBufferSource();
+    quake.buffer = noise;
+    quake.loop = true;
+    quake.playbackRate.setValueAtTime(0.5, now);
+    const beating = context.createGain();
+    beating.gain.setValueAtTime(0.7, now);
+    beating.connect(this.rumbleGain);
+    for (const [pitch, loud] of [[75, 2.2], [230, 0.8]] as const) {
+      const band = context.createBiquadFilter();
+      band.type = "bandpass";
+      band.frequency.setValueAtTime(pitch, now);
+      band.Q.setValueAtTime(0.7, now);
+      const gain = context.createGain();
+      gain.gain.setValueAtTime(loud, now);
+      quake.connect(band).connect(gain).connect(beating);
+    }
+    for (const [rate, deep] of [[7.3, 0.2], [11.9, 0.16]] as const) {
+      const beat = context.createOscillator();
+      beat.frequency.setValueAtTime(rate, now);
+      const depth = context.createGain();
+      depth.gain.setValueAtTime(deep, now);
+      beat.connect(depth).connect(beating.gain);
+      beat.start(now);
+      this.sources.push(beat);
+    }
+    quake.start(now);
+    this.sources.push(quake);
   }
 
   /** Sets the engine's pitch and brightness for `power` (0 idling, 1 full), easing there from `at` over `ease` seconds (a time constant). */
@@ -828,13 +866,14 @@ function softClip(): Float32Array<ArrayBuffer> {
   return curve;
 }
 
-/** The steady sounds' levels for a scene, before the master volume. */
-function levels(scene: Readonly<SoundScene>): { engine: number; wind: number; breeze: number } {
+/** The steady sounds' levels for a scene, before the master volume. A script may leave out the breeze and the rumble (renderSound): then there is none. */
+export function levels(scene: Readonly<Omit<SoundScene, "breeze" | "rumble"> & Partial<SoundScene>>): { engine: number; wind: number; breeze: number; rumble: number } {
   const wind = clamp(scene.airspeed / WIND_FULL, 0, 1.3);
   return {
     engine: clamp(scene.engine, 0, 1) * ENGINE_LEVEL * (1 + ENGINE_POWERED * clamp(scene.power, 0, 1)),
     wind: WIND_LEVEL * wind ** WIND_GROWTH,
-    breeze: BREEZE_LEVEL * clamp(scene.breeze, 0, 1),
+    breeze: BREEZE_LEVEL * clamp(scene.breeze ?? 0, 0, 1),
+    rumble: RUMBLE_LEVEL * clamp(scene.rumble ?? 0, 0, 1),
   };
 }
 
@@ -854,9 +893,9 @@ export class Sound {
   private hidden = false;
   private listening = false;
   /** What the steady sounds were last set to, and when (s, on the context's clock). */
-  private readonly last: SoundScene = { engine: 0, power: 0, airspeed: 0, breeze: 0 };
+  private readonly last: SoundScene = { engine: 0, power: 0, airspeed: 0, breeze: 0, rumble: 0 };
   private lastAt = -Infinity;
-  private readonly asked: SoundScene = { engine: 0, power: 0, airspeed: 0, breeze: 0 };
+  private readonly asked: SoundScene = { engine: 0, power: 0, airspeed: 0, breeze: 0, rumble: 0 };
   /** How many times each one-off sound has been heard, for checks. */
   private readonly played: Partial<Record<SoundName, number>> = {};
   private readonly onVisibility = () => {
@@ -1035,7 +1074,7 @@ export class Sound {
     const last = this.last;
     const moved = (a: number, b: number, size: number) => Math.abs(a - b) > CHANGE_LEAST * size;
     const changed =
-      moved(asked.engine, last.engine, 1) || moved(asked.power, last.power, 1) || moved(asked.airspeed, last.airspeed, WIND_FULL) || moved(asked.breeze, last.breeze, 1);
+      moved(asked.engine, last.engine, 1) || moved(asked.power, last.power, 1) || moved(asked.airspeed, last.airspeed, WIND_FULL) || moved(asked.breeze, last.breeze, 1) || moved(asked.rumble, last.rumble, 1);
     if (!changed && now - this.lastAt < CHANGE_EVERY) return;
     Object.assign(last, asked);
     this.lastAt = now;
@@ -1045,6 +1084,7 @@ export class Sound {
     steady.engineGain.gain.setTargetAtTime(level.engine * on, now, ease);
     steady.windGain.gain.setTargetAtTime(level.wind * on, now, ease);
     steady.breezeGain.gain.setTargetAtTime(level.breeze * on, now, ease);
+    steady.rumbleGain.gain.setTargetAtTime(level.rumble * on, now, ease);
     steady.setPower(clamp(asked.power, 0, 1), now, POWER_EASE);
     steady.setAirspeed(asked.airspeed, now, STEADY_EASE);
   }
@@ -1069,6 +1109,7 @@ export async function renderSound(what: SoundName | SoundScene, seconds: number,
     steady.engineGain.gain.setValueAtTime(level.engine, 0);
     steady.windGain.gain.setValueAtTime(level.wind, 0);
     steady.breezeGain.gain.setValueAtTime(level.breeze, 0);
+    steady.rumbleGain.gain.setValueAtTime(level.rumble, 0);
     steady.setPower(clamp(what.power, 0, 1), 0, 0.001);
     steady.setAirspeed(what.airspeed, 0, 0.001);
   }

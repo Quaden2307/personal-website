@@ -46,9 +46,10 @@ function writer() {
   return { push, changes, finish };
 }
 
-const round = (v) => Math.round(v * 10) / 10;
+export const round = (v) => Math.round(v * 10) / 10;
 
-export function packScenery(seed, land, heights, river) {
+/** `extra` adds what only one world has: it is handed the writer and gives what to say of it in the line of JSON. */
+export function packScenery(seed, land, heights, extra) {
   const out = writer();
   const squares = [];
   for (const { square, zone, levels, things } of land) {
@@ -85,7 +86,7 @@ export function packScenery(seed, land, heights, river) {
     if (entry.levels.length) squares.push(entry);
   }
   const maps = heights.map((list, m) => ({ ...MAPS[m], at: out.changes(Int32Array.from(list, (h) => Math.round(h * 10)), 1) }));
-  return out.finish({ seed, level: LEVEL, coarse: COARSE, squares, maps, river: river.map(([x, z]) => [round(x), round(z)]) });
+  return out.finish({ seed, level: LEVEL, coarse: COARSE, squares, maps, ...extra(out) });
 }
 
 /** Numbers to a point: its place (3), its normal (2), its light (3). */

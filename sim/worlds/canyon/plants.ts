@@ -15,7 +15,7 @@ const STRIDE = 24;
  * What is drawn of each kind, from how far to how far off (metres, over the whole quality): the shape, and how far off it
  * shrinks away to nothing. Where a kind is drawn twice, the plain shape takes over from the full one.
  */
-interface Kind {
+export interface Kind {
   thing: (typeof THINGS)[number];
   from: number;
   to: number;
@@ -25,8 +25,15 @@ interface Kind {
   casts: boolean;
 }
 
+/** One shape of several, which are used up. */
+export function merge(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const merged = mergeGeometries(parts);
+  for (const part of parts) part.dispose();
+  return merged;
+}
+
 /** A crown of several rough lumps, `detail` fine, on a short split trunk; a metre from foot to middle, so that an instance's size is about half its height. */
-function crown(lumps: readonly (readonly [number, number, number, number])[], detail: number, trunk: boolean, rough: number): THREE.BufferGeometry {
+export function crown(lumps: readonly (readonly [number, number, number, number])[], detail: number, trunk: boolean, rough: number): THREE.BufferGeometry {
   const parts = lumps.map(([x, y, z, r], n) => {
     const ball = mergeVertices(new THREE.IcosahedronGeometry(1, detail).deleteAttribute("uv").deleteAttribute("normal"));
     const at = ball.getAttribute("position");
@@ -44,9 +51,7 @@ function crown(lumps: readonly (readonly [number, number, number, number])[], de
     stem.translate(0, 0.35, 0);
     parts.push(mergeVertices(stem));
   }
-  const merged = mergeGeometries(parts);
-  for (const part of parts) part.dispose();
-  return merged;
+  return merge(parts);
 }
 
 const JUNIPER = [
@@ -54,7 +59,7 @@ const JUNIPER = [
   [0.3, 1.38, -0.2, 0.34], [-0.52, 0.58, -0.28, 0.34], [0.12, 1.32, 0.34, 0.32], [0.06, 1.92, 0.02, 0.22],
 ] as const;
 /** A rock with a few flat faces, half sunk. */
-function boulder(): THREE.BufferGeometry {
+export function boulder(): THREE.BufferGeometry {
   const rock = mergeVertices(new THREE.IcosahedronGeometry(1, 1).deleteAttribute("uv").deleteAttribute("normal"));
   const at = rock.getAttribute("position");
   const v = new THREE.Vector3();
@@ -85,7 +90,7 @@ export class Plants {
   private readonly drawn: { kind: Kind; geometry: THREE.InstancedBufferGeometry; places: THREE.InstancedBufferAttribute }[] = [];
   private readonly last = new THREE.Vector3(Infinity, 0, 0);
 
-  constructor(scenery: Scenery, shade: Shade, shadows: boolean, private readonly stretch: number) {
+  constructor(scenery: Scenery, shade: Shade, shadows: boolean, private readonly stretch: number, private readonly kinds: readonly Kind[] = KINDS) {
     this.group.name = "plants";
     const totals = THINGS.map(() => 0);
     for (const square of scenery.squares) {
@@ -98,7 +103,7 @@ export class Plants {
       });
       this.things.push({ x: square.x, z: square.z, reach: square.size * Math.SQRT1_2, kinds });
     }
-    for (const kind of KINDS) {
+    for (const kind of kinds) {
       const shape = kind.shape();
       const geometry = new THREE.InstancedBufferGeometry();
       geometry.setIndex(shape.index);
@@ -127,7 +132,7 @@ export class Plants {
     const away = place.xyz.sub(cameraPosition).length();
     // Comes up out of the ground as it comes within reach, unless a plainer shape of it already stands there.
     const end = kind.to * this.stretch;
-    const last = !KINDS.some((other) => other.thing === kind.thing && other.from === kind.to);
+    const last = !this.kinds.some((other) => other.thing === kind.thing && other.from === kind.to);
     const grown = last ? smoothstep(end * 0.82, end, away).oneMinus() : float(1);
     const squat = fract(own.mul(7.31)).mul(0.35).add(0.82);
     material.positionNode = place.xyz.add(turned(positionGeometry.mul(vec3(1, squat, 1))).mul(place.w.mul(grown)));
@@ -155,7 +160,7 @@ export class Plants {
     this.last.copy(eye);
     for (const { kind, geometry, places } of this.drawn) {
       const k = THINGS.indexOf(kind.thing);
-      const last = !KINDS.some((other) => other.thing === kind.thing && other.from === kind.to);
+      const last = !this.kinds.some((other) => other.thing === kind.thing && other.from === kind.to);
       const to = kind.to * this.stretch + (last ? STRIDE : 0);
       const from = Math.max(0, kind.from * this.stretch);
       let count = 0;

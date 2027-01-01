@@ -137,8 +137,13 @@ export function createLandMaterial({ volume, beds, fine }: RockNoise, shade: Sha
   const p = positionWorld;
   const light = attribute("light", "vec4");
   const n = normalWorldGeometry;
-  /** How wide a pixel is on the rock, metres. */
-  const pixel = max(dFdx(positionView).length(), dFdy(positionView).length()).toVar();
+  const [acrossPixel, downPixel] = [dFdx(positionView).length(), dFdy(positionView).length()];
+  /** How wide a pixel is on the rock, metres: the most. */
+  const pixel = max(acrossPixel, downPixel).toVar();
+  // Along a wall close by, as in the slot, a pixel is long one way and short the other. Faded by its length all that is
+  // fine went, and only smears were left: what is as fine every way goes by the middle of the two, beds by its height.
+  const grain = acrossPixel.mul(downPixel).sqrt().toVar();
+  const tall = max(dFdx(p.y).abs(), dFdy(p.y).abs()).toVar();
   const broad = volumeNoise(volume, p.mul(vec3(0.011, 0.02, 0.011))).toVar();
   const middling = volumeNoise(volume, p.mul(vec3(0.047, 0.03, 0.047)).add(7.3)).toVar();
 
@@ -155,11 +160,13 @@ export function createLandMaterial({ volume, beds, fine }: RockNoise, shade: Sha
   const bedded = smoothstep(-0.35, 0.4, middling.w.add(broad.y.mul(0.6))).mul(old.oneMinus()).toVar();
   const veins = volumeNoise(volume, vec3(p.x.add(p.z).mul(0.06), p.y.mul(0.018).add(p.x.mul(0.012)), p.z.sub(p.x).mul(0.06)).add(3.3)).toVar();
   const gneiss = mix(vec3(0.17, 0.13, 0.135), vec3(0.33, 0.21, 0.18), smoothstep(-0.1, 0.55, veins.x.add(veins.y.mul(0.5)))).mul(veins.z.mul(0.45).add(1));
-  const rock = mix(mix(painted, painted.mul(line.r.mul(0.5).add(0.76)), falling(0.1, 1.4, pixel).mul(bedded)), gneiss, old).toVar();
+  const rock = mix(mix(painted, painted.mul(line.r.mul(0.5).add(0.76)), falling(0.1, 1.4, tall).mul(bedded)), gneiss, old).toVar();
 
   // Dark streaks down the cliffs, where water has run: narrow and long, and only here and there.
   const streak = volumeNoise(volume, vec3(p.x.mul(0.16), p.y.mul(0.008), p.z.mul(0.16)).add(31.7));
-  const streaks = smoothstep(0.02, 0.5, streak.x.add(broad.y.mul(0.9)).add(streak.y.mul(0.3))).mul(flat.oneMinus()).mul(smoothstep(110, 150, bed)).mul(0.62);
+  // Each is made of thinner ones, which is what is seen of it from near by.
+  const thread = volumeNoise(volume, vec3(p.x.mul(0.9), p.y.mul(0.035), p.z.mul(0.9)).add(11.3)).x.mul(falling(0.25, 1.1, grain)).toVar();
+  const streaks = smoothstep(0.02, 0.5, streak.x.add(broad.y.mul(0.9)).add(streak.y.mul(0.3)).add(thread.mul(0.75))).mul(flat.oneMinus()).mul(smoothstep(110, 150, bed)).mul(0.62);
   // Joints: cracks that run down through a bed or two and break the cliffs into upright blocks, each worn a shade of its own.
   const joints = Fn(([at, height, wide]: [Vec3Node, FloatNode, FloatNode]) => {
     const out = vec2(1, 0).toVar();
@@ -170,15 +177,10 @@ export function createLandMaterial({ volume, beds, fine }: RockNoise, shade: Sha
       out.assign(vec2(smoothstep(0, wide.mul(0.13).add(0.055), gap), cells.x.sqrt().sub(0.4)).sub(vec2(1, 0)).mul(falling(0.9, 2.2, wide)).add(vec2(1, 0)));
     });
     return out;
-  })(p, bed.add(middling.x.mul(5)), pixel).toVar();
+  })(p, bed.add(middling.x.mul(5)), grain).toVar();
   const jointed = flat.oneMinus().mul(old.mul(-0.5).add(1));
   const split = joints.x.oneMinus().mul(jointed).mul(smoothstep(-0.05, 0.45, broad.w.add(middling.z.mul(0.5)))).toVar();
-  const weathered = mix(rock.mul(broad.z.mul(0.22).add(middling.x.mul(0.16)).add(joints.y.mul(jointed).mul(-0.22)).add(1)).mul(split.mul(-0.26).add(1)), rgb(palette.varnish), streaks);
-
-  /** 1 on the wide bench over the inner gorge. */
-  const bench = smoothstep(126, 136, bed).mul(falling(180, 196, bed));
-  // What lies on the slopes came off the cliff above: its colour, a good deal of sand, and grit.
-  const above = texture(beds, vec2(0.5, bed.add(34).sub(SPAN[0]).div(SPAN[1] - SPAN[0])));
+  /** Grit: coarse, and fine close to. */
   const grit = Fn(([at, wide]: [Vec3Node, FloatNode]) => {
     const out = vec2(0, 0).toVar();
     If(wide.lessThan(2.4), () => {
@@ -189,7 +191,13 @@ export function createLandMaterial({ volume, beds, fine }: RockNoise, shade: Sha
       });
     });
     return out;
-  })(p, pixel).toVar();
+  })(p, grain).toVar();
+  const weathered = mix(rock.mul(broad.z.mul(0.22).add(middling.x.mul(0.16)).add(joints.y.mul(jointed).mul(-0.22)).add(grit.x.mul(0.2)).add(grit.y.mul(0.2)).add(1)).mul(split.mul(-0.26).add(1)), rgb(palette.varnish), streaks);
+
+  /** 1 on the wide bench over the inner gorge. */
+  const bench = smoothstep(126, 136, bed).mul(falling(180, 196, bed));
+  // What lies on the slopes came off the cliff above: its colour, a good deal of sand, and grit.
+  const above = texture(beds, vec2(0.5, bed.add(34).sub(SPAN[0]).div(SPAN[1] - SPAN[0])));
   const loose = mix(mix(above.rgb.mul(above.rgb), rgb(palette.sand), 0.5), vec3(0.34, 0.31, 0.2), bench.mul(smoothstep(-0.2, 0.5, broad.y.add(middling.x.mul(0.5)))).mul(0.5)).mul(broad.w.mul(0.25).add(grit.x.mul(0.16)).add(grit.y.mul(0.14)).add(1));
   const onTop = smoothstep(432, 446, bed).mul(smoothstep(0.86, 0.95, n.y));
   const grassy = smoothstep(-0.25, 0.45, broad.x.add(middling.w.mul(0.6)));
@@ -224,9 +232,9 @@ export function createLandMaterial({ volume, beds, fine }: RockNoise, shade: Sha
   material.colorNode = colour.mul(proud.mul(0.34).add(1).clamp(0.6, 1.25));
 
   // Relief: the bedding as ledges, joints, and grain close to.
-  const near = falling(0.12, 1.5, pixel);
-  const relief = strip.a.mul(0.9).add(line.g.mul(0.26).mul(near)).mul(bedded.mul(0.85).add(0.15)).mul(flat.oneMinus()).add(veins.z.mul(old).mul(2.2)).add(middling.x.mul(flat.oneMinus()).mul(0.9)).sub(split.mul(0.7)).sub(joints.y.mul(jointed).mul(0.5)).add(grit.x.mul(flat.mul(-0.36).add(0.5))).add(grit.y.mul(0.1)).add(streak.z.mul(0.9).mul(flat.oneMinus()).mul(falling(0.5, 3, pixel)));
-  material.normalNode = bumpNormalUpTo(relief.mul(falling(0.5, 1.8, pixel)), falling(0.3, 1.6, pixel).mul(0.55).add(0.15));
+  const near = falling(0.12, 1.5, tall);
+  const relief = strip.a.mul(0.9).add(line.g.mul(0.26).mul(near)).mul(bedded.mul(0.85).add(0.15)).mul(flat.oneMinus()).add(veins.z.mul(old).mul(2.2)).add(middling.x.mul(flat.oneMinus()).mul(0.9)).sub(split.mul(0.7)).sub(joints.y.mul(jointed).mul(0.5)).add(grit.x.mul(flat.mul(-0.36).add(0.5))).add(grit.y.mul(flat.mul(-0.06).add(0.16))).add(thread.mul(0.25).mul(flat.oneMinus())).add(streak.z.mul(0.9).mul(flat.oneMinus()).mul(falling(0.5, 3, grain)));
+  material.normalNode = bumpNormalUpTo(relief.mul(falling(0.5, 1.8, grain)), falling(0.3, 1.6, grain).mul(0.55).add(0.15));
 
   // The light of the place: as much sky as it sees, and what comes back off the sunlit walls.
   material.aoNode = light.x.mul(0.94).add(0.06).mul(proud.mul(0.3).add(1).clamp(0.5, 1));

@@ -14,6 +14,8 @@
  */
 import { createNoise, clamp, lerp, smoothstep } from "../lib/noise.mjs";
 import { rngFor } from "../lib/rng.mjs";
+import { toward } from "./mesh.mjs";
+import { round } from "./pack.mjs";
 
 /** The river's surface, and the plateau's rim. */
 export const WATER = 6;
@@ -168,7 +170,7 @@ const BUCKET = 200;
 /** No wall stands further back from its stream than this. */
 const REACH = 860;
 
-export function createCanyon(seed) {
+export function createShape(seed) {
   const noise = createNoise(rngFor(seed, "canyon/noise")() * 4294967296);
   const random = rngFor(seed, "canyon/gullies");
 
@@ -377,7 +379,10 @@ export function createCanyon(seed) {
   return {
     column,
     at,
-    channels,
+    /** Toward the light on the rock, as sim/worlds/canyon/look.ts has it. */
+    toLight: toward({ azimuth: -72, elevation: 33 }),
+    /** What the scenery holds besides the land: the middle of the river. */
+    extra: () => ({ river: channels[0].points.map(([x, z]) => [round(x), round(z)]) }),
     /** The top of the rock at a place, with the arches left out. */
     ground(x, z) {
       const c = column(x, z);
@@ -393,7 +398,20 @@ export function createCanyon(seed) {
       }
       return low;
     },
-    /** Where things grow close together (above nought) and where hardly at all. */
-    patch: (x, z) => noise.fbm2(x / 260 + 90, z / 260, 3),
+    /** How many junipers, sage, bushes by the water and boulders to a hectare, by the bed they stand on, in stands with open ground between. */
+    grows(x, y, z, level) {
+      const bed = y - bedLift(x, z);
+      if (y < WATER + 0.8) return null;
+      const stand = smoothstep(-0.25, 0.5, noise.fbm2(x / 260 + 90, z / 260, 3));
+      const rim = bed > 430 && level > 0.85;
+      const bench = bed > 128 && bed < 182;
+      return [
+        rim ? 4 + 62 * stand : bench ? 1 + 5 * stand : bed > 286 ? 9 : 2,
+        rim ? 40 : bench ? 110 + 130 * stand : 40,
+        y < WATER + 9 ? 150 * stand + 20 : 0,
+        level < 0.9 && !rim ? 46 : bench ? 12 : 1.5,
+      ];
+    },
+    sizes: (random) => [2.1 + 2.3 * random(), 0.7 + 0.7 * random(), 1.5 + 2.2 * random(), 0.7 + 3.4 * random() ** 3],
   };
 }

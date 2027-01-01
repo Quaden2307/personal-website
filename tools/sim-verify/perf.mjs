@@ -23,6 +23,7 @@
 //   --seconds <n>         How long to measure each stretch       (6)
 //   --warm <n>            How long to fly first, unmeasured      (2.5)
 //   --size <WxH>          Window size in CSS pixels              (1512x900)
+//   --screen <n>          Screen pixels for each CSS pixel: 2 is a Mac's own screen, and headless Chrome has 1 if not told
 //   --headed              Show the browser window (on a Mac, --channel chrome has the real GPU without it)
 //   --channel <name>      Browser to drive, such as chrome       (Playwright's own Chromium)
 //   --study               Also measure each part of the scenery, multisampling and pixel ratio
@@ -45,6 +46,7 @@ const { values: options } = parseArgs({
     seconds: { type: "string", default: "6" },
     warm: { type: "string", default: "2.5" },
     size: { type: "string", default: "1512x900" },
+    screen: { type: "string" },
     headed: { type: "boolean", default: false },
     channel: { type: "string" },
     study: { type: "boolean", default: false },
@@ -77,6 +79,18 @@ const STRETCHES = {
     gorge: [-200, 230, 1100, 5.76],
     // Low in the inner gorge, over the river.
     river: [400, 70, -200, 2.618],
+    // Down the length of the slot, between its walls.
+    slot: [1156, 245, 600, 0.18],
+  },
+  volcano: {
+    // The start: in from the sea, the whole island ahead.
+    spawn: [535, 330, 1940, 0.28],
+    // Up the valley, low over the river of lava.
+    river: [-68, 190, 1260, 0],
+    // Along the western cliffs, past the basalt and through the sea's arch.
+    coast: [-1732, 40, 380, 0],
+    // Over the crater, down to its lake of lava.
+    crater: [12, 440, 340, 0.26],
   },
 };
 const VIEWS = STRETCHES[options.world];
@@ -100,7 +114,7 @@ const browser = await chromium.launch({
   headless: !options.headed,
   channel: options.channel,
   // Precise timestamps (Chrome rounds them to 0.1 ms otherwise) and the window size asked for.
-  args: ["--mute-audio", "--enable-webgpu-developer-features", ...(options.headed ? [] : REAL_GPU), `--window-size=${width},${height + 90}`],
+  args: ["--mute-audio", "--enable-webgpu-developer-features", ...(options.headed ? [] : REAL_GPU), ...(options.screen ? [`--force-device-scale-factor=${options.screen}`] : []), `--window-size=${width},${height + 90}`],
 });
 const results = { started: new Date().toISOString(), runs: [] };
 

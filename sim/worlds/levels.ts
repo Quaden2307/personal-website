@@ -9,6 +9,7 @@ import type { Course } from "../core/types";
 import { bestKey, loadBest, medalFor, medalTimes } from "../flight/course";
 import { vehicles } from "../flight/profile";
 import { COURSES as canyon } from "./canyon/courses";
+import { COURSES as volcano, NAME as VOLCANO } from "./volcano/courses";
 import { COURSES as zhangjiajie } from "./zhangjiajie/courses";
 
 export interface Level {
@@ -40,6 +41,14 @@ export const LEVELS: readonly Level[] = [
     still: "/sim/levels/canyon.jpg",
     courses: canyon,
     unlock: { medals: 3, from: "zhangjiajie" },
+  },
+  {
+    id: "volcano",
+    name: VOLCANO,
+    description: "A burning island at dusk, with lava to fly over and vents to time.",
+    still: "/sim/levels/volcano.jpg",
+    courses: volcano,
+    unlock: { medals: 3, from: "canyon" },
   },
 ];
 
