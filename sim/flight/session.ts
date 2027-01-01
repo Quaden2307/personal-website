@@ -36,7 +36,7 @@ import { emptyMoment, planTakeoff, takeoffAt, type TakeoffRun } from "./takeoff"
 import { createContactShadow } from "./contact";
 import { EnvelopeRun, type RunResult, type RunStore } from "./envelopeRun";
 import { EnvelopeRunView } from "./envelopeRunView";
-import { CourseRun, courseStore, loadBest, medalFor, medalTimes, placeAt, type CourseFinish, type Medal } from "./course";
+import { CourseRun, bestKey, courseStore, loadBest, medalFor, medalTimes, placeAt, type CourseFinish, type Medal } from "./course";
 import { CourseView } from "./courseView";
 import { markOnView, type ViewMark } from "./viewMark";
 import { PLANE_FOOTPRINT } from "./plane";
@@ -665,7 +665,7 @@ export class FlightSession implements Pilot {
     heard.engine = p.id === "plane" && !crashed ? 1 : 0;
     heard.power = run ? smooth(-RUN_WAIT, 0, run.time) : clamp(POWER_CRUISE + POWER_THROTTLE * this.input.throttle, 0, 1);
     heard.airspeed = crashed ? 0 : run ? this.runMoment.speed : speed;
-    heard.breeze = 0;
+    heard.breeze = this.sim.world.breeze ?? 0;
     this.sound.setScene(heard);
   }
 
@@ -788,7 +788,7 @@ export class FlightSession implements Pilot {
   private bestStore(course: Course, vehicle: string): RunStore {
     let visit = this.visitBests.get(vehicle);
     if (!visit) this.visitBests.set(vehicle, (visit = new Map()));
-    return courseStore(course, storeAt(`fly:course:${course.id}:${vehicle}`), visit);
+    return courseStore(course, storeAt(bestKey(course, vehicle)), visit);
   }
 
   /** The best time in the vehicle being flown on a course, and the medal it wins, or null for none yet. */

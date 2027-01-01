@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { quickestTime } from "@/sim/flight/course";
 import { vehicles } from "@/sim/flight/profile";
 import type { Course } from "@/sim/core/types";
-import { COURSES } from "@/sim/worlds/zhangjiajie/courses";
+import { LEVELS } from "@/sim/worlds/levels";
 import { isBlocked } from "./blocklist";
 import { cleanName, generatedName, isPilotId } from "./names";
 import type { LeaderboardStore } from "./store";
@@ -12,6 +12,8 @@ const TOP = 20;
 const AROUND = 2;
 /** The largest body taken (bytes). */
 const BODY_MOST = 2048;
+/** Every course of every level has a board. */
+const COURSES = LEVELS.flatMap((level) => level.courses);
 /** The slowest run taken, and the fastest for each course in each vehicle: what nothing could beat (ms). */
 const SLOWEST = 600_000;
 const FASTEST = new Map(COURSES.map((course) => [course, new Map(Object.entries(vehicles).map(([id, profile]) => [id, quickestTime(course, profile) * 1000]))]));

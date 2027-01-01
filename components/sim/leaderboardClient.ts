@@ -1,7 +1,7 @@
 import type { BoardRow, Standing } from "@/lib/leaderboard/store";
 import { cleanName, generatedName, isPilotId } from "@/lib/leaderboard/names";
 import type { Course } from "@/sim/core/types";
-import { loadBest, type CourseBest, type CourseResult } from "@/sim/flight/course";
+import { bestKey, loadBest, type CourseBest, type CourseResult } from "@/sim/flight/course";
 import { vehicles } from "@/sim/flight/profile";
 
 /*
@@ -26,7 +26,8 @@ export type Posted = { you: Standing | null; around: BoardRow[]; name: string } 
 /** How long the server is waited for (ms). */
 const PATIENCE = 8000;
 
-function read(key: string): string | null {
+/** What the browser keeps under `key`, or null. */
+export function read(key: string): string | null {
   try {
     return window.localStorage.getItem(key);
   } catch {
@@ -207,7 +208,7 @@ const turnedDown = new Set<string>();
  * whether the pilot is on it now.
  */
 async function offerBest(course: Course, vehicle: string): Promise<boolean> {
-  const best = loadBest(course, { load: () => read(`fly:course:${course.id}:${vehicle}`), save: () => {} });
+  const best = loadBest(course, { load: () => read(bestKey(course, vehicle)), save: () => {} });
   const key = `${boardKey(course, vehicle)}:${best?.timeMs}`;
   if (!best || turnedDown.has(key)) return false;
   const posted = await postRun(course, { courseId: course.id, vehicle, ...best });

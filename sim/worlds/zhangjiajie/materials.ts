@@ -8,7 +8,6 @@ import {
   cameraViewMatrix,
   cameraWorldMatrix,
   clamp,
-  cross,
   dFdx,
   dFdy,
   dot,
@@ -23,7 +22,6 @@ import {
   mx_noise_float,
   modelWorldMatrix,
   modelWorldMatrixInverse,
-  normalView,
   normalViewGeometry,
   normalWorld,
   normalWorldGeometry,
@@ -62,6 +60,7 @@ import {
   worley3Wrapped,
   worleyVolumeNoise,
 } from "../../atmosphere/noise";
+import { bumpNormal } from "../../atmosphere/bump";
 import { palette } from "./look";
 import type { StudyVariants } from "../../core/types";
 
@@ -72,21 +71,6 @@ type Vec4Node = THREE.Node<"vec4">;
 type UintNode = THREE.Node<"uint">;
 
 const rgb = (value: readonly [number, number, number]) => vec3(value[0], value[1], value[2]);
-
-/**
- * Bends the shading normal by a height field given in metres (Mikkelsen's
- * surface-gradient bump mapping, from screen-space derivatives), so procedural
- * detail catches the light without any extra geometry.
- */
-export const bumpNormal = Fn(([height]: [FloatNode]) => {
-  const sigmaX = dFdx(positionView);
-  const sigmaY = dFdy(positionView);
-  const r1 = cross(sigmaY, normalView);
-  const r2 = cross(normalView, sigmaX);
-  const det = dot(sigmaX, r1);
-  const gradient = det.sign().mul(dFdx(height).mul(r1).add(dFdy(height).mul(r2)));
-  return normalize(det.abs().mul(normalView).sub(gradient));
-});
 
 /** Metres of surface covered by one pixel: used to fade out detail too fine to draw. */
 const pixelFootprint = () => max(dFdx(positionView).length(), dFdy(positionView).length());

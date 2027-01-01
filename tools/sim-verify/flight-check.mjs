@@ -67,6 +67,10 @@ const { EnvelopeRun, ENVELOPE_RUN } = await load("sim/flight/envelopeRun.ts");
 const { AIR_ENVELOPES } = await load("sim/worlds/zhangjiajie/airEnvelopes.ts");
 const { CourseRun, COURSE, courseStore, loadBest, medalTimes, placeAt, quickestTime } = await load("sim/flight/course.ts");
 const { COURSES } = await load("sim/worlds/zhangjiajie/courses.ts");
+const { COURSES: CANYON } = await load("sim/worlds/canyon/courses.ts");
+/** Every course of every world. */
+const EVERY = [...COURSES, ...CANYON];
+const nameOf = (id) => EVERY.find((course) => course.id === id).name;
 const { keepMarkClear, markOnView } = await load("sim/flight/viewMark.ts");
 /**
  * The gate's walk as the browser has it: given the plain's ground and the trees' crowns as drawn, which the ground round
@@ -84,6 +88,7 @@ const valley = {
 };
 const openAir = { bounds: { center: [0, 0], radius: 1e9, ceiling: 1e9 }, start: { x: 0, y: 500, z: 0, yaw: 0 } };
 const zhangjiajie = await loadZhangjiajie();
+const canyon = await loadCanyon();
 
 /**
  * Zhangjiajie's rock, built the way tools/worldgen/check-collision.mjs builds it: the pillars from the
@@ -130,6 +135,15 @@ async function loadZhangjiajie() {
     bounds: { center: [0, 0], radius: 2400, ceiling: 900 },
     start: { x: 40, y: 380, z: 1700, yaw: 0 },
   };
+}
+
+/** The canyon's collision field, built as the world builds it. */
+async function loadCanyon() {
+  const { createCollisionField } = await load("sim/worlds/canyon/collision.ts");
+  const { readDistances } = await load("sim/worlds/canyon/data.ts");
+  const bytes = gunzipSync(await readFile(path.join(root, "public/sim/canyon/collision.bin")));
+  // As in sim/worlds/canyon/index.ts.
+  return { collision: createCollisionField(readDistances(new Uint8Array(bytes))), bounds: { center: [0, 0], radius: 2400, ceiling: 900 }, start: { x: 170, y: 400, z: 1900, yaw: 0.35 } };
 }
 
 /** Flies for `seconds`, asking `control(time, state)` for the input at each step. Returns what happened. */
@@ -5112,6 +5126,9 @@ function smoothWay({ start, gates, boosts = [] }, byBoosts) {
   return points;
 }
 
+/** The world a course is flown in, by its id. */
+const worldOf = ({ id }) => (id.startsWith("canyon/") ? canyon : zhangjiajie);
+
 /**
  * Flies a course by a pilot who only turns, pitches and works the throttle, aiming at each gate from a little way in
  * front of it: where it will be by then if it moves, and to one side of a hazard that would be in the way. Everything
@@ -5189,7 +5206,7 @@ function flyCourse(course, profile, throttle, { lead = 0.35, line = null, crashe
       throttle: throttle(Math.abs(off), away),
     };
     const { x: fromX, y: fromY, z: fromZ } = s;
-    const events = stepFlight(s, input, profile, zhangjiajie, STEP, run.air(s.x, s.y, s.z));
+    const events = stepFlight(s, input, profile, worldOf(course), STEP, run.air(s.x, s.y, s.z));
     if (events.crashed || events.grazed) touched++;
     if (events.respawned) {
       const back = run.setBack(STEP);
@@ -5216,9 +5233,8 @@ function flyCourse(course, profile, throttle, { lead = 0.35, line = null, crashe
   return { run, touched, hits };
 }
 
-check("Zhangjiajie's courses: every ring hangs in clear air, the way from each to the next is clear and within the plane's turn, and each is flown inside its bronze time without a miss", () => {
-  const field = zhangjiajie.collision;
-  const { bounds } = zhangjiajie;
+for (const [world, courses, count] of [["zhangjiajie", COURSES, 5], ["canyon", CANYON, 3]]) check(`${{ zhangjiajie: "Zhangjiajie", canyon: "The canyon" }[world]}'s courses: every ring hangs in clear air, the way from each to the next is clear and within the plane's turn, and each is flown inside its bronze time without a miss`, () => {
+  const { collision: field, bounds } = worldOf(courses[0]);
   const between = (a, b) => {
     const length = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
     let least = Infinity;
@@ -5256,19 +5272,21 @@ check("Zhangjiajie's courses: every ring hangs in clear air, the way from each t
     }
     return least;
   };
-  // A gate whose middle has room enough for it by the field, and whose rim has not.
-  const snug = { ...COURSES[1].gates[7], position: [-22, 221, -375], radius: 32 };
-  expect(field.distance(...snug.position) - snug.radius >= plane.radius && roomAt(snug) < plane.radius, `a ring with its rim against the rock was passed, with ${fmt(roomAt(snug))} m`);
-  // And one that is clear where it starts, and goes down into the ground.
-  const sways = { ...snug, radius: 10, motion: { across: 0, up: 250, period: 10, phase: 0 } };
-  expect(roomAt(sways) >= plane.radius && roomRound(sways) < plane.radius, `a ring that goes into the ground was passed, with ${fmt(roomRound(sways))} m`);
+  if (world === "zhangjiajie") {
+    // A gate whose middle has room enough for it by the field, and whose rim has not.
+    const snug = { ...COURSES[1].gates[7], position: [-22, 221, -375], radius: 32 };
+    expect(field.distance(...snug.position) - snug.radius >= plane.radius && roomAt(snug) < plane.radius, `a ring with its rim against the rock was passed, with ${fmt(roomAt(snug))} m`);
+    // And one that is clear where it starts, and goes down into the ground.
+    const sways = { ...snug, radius: 10, motion: { across: 0, up: 250, period: 10, phase: 0 } };
+    expect(roomAt(sways) >= plane.radius && roomRound(sways) < plane.radius, `a ring that goes into the ground was passed, with ${fmt(roomRound(sways))} m`);
+  }
   /** The turn rate the plane holds at full bank and cruise speed (degrees a second). */
   const turning = ((plane.turnGain * 9.81 * Math.tan(plane.maxBank / DEG)) / plane.cruiseSpeed) * DEG;
-  expect(COURSES.length === 5 && new Set(COURSES.map((course) => course.id)).size === 5, "there are not five courses with an id each");
+  expect(courses.length === count && new Set(courses.map((course) => course.id)).size === count, `there are not ${count} courses with an id each`);
   const notes = [];
-  for (const course of COURSES) {
+  for (const course of courses) {
     const { gates, start, medals, name } = course;
-    expect(course.id.startsWith("zhangjiajie/") && gates.length >= 2, `${name}: its id is ${course.id}, with ${gates.length} gates`);
+    expect(course.id.startsWith(`${world}/`) && gates.length >= 2, `${name}: its id is ${course.id}, with ${gates.length} gates`);
     expect(medals.gold < medals.silver && medals.silver < medals.bronze, `${name}: its medal times are out of order`);
     let tightest = Infinity;
     let nearest = Infinity;
@@ -5597,18 +5615,18 @@ check("A course with hazards: what moves goes round by the clock alone, a hit en
   return "sway and bob by the clock, gates taken where they are, hits at 11 m, 3 s and the last gate after a crash, boosts not given back";
 });
 
-check("Updraft Alley and Lantern Festival: winds blow across the way and never along it, hazards keep clear of the gates, the rock and a pilot just put back, both go the same way twice, a boosted line beats a plain one, and no crash pays", () => {
-  const field = zhangjiajie.collision;
-  const [alley, festival] = ["updraft-alley", "lantern-festival"].map((id) => COURSES.find((course) => course.id === `zhangjiajie/${id}`));
+for (const [windy, moving, kinds] of [["zhangjiajie/updraft-alley", "zhangjiajie/lantern-festival", ["lantern", "kite"]], ["canyon/arches", "canyon/rim-thermals", ["condor"]]]) check(`${nameOf(windy)} and ${nameOf(moving)}: winds blow across the way and never along it, hazards keep clear of the gates, the rock and a pilot just put back, both go the same way twice, a boosted line beats a plain one, and no crash pays`, () => {
+  const [alley, festival] = [windy, moving].map((id) => EVERY.find((course) => course.id === id));
+  const field = worldOf(alley).collision;
   const nought = () => ({ x: 0, y: 0, z: 0 });
   const apart = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 
   // A wind that blew along the way would be a free ride or a wall.
-  expect(alley.winds.length >= 4 && alley.boosts.length >= 4, "Updraft Alley has too little in its air");
-  for (const { position, velocity, size } of alley.winds) {
+  expect(alley.winds.length >= 4 && alley.boosts.length >= 4, `${alley.name} has too little in its air`);
+  for (const [course, { position, velocity, size }] of [alley, festival].flatMap((course) => (course.winds ?? []).map((wind) => [course, wind]))) {
     const level = Math.hypot(velocity[0], velocity[2]);
     const at = { x: position[0], y: position[1], z: position[2] };
-    const [near] = alley.gates.slice(1).map((b, i) => [alley.gates[i], b]).sort(([a, b], [c, d]) => between(a, b, at) - between(c, d, at));
+    const [near] = course.gates.slice(1).map((b, i) => [course.gates[i], b]).sort(([a, b], [c, d]) => between(a, b, at) - between(c, d, at));
     const way = near[1].position.map((v, k) => v - near[0].position[k]);
     const along = level === 0 ? 0 : (velocity[0] * way[0] + velocity[2] * way[2]) / Math.hypot(way[0], way[2]);
     expect(Math.abs(along) < 0.5, `the wind at ${position} blows at ${fmt(along)} m/s along the way`);
@@ -5619,7 +5637,7 @@ check("Updraft Alley and Lantern Festival: winds blow across the way and never a
   }
 
   const { gates, hazards } = festival;
-  expect(gates.filter((gate) => gate.motion).length >= 4 && ["lantern", "kite"].every((kind) => hazards.some((hazard) => hazard.kind === kind)), "Lantern Festival is missing something that moves");
+  expect(gates.filter((gate) => gate.motion).length >= 4 && kinds.every((kind) => hazards.some((hazard) => hazard.kind === kind)), `${festival.name} is missing something that moves`);
   // Six minutes of the clock, which is longer than any run that wins a medal.
   let gateRoom = Infinity;
   let fastest = 0;
@@ -5735,7 +5753,7 @@ check("Updraft Alley and Lantern Festival: winds blow across the way and never a
 
   // Crashing just past a gate, where it costs least and the way out is straightest, is slower at every gate from then on.
   const clean = flyCourse(festival, plane, () => 0);
-  expect(clean.run.state === "finished" && clean.run.setbacks === 0, `the plain flight of Lantern Festival: ${clean.run.setbacks} setbacks`);
+  expect(clean.run.state === "finished" && clean.run.setbacks === 0, `the plain flight of ${festival.name}: ${clean.run.setbacks} setbacks`);
   let cheapest = Infinity;
   for (let gate = 1; gate < gates.length; gate++) {
     let done = false;
@@ -5752,7 +5770,7 @@ check("Updraft Alley and Lantern Festival: winds blow across the way and never a
     expect(lost > COURSE.penalty, `a crash at gate ${gate} cost only ${fmt(lost)} s at the next`);
   }
 
-  return `hazards at least ${fmt(gateRoom)} m from filling a gate and ${fmt(rockRoom)} m from the rock, at up to ${fmt(fastest)} m/s; ${fmt(cruise[0].time)} s round Updraft Alley at cruise and ${fmt(cruise[1].time)} s by its boosts (${fmt(round.run.time)} and ${fmt(boosted.run.time)} s with the throttle worked); a crash costs ${fmt(cheapest)} s or more; a pilot put back has ${fmt(near.round)} m round them and ${fmt(near.ahead)} m ahead`;
+  return `hazards at least ${fmt(gateRoom)} m from filling a gate and ${fmt(rockRoom)} m from the rock, at up to ${fmt(fastest)} m/s; ${fmt(cruise[0].time)} s round ${alley.name} at cruise and ${fmt(cruise[1].time)} s by its boosts (${fmt(round.run.time)} and ${fmt(boosted.run.time)} s with the throttle worked); a crash costs ${fmt(cheapest)} s or more; a pilot put back has ${fmt(near.round)} m round them and ${fmt(near.ahead)} m ahead`;
 });
 
 check("The quickest a course could be flown, which the leaderboard refuses anything under: no way through the rings is shorter than it reckons with, and the best any vehicle is flown by script is well over it", () => {
@@ -5764,7 +5782,7 @@ check("The quickest a course could be flown, which the leaderboard refuses anyth
     expect(Math.abs(quickestTime({ ...line, ...more }, plane) - seconds) < 0.006, `three rings in line with ${Object.keys(more).join(" and ") || "nothing"} take ${fmt(quickestTime({ ...line, ...more }, plane), 3)} s at the least, not ${seconds}`);
   }
   const notes = [];
-  for (const course of COURSES) {
+  for (const course of EVERY) {
     const says = [];
     for (const profile of [plane, carpet, dragon]) {
       const least = quickestTime(course, profile);
@@ -5832,10 +5850,10 @@ check("What a course has in the air is drawn by the run's clock: two runs that w
   const had = globalThis.document;
   globalThis.document = { createElement: () => ({ getContext: () => null }) };
   let compared = 0;
-  for (const course of COURSES.filter(({ winds, hazards }) => winds || hazards)) {
+  for (const course of EVERY.filter(({ winds, hazards }) => winds || hazards)) {
     /** All the numbers the winds and the hazards are drawn from, 0.5 s into the course, after `wait` s in front of the first gate. */
     const drawn = (wait) => {
-      const view = new CourseView(new Scene(), COURSES);
+      const view = new CourseView(new Scene(), EVERY);
       const run = new CourseRun(course, "plane", plane.boostSpeed, null, plane.radius);
       const [x, y, z] = course.gates[0].position;
       const [fx, fz] = [-Math.sin(course.gates[0].heading), -Math.cos(course.gates[0].heading)];

@@ -8,6 +8,8 @@ import type { WorldFactory } from "../core/types";
 export const worlds: Record<string, () => Promise<{ default: WorldFactory }>> = {
   greybox: () => import("./greybox"),
   zhangjiajie: () => import("./zhangjiajie"),
+  canyon: () => import("./canyon"),
 };
 
-export const defaultWorld = "greybox";
+/** What /fly opens without `world=`: the first level, whose start card has the others on it (levels.ts). */
+export const defaultWorld = "zhangjiajie";

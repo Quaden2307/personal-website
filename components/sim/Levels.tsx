@@ -1,0 +1,71 @@
+"use client";
+
+import { LEVELS, lockOf, medalsOf, type Level } from "@/sim/worlds/levels";
+import { read } from "./leaderboardClient";
+import hud from "./FlightHud.module.css";
+import styles from "./Levels.module.css";
+
+/** The address of a level's world: this page's, with whatever else it asks for (quality, seed), but for where and when to stand in the world that is open. */
+function addressOf(level: Level): string {
+  const query = new URLSearchParams(window.location.search);
+  for (const name of ["bm", "t", "walk"]) query.delete(name);
+  query.set("world", level.id);
+  return `?${query}`;
+}
+
+/**
+ * The levels on a card: each with a picture, what it is like, and the medals held of those on offer. Choosing one opens
+ * it. One still locked says what it takes. `current` is the world that is open, and `onLeave` is asked before it is
+ * left: false keeps the visitor here (the name is not settled yet).
+ */
+export function LevelList({ current, onLeave }: { current: string; onLeave?: () => boolean }) {
+  const held = (level: Level) => medalsOf(level, read).held > 0;
+  return (
+    <section className={styles.levels} data-sim-levels aria-labelledby="fly-levels-title">
+      <h2 id="fly-levels-title" className={styles.heading}>
+        Levels
+      </h2>
+      <ul className={styles.list}>
+        {LEVELS.map((level) => {
+          const lock = lockOf(level, read);
+          const medals = medalsOf(level, read);
+          const here = level.id === current;
+          const shown = (
+            <>
+              {/* eslint-disable-next-line @next/next/no-img-element -- already small, and the size it is shown at */}
+              <img className={styles.still} src={level.still} alt="" width={640} height={360} />
+              <span className={styles.words}>
+                <span className={styles.name}>{level.name}</span>
+                <span className={styles.about}>{level.description}</span>
+                <span className={styles.state}>
+                  {lock && !here
+                    ? `Locked: win ${lock.more}${held(lock.from) ? " more" : ""} ${lock.more === 1 ? "medal" : "medals"} in ${lock.from.name}`
+                    : `${medals.held} of ${medals.offered} medals${here ? ", you are here" : ""}`}
+                </span>
+              </span>
+            </>
+          );
+          return (
+            <li key={level.id} data-sim-level={level.id}>
+              {here || lock ? (
+                <div className={styles.level} data-here={here || undefined} data-locked={(!here && lock !== null) || undefined}>
+                  {shown}
+                </div>
+              ) : (
+                <a
+                  className={`${hud.button} ${styles.level}`}
+                  href={addressOf(level)}
+                  onClick={(event) => {
+                    if (onLeave && !onLeave()) event.preventDefault();
+                  }}
+                >
+                  {shown}
+                </a>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}

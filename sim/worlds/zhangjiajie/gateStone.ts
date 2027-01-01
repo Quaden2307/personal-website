@@ -4,7 +4,7 @@ import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
 import { noise3, noise3At } from "../../atmosphere/noise";
 import { PLAZA, STONE } from "./gate";
 import { createMultiplyMaterial } from "./gateMaterials";
-import { bumpNormal } from "./materials";
+import { bumpNormal } from "../../atmosphere/bump";
 
 /**
  * The inscribed stone on the plaza (see STONE in gate.ts): a boulder of dark grey stone with 天门 ("Heaven's Gate")

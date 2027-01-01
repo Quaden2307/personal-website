@@ -3,15 +3,16 @@
  * lanterns, the paper kind let go at a festival, tall as a house, lit from inside by the flame at their mouth; and
  * swallow kites as big, painted as the walker's own is (sim/walk/kiteView.ts), each on a line to the ground with two
  * red streamers from its tail. Each fills the ball it is felt as: a lantern from rim to crown, a kite from wing tip
- * to wing tip.
+ * to wing tip. And condors, where a world has them, wheeling on the rising air (condor.ts).
  *
  * Four draws on a course with hazards, however many there are: the lanterns, their glow, the kites, and every line
- * and streamer. None on any other.
+ * and streamer. In a world with condors one more. None on any other course.
  */
 import * as THREE from "three/webgpu";
 import { attribute, cameraPosition, cross, float, frontFacing, mix, normalize, positionGeometry, sin, smoothstep, texture, uniform, uv, varying, vec3 } from "three/tsl";
 import type { Course, CourseHazard, CourseKite } from "../core/types";
 import { PICTURE, SHEET, SILK_GLOW, createSheet, paintSwallow } from "../walk/kiteView";
+import { createCondors } from "./condor";
 import { placeAt } from "./course";
 
 /** A lantern's outline from its mouth to its crown: how far out and how high, as shares of its radius. */
@@ -22,8 +23,8 @@ const PAPER = [1.5, 0.27, 0.035] as const;
 const CROWN = [0.62, 0.05, 0.02] as const;
 /** The glow round one: how wide, as a share of its radius, and how much it covers at its middle. */
 const GLOW = { size: 4.6, most: 0.5 } as const;
-/** How far a lantern and a kite lean as they sway (radians), and how far a kite leans its head toward its line. */
-const LEAN = { lantern: 0.1, kite: 0.22, back: 0.3 } as const;
+/** How far a lantern and a kite lean as they sway and a condor as it wheels (radians), and how far a kite leans its head toward its line. */
+const LEAN = { lantern: 0.1, kite: 0.22, back: 0.3, condor: 0.42 } as const;
 /** The swallow's wing tips and tail reach this far from the middle of its sheet (m, the painting's). */
 const SWALLOW = 0.76;
 /** The tips of its tail, where the streamers are tied, and where its line is (m, the painting's, its face to -Z). */
@@ -41,6 +42,8 @@ export class HazardView {
   private readonly glows: THREE.Mesh;
   private readonly kites: THREE.InstancedMesh;
   private readonly ribbons: THREE.Mesh;
+  /** Null in a world without any. */
+  private readonly condors: THREE.InstancedMesh | null;
   /** Per glow: its middle and size. Per ribbon: where it begins and how wide it is, where it ends and how far it sags (or, below 0, ripples). */
   private readonly places: THREE.InstancedBufferAttribute;
   private readonly begins: THREE.InstancedBufferAttribute;
@@ -139,12 +142,14 @@ export class HazardView {
     this.ribbons = new THREE.Mesh(strip, ribbon);
     this.ribbons.name = "course hazards: lines and streamers";
 
-    for (const mesh of [this.lanterns, this.glows, this.kites, this.ribbons]) {
+    this.condors = courses.some((course) => course.hazards?.some((hazard) => hazard.kind === "condor")) ? createCondors(most("condor")) : null;
+
+    for (const mesh of this.meshes()) {
       // All over the valley.
       mesh.frustumCulled = false;
       this.object.add(mesh);
     }
-    for (const mesh of [this.lanterns, this.kites]) {
+    for (const mesh of this.condors ? [this.lanterns, this.kites, this.condors] : [this.lanterns, this.kites]) {
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       (mesh.instanceMatrix.array as Float32Array).fill(0);
     }
@@ -152,6 +157,10 @@ export class HazardView {
       this.warm = true;
     };
     scene.add(this.object);
+  }
+
+  private meshes(): THREE.Mesh[] {
+    return [this.lanterns, this.glows, this.kites, this.ribbons, ...(this.condors ? [this.condors] : [])];
   }
 
   private perInstance(count: number): THREE.InstancedBufferAttribute {
@@ -166,6 +175,7 @@ export class HazardView {
     this.clock.value = clock;
     let lantern = 0;
     let kite = 0;
+    let condor = 0;
     for (const hazard of hazards) {
       placeAt(hazard, clock, this.spot);
       const { motion, heading, radius } = hazard;
@@ -177,6 +187,10 @@ export class HazardView {
         this.spot.toArray(this.places.array, lantern * 4);
         this.places.array[lantern * 4 + 3] = radius * GLOW.size;
         lantern++;
+      } else if (hazard.kind === "condor") {
+        // Round to the right, so its right wing is the low one, and its head a quarter of the way on from where it is.
+        this.euler.set(0, heading - Math.PI / 2 - 2 * Math.PI * (clock / hazard.motion.period + hazard.motion.phase), -LEAN.condor);
+        this.condors?.setMatrixAt(condor++, this.matrix.compose(this.spot, this.turn.setFromEuler(this.euler), this.size.setScalar(radius)));
       } else {
         this.euler.set(-LEAN.back, heading, -LEAN.kite * going);
         this.kites.setMatrixAt(kite, this.matrix.compose(this.spot, this.turn.setFromEuler(this.euler), this.size.setScalar(radius / SWALLOW)));
@@ -186,6 +200,10 @@ export class HazardView {
     }
     this.lanterns.count = lantern;
     this.kites.count = kite;
+    if (this.condors) {
+      this.condors.count = condor;
+      this.condors.instanceMatrix.needsUpdate = true;
+    }
     (this.glows.geometry as THREE.InstancedBufferGeometry).instanceCount = lantern;
     (this.ribbons.geometry as THREE.InstancedBufferGeometry).instanceCount = kite * RIBBONS;
     this.lanterns.instanceMatrix.needsUpdate = true;
@@ -220,12 +238,13 @@ export class HazardView {
 
   dispose(): void {
     this.object.removeFromParent();
-    for (const mesh of [this.lanterns, this.glows, this.kites, this.ribbons]) {
+    for (const mesh of this.meshes()) {
       mesh.geometry.dispose();
       (mesh.material as THREE.Material).dispose();
     }
     this.lanterns.dispose();
     this.kites.dispose();
+    this.condors?.dispose();
     for (const map of this.textures) map.dispose();
   }
 }

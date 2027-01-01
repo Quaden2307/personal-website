@@ -5,7 +5,7 @@ import type { Sky } from "../../atmosphere/sky";
 import type { StudyVariants } from "../../core/types";
 import { BALUSTRADE, FLOOR, FOOT, HEADING, MOUNTAIN, PASSAGE, PASSAGE_LIGHT, PLAZA, STAIRS } from "./gate";
 import { PANEL_HEIGHT, RAIL, TIMBER } from "./gateMasonry";
-import { bumpNormal } from "./materials";
+import { bumpNormal } from "../../atmosphere/bump";
 
 /**
  * What the gate's masonry is drawn with (its shapes are in gateMasonry.ts): paving, steps, coursed walls

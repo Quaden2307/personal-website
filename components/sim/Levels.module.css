@@ -1,0 +1,98 @@
+/* The levels to choose between, on the start card and in the pause menu (Levels.tsx). */
+
+.levels {
+  margin: 0 0 1.1rem;
+}
+
+.heading {
+  margin: 0 0 0.45rem;
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.list li {
+  display: grid;
+}
+
+.level {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid rgba(232, 238, 242, 0.24);
+  border-radius: 9px;
+  color: inherit;
+  text-align: start;
+  text-decoration: none;
+}
+
+.level[data-here] {
+  border-color: #58dcc4;
+}
+
+.still {
+  display: block;
+  inline-size: 100%;
+  block-size: auto;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+}
+
+.level[data-locked] .still {
+  filter: grayscale(0.75) brightness(0.55);
+}
+
+.words {
+  display: grid;
+  flex: 1;
+  grid-template-rows: auto 1fr auto;
+  gap: 0.15rem;
+  min-inline-size: 0;
+  padding: 0.5rem 0.75rem 0.6rem;
+}
+
+.name {
+  font-weight: 600;
+}
+
+.about {
+  color: var(--soft);
+  font-size: 0.82rem;
+}
+
+.state {
+  margin-block-start: 0.2rem;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.level[data-locked] .state {
+  color: #f0c36a;
+}
+
+/* On a narrow card, and on a phone held sideways, a level is a row: picture beside words. */
+@media (max-width: 30rem), (max-height: 32rem) {
+  .list {
+    grid-template-columns: 1fr;
+  }
+
+  .level {
+    flex-direction: row;
+  }
+
+  .still {
+    flex: none;
+    inline-size: 7.5rem;
+    block-size: auto;
+    aspect-ratio: auto;
+  }
+}

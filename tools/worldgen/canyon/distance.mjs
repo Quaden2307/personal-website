@@ -1,0 +1,183 @@
+/**
+ * What the flight feels of the canyon: how far every point near the rock is from the surface drawn nearest the camera
+ * (and from the trees and boulders on it), on a grid, kept only where the surface is near. Read back by
+ * sim/worlds/canyon/collision.ts, in straight lines between the samples; where that would say more than the truth, the
+ * samples round about are lowered until it does not.
+ */
+/** Metres between samples; samples along a brick's side less one; bricks along x and z, and up; where the first stands. */
+export const GRID = { step: 8, cells: 8, across: 78, up: 10, x: -2496, y: -16, z: -2496 };
+/** A byte holds `low` metres and up, in steps of `unit`. */
+export const BYTE = { low: -12, unit: 0.5, far: 44 };
+/** Nothing is flown further from the middle than this, so nothing further off is kept, metres. */
+const FLOWN = 2440;
+const FAR = BYTE.far;
+/** Bricks worked out in one go, along x and z. */
+export const BLOCK = 3;
+const BAND = { coarse: FAR + 1, fine: 11 };
+/** Taken off every distance: the surface drawn is within about this of the shape its sides are told by. */
+const SAFE = 0.5;
+
+/** The distance from a point to a triangle, squared (Ericson, Real-Time Collision Detection). */
+export function toTriangle(px, py, pz, t, o) {
+  const ax = t[o], ay = t[o + 1], az = t[o + 2];
+  const abx = t[o + 3] - ax, aby = t[o + 4] - ay, abz = t[o + 5] - az;
+  const acx = t[o + 6] - ax, acy = t[o + 7] - ay, acz = t[o + 8] - az;
+  const apx = px - ax, apy = py - ay, apz = pz - az;
+  const d1 = abx * apx + aby * apy + abz * apz;
+  const d2 = acx * apx + acy * apy + acz * apz;
+  const q = (u, v) => (apx - abx * u - acx * v) ** 2 + (apy - aby * u - acy * v) ** 2 + (apz - abz * u - acz * v) ** 2;
+  if (d1 <= 0 && d2 <= 0) return q(0, 0);
+  const d3 = d1 - (abx * abx + aby * aby + abz * abz), d4 = d2 - (abx * acx + aby * acy + abz * acz);
+  if (d3 >= 0 && d4 <= d3) return q(1, 0);
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) return q(d1 / (d1 - d3), 0);
+  const d5 = d1 - (abx * acx + aby * acy + abz * acz), d6 = d2 - (acx * acx + acy * acy + acz * acz);
+  if (d6 >= 0 && d5 <= d6) return q(0, 1);
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) return q(0, d2 / (d2 - d6));
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+    const w = (d4 - d3) / (d4 - d3 + (d5 - d6));
+    return q(1 - w, w);
+  }
+  const s = 1 / (va + vb + vc);
+  return q(vb * s, vc * s);
+}
+
+/** The bricks of one block: [key, 729 bytes] for each that has the surface near, [key, one byte] for each all air or all rock. */
+export function bakeBlock(canyon, bx, bz, triangles, things) {
+  const { step, cells, up } = GRID;
+  const n = BLOCK * cells * 2 + 1;
+  const ny = up * cells * 2 + 1;
+  const half = step / 2;
+  const [ox, oy, oz] = [GRID.x + bx * cells * step, GRID.y, GRID.z + bz * cells * step];
+  const d = new Float32Array(n * n * ny).fill(1e6);
+  const at = (i, j, k) => (k * n + i) * ny + j;
+  for (let t = 0; t < triangles.length; t += 9) {
+    for (const [stride, band] of [[2, BAND.coarse], [1, BAND.fine]]) {
+      const range = (a, origin, count) => {
+        const lo = Math.min(triangles[t + a], triangles[t + a + 3], triangles[t + a + 6]) - band;
+        const hi = Math.max(triangles[t + a], triangles[t + a + 3], triangles[t + a + 6]) + band;
+        return [Math.max(0, Math.ceil((lo - origin) / (half * stride)) * stride), Math.min(count - 1, Math.floor((hi - origin) / (half * stride)) * stride)];
+      };
+      const [i0, i1] = range(0, ox, n);
+      const [j0, j1] = range(1, oy, ny);
+      const [k0, k1] = range(2, oz, n);
+      if (i0 > i1 || j0 > j1 || k0 > k1) continue;
+      const a = triangles.subarray(t, t + 9);
+      let nx = (a[4] - a[1]) * (a[8] - a[2]) - (a[5] - a[2]) * (a[7] - a[1]);
+      let nY = (a[5] - a[2]) * (a[6] - a[0]) - (a[3] - a[0]) * (a[8] - a[2]);
+      let nz = (a[3] - a[0]) * (a[7] - a[1]) - (a[4] - a[1]) * (a[6] - a[0]);
+      const size = Math.hypot(nx, nY, nz) || 1;
+      nx /= size;
+      nY /= size;
+      nz /= size;
+      const limit = band * band;
+      for (let k = k0; k <= k1; k += stride)
+        for (let i = i0; i <= i1; i += stride) {
+          const px = ox + i * half, pz = oz + k * half;
+          let m = at(i, j0, k);
+          for (let j = j0; j <= j1; j += stride, m += stride) {
+            const py = oy + j * half;
+            const plane = (px - a[0]) * nx + (py - a[1]) * nY + (pz - a[2]) * nz;
+            const best = Math.min(d[m], limit);
+            if (plane * plane >= best) continue;
+            const q = toTriangle(px, py, pz, a, 0);
+            if (q < best) d[m] = q;
+          }
+        }
+    }
+  }
+  for (let k = 0; k < n; k++)
+    for (let i = 0; i < n; i++) {
+      const c = canyon.column(ox + i * half, oz + k * half);
+      for (let j = 0, m = at(i, 0, k); j < ny; j++, m++) {
+        const even = !((i | j | k) & 1);
+        if (d[m] === 1e6 && !even) continue;
+        const value = d[m] === 1e6 ? FAR + SAFE : Math.sqrt(d[m]);
+        d[m] = (canyon.at(c, oy + j * half) < 0 ? -value : value) - SAFE;
+      }
+    }
+  // The samples kept, lowered where a straight line between them would pass above the truth.
+  const cn = BLOCK * cells + 1;
+  const cy = up * cells + 1;
+  const kept = new Float32Array(cn * cn * cy);
+  const lower = new Float32Array(kept.length);
+  const ck = (i, j, k) => (k * cn + i) * cy + j;
+  for (let k = 0; k < cn; k++) for (let i = 0; i < cn; i++) for (let j = 0; j < cy; j++) kept[ck(i, j, k)] = Math.min(d[at(i * 2, j * 2, k * 2)], FAR);
+  const CORNERS = [0, 1, 2, 3, 4, 5, 6, 7].map((c) => [c & 1, (c >> 1) & 1, c >> 2]);
+  const mixed = (i, j, k, x, y, z) => CORNERS.reduce((sum, [a, b, c]) => sum + kept[ck(i + a, j + b, k + c)] * (a ? x : 1 - x) * (b ? y : 1 - y) * (c ? z : 1 - z), 0);
+  const ask = (i, j, k, x, y, z, truth) => {
+    const over = mixed(i, j, k, x, y, z) - truth;
+    if (over <= 0) return;
+    for (const [a, b, c] of CORNERS) {
+      const m = ck(i + a, j + b, k + c);
+      if (over > lower[m]) lower[m] = over;
+    }
+  };
+  for (let k = 0; k < cn - 1; k++)
+    for (let i = 0; i < cn - 1; i++)
+      for (let j = 0; j < cy - 1; j++) {
+        let least = FAR;
+        for (const [a, b, c] of CORNERS) least = Math.min(least, Math.abs(kept[ck(i + a, j + b, k + c)]));
+        if (least > 9) continue;
+        for (let z = 0; z <= 2; z++)
+          for (let x = 0; x <= 2; x++)
+            for (let y = 0; y <= 2; y++) {
+              const truth = d[at(i * 2 + x, j * 2 + y, k * 2 + z)];
+              if (truth < 1e5) ask(i, j, k, x / 2, y / 2, z / 2, truth);
+            }
+      }
+  // Between the places asked above the surface may still stand out: so every triangle is asked too, all over, no two
+  // places more than about two metres apart.
+  const surface = (x, y, z) => {
+    const [u, v, w] = [(x - ox) / step, (y - oy) / step, (z - oz) / step];
+    const [i, j, k] = [Math.floor(u), Math.floor(v), Math.floor(w)];
+    if (i >= 0 && j >= 0 && k >= 0 && i < cn - 1 && j < cy - 1 && k < cn - 1) ask(i, j, k, u - i, v - j, w - k, -0.3);
+  };
+  for (let t = 0; t < triangles.length; t += 9) {
+    const a = triangles.subarray(t, t + 9);
+    const longest = Math.max(Math.hypot(a[3] - a[0], a[4] - a[1], a[5] - a[2]), Math.hypot(a[6] - a[0], a[7] - a[1], a[8] - a[2]), Math.hypot(a[6] - a[3], a[7] - a[4], a[8] - a[5]));
+    const parts = Math.ceil(longest / 2);
+    for (let p = 0; p <= parts; p++)
+      for (let q = 0; p + q <= parts; q++) {
+        const [u, v] = [p / parts, q / parts];
+        surface(a[0] + (a[3] - a[0]) * u + (a[6] - a[0]) * v, a[1] + (a[4] - a[1]) * u + (a[7] - a[1]) * v, a[2] + (a[5] - a[2]) * u + (a[8] - a[2]) * v);
+      }
+  }
+  // A tree or a boulder is a ball, asked at its middle, its top and its sides; one across the edge of the block, at the edge.
+  const within = (v, count) => Math.max(0, Math.min(v, count - 1.001));
+  for (let t = 0; t < things.length; t += 4) {
+    const r = things[t + 3];
+    for (const [a, b, c] of [[0, 0, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]) {
+      const x = within((things[t] + a * r - ox) / step, cn), y = within((things[t + 1] + b * r - oy) / step, cy), z = within((things[t + 2] + c * r - oz) / step, cn);
+      const [i, j, k] = [Math.floor(x), Math.floor(y), Math.floor(z)];
+      ask(i, j, k, x - i, y - j, z - k, (a || b || c ? 0 : -r) - 0.1);
+    }
+  }
+  const bricks = [];
+  const side = cells + 1;
+  for (let qz = 0; qz < BLOCK; qz++)
+    for (let qx = 0; qx < BLOCK; qx++)
+      for (let qy = 0; qy < up; qy++) {
+        if (bx + qx >= GRID.across || bz + qz >= GRID.across) continue;
+        const middle = (q, o) => o + (q + 0.5) * cells * step;
+        if (Math.hypot(middle(qx, ox), middle(qz, oz)) > FLOWN + 46) {
+          bricks.push([((bz + qz) * GRID.across + bx + qx) * up + qy, new Uint8Array(1)]);
+          continue;
+        }
+        const bytes = new Uint8Array(side ** 3);
+        let low = 255, high = 0;
+        for (let k = 0, o = 0; k < side; k++)
+          for (let j = 0; j < side; j++)
+            for (let i = 0; i < side; i++, o++) {
+              const m = ck(qx * cells + i, qy * cells + j, qz * cells + k);
+              const value = Math.max(0, Math.min(255, Math.floor((kept[m] - lower[m] - BYTE.low) / BYTE.unit)));
+              bytes[o] = value;
+              if (value < low) low = value;
+              if (value > high) high = value;
+            }
+        bricks.push([((bz + qz) * GRID.across + bx + qx) * up + qy, low === high ? bytes.slice(0, 1) : bytes]);
+      }
+  return bricks;
+}

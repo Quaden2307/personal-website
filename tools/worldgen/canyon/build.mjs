@@ -1,0 +1,134 @@
+#!/usr/bin/env node
+// Bakes the canyon's scenery into public/sim/canyon/: scenery.bin (the land, square by square in a few levels of
+// detail, its plants and boulders, and a map of its heights) and collision.bin (distances to it). Both are gzipped;
+// sim/worlds/canyon/data.ts reads them. `node tools/worldgen/canyon/check.mjs` checks the collision data afterwards.
+//
+//   node tools/worldgen/canyon/build.mjs                 about two minutes on a laptop
+//   node tools/worldgen/canyon/build.mjs --draft         coarser, for quick looks
+//
+// Options
+//   --seed <integer>   Seed for everything random (1)
+//   --out <folder>     Where to write (public/sim/canyon)
+//
+// It needs nothing installed beyond the site itself: the mesh simplifier comes with three.js.
+import { mkdir, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { Worker } from "node:worker_threads";
+import { gzipSync } from "node:zlib";
+import { MAPS } from "./land.mjs";
+import { BLOCK, BYTE, GRID } from "./distance.mjs";
+import { packCollision, packScenery } from "./pack.mjs";
+import { createCanyon } from "./shape.mjs";
+
+const { values: args } = parseArgs({
+  options: {
+    seed: { type: "string", default: "1" },
+    draft: { type: "boolean", default: false },
+    out: { type: "string", default: path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../public/sim/canyon") },
+  },
+});
+const seed = Number(args.seed) >>> 0;
+const started = performance.now();
+const say = (text) => console.log(`${((performance.now() - started) / 1000).toFixed(1).padStart(6)} s  ${text}`);
+
+const workers = Array.from({ length: Math.max(1, os.cpus().length - 2) }, () => new Worker(new URL("./worker.mjs", import.meta.url), { workerData: { seed } }));
+let next = 0;
+const ask = (worker, kind, job) =>
+  new Promise((resolve, reject) => {
+    const id = next++;
+    const heard = (message) => {
+      if (message.id !== id) return;
+      worker.off("message", heard);
+      worker.off("error", reject);
+      resolve(message.result);
+    };
+    worker.on("message", heard);
+    worker.once("error", reject);
+    worker.postMessage({ id, kind, job });
+  });
+async function all(kind, list) {
+  const results = new Array(list.length);
+  let at = 0;
+  await Promise.all(
+    workers.map(async (worker) => {
+      while (at < list.length) {
+        const i = at++;
+        results[i] = await ask(worker, kind, typeof list[i] === "function" ? list[i]() : list[i]);
+      }
+    }),
+  );
+  return results;
+}
+
+// --- The heights ---------------------------------------------------------------------------------
+const heights = [];
+for (const [map, { count }] of MAPS.entries()) {
+  const rows = [];
+  for (let from = 0; from < count; from += 16) rows.push({ map, from, to: Math.min(count, from + 16) });
+  const list = new Float32Array(new SharedArrayBuffer(count * count * 4));
+  (await all("rows", rows)).forEach((part, i) => list.set(part, rows[i].from * count));
+  heights.push(list);
+}
+await Promise.all(workers.map((worker) => ask(worker, "land", { heights })));
+say("heights");
+
+// --- The land: fine where it is flown over, coarser past the edge, coarse to the horizon -----------
+const coarse = args.draft ? 2 : 1;
+const ZONES = [
+  { size: 400, half: 2400, inner: 0, h: 4 * coarse, hy: 2.6 * coarse, errors: [0.9 * coarse, 2.4, 7], hang: [5, 9, 20], plants: true },
+  { size: 800, half: 4800, inner: 2400, h: 11.1111, hy: 5.5, errors: [2.6, 9], hang: [18, 36], plants: false },
+  { size: 2400, half: 12000, inner: 4800, h: 32, hy: 11, errors: [7], hang: [60], plants: false },
+];
+const squares = [];
+for (const [zone, { size, half, inner, ...rest }] of ZONES.entries())
+  for (let z = -half; z < half; z += size)
+    for (let x = -half; x < half; x += size) {
+      if (x >= -inner && x + size <= inner && z >= -inner && z + size <= inner) continue;
+      squares.push({ ...rest, square: { x, z, size }, key: `${zone}:${x}:${z}`, zone });
+    }
+const land = await all("square", squares);
+land.forEach((piece, i) => (piece.zone = squares[i].zone));
+const triangles = (level, zone) => land.reduce((sum, piece) => sum + (piece.zone === zone && piece.levels[level] ? piece.levels[level].indices.length / 3 : 0), 0);
+say(`${land.length} squares; triangles by level: near ${[0, 1, 2].map((l) => triangles(l, 0)).join(" / ")}, middle ${[0, 1].map((l) => triangles(l, 1)).join(" / ")}, far ${triangles(0, 2)}; before thinning ${land.reduce((s, p) => s + p.full, 0)}`);
+
+// --- What the flight feels -------------------------------------------------------------------------
+const near = land.filter((piece) => piece.zone < 2 && piece.levels[0]);
+const reach = BYTE.far + 4;
+const side = BLOCK * GRID.cells * GRID.step;
+const blocks = [];
+for (let bz = 0; bz < GRID.across; bz += BLOCK)
+  for (let bx = 0; bx < GRID.across; bx += BLOCK)
+    blocks.push(() => {
+      const x0 = GRID.x + bx * GRID.cells * GRID.step, z0 = GRID.z + bz * GRID.cells * GRID.step;
+      const parts = [], things = [];
+      for (const { square, levels, things: own } of near) {
+        if (square.x > x0 + side + reach + 12 || square.x + square.size < x0 - reach - 12 || square.z > z0 + side + reach + 12 || square.z + square.size < z0 - reach - 12) continue;
+        const soup = levels[0].soup;
+        for (let t = 0; t < soup.length; t += 9) {
+          if (Math.max(soup[t], soup[t + 3], soup[t + 6]) < x0 - reach || Math.min(soup[t], soup[t + 3], soup[t + 6]) > x0 + side + reach) continue;
+          if (Math.max(soup[t + 2], soup[t + 5], soup[t + 8]) < z0 - reach || Math.min(soup[t + 2], soup[t + 5], soup[t + 8]) > z0 + side + reach) continue;
+          parts.push(soup.subarray(t, t + 9));
+        }
+        for (let t = 0; t < own.length; t += 5) {
+          const [x, y, z, size, kind] = own.slice(t, t + 5);
+          // A ball about the crown of a tree, or the boulder itself; sage is too low and soft to hit.
+          if (kind !== 1 && size > 1.5 && x > x0 - size && x < x0 + side + size && z > z0 - size && z < z0 + side + size) things.push(x, y + (kind === 3 ? 0.2 : 0.75) * size, z, kind === 3 ? size : size * 0.95);
+        }
+      }
+      const soup = new Float32Array(parts.length * 9);
+      parts.forEach((part, i) => soup.set(part, i * 9));
+      return { bx, bz, triangles: soup, things };
+    });
+const bricks = (await all("block", blocks)).flat();
+say(`${bricks.length} bricks, ${bricks.filter(([, b]) => b.length > 1).length} with the surface near`);
+await Promise.all(workers.map((worker) => worker.terminate()));
+
+await mkdir(args.out, { recursive: true });
+for (const [name, bytes] of [["scenery.bin", packScenery(seed, land, heights, createCanyon(seed).channels[0].points)], ["collision.bin", packCollision(bricks)]]) {
+  const packed = gzipSync(bytes, { level: 9 });
+  await writeFile(path.join(args.out, name), packed);
+  say(`${name}: ${(packed.length / 1e6).toFixed(2)} MB (${(bytes.length / 1e6).toFixed(1)} MB unpacked)`);
+}

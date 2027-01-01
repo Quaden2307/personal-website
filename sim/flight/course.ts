@@ -108,6 +108,9 @@ export function medalFor(timeMs: number, times: Record<Medal, number>): Medal | 
   return timeMs <= times.gold ? "gold" : timeMs <= times.silver ? "silver" : timeMs <= times.bronze ? "bronze" : null;
 }
 
+/** What the browser keeps the best run of a vehicle on a course under. */
+export const bestKey = (course: { readonly id: string }, vehicle: string) => `fly:course:${course.id}:${vehicle}`;
+
 /** The best run a store holds for a course, or null if it holds none, or none that fits the course as it is now. */
 export function loadBest(course: RingCourse, store: RunStore | null): CourseBest | null {
   try {
@@ -165,7 +168,7 @@ const ease = (share: number) => {
 };
 
 /** Where something that may move is at `time` on the course's clock (s). Writes into `out` and returns it. */
-export function placeAt<T extends Vec3Like>(thing: { readonly position: Vec3Tuple; readonly heading: number; readonly motion?: CourseMotion }, time: number, out: T): T {
+export function placeAt<T extends Vec3Like>(thing: { readonly position: Vec3Tuple; readonly heading: number; readonly motion?: CourseMotion & { readonly along?: number } }, time: number, out: T): T {
   const { position, motion, heading } = thing;
   out.x = position[0];
   out.y = position[1];
@@ -173,9 +176,10 @@ export function placeAt<T extends Vec3Like>(thing: { readonly position: Vec3Tupl
   if (motion) {
     const turn = 2 * Math.PI * (time / motion.period + motion.phase);
     const aside = motion.across * Math.sin(turn);
-    out.x += Math.cos(heading) * aside;
+    const ahead = (motion.along ?? 0) * Math.cos(turn);
+    out.x += Math.cos(heading) * aside - Math.sin(heading) * ahead;
     out.y += motion.up * Math.cos(turn);
-    out.z -= Math.sin(heading) * aside;
+    out.z -= Math.sin(heading) * aside + Math.cos(heading) * ahead;
   }
   return out;
 }

@@ -5,7 +5,7 @@ import type { Sky } from "../../atmosphere/sky";
 import { CENSER, FLOOR, HEADING, PASSAGE, PLAZA, WIND, gust, outsideOpening } from "./gate";
 import { mirrorView, offerStudy } from "./gateMaterials";
 import { MEN, TIAN, blurChannel, brush, type Stroke } from "./gateStone";
-import { bumpNormal } from "./materials";
+import { bumpNormal } from "../../atmosphere/bump";
 
 /**
  * The bronze incense burner on the plaza (CENSER in gate.ts; its stone plinth is in gateMasonry.ts), and the smoke of

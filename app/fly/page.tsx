@@ -1,10 +1,10 @@
 import type { Metadata, Viewport } from "next";
 import SimCanvas from "@/components/sim/SimCanvas";
 
-/* The flight simulator. A prototype for now, so search engines are asked to leave it alone. */
+/* The flying game. Not shown to the world yet, so search engines are asked to leave it alone. */
 export const metadata: Metadata = {
   title: "Fly",
-  description: "Fly a small plane through the sandstone pillars of Zhangjiajie.",
+  description: "Fly a small plane, a carpet or a dragon among the pillars of Zhangjiajie and down a desert canyon, and race the clock through the rings.",
   alternates: { canonical: "/fly" },
   robots: { index: false, follow: false },
 };

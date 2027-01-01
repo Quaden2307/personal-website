@@ -2139,11 +2139,16 @@
 }
 
 /*
- * In a window too short for the start card, such as a phone's either way up, the card opens at its top and scrolls, and its
- * buttons keep to the bottom of the window meanwhile, on a strip of the card's own glass, so that starting is never
- * a scroll away.
+ * In a window too short for the start card, as most are for the walk's with the levels on it, the card opens at its top
+ * and scrolls, and its buttons keep to the bottom of the window meanwhile, on a strip of the card's own glass, so that
+ * starting is never a scroll away.
  */
-@media (max-height: 44rem), (max-width: 30rem) {
+@media (max-height: 78rem), (max-width: 30rem) {
+  /* Room for the pinned buttons, so a card that takes keyboard focus scrolls clear of them. */
+  .centre {
+    scroll-padding-block-end: 5rem;
+  }
+
   .card[data-sim-start] {
     padding-block-end: 0;
   }

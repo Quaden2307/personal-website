@@ -1,0 +1,66 @@
+/**
+ * The game's levels, in the order they are offered: the worlds a visitor chooses between on the start card and in the
+ * pause menu (components/sim/Levels.tsx). A new level is one entry here, and its world in index.ts.
+ *
+ * Plain data and arithmetic, without three.js: the leaderboard's server takes its list of courses from here too
+ * (lib/leaderboard/handlers.ts), so a course of a level has its boards without a word more.
+ */
+import type { Course } from "../core/types";
+import { bestKey, loadBest, medalFor, medalTimes } from "../flight/course";
+import { vehicles } from "../flight/profile";
+import { COURSES as canyon } from "./canyon/courses";
+import { COURSES as zhangjiajie } from "./zhangjiajie/courses";
+
+export interface Level {
+  /** The world's id, as in index.ts and `?world=`. */
+  readonly id: string;
+  readonly name: string;
+  /** What it is like, in one line. */
+  readonly description: string;
+  /** A picture of it, 16 to 9, under public/. */
+  readonly still: string;
+  readonly courses: readonly Course[];
+  /** How many medals from another level's courses open it, or null if it is open from the start. */
+  readonly unlock: { readonly medals: number; readonly from: string } | null;
+}
+
+export const LEVELS: readonly Level[] = [
+  {
+    id: "zhangjiajie",
+    name: "Zhangjiajie",
+    description: "Sandstone pillars standing in the mist of a green valley.",
+    still: "/sim/levels/zhangjiajie.jpg",
+    courses: zhangjiajie,
+    unlock: null,
+  },
+  {
+    id: "canyon",
+    name: "Red Canyon",
+    description: "A desert river gorge late in the day, with arches and a slot to fly through.",
+    still: "/sim/levels/canyon.jpg",
+    courses: canyon,
+    unlock: { medals: 3, from: "zhangjiajie" },
+  },
+];
+
+/** What the browser keeps under a name, or null. */
+export type Kept = (key: string) => string | null;
+
+/** The medals held of those on offer on a level's courses: one for each course in each vehicle, of whatever metal. */
+export function medalsOf(level: Level, kept: Kept): { held: number; offered: number } {
+  const all = level.courses.flatMap((course) =>
+    Object.values(vehicles).map((vehicle) => {
+      const best = loadBest(course, { load: () => kept(bestKey(course, vehicle.id)), save: () => {} });
+      return best !== null && medalFor(best.timeMs, medalTimes(course, vehicle.boostSpeed)) !== null;
+    }),
+  );
+  return { held: all.filter(Boolean).length, offered: all.length };
+}
+
+/** What a level still waits for: how many medals more, and from which level. Null if it is open. */
+export function lockOf(level: Level, kept: Kept): { more: number; from: Level } | null {
+  const from = LEVELS.find(({ id }) => id === level.unlock?.from);
+  if (!level.unlock || !from) return null;
+  const more = level.unlock.medals - medalsOf(from, kept).held;
+  return more > 0 ? { more, from } : null;
+}

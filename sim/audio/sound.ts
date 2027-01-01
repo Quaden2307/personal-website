@@ -68,7 +68,7 @@ export interface SoundScene {
   power: number;
   /** The speed of the air past the camera's vehicle (m/s): the wind. */
   airspeed: number;
-  /** How much of the breeze to hear, 0 to 1: all of it on foot, none in the air. */
+  /** How much of the breeze to hear, 0 to 1: all of it on foot; in the air none, or what the world gives (WorldModule.breeze). */
   breeze: number;
 }
 

@@ -41,8 +41,10 @@ const { createHandlers, POSTS } = await load("lib/leaderboard/handlers.ts");
 const { FileStore, MOST } = await load("lib/leaderboard/store.ts");
 const { cleanName, generatedName, isPilotId } = await load("lib/leaderboard/names.ts");
 const { isBlocked } = await load("lib/leaderboard/blocklist.ts");
-const { COURSES } = await load("sim/worlds/zhangjiajie/courses.ts");
-const { quickestTime } = await load("sim/flight/course.ts");
+const { LEVELS, lockOf, medalsOf } = await load("sim/worlds/levels.ts");
+/** Every level's courses, Zhangjiajie's first. */
+const COURSES = LEVELS.flatMap((level) => level.courses);
+const { bestKey, medalTimes, quickestTime } = await load("sim/flight/course.ts");
 const { vehicles } = await load("sim/flight/profile.ts");
 
 const folder = await mkdtemp(path.join(tmpdir(), "leaderboard-check-"));
@@ -161,6 +163,9 @@ await check("Every course has a board in every vehicle: the quickest runs flown 
     "updraft-alley": [43.01, 68.69, 50.05],
     "stone-needles": [47.07, 66.17, 53.48],
     "lantern-festival": [52.7, 64.02, 54.17],
+    "river-run": [51.96, 88.38, 61.6],
+    arches: [58.84, 96.69, 70.43],
+    "rim-thermals": [73.2, 105.87, 78.35],
   };
   let taken = 0;
   let least = Infinity;
@@ -417,8 +422,48 @@ await check("Posts are limited for each pilot, for each address on Vercel and fo
   return `a minute: ${POSTS.pilot} for a pilot, ${POSTS.address} for an address on Vercel, ${POSTS.everyone} for everyone`;
 });
 
+await check("A run in the canyon goes up on the canyon's own board, and nowhere on Zhangjiajie's", async () => {
+  const site = server();
+  const [pilot, run] = [randomUUID(), LEVELS.find(({ id }) => id === "canyon").courses[0]];
+  const { status, body } = await site.post(runOf(pilot, "Ada", 70_000, { courseId: "canyon/river-run", splitsMs: splitsFor(70_000, run.gates.length) }));
+  assert.equal(status, 200, `a run on River Run was refused: ${body.error}`);
+  assert.equal(body.you.rank, 1);
+  const there = (await site.get({ course: "canyon/river-run", vehicle: "plane" })).body.rows;
+  assert.deepEqual(there.map(({ name, timeMs }) => [name, timeMs]), [["Ada", 70_000]]);
+  assert.equal((await site.get(board)).body.rows.length, 0, "it is on Valley Loop's board too");
+  return "first of one on River Run";
+});
+
+await check("A level opens with its medals: one counts for each course in each vehicle, whatever the metal; other levels' medals, slow runs and spoiled ones count for nothing", () => {
+  const [first, canyon] = ["zhangjiajie", "canyon"].map((id) => LEVELS.find((level) => level.id === id));
+  assert.equal(new Set(COURSES.map(({ id }) => id)).size, COURSES.length, "two courses have one id");
+  for (const level of LEVELS) {
+    assert.ok(level.courses.every(({ id }) => id.startsWith(`${level.id}/`)), `a course of ${level.name} has another level's id`);
+    assert.ok(existsSync(path.join(root, "public", level.still)), `${level.name} has no picture`);
+  }
+  const kept = new Map();
+  const keep = (course, vehicle, timeMs) => kept.set(bestKey(course, vehicle), JSON.stringify({ timeMs, splitsMs: splitsFor(timeMs, course.gates.length) }));
+  const look = (key) => kept.get(key) ?? null;
+  const more = () => lockOf(canyon, look)?.more ?? 0;
+  assert.equal(lockOf(first, look), null, "the first level is locked");
+  assert.deepEqual([more(), medalsOf(first, look)], [3, { held: 0, offered: 15 }]);
+  const [a, b] = first.courses;
+  keep(a, "plane", medalTimes(a, vehicles.plane.boostSpeed).gold);
+  keep(a, "dragon", medalTimes(a, vehicles.dragon.boostSpeed).bronze);
+  assert.equal(more(), 1, "a gold and a bronze on one course in two vehicles are not two medals");
+  keep(b, "plane", medalTimes(b, vehicles.plane.boostSpeed).bronze + 10);
+  assert.equal(more(), 1, "a run over the bronze time counted");
+  keep(canyon.courses[0], "plane", 60_000);
+  assert.equal(more(), 1, "a medal from the canyon opened the canyon");
+  kept.set(bestKey(b, "carpet"), "{not json");
+  assert.equal(more(), 1, "something unreadable counted");
+  keep(b, "plane", medalTimes(b, vehicles.plane.boostSpeed).bronze);
+  assert.equal(lockOf(canyon, look), null, "three medals do not open the canyon");
+  return "locked at 0, 1 and 2 medals, open at 3";
+});
+
 await check("The server's part asks for nothing but the site's own plain files: no three.js, no packages", () => {
-  const strangers = [...asked].filter((each) => !/^(@\/(sim|lib)\/|\.\/)/.test(each));
+  const strangers = [...asked].filter((each) => !/^(@\/(sim|lib)\/|\.\.?\/)/.test(each));
   assert.deepEqual(strangers, []);
   return [...asked].join(", ");
 });

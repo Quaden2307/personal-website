@@ -15,11 +15,13 @@ import { EMOTE_NAMES, EMOTES, WHEEL, wheelSlot as slotPointedAt } from "@/sim/wa
 import type { TalkView } from "@/sim/walk/talk";
 import { CHAT_LONGEST } from "@/sim/walk/voices";
 import type { Avatar } from "@/sim/walk/avatar";
+import { LEVELS } from "@/sim/worlds/levels";
 import AvatarEditor from "./AvatarEditor";
 import { CaptureButton, CaptureFlash, CaptureList, CaptureViewer, useCaptures, type CaptureView } from "./Captures";
 import { CourseEnd, CourseHud, CourseList, CoursesHint } from "./Courses";
 import { PilotLine, useNaming } from "./Leaderboard";
 import { postRun, sendWaiting, type Posted } from "./leaderboardClient";
+import { LevelList } from "./Levels";
 import { createMarkRoom } from "./markRoom";
 import TuningPanel from "./TuningPanel";
 import styles from "./FlightHud.module.css";
@@ -1225,6 +1227,8 @@ export default function FlightHud({
   const altitudeRef = useRef<HTMLSpanElement>(null);
 
   const flying = stage === "flying";
+  /** The level this world is, if it is one of the game's. */
+  const level = LEVELS.find(({ id }) => id === sim.world.id);
 
   const go = useCallback(
     (next: Phase) => {
@@ -1786,7 +1790,7 @@ export default function FlightHud({
         flight.controls.releaseAll();
         return;
       }
-      if ((event.key === "Enter" || event.key === " ") && event.target instanceof HTMLElement && event.target.matches("button, summary")) return;
+      if ((event.key === "Enter" || event.key === " ") && event.target instanceof HTMLElement && event.target.matches("button, summary, a")) return;
       go("running");
     };
     const onPointer = (event: PointerEvent) => {
@@ -2532,7 +2536,7 @@ export default function FlightHud({
       </div>
 
       <p ref={noticeRef} className={styles.notice} aria-hidden="true">
-        Edge of the valley: turn back
+        Edge of the level: turn back
       </p>
 
       {phase !== "start" && flying && (
@@ -3048,16 +3052,17 @@ export default function FlightHud({
         <div className={styles.centre} data-aside={walk ? "true" : undefined}>
           <section className={styles.card} data-sim-ui data-sim-start role="dialog" aria-labelledby="fly-start-title">
             <h1 id="fly-start-title" className={styles.title}>
-              {walk ? "At the gate" : "Flight test"}
+              {level?.name ?? sim.world.name}
             </h1>
             <p className={styles.lead}>
               {walk
-                ? `Take a ticket at the booth${sim.world.walk ? ` ${boothSide(sim.world.walk)}` : ""}, climb the stairs to the gate and board the plane waiting there, then fly out over ${sim.world.name}.${huntLine(hunt)} This is a prototype: the scenery and the flying are both still being worked on.`
-                : sim.world.id === "greybox"
-                  ? "This is a prototype for tuning how flying feels. The scenery is a plain test valley; the real one comes later."
-                  : `This is a prototype of flying through ${sim.world.name}. The scenery and the flying are both still being worked on.`}
+                ? `Take a ticket at the booth${sim.world.walk ? ` ${boothSide(sim.world.walk)}` : ""}, climb the stairs to the gate and board the plane waiting there, then fly where you like or race a course.${huntLine(hunt)}`
+                : level
+                  ? "Fly where you like, or pick a course and race the clock."
+                  : "A plain test valley for tuning how flying feels."}
             </p>
             <PilotLine naming={naming} onEnter={() => (listing ? settleName() : go("running"))} />
+            {level && !listing && <LevelList current={level.id} onLeave={settleName} />}
             {listing ? (
               <CourseList flight={flight} vehicle={options.vehicle} onPick={startCourse} />
             ) : usingPad ? (
@@ -3230,6 +3235,7 @@ export default function FlightHud({
             )}
             {walk && <BadgeList badges={walk.badgeList()} />}
             {captureList}
+            {level && <LevelList current={level.id} />}
 
             {usingPad ? (
               <PadControlsList walking hovers={false} seats={seatsHere} />
@@ -3289,6 +3295,8 @@ export default function FlightHud({
             <PilotLine menu naming={naming} onEnter={settleName} />
 
             <CourseList flight={flight} vehicle={options.vehicle} onPick={startCourse} />
+
+            {level && <LevelList current={level.id} />}
 
             <div className={styles.field}>
               <span className={styles.fieldLabel}>Vehicle</span>

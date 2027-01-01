@@ -170,6 +170,8 @@ export interface WorldModule {
   readonly airEnvelopes?: readonly Vec3Tuple[];
   /** The courses flown in this world, easiest first (sim/flight/course.ts). Leave undefined for a world with none. */
   readonly courses?: readonly Course[];
+  /** How much of the breeze is heard in the air here (SoundScene.breeze), 0 to 1: left out, none. */
+  readonly breeze?: number;
   /** For a world whose visit starts on foot: the walk up to the plane (see WalkToPlane). */
   readonly walk?: WalkToPlane;
   /** Leave undefined to have the simulator call renderer.render(scene, camera). */
@@ -249,8 +251,14 @@ export interface CourseKite extends HazardBase {
   readonly tether: Vec3Tuple;
 }
 
+/** A condor soaring on rising air: round a circle that lies level, `along` metres ahead of its middle and behind it as well as `across`, facing the way it goes. */
+export interface CourseCondor extends HazardBase {
+  readonly kind: "condor";
+  readonly motion: CourseMotion & { readonly along: number };
+}
+
 /** Something in the air that ends the attempt as rock does, felt as a ball of `radius` metres: as big as it is drawn. */
-export type CourseHazard = CourseLantern | CourseKite;
+export type CourseHazard = CourseLantern | CourseKite | CourseCondor;
 
 /** A course of rings taken in order against the clock, which starts at the first and stops at the last. */
 export interface RingCourse extends CourseBase {
