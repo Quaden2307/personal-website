@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { CLOSE_CALL, mostPoints, type CloseCallRun } from "@/sim/flight/closeCall";
 import { quickestTime } from "@/sim/flight/course";
 import { GHOST, readTrack } from "@/sim/flight/ghost";
 import { vehicles } from "@/sim/flight/profile";
@@ -17,6 +18,8 @@ const BODY_MOST = 2048;
 const GHOST_MOST = BODY_MOST + 16 * (GHOST.most * GHOST.rate + 1);
 /** Every course of every level has a board, and so has the day's challenge. */
 const COURSES = LEVELS.flatMap((level) => level.courses);
+/** Every level's score run has a board too. */
+const SCORE_RUNS = LEVELS.map((level) => level.closeCall);
 /** The slowest run taken, and the fastest for each level's course in each vehicle: what nothing could beat (ms). */
 const SLOWEST = 600_000;
 const FASTEST = new Map(COURSES.map((course) => [course, new Map(Object.entries(vehicles).map(([id, profile]) => [id, quickestTime(course, profile) * 1000]))]));
@@ -51,9 +54,13 @@ class RateLimit {
 const reply = (body: unknown, status = 200, headers: Record<string, string> = {}) => Response.json(body, { status, headers: { "Cache-Control": "no-store", ...headers } });
 const refuse = (status: number, error: string) => reply({ error }, status, status === 429 ? { "Retry-After": String(POSTS.windowMs / 1000) } : {});
 
-/** The course and the vehicle by these ids, or null unless there is a board of both at this time: a day's challenge has one for its day, in its own vehicle. */
-function boardOf(courseId: unknown, vehicle: unknown, time: number): { course: Course; vehicle: string } | null {
-  const course = COURSES.find((each) => each.id === courseId) ?? openDailies(time).find(({ course }) => course.id === courseId && course.vehicle === vehicle)?.course;
+/** What a board is of: a course, flown against the clock, or a score run. */
+type Contest = Course | CloseCallRun;
+const isScoreRun = (contest: Contest): contest is CloseCallRun => "features" in contest;
+
+/** The course or score run and the vehicle by these ids, or null unless there is a board of both at this time: a day's challenge has one for its day, in its own vehicle. */
+function boardOf(courseId: unknown, vehicle: unknown, time: number): { course: Contest; vehicle: string } | null {
+  const course = COURSES.find((each) => each.id === courseId) ?? SCORE_RUNS.find((each) => each.id === courseId) ?? openDailies(time).find(({ course }) => course.id === courseId && course.vehicle === vehicle)?.course;
   return course && typeof vehicle === "string" && Object.hasOwn(vehicles, vehicle) ? { course, vehicle } : null;
 }
 
@@ -90,10 +97,17 @@ function timesProblem(course: Course, vehicle: string, timeMs: unknown, splitsMs
   return splitsMs[splitsMs.length - 1] === time ? null : "the last split must be timeMs";
 }
 
+/** What is wrong with a score run, or null if it could have been flown: it always lasts as long, and no flight scores more than the nearest and fastest would. */
+function scoreProblem(run: CloseCallRun, vehicle: string, timeMs: unknown, score: unknown): string | null {
+  if (timeMs !== CLOSE_CALL.time * 1000) return "timeMs must be a score run's";
+  if (!Number.isInteger(score)) return "score must be a whole number";
+  return (score as number) > 0 && (score as number) <= mostPoints(run, vehicles[vehicle]) ? null : "score is not plausible";
+}
+
 /**
  * The leaderboard's requests, over a store: GET a board, or with `ghost` the recording of its first run; POST a run; and
  * PUT the recording of a run that has just become its board's first. Everything that comes in is checked here and
- * nothing of it is sent back in an error. The times are the browser's own word, and so is the way a recording goes: a
+ * nothing of it is sent back in an error. The times and the scores are the browser's own word, and so is the way a recording goes: a
  * made-up one that is plausible gets in.
  */
 export function createHandlers(store: LeaderboardStore, now: () => number = Date.now) {
@@ -130,7 +144,7 @@ export function createHandlers(store: LeaderboardStore, now: () => number = Date
   }
 
   /** A run as it was sent, with its times checked, or why it is refused. */
-  async function receive(request: Request, most: number): Promise<Response | { run: Record<string, unknown>; pilotId: string; course: Course; vehicle: string; timeMs: number }> {
+  async function receive(request: Request, most: number): Promise<Response | { run: Record<string, unknown>; pilotId: string; course: Contest; vehicle: string; timeMs: number }> {
     if (!allowed(request)) return refuse(429, "too many runs, try again in a minute");
     // Only JSON, which another site's page cannot post here without asking first.
     if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") return refuse(415, "the body must be JSON");
@@ -147,7 +161,8 @@ export function createHandlers(store: LeaderboardStore, now: () => number = Date
     if (!isPilotId(pilotId)) return refuse(400, "pilotId must be a UUID");
     const board = boardOf(run.courseId, run.vehicle, now());
     if (!board) return refuse(400, "unknown course or vehicle");
-    const problem = timesProblem(board.course, board.vehicle, run.timeMs, run.splitsMs);
+    const { course, vehicle } = board;
+    const problem = isScoreRun(course) ? scoreProblem(course, vehicle, run.timeMs, run.score) : timesProblem(course, vehicle, run.timeMs, run.splitsMs);
     if (problem) return refuse(400, problem);
     return { run, pilotId, ...board, timeMs: run.timeMs as number };
   }
@@ -164,6 +179,7 @@ export function createHandlers(store: LeaderboardStore, now: () => number = Date
         pilotId,
         name: isBlocked(name) ? generatedName(pilotId) : name,
         timeMs,
+        ...(isScoreRun(course) && { score: run.score as number }),
         at: now(),
       };
       // With the name that is used for the one sent: the pilot's row can still have another, from an earlier run.
@@ -178,6 +194,7 @@ export function createHandlers(store: LeaderboardStore, now: () => number = Date
     const sent = await receive(request, GHOST_MOST);
     if (sent instanceof Response) return sent;
     const { run, pilotId, course, vehicle, timeMs } = sent;
+    if (isScoreRun(course)) return refuse(400, "a score run keeps no ghosts");
     if (isDaily(course.id)) return refuse(400, "a day's challenge keeps no ghosts");
     const level = LEVELS.find(({ courses }) => courses.includes(course))!;
     if (!readTrack(run.track, timeMs, level.bounds)) return refuse(400, "track is not a recording of that run");

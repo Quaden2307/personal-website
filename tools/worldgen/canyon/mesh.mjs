@@ -78,6 +78,32 @@ export function afloat(canyon, square, h, hy) {
   return pieces;
 }
 
+/** The pieces that hang on nothing in the whole land, of those `afloat` found in each of its squares, 400 m a side. */
+export function looseOf(found, h) {
+  // Squares share the samples along their edges: a piece that is part of the ground in the next square stays, and so does what it holds up.
+  const across = Math.round(400 / h);
+  const loose = new Map();
+  found.forEach((pieces) => pieces.forEach((keys) => keys.forEach((key) => loose.set(key, (loose.get(key) ?? 0) + 1))));
+  /** In how many squares a sample is: those at an edge and the row to spare are in two, or four. */
+  const shares = (key) => {
+    const i = (Math.floor(key / 1024) % 4096) - 2048, k = Math.floor(key / 4194304) - 2048;
+    const own = (v) => 1 + (((v % across) + across) % across === 0 || (((v + 1) % across) + across) % across === 0 ? 1 : 0);
+    const edge = 2400 / h;
+    const inner = (v) => (v <= -edge || v >= edge - 1 ? 1 : own(v));
+    return inner(i) * inner(k);
+  };
+  let pieces = found.flat();
+  for (let was = -1; was !== pieces.length; ) {
+    was = pieces.length;
+    pieces = pieces.filter((keys) => {
+      const held = keys.some((key) => loose.get(key) < shares(key));
+      if (held) keys.forEach((key) => loose.set(key, loose.get(key) - 1));
+      return !held;
+    });
+  }
+  return pieces;
+}
+
 /** One number for a place in the lattice the land flown over is sampled on, counted from the middle and from LOW up. */
 export const LATTICE = { low: LOW, key: (i, j, k) => ((k + 2048) * 4096 + i + 2048) * 1024 + j };
 

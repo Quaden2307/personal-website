@@ -174,11 +174,15 @@ export class EnvelopeRun {
 }
 
 /** How far the point (x, y, z) is from the straight path from one point to another, metres. */
-function awayFromPath(x: number, y: number, z: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number): number {
+export function awayFromPath(x: number, y: number, z: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number): number {
   const dx = bx - ax;
   const dy = by - ay;
   const dz = bz - az;
   const length = dx * dx + dy * dy + dz * dz;
   const t = length > 0 ? Math.min(1, Math.max(0, ((x - ax) * dx + (y - ay) * dy + (z - az) * dz) / length)) : 0;
-  return Math.hypot(x - ax - dx * t, y - ay - dy * t, z - az - dz * t);
+  const ex = x - ax - dx * t;
+  const ey = y - ay - dy * t;
+  const ez = z - az - dz * t;
+  // Not Math.hypot, which makes garbage: this runs 120 times a second for every envelope and relic.
+  return Math.sqrt(ex * ex + ey * ey + ez * ez);
 }

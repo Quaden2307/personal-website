@@ -5,17 +5,19 @@ import { kept, keptCount, onKept } from "@/sim/core/kept";
 import type { Medal } from "@/sim/flight/course";
 import { vehicles } from "@/sim/flight/profile";
 import { isDaily, openDailies } from "@/sim/worlds/daily";
-import { LEVELS, metalsOf } from "@/sim/worlds/levels";
+import { LEVELS, metalsOf, relicsOf } from "@/sim/worlds/levels";
 import { SCHOOL } from "@/sim/worlds/zhangjiajie/school";
 import { MedalDot } from "./Courses";
 import { dailiesFlown, useDaily } from "./Daily";
-import { bestPlace } from "./leaderboardClient";
+import { bestPlace, isScoreRun, type Contest } from "./leaderboardClient";
 import { lessonsDone } from "./School";
 import hud from "./FlightHud.module.css";
 import styles from "./PilotPanel.module.css";
 
 const METALS = ["gold", "silver", "bronze"] as const satisfies readonly Medal[];
-const ALL = LEVELS.flatMap(({ courses }) => courses);
+const ALL = LEVELS.flatMap(({ courses, closeCall }) => [...courses, closeCall]);
+/** A score run has one name in every level: its board is told apart by the level's. */
+const boardName = (contest: Contest) => (isScoreRun(contest) ? `${contest.name} in ${LEVELS.find(({ closeCall }) => closeCall === contest)?.name}` : contest.name);
 
 /** How many of each metal there are among some medals. */
 const counted = (medals: readonly (Medal | null)[]) => METALS.map((metal) => ({ metal, count: medals.filter((each) => each === metal).length }));
@@ -67,10 +69,23 @@ export function PilotPanel({ name }: { name: string | undefined }) {
           ))}
         </ul>
         <dl className={styles.facts}>
+          <dt>Relics</dt>
+          <dd>
+            <ul className={styles.relics}>
+              {LEVELS.map((level) => {
+                const { found, hidden } = relicsOf(level, kept);
+                return (
+                  <li key={level.id} data-sim-pilot-relics={level.id}>
+                    {found} of {hidden} {level.relics.plural}
+                  </li>
+                );
+              })}
+            </ul>
+          </dd>
           <dt>Flight school</dt>
           <dd data-sim-pilot-school>{lessons === SCHOOL.length ? "Finished" : `${lessons} of ${SCHOOL.length} lessons`}</dd>
           <dt>Best place</dt>
-          <dd data-sim-pilot-place>{place ? `#${place.rank} on ${isDaily(place.course.id) ? `the day\u2019s challenge, ${place.course.name}` : `${place.course.name}, ${vehicles[place.vehicle].name.toLowerCase()}`}` : "On no leaderboard yet"}</dd>
+          <dd data-sim-pilot-place>{place ? `#${place.rank} on ${isDaily(place.course.id) ? `the day\u2019s challenge, ${place.course.name}` : `${boardName(place.course)}, ${vehicles[place.vehicle].name.toLowerCase()}`}` : "On no leaderboard yet"}</dd>
           <dt>Daily challenges</dt>
           <dd data-sim-pilot-dailies>{dailies} flown</dd>
         </dl>

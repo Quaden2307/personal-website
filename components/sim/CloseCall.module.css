@@ -1,0 +1,69 @@
+/* The score run (CloseCall.tsx). Its card and its end card are the courses' and the day's challenge's: here is what shows while it is flown. */
+
+/* Dim while nothing counts, lit while the rock is near enough. */
+.pill {
+  gap: 1.1rem;
+  background-color: rgba(13, 18, 23, 0.66);
+}
+
+.pill[data-near="true"] {
+  background-color: rgba(122, 52, 6, 0.84);
+}
+
+.points {
+  min-inline-size: 5.2ch;
+  font-size: 1.6em;
+  font-weight: 700;
+  line-height: 1.1;
+  text-align: center;
+}
+
+/* As wide as its longest word, so that the pill keeps its size. */
+.ground {
+  display: block;
+  min-inline-size: 7.5rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.ground[data-flown="true"] {
+  color: #ffb3a8;
+}
+
+.times {
+  display: grid;
+  gap: 0.15rem;
+  min-inline-size: 2.6rem;
+  color: #ffd257;
+  font-size: 1.15em;
+  font-weight: 700;
+  line-height: 1;
+  text-align: center;
+}
+
+.track {
+  block-size: 0.28rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.24);
+}
+
+.growth {
+  display: block;
+  block-size: 100%;
+  background-color: #ffd257;
+  transform: scaleX(0);
+  transform-origin: left;
+}
+
+.clock {
+  min-inline-size: 4ch;
+  font-size: 1.15em;
+  font-weight: 600;
+  text-align: end;
+}
+
+.clock [data-low="true"] {
+  color: #ffb3a8;
+}

@@ -14,6 +14,7 @@ import { Plants } from "../canyon/plants";
 import { createEmbers, createSmoke, type Vent } from "../volcano/smoke";
 import { createAurora } from "./aurora";
 import { BOUNDS, COURSES, NAME } from "./courses";
+import { CLOSE_CALL, RELICS } from "./explore";
 import { KINDS, createIce } from "./ice";
 import { createLake } from "./lake";
 import { atmosphere, palette } from "./look";
@@ -86,6 +87,8 @@ const createWorld: WorldFactory = () => {
     ],
 
     courses: COURSES,
+    relics: RELICS,
+    closeCall: CLOSE_CALL,
     // Wind over the ice.
     breeze: 1,
     // And the ice itself.

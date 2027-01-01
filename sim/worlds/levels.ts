@@ -7,12 +7,19 @@
  */
 import type { Course, WorldBounds } from "../core/types";
 import { bestKey, loadBest, medalFor, medalTimes, type Medal } from "../flight/course";
+import type { CloseCallRun } from "../flight/closeCall";
 import { vehicles } from "../flight/profile";
+import { foundIn, relicsKey, type RelicSet } from "../flight/relics";
 import { BOUNDS as canyonBounds, COURSES as canyon } from "./canyon/courses";
+import { CLOSE_CALL as canyonCall, RELICS as canyonRelics } from "./canyon/explore";
 import { BOUNDS as glacierBounds, COURSES as glacier, NAME as GLACIER } from "./glacier/courses";
+import { CLOSE_CALL as glacierCall, RELICS as glacierRelics } from "./glacier/explore";
 import { BOUNDS as oceanBounds, COURSES as ocean, NAME as OCEAN } from "./ocean/courses";
+import { CLOSE_CALL as oceanCall, RELICS as oceanRelics } from "./ocean/explore";
 import { BOUNDS as volcanoBounds, COURSES as volcano, NAME as VOLCANO } from "./volcano/courses";
+import { CLOSE_CALL as volcanoCall, RELICS as volcanoRelics } from "./volcano/explore";
 import { BOUNDS as zhangjiajieBounds, COURSES as zhangjiajie } from "./zhangjiajie/courses";
+import { CLOSE_CALL as zhangjiajieCall, RELICS as zhangjiajieRelics } from "./zhangjiajie/explore";
 
 export interface Level {
   /** The world's id, as in index.ts and `?world=`. */
@@ -23,6 +30,8 @@ export interface Level {
   /** A picture of it, 16 to 9, under public/. */
   readonly still: string;
   readonly courses: readonly Course[];
+  readonly relics: RelicSet;
+  readonly closeCall: CloseCallRun;
   readonly bounds: WorldBounds;
   /** How many medals from another level's courses open it, or null if it is open from the start. */
   readonly unlock: { readonly medals: number; readonly from: string } | null;
@@ -35,6 +44,8 @@ export const LEVELS: readonly Level[] = [
     description: "Sandstone pillars standing in the mist of a green valley.",
     still: "/sim/levels/zhangjiajie.jpg",
     courses: zhangjiajie,
+    relics: zhangjiajieRelics,
+    closeCall: zhangjiajieCall,
     bounds: zhangjiajieBounds,
     unlock: null,
   },
@@ -44,6 +55,8 @@ export const LEVELS: readonly Level[] = [
     description: "A desert river gorge late in the day, with arches and a slot to fly through.",
     still: "/sim/levels/canyon.jpg",
     courses: canyon,
+    relics: canyonRelics,
+    closeCall: canyonCall,
     bounds: canyonBounds,
     unlock: { medals: 3, from: "zhangjiajie" },
   },
@@ -53,6 +66,8 @@ export const LEVELS: readonly Level[] = [
     description: "A burning island at dusk, with lava to fly over and vents to time.",
     still: "/sim/levels/volcano.jpg",
     courses: volcano,
+    relics: volcanoRelics,
+    closeCall: volcanoCall,
     bounds: volcanoBounds,
     unlock: { medals: 3, from: "canyon" },
   },
@@ -62,6 +77,8 @@ export const LEVELS: readonly Level[] = [
     description: "Open sea under a breaking storm, with arches, a cave and waterspouts.",
     still: "/sim/levels/ocean.jpg",
     courses: ocean,
+    relics: oceanRelics,
+    closeCall: oceanCall,
     bounds: oceanBounds,
     unlock: { medals: 3, from: "volcano" },
   },
@@ -71,6 +88,8 @@ export const LEVELS: readonly Level[] = [
     description: "A river of ice under the northern lights, with a cave to fly and falling ice to time.",
     still: "/sim/levels/glacier.jpg",
     courses: glacier,
+    relics: glacierRelics,
+    closeCall: glacierCall,
     bounds: glacierBounds,
     unlock: { medals: 3, from: "ocean" },
   },
@@ -93,6 +112,12 @@ export function metalsOf(level: Level, kept: Kept): (Medal | null)[] {
 export function medalsOf(level: Level, kept: Kept): { held: number; offered: number } {
   const all = metalsOf(level, kept);
   return { held: all.filter(Boolean).length, offered: all.length };
+}
+
+/** How many of a level's relics are found. */
+export function relicsOf(level: Level, kept: Kept): { found: number; hidden: number } {
+  const all = foundIn(level.relics, kept(relicsKey(level.id)));
+  return { found: all.filter(Boolean).length, hidden: all.length };
 }
 
 /** What a level still waits for: how many medals more, and from which level. Null if it is open. */

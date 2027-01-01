@@ -15,6 +15,7 @@ import { createGulls } from "./birds";
 import { withBuilt } from "./built";
 import { createBuilt } from "./builtView";
 import { BOUNDS, COURSES, NAME } from "./courses";
+import { CLOSE_CALL, RELICS } from "./explore";
 import { atmosphere } from "./look";
 import { createRain } from "./rain";
 import { KINDS, createRock } from "./rock";
@@ -69,6 +70,8 @@ const createWorld: WorldFactory = () => {
     ],
 
     courses: COURSES,
+    relics: RELICS,
+    closeCall: CLOSE_CALL,
     // The wind off the sea.
     breeze: 1,
 

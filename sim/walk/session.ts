@@ -45,7 +45,7 @@ import { createWalkState, HEAD_MIDDLE, placeWalker, stepAmongSeats, STUD, WALK, 
 import { Seats, seatGap } from "./seats";
 import { CLICK_TO_MOVE, clickedOn, findWay, LEAD, lineIntoBox, markerPose, pickWalk, trailDots, WayWalk, type Landing, type MarkerPose, type PickWorld, type WayPoint } from "./clickToMove";
 import { WayView } from "./wayView";
-import { Badges, SPEEDRUN_TIME, type Badge, type BadgeStore, type BadgeView } from "./badges";
+import { BADGES_KEY, Badges, SPEEDRUN_TIME, type Badge, type BadgeId, type BadgeStore, type BadgeView } from "./badges";
 import { loadAvatar, readAvatar, saveAvatar, type Avatar } from "./avatar";
 import { Cat } from "./cat";
 import { CAT_REACTIONS, Pet, PETTING, type PetEvent, type PetMode, type PetPlane, type PetWalker } from "./pet";
@@ -351,8 +351,7 @@ const FADE_IN = 0.7;
 
 const DEG = 180 / Math.PI;
 
-/** Where the badges won are kept in the browser, and what the walker wears. */
-const BADGES_KEY = "fly:badges";
+/** Where the red envelopes found are kept in the browser, and what the walker wears. */
 const ENVELOPES_KEY = "fly:envelopes";
 const AVATAR_KEY = "fly:avatar";
 /**
@@ -824,6 +823,11 @@ export class WalkSession implements Pilot {
     this.hunt.reset();
     this.findRemark = null;
     this.sim.requestFrame();
+  }
+
+  /** Awards a badge won in the air, which the page hears of. */
+  award(badge: BadgeId): void {
+    this.badges.award(badge);
   }
 
   /** Every badge there is (sim/walk/badges.ts), won or not, as the pause menu lists them. */

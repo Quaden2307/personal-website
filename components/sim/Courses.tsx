@@ -89,7 +89,7 @@ export function CourseList({ flight, onPick }: { flight: FlightSession; onPick: 
         <h2 id="fly-courses-title" className={styles.heading}>
           {boardOf.name} <span className={hud.badgesCount}>leaderboard</span>
         </h2>
-        <CourseBoard courses={flight.courses} course={boardOf} vehicle={flight.vehicleFor(boardOf)} onClose={() => setBoardOf(null)} />
+        <CourseBoard courses={flight.contests} course={boardOf} vehicle={flight.vehicleFor(boardOf)} onClose={() => setBoardOf(null)} />
       </section>
     );
   }
@@ -127,7 +127,7 @@ export function CourseList({ flight, onPick }: { flight: FlightSession; onPick: 
                 </span>
                 <span className={styles.about}>{course.description}</span>
               </button>
-              <BoardButton key={vehicle} courses={flight.courses} course={course} vehicle={vehicle} onOpen={() => setBoardOf(course)} />
+              <BoardButton key={vehicle} courses={flight.contests} course={course} vehicle={vehicle} onOpen={() => setBoardOf(course)} />
             </li>
           );
         })}

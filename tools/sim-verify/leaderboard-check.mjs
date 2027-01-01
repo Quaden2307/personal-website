@@ -48,6 +48,7 @@ const { CHALLENGES, DAILY_GRACE, dailyAt, mayBegin } = await load("sim/worlds/da
 const COURSES = LEVELS.flatMap((level) => level.courses);
 const { bestKey, medalTimes, quickestTime } = await load("sim/flight/course.ts");
 const { vehicles } = await load("sim/flight/profile.ts");
+const { mostPoints } = await load("sim/flight/closeCall.ts");
 
 const folder = await mkdtemp(path.join(tmpdir(), "leaderboard-check-"));
 let files = 0;
@@ -554,6 +555,112 @@ await check("A run in a later level goes up on that course's own board, and nowh
   return "first of one on River Run, on Black Coast, on Low Water and on Black Ice";
 });
 
+let visits = 0;
+/** One visit to the page, as far as its side of the leaderboard goes: with what its storage holds, a clock that is `off` the server's by so much (ms), and a server that may be out of reach. */
+async function visit(site, { kept = {}, off = 0, reach = true }, run) {
+  const had = { window: globalThis.window, fetch: globalThis.fetch, now: Date.now };
+  const storage = Object.assign(Object.create({ getItem(key) { return Object.hasOwn(this, key) ? this[key] : null; }, setItem(key, text) { this[key] = String(text); }, removeItem(key) { delete this[key]; } }), kept);
+  const asked = [];
+  globalThis.window = { localStorage: storage };
+  Date.now = () => site.clock.now + off;
+  globalThis.fetch = async (address, { method = "GET", body } = {}) => {
+    asked.push(method);
+    if (!reach) throw new TypeError("fetch failed");
+    const { status, body: said } = method === "GET" ? await site.get(Object.fromEntries(new URL(address, "http://test").searchParams)) : await site.post(body, { put: method === "PUT" });
+    return Response.json(said, { status, headers: { date: new Date(site.clock.now).toUTCString() } });
+  };
+  try {
+    return await run(await load("components/sim/leaderboardClient.ts", `?visit=${++visits}`), storage, asked);
+  } finally {
+    Object.assign(globalThis, { window: had.window, fetch: had.fetch });
+    Date.now = had.now;
+  }
+}
+
+const call = LEVELS[1].closeCall;
+const scoreOf = (pilotId, name, score, more = {}) => ({ courseId: call.id, vehicle: "plane", timeMs: 90_000, score, name, pilotId, ...more });
+
+await check("A score run has a board for each level and vehicle, the most points first; only a better score replaces a pilot's, and what nothing could score is refused", async () => {
+  const site = server();
+  const wanted = { course: "canyon/close-call", vehicle: "plane" };
+  const [ada, bea, cleo] = [randomUUID(), randomUUID(), randomUUID()];
+  for (const [id, name, score] of [[ada, "Ada", 9000], [bea, "Bea", 12_000], [cleo, "Cleo", 9000], [bea, "Bea", 7000], [ada, "Ada", 9500]]) {
+    site.clock.now += 1000;
+    const { status, body } = await site.post(scoreOf(id, name, score));
+    assert.equal(status, 200, body.error);
+  }
+  const { rows, you } = (await site.get({ ...wanted, pilot: cleo })).body;
+  assert.deepEqual(rows.map(({ rank, name, score }) => [rank, name, score]), [[1, "Bea", 12_000], [2, "Ada", 9500], [3, "Cleo", 9000]]);
+  assert.deepEqual([you.rank, you.score], [3, 9000]);
+  // Read back from the file by another server, in the same order; a row whose score is spoiled is left out.
+  const held = JSON.parse(await readFile(site.file, "utf8"));
+  held["canyon/close-call:plane"].push({ pilotId: randomUUID(), name: "Dot", timeMs: 90_000, score: "99999", at: 1 });
+  await writeFile(site.file, JSON.stringify(held));
+  assert.deepEqual((await server(site.file).get(wanted)).body.rows.map(({ name }) => name), ["Bea", "Ada", "Cleo"]);
+  // The ceiling by hand: 5 x 88 m/s x 90 s = 39600, less 1500 while the multiplier grows, and 4200 in bonuses.
+  assert.equal((await site.post(scoreOf(randomUUID(), "Max", 42_300))).status, 200, "the best there could be was refused");
+  assert.equal((await site.post(scoreOf(randomUUID(), "Max", 42_301))).status, 400, "a point more than there could be was taken");
+  const wrong = [
+    ["over the ceiling", { score: 42_301 }],
+    ["none", { score: 0 }],
+    ["below none", { score: -5 }],
+    ["part of a point", { score: 100.5 }],
+    ["text", { score: "9000" }],
+    ["left out", { score: undefined }],
+    ["a run cut short", { timeMs: 89_999 }],
+    ["a run drawn out", { timeMs: 90_001 }],
+    ["no time", { timeMs: undefined }],
+    ["no such level", { courseId: "moon/close-call" }],
+    ["no such vehicle", { vehicle: "rocket" }],
+    ["an inherited vehicle", { vehicle: "constructor" }],
+  ];
+  const fresh = server();
+  for (const [what, more] of wrong) {
+    const { status, body } = await fresh.post(scoreOf(randomUUID(), "Eve", 9000, more));
+    assert.deepEqual([status, Object.keys(body)], [400, ["error"]], `${what} was answered with ${status}`);
+  }
+  assert.equal((await fresh.post({ ...scoreOf(ada, "Ada", 9000), splitsMs: [0, 90_000], track: "AAAA" }, { put: true })).status, 400, "a score run's ghost was taken");
+  assert.equal(existsSync(fresh.file), false, "something refused was kept");
+  // A score does not get a run onto a course's board any higher.
+  await fresh.post(runOf(bea, "Bea", 48_000));
+  await fresh.post(runOf(ada, "Ada", 60_000, { score: 40_000 }));
+  assert.deepEqual((await fresh.get(board)).body.rows.map(({ name, score }) => [name, score]), [["Bea", undefined], ["Ada", undefined]], "a score counts on a course's board");
+  for (const level of LEVELS) {
+    for (const [id, profile] of Object.entries(vehicles)) {
+      const most = mostPoints(level.closeCall, profile);
+      const there = { courseId: level.closeCall.id, vehicle: id };
+      fresh.clock.now += 1000;
+      assert.equal((await fresh.post(scoreOf(randomUUID(), "Ada", Math.floor(most), there))).status, 200, `${level.name}, ${id}`);
+      assert.equal((await fresh.post(scoreOf(randomUUID(), "Ada", Math.floor(most) + 1, there))).status, 400, `${level.name}, ${id}: over its ceiling`);
+    }
+  }
+  return `${wrong.length} that could not have been flown refused; the ceiling to the point on all ${LEVELS.length * Object.keys(vehicles).length} boards`;
+});
+
+await check("The page's side of a score run: the best waits for the server, goes up once it is back, and is offered to a board that lacks it", async () => {
+  const site = server();
+  const key = "fly:pending:canyon/close-call:plane";
+  let storage;
+  await visit(site, { reach: false }, async (client, kept) => {
+    storage = kept;
+    client.namePilot("Ada");
+    for (const score of [8000, 9000, 7000]) assert.equal(await client.postRun(call, { vehicle: "plane", timeMs: 90_000, score }), "later");
+    assert.equal(JSON.parse(kept[key]).score, 9000, "the best of three is not the one that waits");
+  });
+  await visit(site, { kept: { ...storage } }, async (client, kept, asked) => {
+    await client.sendWaiting([...LEVELS[1].courses, call]);
+    assert.deepEqual([kept[key], asked], ["null", ["POST"]], "it waits still, or a ghost was sent after it");
+    assert.equal(client.bestPlace([...COURSES, call])?.course.id, "canyon/close-call");
+  });
+  assert.deepEqual((await site.get({ course: call.id, vehicle: "plane" })).body.rows.map(({ name, score }) => [name, score]), [["Ada", 9000]]);
+  // A server that has lost its boards is given the best kept here.
+  const empty = server();
+  await visit(empty, { kept: { "fly:pilot": storage["fly:pilot"], "fly:score:canyon/close-call:plane": '{"score":9000}' } }, async (client) => {
+    assert.deepEqual((await client.fetchBoard(call, "plane")).rows.map(({ score }) => score), [9000], "the best was not offered");
+  });
+  return "9000 of three waits, goes up, and is offered again";
+});
+
 await check("The day's challenge has a board of its own for its day: only that course, with that twist, in that vehicle, on that day, and for a few minutes after midnight", async () => {
   const site = server();
   const DAY = 86_400_000;
@@ -621,28 +728,6 @@ await check("A challenge's board starts empty each day, old days' make way, and 
   assert.equal((await site.get(board)).body.rows.length, 1, "a course's own board was touched");
   return `after 40 days the file holds ${held.length} boards, one of them a course's own`;
 });
-
-let visits = 0;
-/** One visit to the page, as far as its side of the leaderboard goes: with what its storage holds, a clock that is `off` the server's by so much (ms), and a server that may be out of reach. */
-async function visit(site, { kept = {}, off = 0, reach = true }, run) {
-  const had = { window: globalThis.window, fetch: globalThis.fetch, now: Date.now };
-  const storage = Object.assign(Object.create({ getItem(key) { return Object.hasOwn(this, key) ? this[key] : null; }, setItem(key, text) { this[key] = String(text); }, removeItem(key) { delete this[key]; } }), kept);
-  const asked = [];
-  globalThis.window = { localStorage: storage };
-  Date.now = () => site.clock.now + off;
-  globalThis.fetch = async (address, { method = "GET", body } = {}) => {
-    asked.push(method);
-    if (!reach) throw new TypeError("fetch failed");
-    const { status, body: said } = method === "GET" ? await site.get(Object.fromEntries(new URL(address, "http://test").searchParams)) : await site.post(body, { put: method === "PUT" });
-    return Response.json(said, { status, headers: { date: new Date(site.clock.now).toUTCString() } });
-  };
-  try {
-    return await run(await load("components/sim/leaderboardClient.ts", `?visit=${++visits}`), storage, asked);
-  } finally {
-    Object.assign(globalThis, { window: had.window, fetch: had.fetch });
-    Date.now = had.now;
-  }
-}
 
 await check("The page goes by the server's day: a challenge's time that waits is sent while its board is open, however wrong the computer's clock, and given up only once the server's says that the board has closed", async () => {
   const MINUTE = 60_000;
@@ -745,6 +830,13 @@ await check("What storage would not take is kept for the visit until another tab
     assert.equal(kept("best"), run(55_000), "a slower run from another tab won");
     disk.set("best", run(50_000));
     assert.equal(kept("best"), run(50_000), "a slower run held here hides a faster one on disk");
+    // Of two scores the higher.
+    const score = (points) => JSON.stringify({ score: points });
+    keep("score", score(900));
+    disk.set("score", score(500));
+    assert.equal(kept("score"), score(900), "a lower score from another tab won");
+    disk.set("score", score(1000));
+    assert.equal(kept("score"), score(1000), "a lower score held here hides a higher one on disk");
     // What is no run: the newer, and what was sent stays sent until something else is there.
     keep("best", "null");
     assert.equal(kept("best"), "null");

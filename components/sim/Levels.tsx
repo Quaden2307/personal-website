@@ -1,7 +1,7 @@
 "use client";
 
 import { kept } from "@/sim/core/kept";
-import { LEVELS, lockOf, medalsOf, type Level } from "@/sim/worlds/levels";
+import { LEVELS, lockOf, medalsOf, relicsOf, type Level } from "@/sim/worlds/levels";
 import hud from "./FlightHud.module.css";
 import styles from "./Levels.module.css";
 
@@ -14,7 +14,7 @@ export function addressOf(level: Level): string {
 }
 
 /**
- * The levels on a card: each with a picture, what it is like, and the medals held of those on offer. Choosing one opens
+ * The levels on a card: each with a picture, what it is like, and the medals held of those on offer, and the relics found of those hidden. Choosing one opens
  * it. One still locked says what it takes. `current` is the world that is open, and `onLeave` is asked before it is
  * left: false keeps the visitor here (the name is not settled yet).
  */
@@ -29,6 +29,7 @@ export function LevelList({ current, onLeave }: { current: string; onLeave?: () 
         {LEVELS.map((level) => {
           const lock = lockOf(level, kept);
           const medals = medalsOf(level, kept);
+          const relics = relicsOf(level, kept);
           const here = level.id === current;
           const shown = (
             <>
@@ -41,6 +42,9 @@ export function LevelList({ current, onLeave }: { current: string; onLeave?: () 
                   {lock && !here
                     ? `Locked: win ${lock.more}${held(lock.from) ? " more" : ""} ${lock.more === 1 ? "medal" : "medals"} in ${lock.from.name}`
                     : `${medals.held} of ${medals.offered} medals${here ? ", you are here" : ""}`}
+                </span>
+                <span className={styles.relics} data-sim-level-relics>
+                  {relics.found} of {relics.hidden} {level.relics.plural} found
                 </span>
               </span>
             </>

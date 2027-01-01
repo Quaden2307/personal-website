@@ -5,23 +5,27 @@ import type { Sim } from "@/sim/core/sim";
 import type { Course, WalkToPlane } from "@/sim/core/types";
 import type { CourseFinish } from "@/sim/flight/course";
 import type { Lesson } from "@/sim/flight/school";
+import { CLOSE_CALL, type ScoreResult } from "@/sim/flight/closeCall";
 import { vehicles } from "@/sim/flight/profile";
+import type { RelicSet } from "@/sim/flight/relics";
 import type { FlightOptions, FlightReadout, FlightSession, FlightSettings, RunReadout } from "@/sim/flight/session";
 import { LOOK_SPEEDS, type Controls, type MenuAction, type PointingMenu } from "@/sim/input/controls";
 import type { BubbleView, MarkView, WalkPrompt, WalkReadout, WalkSession, WalkStage } from "@/sim/walk/session";
-import { awardText, type Badge, type BadgeView } from "@/sim/walk/badges";
+import { awardText, BADGES, BADGES_KEY, Badges, type Badge, type BadgeView } from "@/sim/walk/badges";
 import type { EnvelopeFind } from "@/sim/walk/envelopes";
 import { PHONE_HOTBAR_SLOTS, type SlotView, type ToolId } from "@/sim/walk/backpack";
 import { EMOTE_NAMES, EMOTES, WHEEL, wheelSlot as slotPointedAt } from "@/sim/walk/emotes";
 import type { TalkView } from "@/sim/walk/talk";
 import { CHAT_LONGEST } from "@/sim/walk/voices";
 import type { Avatar } from "@/sim/walk/avatar";
+import { keep, kept } from "@/sim/core/kept";
 import { isDaily, mayBegin } from "@/sim/worlds/daily";
 import { LEVELS } from "@/sim/worlds/levels";
 import { SCHOOL } from "@/sim/worlds/zhangjiajie/school";
 import AvatarEditor from "./AvatarEditor";
 import { CaptureButton, CaptureFlash, CaptureList, CaptureViewer, useCaptures, type CaptureView } from "./Captures";
 import { CourseEnd, CourseHud, CourseList, CoursesHint } from "./Courses";
+import { CloseCallCard, ScoreEnd, ScoreHud } from "./CloseCall";
 import { countDaily, DailyCard, DailyEnd } from "./Daily";
 import { keepGhost, race } from "./ghosts";
 import { PilotLine, useNaming } from "./Leaderboard";
@@ -117,8 +121,15 @@ function huntLine(hunt: { found: number; total: number } | null): string {
 /** The most badge notifications up at once, as Roblox has it: a fourth pushes the oldest off. */
 const MOST_TOASTS = 3;
 
-/** A notification at the bottom right: a badge won, or a capture just taken and kept. */
-type Toast = { key: number; badge: Badge } | { key: number; capture: CaptureView };
+/** A notification at the bottom right: a badge won, a capture just taken and kept, or a relic found in the air. */
+type Toast = { key: number; badge: Badge } | { key: number; capture: CaptureView } | { key: number; relic: RelicFind };
+
+/** A relic just found: what it is, how many that makes, and where it was. */
+interface RelicFind {
+  set: RelicSet;
+  found: number;
+  where: string;
+}
 
 /**
  * Every badge there is, on the pause menu: folded to a line that counts those won, and opened to list each, as an
@@ -621,7 +632,7 @@ function SpeedButton({ which, controls, children }: { which: "faster" | "slower"
  * The controls while flying. Where a finger is the pointer there are no keys, so the list says what a finger does
  * instead. `paused`: the list is on the pause menu, which itself holds what "Also" would point to.
  */
-function ControlsList({ hovers, paused = false, onCourse = false }: { hovers: boolean; paused?: boolean; onCourse?: boolean }) {
+function ControlsList({ hovers, paused = false, contest = null }: { hovers: boolean; paused?: boolean; contest?: "course" | "run" | null }) {
   return (
     <>
       <dl className={`${styles.controls} ${styles.pointerOnly}`}>
@@ -658,7 +669,7 @@ function ControlsList({ hovers, paused = false, onCourse = false }: { hovers: bo
         </dd>
         <dt>Also</dt>
         <dd>
-          <Key>Esc</Key> pause, <Key>R</Key> {onCourse ? "restart the course" : "start again"}, {!onCourse && <><Key>T</Key> tuning, </>}<Key>M</Key> mute
+          <Key>Esc</Key> pause, <Key>R</Key> {contest ? `restart the ${contest}` : "start again"}, {!contest && <><Key>T</Key> tuning, </>}<Key>M</Key> mute
         </dd>
       </dl>
       <dl className={`${styles.controls} ${styles.touchOnly}`}>
@@ -1214,6 +1225,12 @@ export default function FlightHud({
   const listingRef = useRef(false);
   listingRef.current = listing;
   const [courseEnd, setCourseEnd] = useState<CourseFinish | null>(null);
+  // The score run being flown (sim/flight/closeCall.ts), by a number that is new each time one is begun, or 0; and how
+  // it went once its time is up.
+  const [scoring, setScoring] = useState(0);
+  const [scoreEnd, setScoreEnd] = useState<ScoreResult | null>(null);
+  // The badges of a level without a walk, whose session keeps them otherwise.
+  const [ownBadges] = useState(() => (walk ? null : new Badges({ load: () => kept(BADGES_KEY), save: (text) => void keep(BADGES_KEY, text) })));
   // The best just flown, on its way to the leaderboard.
   const postingRef = useRef<Promise<Posted> | null>(null);
   // Who is flying, asked for on the start card the first time.
@@ -1257,6 +1274,9 @@ export default function FlightHud({
   /** The level this world is, if it is one of the game's. */
   const level = LEVELS.find(({ id }) => id === sim.world.id);
   const lesson = onCourse && SCHOOL.find(({ course }) => course === onCourse.course);
+
+  /** Flying, and neither on a course nor on a score run. */
+  const free = flying && !onCourse && scoring === 0;
 
   const go = useCallback(
     (next: Phase) => {
@@ -1310,7 +1330,32 @@ export default function FlightHud({
   }, [flight, go]);
 
   // Runs the leaderboard could not be given on an earlier visit go now.
-  useEffect(() => void sendWaiting(flight.courses).then(settleDailies), [flight]);
+  useEffect(() => void sendWaiting(flight.contests).then(settleDailies), [flight]);
+
+  /** Begins the level's score run, from a card. */
+  const startScore = useCallback(() => {
+    if (phaseRef.current === "start" && !settleName()) return;
+    if (flight.startScore()) go("running");
+  }, [flight, go, settleName]);
+
+  const endScore = useCallback(
+    (result: ScoreResult) => {
+      setScoreEnd(result);
+      go("finished");
+    },
+    [go],
+  );
+
+  /** Every relic here found wins its badge: now, or on an earlier visit that ended before it was given. */
+  const awardRelics = useCallback(() => {
+    const relics = flight.relicReadout();
+    if (!relics || relics.found < relics.total) return;
+    if (walk) walk.award(relics.set.badge);
+    else if (ownBadges?.award(relics.set.badge)) {
+      const badge = BADGES.find(({ id }) => id === relics.set.badge)!;
+      setToasts((up) => [...up.slice(-(MOST_TOASTS - 1)), { key: nextToast.current++, badge }]);
+    }
+  }, [flight, walk, ownBadges]);
 
   const endCourse = useCallback(
     (finish: CourseFinish) => {
@@ -1320,9 +1365,9 @@ export default function FlightHud({
     [go],
   );
 
-  // The courses come up on the start card with the first of them picked.
+  // The courses come up on the start card with the first thing to fly picked.
   useEffect(() => {
-    if (listing) document.querySelector<HTMLElement>("[data-sim-start] [data-sim-course]")?.focus({ preventScroll: true });
+    if (listing) document.querySelector<HTMLElement>("[data-sim-start] [data-sim-close-call-fly], [data-sim-start] [data-sim-course]")?.focus({ preventScroll: true });
   }, [listing]);
 
   // The start card's button has the keys from the first (or the field for a new pilot's name, where there is a keyboard
@@ -1603,6 +1648,13 @@ export default function FlightHud({
 
   // One-off keys, and news from the flight.
   useEffect(() => {
+    // A course or a score run has been begun, or left. However it was changed (a card's button, or a script), the card it
+    // was changed behind has nothing more to say. The pause menu stays: another vehicle picked there begins it again.
+    const begun = (on: boolean) => {
+      const before = phaseRef.current === "start" || phaseRef.current === "dressing";
+      if (on && before) settleName(true);
+      if (phaseRef.current === "finished" || (on && before)) go("running");
+    };
     flight.listen({
       onAction(action) {
         const aloft = stageRef.current === "flying";
@@ -1645,6 +1697,7 @@ export default function FlightHud({
           // between the buttons and A presses the one picked, or the first with none picked.
           const card = openCard();
           if (action === "pause" || action === "menu-back") freeFlight();
+          else if (action === "reset" && flight.scoreReadout()) startScore();
           else if (action === "reset" && flight.course && mayBeginNow(flight.course)) startCourse(flight.course);
           else if (action === "menu-select") (card && (picked(card) ?? pickable(card)[0]))?.click();
           else if (action.startsWith("menu-") && card) moveOnCard(card, action as MenuAction);
@@ -1653,12 +1706,12 @@ export default function FlightHud({
         }
         if (phaseRef.current === "start" && listingRef.current) {
           // With the courses listed on the start card Esc, B and Start put them away again, the D-pad moves between the
-          // buttons and A presses the one picked, or the first course with none picked.
+          // buttons and A presses the one picked, or the first thing to fly with none picked.
           const card = openCard();
           if (action === "pause" || action === "menu-back") {
             setListing(false);
             card?.querySelector<HTMLElement>("[data-sim-courses-open]")?.focus();
-          } else if (action === "menu-select") press(card && (picked(card) ?? card.querySelector<HTMLElement>("[data-sim-course], [data-sim-back]")));
+          } else if (action === "menu-select") press(card && (picked(card) ?? card.querySelector<HTMLElement>("[data-sim-close-call-fly], [data-sim-course], [data-sim-back]")));
           else if (action.startsWith("menu-") && card) moveOnCard(card, action as MenuAction);
           return;
         }
@@ -1719,7 +1772,7 @@ export default function FlightHud({
         // The tuning panel and the other vehicles are for the air.
         if (!aloft) return;
         if (action === "tuning") {
-          if (!flight.course) setTuningOpen((open) => !open);
+          if (!flight.course && !flight.scoreReadout()) setTuningOpen((open) => !open);
         }
         else if (action === "vehicle") {
           // A course flown in one vehicle keeps to it: its name comes up, to say so.
@@ -1750,15 +1803,28 @@ export default function FlightHud({
           setOnCourse((was) => course && { course, key: (was?.key ?? 0) + 1 });
           setCourseEnd(null);
           void race(flight);
-          // However it was changed (a card's button, or a script), the card it was changed behind has nothing more to
-          // say. The pause menu stays: another vehicle picked there begins the course again.
-          if (course && (phaseRef.current === "start" || phaseRef.current === "dressing")) settleName(true);
-          if (phaseRef.current === "finished" || (course && (phaseRef.current === "start" || phaseRef.current === "dressing"))) go("running");
+          begun(course !== null);
+        } else if (event === "score") {
+          const readout = flight.scoreReadout();
+          setScoring(readout?.attempt ?? 0);
+          setScoreEnd(null);
+          begun(readout !== null);
+        } else if (event === "scored") {
+          const result = flight.scoreReadout()?.result;
+          const run = flight.closeCall;
+          // Only a level's has a board.
+          const counts = result?.record && LEVELS.some(({ closeCall }) => closeCall === run);
+          postingRef.current = run && result && counts ? postRun(run, { vehicle: result.vehicle, score: result.score, timeMs: CLOSE_CALL.time * 1000 }) : null;
+        } else if (event === "relic") {
+          const relics = flight.relicReadout();
+          if (!relics) return;
+          setToasts((up) => [...up.slice(-(MOST_TOASTS - 1)), { key: nextToast.current++, relic: { set: relics.set, found: relics.found, where: relics.set.spots[relics.last].where } }]);
+          awardRelics();
         }
       },
     });
     return () => flight.listen({});
-  }, [flight, walk, go, change, closeChat, openWheel, closeWheel, pickTalk, closeAvatar, takeCapture, closeViewer, startCourse, freeFlight, settleName]);
+  }, [flight, walk, go, change, closeChat, openWheel, closeWheel, pickTalk, closeAvatar, takeCapture, closeViewer, startCourse, startScore, awardRelics, freeFlight, settleName]);
 
   useEffect(() => {
     flight.controls.listenDevice((pad) => {
@@ -1813,6 +1879,8 @@ export default function FlightHud({
     });
     return () => walk.listen({});
   }, [walk]);
+
+  useEffect(awardRelics, [awardRelics]);
 
   // The start card: any key, or a click on the view, starts the visit. Enter or Space on one of the card's buttons
   // presses that button instead, as the browser has it (the first of them starts the visit too).
@@ -2614,9 +2682,10 @@ export default function FlightHud({
       {phase !== "start" && phase !== "finished" && flying && lesson && (
         <SchoolHud key={lesson.course.id} flight={flight} lesson={lesson} running={phase === "running"} usingPad={usingPad} inverted={options.invertPitch} onDone={endCourse} onLeave={freeFlight} />
       )}
-      {phase === "running" && flying && !onCourse && <CoursesHint count={flight.courses.length} usingPad={usingPad} />}
+      {phase !== "start" && phase !== "finished" && flying && scoring > 0 && <ScoreHud key={scoring} flight={flight} running={phase === "running"} onFinish={endScore} />}
+      {phase === "running" && free && <CoursesHint count={flight.courses.length} usingPad={usingPad} />}
 
-      {phase !== "start" && flying && !onCourse && runTotal > 0 && (
+      {phase !== "start" && free && runTotal > 0 && (
         <div className={styles.run} data-state={runState} data-sim-run data-sim-over-view role="status">
           <span className={styles.runEnvelope} aria-hidden="true" />
           <span className={styles.runCount}>
@@ -2648,13 +2717,13 @@ export default function FlightHud({
           </span>
         </div>
       )}
-      {phase !== "start" && flying && !onCourse && runTotal > 0 && (
+      {phase !== "start" && free && runTotal > 0 && (
         <div ref={runMarkRef} className={styles.runMark} data-on="false" data-sim-run-mark aria-hidden="true">
           <span className={styles.runMarkShape} />
           <span ref={runMarkAwayRef} className={styles.runMarkAway} />
         </div>
       )}
-      {phase === "running" && flying && !onCourse && runEnd && runState === "over" && (
+      {phase === "running" && free && runEnd && runState === "over" && (
         <p key={runEnd.key} className={styles.runEnd} data-record={runEnd.record} data-sim-run-end aria-live="polite">
           <strong>{runEnd.all ? `All ${runEnd.found} red envelopes in ${clockTime(runEnd.time)}!` : `Time's up: ${runEnd.found} of ${runTotal} red envelopes`}</strong>
           {runEnd.medal && (
@@ -2725,6 +2794,7 @@ export default function FlightHud({
               className={styles.toast}
               data-sim-badge-toast={"badge" in toast ? toast.badge.id : undefined}
               data-sim-capture-toast={"capture" in toast ? toast.capture.capture.id : undefined}
+              data-sim-relic-toast={"relic" in toast ? toast.relic.found : undefined}
               onAnimationEnd={(event) => {
                 if (event.target === event.currentTarget) setToasts((up) => up.filter((each) => each.key !== toast.key));
               }}
@@ -2737,6 +2807,15 @@ export default function FlightHud({
                     <span className={styles.toastText}>{awardText(toast.badge)}</span>
                   </span>
                 </>
+              ) : "relic" in toast ? (
+                <span className={styles.toastWords}>
+                  <span className={styles.toastTitle}>
+                    {`${toast.relic.set.name[0].toUpperCase()}${toast.relic.set.name.slice(1)} found`}
+                  </span>
+                  <span className={styles.toastText}>
+                    {toast.relic.found} of {toast.relic.set.spots.length}, {toast.relic.where}
+                  </span>
+                </span>
               ) : (
                 <>
                   {/* eslint-disable-next-line @next/next/no-img-element -- a picture made in the browser, not a file the site serves */}
@@ -2816,7 +2895,7 @@ export default function FlightHud({
 
       {phase !== "start" && phase !== "dressing" && phase !== "finished" && (
         <div className={styles.corner} data-sim-ui data-sim-over-view>
-          {flying && !onCourse && (
+          {free && (
             <button type="button" className={styles.small} aria-pressed={tuningOpen} onClick={() => setTuningOpen((open) => !open)}>
               Tuning
             </button>
@@ -3095,7 +3174,7 @@ export default function FlightHud({
         </p>
       )}
 
-      {tuningOpen && flying && !onCourse && <TuningPanel key={options.vehicle} flight={flight} onClose={() => setTuningOpen(false)} />}
+      {tuningOpen && free && <TuningPanel key={options.vehicle} flight={flight} onClose={() => setTuningOpen(false)} />}
 
       {phase === "start" && (
         <div className={styles.centre} data-aside={walk ? "true" : undefined}>
@@ -3121,7 +3200,10 @@ export default function FlightHud({
               </>
             )}
             {listing ? (
-              <CourseList flight={flight} onPick={startCourse} />
+              <>
+                <CloseCallCard flight={flight} onPick={startScore} />
+                <CourseList flight={flight} onPick={startCourse} />
+              </>
             ) : usingPad ? (
               <PadControlsList walking={walk !== null} hovers={hovers} seats={seatsHere} />
             ) : walk ? (
@@ -3330,9 +3412,9 @@ export default function FlightHud({
                   go("running");
                 }}
               >
-                {lesson ? "Restart the lesson" : onCourse ? "Restart the course" : "Start again"}
+                {lesson ? "Restart the lesson" : onCourse ? "Restart the course" : scoring ? "Restart the run" : "Start again"}
               </button>
-              {onCourse && (
+              {!free && (
                 <button type="button" className={styles.button} data-sim-free-flight onClick={freeFlight}>
                   Free flight
                 </button>
@@ -3358,6 +3440,8 @@ export default function FlightHud({
 
             {level && <DailyCard current={level.id} onPick={startCourse} />}
 
+            <CloseCallCard flight={flight} onPick={startScore} />
+
             <CourseList flight={flight} onPick={startCourse} />
 
             {level && <SchoolList current={level.id} flying={lesson?.course.id} onPick={startLesson} />}
@@ -3375,6 +3459,7 @@ export default function FlightHud({
               </div>
             </div>
             {onCourse && <p className={styles.fieldNote}>{onCourse.course.vehicle ? `This one is flown in the ${vehicles[onCourse.course.vehicle].name.toLowerCase()}.` : "Another vehicle restarts the course."}</p>}
+            {scoring > 0 && <p className={styles.fieldNote}>Another vehicle restarts the run.</p>}
             <label className={styles.check}>
               <input
                 type="checkbox"
@@ -3387,15 +3472,15 @@ export default function FlightHud({
               <input type="checkbox" checked={options.sound} onChange={(event) => change({ sound: event.target.checked })} />
               Sound
             </label>
-            {walk && <BadgeList badges={walk.badgeList()} />}
+            <BadgeList badges={(walk?.badgeList() ?? ownBadges?.list())!} />
             {captureList}
 
-            {usingPad ? <PadControlsList walking={false} hovers={hovers} /> : <ControlsList hovers={hovers} paused onCourse={onCourse !== null} />}
+            {usingPad ? <PadControlsList walking={false} hovers={hovers} /> : <ControlsList hovers={hovers} paused contest={onCourse ? "course" : scoring ? "run" : null} />}
 
             <div className={styles.links}>
-              {onCourse ? (
+              {!free ? (
                 <span className={styles.fieldLabel} data-sim-tuning-off>
-                  No tuning on a course: all fly it as shipped
+                  No tuning on a {onCourse ? "course" : "score run"}: all fly it as shipped
                 </span>
               ) : (
                 <button type="button" className={styles.link} onClick={() => setTuningOpen((open) => !open)}>
@@ -3419,6 +3504,12 @@ export default function FlightHud({
           ) : (
             <CourseEnd flight={flight} course={onCourse.course} end={courseEnd} posting={postingRef.current} onPick={startCourse} onLeave={freeFlight} />
           )}
+        </div>
+      )}
+
+      {phase === "finished" && scoring > 0 && scoreEnd && (
+        <div className={styles.centre}>
+          <ScoreEnd flight={flight} result={scoreEnd} posting={postingRef.current} onPick={startScore} onLeave={freeFlight} />
         </div>
       )}
 

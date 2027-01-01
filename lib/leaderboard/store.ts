@@ -9,6 +9,8 @@ export interface Run {
   pilotId: string;
   name: string;
   timeMs: number;
+  /** On a score run's board, what it scored: the most is first there, and every time is the same. */
+  score?: number;
   /** When it was recorded (ms since 1970). */
   at: number;
 }
@@ -18,6 +20,7 @@ export interface BoardRow {
   rank: number;
   name: string;
   timeMs: number;
+  score?: number;
   at: number;
 }
 
@@ -33,14 +36,14 @@ export interface LeaderGhost extends StoredGhost {
 
 /**
  * Where the leaderboards are kept: one board for each course and vehicle, with one row for each pilot, fastest first
- * and the earlier first of two alike. Everything is asynchronous so that a hosted store can take this one's place
+ * (or, of score runs, the most points first) and the earlier first of two alike. Everything is asynchronous so that a hosted store can take this one's place
  * (in Redis, a sorted set for each board with the rows in a hash beside it). Each answer is of one moment: no run may
  * come in between its rows and the pilot's standing, or the page would mark somebody else's row as the pilot's.
  */
 export interface LeaderboardStore {
   /** The first `n` rows, and where the pilot stands, or null for one not on the board. */
   top(course: string, vehicle: string, n: number, pilotId: string | null): Promise<{ rows: BoardRow[]; you: Standing | null }>;
-  /** Takes the run if it is the pilot's first or faster than the one they have. Gives where they then stand, and the rows round theirs: `around` either side, or more below for one near the top. A run too slow for a full board gets no standing and no rows. */
+  /** Takes the run if it is the pilot's first or better than the one they have. Gives where they then stand, and the rows round theirs: `around` either side, or more below for one near the top. A run too poor for a full board gets no standing and no rows. */
   submit(course: string, vehicle: string, run: Run, around: number): Promise<{ you: Standing | null; around: BoardRow[] }>;
   /** The recording of the board's first run, or null if there is none of that very run. */
   ghost(course: string, vehicle: string): Promise<LeaderGhost | null>;
@@ -51,9 +54,12 @@ export interface LeaderboardStore {
 /** How many pilots a board holds. Once it is full the slowest makes way, so that made-up pilots cannot fill the memory. */
 export const MOST = 10_000;
 
+/** Below 0 if `a` is the better run: more points, or as many in less time. Courses' runs have no points. */
+const against = (a: Run, b: Run) => (b.score ?? 0) - (a.score ?? 0) || a.timeMs - b.timeMs;
+
 /** The order of a board. The id only settles two runs of one time and one moment, so that every run has one place. */
 function order(a: Run, b: Run): number {
-  return a.timeMs - b.timeMs || a.at - b.at || (a.pilotId < b.pilotId ? -1 : a.pilotId > b.pilotId ? 1 : 0);
+  return against(a, b) || a.at - b.at || (a.pilotId < b.pilotId ? -1 : a.pilotId > b.pilotId ? 1 : 0);
 }
 
 /** One board: its runs in order, and each pilot's own. */
@@ -83,10 +89,10 @@ class Board {
     return low;
   }
 
-  /** Puts a run in its place, unless the pilot has one as fast or the board is full of faster ones. Says whether it did. */
+  /** Puts a run in its place, unless the pilot has one as good or the board is full of better ones. Says whether it did. */
   place(run: Run): boolean {
     const had = this.byPilot.get(run.pilotId);
-    if (had && had.timeMs <= run.timeMs) return false;
+    if (had && against(had, run) <= 0) return false;
     if (had) this.runs.splice(this.before(had), 1);
     else if (this.runs.length === MOST) {
       const slowest = this.runs[MOST - 1];
@@ -100,13 +106,13 @@ class Board {
   }
 
   rows(from: number, to: number): BoardRow[] {
-    return this.runs.slice(from, to).map(({ name, timeMs, at }, i) => ({ rank: from + i + 1, name, timeMs, at }));
+    return this.runs.slice(from, to).map(({ name, timeMs, score, at }, i) => ({ rank: from + i + 1, name, timeMs, score, at }));
   }
 
   standing(pilotId: string): Standing | null {
     const run = this.byPilot.get(pilotId);
     if (!run) return null;
-    return { rank: this.before(run) + 1, total: this.runs.length, name: run.name, timeMs: run.timeMs, at: run.at };
+    return { rank: this.before(run) + 1, total: this.runs.length, name: run.name, timeMs: run.timeMs, score: run.score, at: run.at };
   }
 }
 
@@ -115,8 +121,8 @@ type Boards = Map<string, Board>;
 const boardKey = (course: string, vehicle: string) => `${course}:${vehicle}`;
 
 function isRun(row: unknown): row is Run {
-  const { pilotId, name, timeMs, at } = (row ?? {}) as Partial<Run>;
-  return isPilotId(pilotId) && typeof name === "string" && cleanName(name) === name && Number.isInteger(timeMs) && timeMs! > 0 && Number.isFinite(at);
+  const { pilotId, name, timeMs, score, at } = (row ?? {}) as Partial<Run>;
+  return isPilotId(pilotId) && typeof name === "string" && cleanName(name) === name && Number.isInteger(timeMs) && timeMs! > 0 && (score === undefined || (Number.isInteger(score) && score > 0)) && Number.isFinite(at);
 }
 
 /** What a file's text holds, leaving out whatever is no run, or null if it is not a store's at all. */

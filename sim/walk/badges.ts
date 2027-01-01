@@ -1,9 +1,10 @@
 /**
- * Badges for things done on a visit to the gate, as a Roblox experience awards them: each is won once and kept
+ * Badges for things done on a visit to the gate and for the relics found in every level, as a Roblox experience awards them: each is won once and kept
  * (here in the browser's storage, as Roblox keeps them on the player's account), and winning one puts up Roblox's
  * notification, "Badge Awarded", at the bottom right for five seconds (drawn by the page, components/sim/FlightHud.tsx).
  *
- * The walk (sim/walk/session.ts) says what happens and awards them; this keeps count. Plain arithmetic, so the checks
+ * The walk (sim/walk/session.ts) says what happens and awards them, and the page those for a level's relics
+ * (sim/flight/relics.ts); this keeps count. Plain arithmetic, so the checks
  * run it without a browser (tools/sim-verify/flight-check.mjs): it imports nothing at run time.
  */
 
@@ -28,6 +29,11 @@ export const BADGES = [
   { id: "speedrun", name: "Speedrunner", description: "Board the plane within 20 seconds of setting off." },
   { id: "dragon", name: "Dragon Rider", description: "Fly the dragon." },
   { id: "luckyrun", name: "Lucky Run", description: "Catch every red envelope in the air in one run." },
+  { id: "lanterns", name: "Lamplighter", description: "Find all eight paper lanterns hidden in Zhangjiajie." },
+  { id: "cairns", name: "Waymarker", description: "Find all eight cairns hidden in Red Canyon." },
+  { id: "idols", name: "Fire Keeper", description: "Find all eight obsidian idols hidden on the volcano." },
+  { id: "floats", name: "Beachcomber", description: "Find all eight glass floats hidden in the ocean." },
+  { id: "flags", name: "High Pass", description: "Find all eight prayer flags hidden on the glacier." },
 ] as const;
 
 export type BadgeId = (typeof BADGES)[number]["id"];
@@ -43,6 +49,9 @@ export function awardText(badge: Badge): string {
 
 /** The most seconds from the walker's first step to boarding that win "Speedrunner". */
 export const SPEEDRUN_TIME = 20;
+
+/** What they are kept under in the browser. */
+export const BADGES_KEY = "fly:badges";
 
 /** Where the badges won are kept between visits: the browser's storage, or anything else that holds a string. */
 export interface BadgeStore {
@@ -84,6 +93,9 @@ export class Badges {
     if (this.won.has(id)) return false;
     const badge = BADGES.find((each) => each.id === id);
     if (!badge) return false;
+    // Another tab may have kept some since: those are kept too, each from when it was first won.
+    for (const [other, at] of read(this.store)) this.won.set(other, Math.min(at, this.won.get(other) ?? at));
+    if (this.won.has(id)) return false;
     this.won.set(id, now);
     this.keep();
     this.onWon(badge);

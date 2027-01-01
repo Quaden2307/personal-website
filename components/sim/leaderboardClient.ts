@@ -2,7 +2,8 @@ import type { BoardRow, Standing } from "@/lib/leaderboard/store";
 import { cleanName, generatedName, isPilotId } from "@/lib/leaderboard/names";
 import { keep as write, kept as read } from "@/sim/core/kept";
 import type { Course } from "@/sim/core/types";
-import { bestKey, loadBest, type CourseBest, type CourseResult } from "@/sim/flight/course";
+import { CLOSE_CALL, loadScore, scoreKey, type CloseCallRun } from "@/sim/flight/closeCall";
+import { bestKey, loadBest } from "@/sim/flight/course";
 import { vehicles } from "@/sim/flight/profile";
 import { dailyAt, isDaily, openDailies } from "@/sim/worlds/daily";
 import { LEVELS } from "@/sim/worlds/levels";
@@ -26,6 +27,27 @@ export interface Board {
 
 /** What came of a run: where the pilot stands with the rows round theirs, or nowhere on a board full of faster ones; kept to be sent later; or not one for the board. */
 export type Posted = { you: Standing | null; around: BoardRow[]; name: string } | "later" | "refused";
+
+/** What a board is of: a course, flown against the clock, or a level's score run. */
+export type Contest = Course | CloseCallRun;
+export const isScoreRun = (contest: Contest): contest is CloseCallRun => "features" in contest;
+
+/** What a run on one is sent as: its time with the time at every gate, or what it scored in the time a score run lasts. */
+export interface Sent {
+  timeMs: number;
+  splitsMs?: readonly number[];
+  score?: number;
+}
+
+/** The best run a text tells of, or null if it tells of none there. */
+function bestIn(contest: Contest, text: string | null): Sent | null {
+  if (!isScoreRun(contest)) return loadBest(contest, { load: () => text, save: () => {} });
+  const score = loadScore(text);
+  return score > 0 ? { timeMs: CLOSE_CALL.time * 1000, score } : null;
+}
+
+/** Whether `a` beats `b` on the same board. */
+const beats = (a: Sent, b: Sent) => (a.score ?? 0) > (b.score ?? 0) || (a.score === b.score && a.timeMs < b.timeMs);
 
 /** How long the server is waited for (ms). */
 const PATIENCE = 8000;
@@ -82,33 +104,33 @@ export function namePilot(typed: string): Pilot | null {
 // ----- Runs on their way ------------------------------------------------------
 
 /** A run to be sent, with the pilot as they were when they flew it: a name taken since is for the runs since. */
-interface Pending extends CourseBest {
+interface Pending extends Sent {
   pilotId: string;
   name: string;
 }
 
 /** The runs not sent yet that storage would not take, as text, by their keys there. */
 const waiting = new Map<string, string>();
-const pendingKey = (course: Course, vehicle: string) => `fly:pending:${course.id}:${vehicle}`;
+const pendingKey = (course: Contest, vehicle: string) => `fly:pending:${course.id}:${vehicle}`;
 
 /** What was kept to be sent, or null if it is nothing that could be. */
-function readPending(course: Course, text: string | null): Pending | null {
-  const run = loadBest(course, { load: () => text, save: () => {} });
+function readPending(course: Contest, text: string | null): Pending | null {
+  const run = bestIn(course, text);
   if (!run) return null;
   const { pilotId, name } = JSON.parse(text!) as Partial<Pending>;
   const clean = cleanName(name);
   return isPilotId(pilotId) && clean !== null ? { ...run, pilotId, name: clean } : null;
 }
 
-/** The one run kept to be sent for a vehicle on a course: the fastest since the last that was. */
-function loadPending(course: Course, vehicle: string): Pending | null {
+/** The one run kept to be sent for a vehicle on a course: the best since the last that was. */
+function loadPending(course: Contest, vehicle: string): Pending | null {
   const key = pendingKey(course, vehicle);
   const stored = readPending(course, read(key));
   const ours = readPending(course, waiting.get(key) ?? null);
-  return stored && ours ? (ours.timeMs < stored.timeMs ? ours : stored) : (stored ?? ours);
+  return stored && ours ? (beats(ours, stored) ? ours : stored) : (stored ?? ours);
 }
 
-function savePending(course: Course, vehicle: string, run: Pending | null): void {
+function savePending(course: Contest, vehicle: string, run: Pending | null): void {
   const key = pendingKey(course, vehicle);
   const text = JSON.stringify(run);
   if (write(key, text)) waiting.delete(key);
@@ -173,7 +195,7 @@ const places = (): Record<string, number> => {
   }
 };
 
-function notePlace(course: Course, vehicle: string, rank: number | undefined): void {
+function notePlace(course: Contest, vehicle: string, rank: number | undefined): void {
   const { [boardKey(course, vehicle)]: was, ...others } = places();
   if (was === rank) return;
   // A day's challenge goes once its board has closed.
@@ -183,14 +205,14 @@ function notePlace(course: Course, vehicle: string, rank: number | undefined): v
 }
 
 /** The best place the pilot had on any of these courses' boards when it was last seen, or null for none. */
-export function bestPlace(courses: readonly Course[]): { rank: number; course: Course; vehicle: string } | null {
+export function bestPlace(courses: readonly Contest[]): { rank: number; course: Contest; vehicle: string } | null {
   const held = places();
   const all = courses.flatMap((course) => Object.keys(vehicles).map((vehicle) => ({ rank: held[boardKey(course, vehicle)] ?? Infinity, course, vehicle })));
   const best = all.reduce((a, b) => (b.rank < a.rank ? b : a));
   return best.rank < Infinity ? best : null;
 }
 
-async function send(course: Course, vehicle: string): Promise<Posted> {
+async function send(course: Contest, vehicle: string): Promise<Posted> {
   const run = loadPending(course, vehicle);
   if (!run) return "refused";
   let posted: Posted;
@@ -216,29 +238,31 @@ async function send(course: Course, vehicle: string): Promise<Posted> {
       const name = cleanName(posted.name);
       if (name !== null && name !== run.name && pilot?.id === run.pilotId && pilot.name === run.name) onRenamed?.(keepPilot({ ...pilot, name }));
       notePlace(course, vehicle, posted.you?.rank);
-      if (posted.you?.rank === 1 && posted.you.timeMs === run.timeMs) void sendGhost(course, vehicle, run.pilotId, run.timeMs);
+      if (!isScoreRun(course) && posted.you?.rank === 1 && posted.you.timeMs === run.timeMs) void sendGhost(course, vehicle, run.pilotId, run.timeMs);
     }
   } catch {
     return "later";
   }
-  // A faster one may have been kept meanwhile, here or in another tab: that one still has to go.
-  if (loadPending(course, vehicle)?.timeMs === run.timeMs) savePending(course, vehicle, null);
+  // A better one may have been kept meanwhile, here or in another tab: that one still has to go.
+  const last = loadPending(course, vehicle);
+  if (last && !beats(last, run)) savePending(course, vehicle, null);
   return posted;
 }
 
-/** Keeps a finished run to be sent and sends it, if it is the fastest of those kept. */
-export function postRun(course: Course, { vehicle, timeMs, splitsMs }: CourseResult): Promise<Posted> {
+/** Keeps a finished run to be sent and sends it, if it is the best of those kept. */
+export function postRun(course: Contest, { vehicle, timeMs, splitsMs, score }: Sent & { vehicle: string }): Promise<Posted> {
   const kept = loadPending(course, vehicle);
   // Nobody starts without a name, but a script can: the run is then a made-up one's.
   const pilot = loadPilot() ?? namePilot("")!;
-  if (!kept || timeMs < kept.timeMs) savePending(course, vehicle, { timeMs, splitsMs, pilotId: pilot.id, name: pilot.name });
+  const run = { timeMs, splitsMs, score };
+  if (!kept || beats(run, kept)) savePending(course, vehicle, { ...run, pilotId: pilot.id, name: pilot.name });
   return send(course, vehicle);
 }
 
 let sending: Promise<void> | null = null;
 
 /** Sends the runs kept from when they could not be. One round at a time, and it stops at the first that still cannot. */
-export function sendWaiting(courses: readonly Course[]): Promise<void> {
+export function sendWaiting(courses: readonly Contest[]): Promise<void> {
   return (sending ??= (async () => {
     for (const course of courses) {
       for (const vehicle of Object.keys(vehicles)) {
@@ -254,9 +278,9 @@ export function sendWaiting(courses: readonly Course[]): Promise<void> {
 
 /** The boards as last seen, so that one opened again shows at once while it is asked for anew. */
 const seen = new Map<string, Board>();
-const boardKey = (course: Course, vehicle: string) => `${course.id}:${vehicle}`;
+const boardKey = (course: Contest, vehicle: string) => `${course.id}:${vehicle}`;
 
-export function lastBoard(course: Course, vehicle: string): Board | null {
+export function lastBoard(course: Contest, vehicle: string): Board | null {
   return seen.get(boardKey(course, vehicle)) ?? null;
 }
 
@@ -267,11 +291,11 @@ const turnedDown = new Set<string>();
  * Gives the board a best that it lacks: one flown before there was a leaderboard, or lost with a server's memory. Says
  * whether the pilot is on it now.
  */
-async function offerBest(course: Course, vehicle: string): Promise<boolean> {
-  const best = loadBest(course, { load: () => read(bestKey(course, vehicle)), save: () => {} });
-  const key = `${boardKey(course, vehicle)}:${best?.timeMs}`;
+async function offerBest(course: Contest, vehicle: string): Promise<boolean> {
+  const best = bestIn(course, read(isScoreRun(course) ? scoreKey(course, vehicle) : bestKey(course, vehicle)));
+  const key = `${boardKey(course, vehicle)}:${best?.score ?? best?.timeMs}`;
   if (!best || turnedDown.has(key)) return false;
-  const posted = await postRun(course, { courseId: course.id, vehicle, ...best });
+  const posted = await postRun(course, { vehicle, ...best });
   if (posted === "later") return false;
   if (posted !== "refused" && posted.you) return true;
   turnedDown.add(key);
@@ -279,7 +303,7 @@ async function offerBest(course: Course, vehicle: string): Promise<boolean> {
 }
 
 /** The board as it is now, or null if the server cannot be reached. With `offer`, a best of the pilot's that it lacks goes on it first. */
-export async function fetchBoard(course: Course, vehicle: string, offer = true): Promise<Board | null> {
+export async function fetchBoard(course: Contest, vehicle: string, offer = true): Promise<Board | null> {
   try {
     const query = new URLSearchParams({ course: course.id, vehicle });
     const pilot = loadPilot();

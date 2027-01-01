@@ -21,6 +21,7 @@ import { Worker } from "node:worker_threads";
 import { gzipSync } from "node:zlib";
 import { MAPS } from "./land.mjs";
 import { BLOCK, BYTE, GRID } from "./distance.mjs";
+import { looseOf } from "./mesh.mjs";
 import { packCollision, packScenery } from "./pack.mjs";
 
 const { values: args } = parseArgs({
@@ -80,27 +81,7 @@ if (world.drop) {
   const list = [];
   for (let z = -2400; z < 2400; z += 400) for (let x = -2400; x < 2400; x += 400) list.push({ square: { x, z, size: 400 }, h, hy });
   const found = await all("afloat", list);
-  // Squares share the samples along their edges: a piece that is part of the ground in the next square stays, and so does what it holds up.
-  const across = Math.round(400 / h);
-  const loose = new Map();
-  found.forEach((pieces, n) => pieces.forEach((keys) => keys.forEach((key) => loose.set(key, (loose.get(key) ?? 0) + 1))));
-  /** In how many squares a sample is: those at an edge and the row to spare are in two, or four. */
-  const shares = (key) => {
-    const i = (Math.floor(key / 1024) % 4096) - 2048, k = Math.floor(key / 4194304) - 2048;
-    const own = (v) => 1 + (((v % across) + across) % across === 0 || (((v + 1) % across) + across) % across === 0 ? 1 : 0);
-    const edge = 2400 / h;
-    const inner = (v) => (v <= -edge || v >= edge - 1 ? 1 : own(v));
-    return inner(i) * inner(k);
-  };
-  let pieces = found.flat();
-  for (let was = -1; was !== pieces.length; ) {
-    was = pieces.length;
-    pieces = pieces.filter((keys) => {
-      const held = keys.some((key) => loose.get(key) < shares(key));
-      if (held) keys.forEach((key) => loose.set(key, loose.get(key) - 1));
-      return !held;
-    });
-  }
+  const pieces = looseOf(found, h);
   const keys = [...new Set(pieces.flat())];
   await Promise.all(workers.map((worker) => ask(worker, "drop", { keys })));
   say(`${pieces.length} pieces that hung on nothing dropped (${keys.length} samples)`);

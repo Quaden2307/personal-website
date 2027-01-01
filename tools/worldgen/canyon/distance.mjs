@@ -2,7 +2,8 @@
  * What the flight feels of the canyon: how far every point near the rock is from the surface drawn nearest the camera
  * (and from the trees and boulders on it), on a grid, kept only where the surface is near. Read back by
  * sim/worlds/canyon/collision.ts, in straight lines between the samples; where that would say more than the truth, the
- * samples round about are lowered until it does not.
+ * samples round about are lowered until it does not. In a world of thin crests (one with a drop) a brick where that keeps
+ * the plane out of open air is kept twice as fine.
  */
 /** Metres between samples; samples along a brick's side less one; bricks along x and z, and up; where the first stands. */
 export const GRID = { step: 8, cells: 8, across: 78, up: 10, x: -2496, y: -16, z: -2496 };
@@ -15,7 +16,11 @@ const FAR = BYTE.far;
 export const BLOCK = 3;
 const BAND = { coarse: FAR + 1, fine: 11 };
 /** Taken off every distance: the surface drawn is within about this of the shape its sides are told by. */
-const SAFE = 0.5;
+export const SAFE = 0.5;
+/** Times round all the places asked, in a world whose lowering is weighed together. */
+const ROUNDS = 40;
+/** The plane's radius (sim/flight/profile.ts); and how far from all that is drawn it must be let through, metres. */
+export const CLEAR = { plane: 4, drawn: 7.5 };
 
 /** The distance from a point to a triangle, squared (Ericson, Real-Time Collision Detection). */
 export function toTriangle(px, py, pz, t, o) {
@@ -76,13 +81,11 @@ function drawnOver(triangles, ox, oz, half, n, oy) {
   };
 }
 
-/** The bricks of one block: [key, 729 bytes] for each that has the surface near, [key, one byte] for each all air or all rock. */
-export function bakeBlock(canyon, bx, bz, triangles, things) {
-  const { step, cells, up } = GRID;
-  const n = BLOCK * cells * 2 + 1;
-  const ny = up * cells * 2 + 1;
+/** The samples of a grid of `wide` by `high` by `wide` cells from a corner on, as bytes, and the places asked halfway between them. */
+function bakeGrid(canyon, { step, wide, high, from: [ox, oy, oz] }, triangles, things) {
+  const n = wide * 2 + 1;
+  const ny = high * 2 + 1;
   const half = step / 2;
-  const [ox, oy, oz] = [GRID.x + bx * cells * step, GRID.y, GRID.z + bz * cells * step];
   const d = new Float32Array(n * n * ny).fill(1e6);
   const at = (i, j, k) => (k * n + i) * ny + j;
   for (let t = 0; t < triangles.length; t += 9) {
@@ -138,8 +141,8 @@ export function bakeBlock(canyon, bx, bz, triangles, things) {
       }
     }
   // The samples kept, lowered where a straight line between them would pass above the truth.
-  const cn = BLOCK * cells + 1;
-  const cy = up * cells + 1;
+  const cn = wide + 1;
+  const cy = high + 1;
   const kept = new Float32Array(cn * cn * cy);
   const lower = new Float32Array(kept.length);
   const ck = (i, j, k) => (k * cn + i) * cy + j;
@@ -149,10 +152,35 @@ export function bakeBlock(canyon, bx, bz, triangles, things) {
   const ask = (i, j, k, x, y, z, truth) => {
     const over = mixed(i, j, k, x, y, z) - truth;
     if (over <= 0) return;
+    // All eight corners by as much; or, in a world that drops what hangs on nothing, all that is asked weighed together
+    // below, or the far corners of a cell with a thin crest in it are felt as rock out where nothing is drawn.
     for (const [a, b, c] of CORNERS) {
       const m = ck(i + a, j + b, k + c);
-      if (over > lower[m]) lower[m] = over;
+      if (canyon.drop) asked.push(m, (a ? x : 1 - x) * (b ? y : 1 - y) * (c ? z : 1 - z));
+      else if (over > lower[m]) lower[m] = over;
     }
+    if (canyon.drop) overs.push(over);
+  };
+  /** The corners of every place asked with their shares in it, two numbers each, and by how much the line is over there. */
+  const asked = [], overs = [];
+  /**
+   * The least lowering, by its squares, that meets every place asked (Hildreth's rounds): each in turn takes what it
+   * still lacks from its corners by their shares, and gives back what the others have made needless.
+   */
+  const settle = () => {
+    const taken = new Float64Array(overs.length);
+    for (let round = 0; round <= ROUNDS; round++)
+      for (let p = 0, o = 0; p < overs.length; p++, o += 16) {
+        let lacks = overs[p], squares = 0;
+        for (let c = o; c < o + 16; c += 2) {
+          lacks -= lower[asked[c]] * asked[c + 1];
+          squares += asked[c + 1] ** 2;
+        }
+        // The last round only takes, so that none is left short.
+        const by = Math.max(lacks / squares, round === ROUNDS ? 0 : -taken[p]);
+        taken[p] += by;
+        for (let c = o; c < o + 16; c += 2) lower[asked[c]] += by * asked[c + 1];
+      }
   };
   for (let k = 0; k < cn - 1; k++)
     for (let i = 0; i < cn - 1; i++)
@@ -194,29 +222,70 @@ export function bakeBlock(canyon, bx, bz, triangles, things) {
       ask(i, j, k, x - i, y - j, z - k, (a || b || c ? 0 : -r) - 0.1);
     }
   }
-  const bricks = [];
+  settle();
+  const byte = (i, j, k) => Math.max(0, Math.min(255, Math.floor((kept[ck(i, j, k)] - lower[ck(i, j, k)] - BYTE.low) / BYTE.unit)));
+  return { byte, half: (i, j, k) => d[at(i, j, k)] };
+}
+
+/** One brick's samples, from a corner of a grid on. */
+function brickOf(byte, i0, j0, k0) {
+  const side = GRID.cells + 1;
+  const bytes = new Uint8Array(side ** 3);
+  for (let k = 0, o = 0; k < side; k++) for (let j = 0; j < side; j++) for (let i = 0; i < side; i++) bytes[o++] = byte(i0 + i, j0 + j, k0 + k);
+  return bytes;
+}
+
+/** Whether a brick would stop the plane at a place well clear of all that is drawn: looked for at its samples and halfway between them. */
+function tooCoarse(bytes, half) {
+  const { cells } = GRID;
   const side = cells + 1;
+  for (let k = 0; k <= cells * 2; k++)
+    for (let j = 0; j <= cells * 2; j++)
+      for (let i = 0; i <= cells * 2; i++) {
+        const drawn = half(i, j, k) + SAFE;
+        if (drawn < CLEAR.drawn || drawn > 1e5) continue;
+        let sum = 0;
+        for (let c = 0; c < 8; c++) sum += bytes[(((k + (c >> 2)) >> 1) * side + ((j + ((c >> 1) & 1)) >> 1)) * side + ((i + (c & 1)) >> 1)];
+        if (BYTE.low + (sum / 8) * BYTE.unit < CLEAR.plane) return true;
+      }
+  return false;
+}
+
+/**
+ * The bricks of one block: [key, 729 bytes] for each that has the surface near, [key, one byte] for each all air or all
+ * rock, and [key, 8 times 729 bytes] for each kept twice as fine, its eight parts one after another.
+ */
+export function bakeBlock(canyon, bx, bz, triangles, things) {
+  const { step, cells, up } = GRID;
+  const from = [GRID.x + bx * cells * step, GRID.y, GRID.z + bz * cells * step];
+  const { byte, half } = bakeGrid(canyon, { step, wide: BLOCK * cells, high: up * cells, from }, triangles, things);
+  const bricks = [];
   for (let qz = 0; qz < BLOCK; qz++)
     for (let qx = 0; qx < BLOCK; qx++)
       for (let qy = 0; qy < up; qy++) {
         if (bx + qx >= GRID.across || bz + qz >= GRID.across) continue;
-        const middle = (q, o) => o + (q + 0.5) * cells * step;
-        if (Math.hypot(middle(qx, ox), middle(qz, oz)) > FLOWN + 46) {
-          bricks.push([((bz + qz) * GRID.across + bx + qx) * up + qy, new Uint8Array(1)]);
+        const key = ((bz + qz) * GRID.across + bx + qx) * up + qy;
+        const [i0, j0, k0] = [qx * cells, qy * cells, qz * cells];
+        if (Math.hypot(from[0] + (i0 + cells / 2) * step, from[2] + (k0 + cells / 2) * step) > FLOWN + 46) {
+          bricks.push([key, new Uint8Array(1)]);
           continue;
         }
-        const bytes = new Uint8Array(side ** 3);
-        let low = 255, high = 0;
-        for (let k = 0, o = 0; k < side; k++)
-          for (let j = 0; j < side; j++)
-            for (let i = 0; i < side; i++, o++) {
-              const m = ck(qx * cells + i, qy * cells + j, qz * cells + k);
-              const value = Math.max(0, Math.min(255, Math.floor((kept[m] - lower[m] - BYTE.low) / BYTE.unit)));
-              bytes[o] = value;
-              if (value < low) low = value;
-              if (value > high) high = value;
-            }
-        bricks.push([((bz + qz) * GRID.across + bx + qx) * up + qy, low === high ? bytes.slice(0, 1) : bytes]);
+        const bytes = brickOf(byte, i0, j0, k0);
+        if (canyon.drop && tooCoarse(bytes, (i, j, k) => (from[1] + ((j0 * 2 + j) * step) / 2 > canyon.top ? 0 : half(i0 * 2 + i, j0 * 2 + j, k0 * 2 + k)))) bricks.push([key, finer(canyon, [from[0] + i0 * step, from[1] + j0 * step, from[2] + k0 * step], triangles, things)]);
+        else bricks.push([key, bytes.every((value) => value === bytes[0]) ? bytes.slice(0, 1) : bytes]);
       }
   return bricks;
+}
+
+/** A brick's eight parts at half the step. */
+function finer(canyon, from, triangles, things) {
+  const { step, cells } = GRID;
+  const long = step * cells;
+  const reaches = (lo, hi, a) => lo < from[a] + long && hi > from[a];
+  const near = [];
+  for (let t = 0; t < things.length; t += 4) if ([0, 1, 2].every((a) => reaches(things[t + a] - things[t + 3], things[t + a] + things[t + 3], a))) near.push(...things.slice(t, t + 4));
+  const { byte } = bakeGrid(canyon, { step: step / 2, wide: cells * 2, high: cells * 2, from }, triangles, near);
+  const out = new Uint8Array(8 * (cells + 1) ** 3);
+  for (let part = 0; part < 8; part++) out.set(brickOf(byte, (part & 1) * cells, ((part >> 1) & 1) * cells, (part >> 2) * cells), part * (cells + 1) ** 3);
+  return out;
 }

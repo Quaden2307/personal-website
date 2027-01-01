@@ -127,7 +127,7 @@ export const EDGE_WARN = 0.85;
 const WALL_RATE = 0.5;
 
 /** Rock closer than this counts toward `proximity` (m). */
-const NEAR_ROCK = 50;
+export const NEAR_ROCK = 50;
 
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 

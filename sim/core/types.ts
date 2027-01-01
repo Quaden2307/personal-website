@@ -12,6 +12,8 @@
  *   renderer and the scene share one copy of every class.
  */
 import type { Material, PerspectiveCamera, Scene, WebGPURenderer } from "three/webgpu";
+import type { CloseCallRun } from "../flight/closeCall";
+import type { RelicSet } from "../flight/relics";
 
 export type QualityTier = "low" | "medium" | "high" | "ultra";
 
@@ -170,6 +172,9 @@ export interface WorldModule {
   readonly airEnvelopes?: readonly Vec3Tuple[];
   /** The courses flown in this world, easiest first (sim/flight/course.ts). Leave undefined for a world with none. */
   readonly courses?: readonly Course[];
+  /** What is hidden here for free flight to find (sim/flight/relics.ts), and the score run flown here (sim/flight/closeCall.ts). Leave undefined for a world without. */
+  readonly relics?: RelicSet;
+  readonly closeCall?: CloseCallRun;
   /** How much of the breeze is heard in the air here (SoundScene.breeze), 0 to 1: left out, none. */
   readonly breeze?: number;
   /** About how often ice is heard creaking far off in the air here (s): left out, never. */

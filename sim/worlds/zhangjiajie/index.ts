@@ -11,6 +11,7 @@ import { LeanShadowNode } from "../../core/shadows";
 import type { CollisionField, QualityTier, SimContext, WorldFactory } from "../../core/types";
 import { AIR_ENVELOPES } from "./airEnvelopes";
 import { BOUNDS, COURSES } from "./courses";
+import { CLOSE_CALL, RELICS } from "./explore";
 import { loadWorldAssets, type WorldAssets } from "./assets";
 import { createCollisionField, GroundMesh } from "./collision";
 import { CrownMap, canopyGrid, crownTopAt, type ChunkArea } from "./crownLayout";
@@ -113,6 +114,8 @@ const createWorld: WorldFactory = () => {
     bounds: BOUNDS,
     airEnvelopes: AIR_ENVELOPES,
     courses: COURSES,
+    relics: RELICS,
+    closeCall: CLOSE_CALL,
     // The visit starts on foot at the gate on the plateau behind the viewpoint (see gate.ts). Incense offered at its
     // censer is lit by the gate's scene, once it is built, and what is thrown off the walk comes down on the plain and
     // the trees as they are drawn, once they are loaded.

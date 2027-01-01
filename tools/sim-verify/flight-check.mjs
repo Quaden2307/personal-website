@@ -65,7 +65,7 @@ const gate = await load("sim/worlds/zhangjiajie/gate.ts");
 const { RedLight, RED_LIGHT } = await load("sim/walk/redLight.ts");
 const { EnvelopeRun, ENVELOPE_RUN } = await load("sim/flight/envelopeRun.ts");
 const { AIR_ENVELOPES } = await load("sim/worlds/zhangjiajie/airEnvelopes.ts");
-const { CourseRun, COURSE, courseStore, eruptionAt, icefallAt, loadBest, medalTimes, placeAt, quickestTime, spoutAt } = await load("sim/flight/course.ts");
+const { CourseRun, COURSE, NO_MEDALS, courseStore, eruptionAt, icefallAt, loadBest, medalTimes, placeAt, quickestTime, spoutAt } = await load("sim/flight/course.ts");
 const { COURSES, BOUNDS: ZHANGJIAJIE_BOUNDS } = await load("sim/worlds/zhangjiajie/courses.ts");
 const { COURSES: CANYON, BOUNDS: CANYON_BOUNDS } = await load("sim/worlds/canyon/courses.ts");
 const { COURSES: VOLCANO, BOUNDS: VOLCANO_BOUNDS } = await load("sim/worlds/volcano/courses.ts");
@@ -101,6 +101,10 @@ const { createEmbers } = await load("sim/worlds/volcano/smoke.ts");
 const { Sunlight } = await load("sim/worlds/baked.ts");
 const { lightDirection } = await load("sim/atmosphere/settings.ts");
 const { levels } = await load("sim/audio/sound.ts");
+const { LEVELS, relicsOf } = await load("sim/worlds/levels.ts");
+const { RELIC, RelicHunt, relicsKey } = await load("sim/flight/relics.ts");
+const { CLOSE_CALL, CloseCall, mostPoints, scoreKey } = await load("sim/flight/closeCall.ts");
+const { FlightSession } = await load("sim/flight/session.ts");
 const { GHOST, GhostRecorder, ghostAt, readTrack, storeGhost } = await load("sim/flight/ghost.ts");
 const { GhostView } = await load("sim/flight/ghostView.ts");
 hook.deregister();
@@ -2255,6 +2259,14 @@ check("Badges are won once each and kept for the next visit, as Roblox's are, an
   const next = new Badges(store, (badge) => heard.push(badge.id));
   const ticket = next.list().find((badge) => badge.id === "ticket");
   expect(ticket.won && ticket.at === 1000 && !next.award("ticket") && heard.length === 1, "the ticket badge was not kept for the next visit, or was won again there");
+  // Two tabs over one store: what the other has won since is kept, from when it was first won, and not announced again.
+  let shared = null;
+  const both = { load: () => shared, save: (text) => void (shared = text) };
+  const twice = [];
+  const [here, there] = [new Badges(both), new Badges(both, (badge) => twice.push(badge.id))];
+  here.award("ticket", 1000);
+  expect(there.award("cairns", 2000) && !there.award("ticket", 3000) && !here.award("cairns", 4000) && here.award("aboard", 5000) && twice.join() === "cairns", `the second tab announced ${twice.join()}`);
+  expect(JSON.stringify(Object.entries(JSON.parse(shared).won).sort()) === '[["aboard",5000],["cairns",2000],["ticket",1000]]', `after two tabs won three badges the store holds ${shared}`);
   expect(next.list().filter((badge) => badge.won).length === 1 && next.list().map((badge) => badge.id).join() === BADGES.map((badge) => badge.id).join(), "the list is not every badge in order, with only the one won");
   // What was kept is shrugged off when it is not badges, and storage that fails leaves them working for the visit.
   for (const junk of ["{", "null", "[]", '{"won":5}', '{"won":{"bogus":1,"ticket":"soon"}}']) {
@@ -5493,6 +5505,643 @@ for (const [world, courses, count] of [["zhangjiajie", COURSES, 5], ["canyon", C
     notes.push(`${name}: ${gates.length} gates, at least ${fmt(tightest)} m from every part of each ring to the rock and ${fmt(nearest)} m on the way between, turns up to ${fmt(sharpest)} of ${fmt(turning)}\u00b0/s; ${says.join(", ")}, quickest ${fmt(best)} s`);
   }
   return notes.join("\n     ");
+});
+
+// ----- Relics -------------------------------------------------------------------
+
+/**
+ * The ways in to the relics no straight way leads to: through a cave, or round inside the crater. World x, y, z, from outside to outside.
+ */
+const WAYS_IN = {
+  "volcano/tube": [[600, 212, -950], [700, 184, -560], [860, 151, -385], [935, 129, -262], [965, 128, -170], [1000, 116, 0], [990, 100, 180], [930, 86, 380], [900, 74, 560], [940, 60, 760], [1010, 50, 940], [1060, 50, 1096]],
+  "volcano/crater": [[10, 420, 250], [0, 402, -80], [-70, 396, -230], [-82, 393, -346], [0, 387, -409], [78, 393, -365], [128, 400, -300], [110, 420, -200], [40, 430, -100], [10, 440, 60]],
+  "ocean/tooth": [[-44, 22, 539], [-110, 10, 405], [-90, 14, 345], [-80, 30, 240]],
+  "ocean/cave": [[-450, 25, 840], [-560, 22, 680], [-650, 20, 560], [-700, 20, 440], [-770, 19, 330], [-880, 16, 230], [-919, 15, 165], [-960, 18, 110], [-990, 20, -30], [-1060, 22, -150], [-1150, 24, -260], [-1260, 30, -380], [-1360, 40, -520]],
+  "glacier/cave": [[-290, 45, 1320], [-282, 40, 1180], [-268, 40, 1075], [-240, 42, 950], [-182, 48, 760], [-131, 49, 663], [-76, 64, 570], [44, 78, 400], [104, 96, 230], [98, 130, 120], [60, 170, 0]],
+};
+const between = (a, b) => Math.atan2(-(b[0] - a[0]), -(b[2] - a[2]));
+
+/** A way for a vehicle to a relic and out again, clear of rock: the one written down for it, or the straight one with the most air. */
+function wayIn(level, { id, position }, profile) {
+  const { collision: field, bounds } = worldOf(level.courses[0]);
+  const given = WAYS_IN[`${level.id}/${id}`];
+  if (given) return given;
+  let best = null;
+  for (let over = 0; over <= RELIC.reach - 6; over += 2) {
+    const at = [position[0], position[1] + over, position[2]];
+    if (field.distance(...at) < profile.radius + 3) continue;
+    for (const climb of [0, -0.12, -0.25, -0.4, 0.15, 0.3]) {
+      for (let k = 0; k < 32; k++) {
+        const heading = (k / 32) * 2 * Math.PI;
+        const go = (far, up) => [at[0] - Math.sin(heading) * far, at[1] + up, at[2] - Math.cos(heading) * far];
+        const from = go(-220, -220 * Math.tan(climb));
+        // Past it the vehicle levels out, or keeps climbing.
+        const on = go(70, Math.max(0, 70 * Math.tan(climb)));
+        const out = go(200, Math.max(20, 200 * Math.tan(climb)));
+        if (Math.hypot(from[0] - bounds.center[0], from[2] - bounds.center[1]) > bounds.radius - 50) continue;
+        const least = Math.min(clearWay(field, from, at).least, clearWay(field, at, on).least, clearWay(field, on, out).least);
+        if (!best || least > best.least) best = { least, way: [from, at, on, out] };
+      }
+    }
+  }
+  return best && best.least >= profile.radius + 3 ? best.way : null;
+}
+
+/** Flies a way through the air of a level, calling `each(from, state)` after every step. */
+function flyWay(level, way, profile, each) {
+  const gates = way.slice(1).map((position, i) => ({ position, heading: between(way[i], way[Math.min(way.length - 1, i + 2)]), radius: 40 }));
+  const flight = { id: level.courses[0].id, start: { position: way[0], heading: between(way[0], way[1]) }, gates, medals: NO_MEDALS };
+  return flyCourse(flight, profile, () => 0, { lead: way.length > 4 ? 0.6 : 0.35, line: way.length > 4 ? "gates" : null, after: (run, from, s, gone) => each(from, s, gone) });
+}
+
+for (const level of LEVELS) check(`${level.name}'s relics: eight, each in clear air, away from every ring and hazard, and each flown to by every vehicle without touching rock`, () => {
+  const { relics, courses } = level;
+  const { collision: field } = worldOf(courses[0]);
+  expect(relics.spots.length === 8 && new Set(relics.spots.map(({ id }) => id)).size === 8, "there are not eight with an id each");
+  expect(BADGES.some(({ id }) => id === relics.badge), `there is no badge ${relics.badge}`);
+  let nearest = Infinity;
+  let closest = Infinity;
+  for (const spot of relics.spots) {
+    const [x, y, z] = spot.position;
+    const clear = field.distance(x, y, z);
+    expect(clear > 0, `${spot.id} is ${fmt(-clear)} m inside the rock`);
+    for (const other of relics.spots) if (other !== spot) closest = Math.min(closest, Math.hypot(...spot.position.map((v, i) => v - other.position[i])));
+    for (const { gates, hazards = [], name } of courses) {
+      for (const [i, gate] of gates.entries()) {
+        const sway = gate.motion ? Math.max(gate.motion.across, gate.motion.up) : 0;
+        const away = Math.hypot(...spot.position.map((v, k) => v - gate.position[k])) - gate.radius - sway;
+        nearest = Math.min(nearest, away);
+        expect(away > RELIC.reach, `${spot.id} is ${fmt(away)} m from ring ${i + 1} of ${name}`);
+      }
+      for (const hazard of hazards) {
+        const away = Math.hypot(x - hazard.position[0], z - hazard.position[2]) - hazard.radius - (hazard.motion?.across ?? 0);
+        expect(away > RELIC.reach, `${spot.id} is ${fmt(away)} m from a ${hazard.kind} of ${name}`);
+      }
+    }
+    for (const profile of [plane, carpet, dragon]) {
+      const way = wayIn(level, spot, profile);
+      expect(way, `no clear way leads the ${profile.id} to ${spot.id}`);
+      const hunt = new RelicHunt(relics);
+      const { run, touched } = flyWay(level, way, profile, (from, s) => hunt.step(from.x, from.y, from.z, s.x, s.y, s.z));
+      expect(hunt.found[relics.spots.indexOf(spot)] && hunt.count === 1, `the ${profile.id} flew to ${spot.id} and found ${hunt.count}`);
+      expect(run.state === "finished" && touched === 0, `the ${profile.id} touched rock in ${touched} steps on its way to ${spot.id}, and took ${run.taken} of ${way.length - 1} marks`);
+    }
+  }
+  expect(closest > 4 * RELIC.reach, `two are ${fmt(closest)} m apart`);
+  return `the nearest to a ring is ${fmt(nearest)} m outside it, and the nearest two ${fmt(closest, 0)} m apart`;
+});
+
+check("Relics: flying through the sphere round one finds it once and for good, what is kept is read back, and none of it touches the flight", () => {
+  const set = { kind: "cairn", name: "cairn", plural: "cairns", badge: "cairns", spots: [{ id: "a", position: [0, 100, 0], where: "" }, { id: "b", position: [500, 100, 0], where: "" }, { id: "c", position: [1000, 100, 0], where: "" }] };
+  let text = '["b","gone",7]';
+  const store = { load: () => text, save: (next) => void (text = next) };
+  const hunt = new RelicHunt(set, store);
+  expect(hunt.count === 1 && hunt.found.join() === "false,true,false", `read back as ${hunt.found}`);
+  // The path's nearest point counts, not where the steps end: 17.9 m over it, and then 18.1.
+  expect(hunt.step(-300, 118.1, 0, 300, 118.1, 0) === -1 && hunt.step(-300, 117.9, 0, 300, 117.9, 0) === 0, "a pass is not told from a miss at 18 m");
+  expect(hunt.step(-300, 100, 0, 300, 100, 0) === -1 && hunt.step(400, 100, 0, 600, 100, 0) === -1, "one was found twice");
+  // Found meanwhile in another tab: kept as well.
+  text = '["b","c"]';
+  const late = new RelicHunt(set, { load: () => '["b"]', save: () => {} });
+  expect(late.nearness(740, 100, 0) === 0 && Math.abs(late.nearness(130, 100, 0) - 0.5) < 1e-9 && late.nearness(500, 100, 0) === 0, "one already found is heard, or one not found is not");
+  const other = new RelicHunt(set, store);
+  // It holds b and c, another tab has found a since, and it finds the last.
+  const third = new RelicHunt({ ...set, spots: [...set.spots, { id: "d", position: [1500, 100, 0], where: "" }] }, { load: () => text, save: (next) => void (text = next) });
+  text = '["a","b","c"]';
+  third.step(1400, 100, 0, 1600, 100, 0);
+  expect(third.complete && JSON.parse(text).join() === "a,b,c,d" && other.count === 2, `after a find the store holds ${text}`);
+  for (const bad of ["", "{", "7", '{"a":1}', "null"]) expect(new RelicHunt(set, { load: () => bad, save: () => {} }).count === 0, `${bad} was read as finds`);
+  // The same flights through a level find the same ones at the same steps, and go where they would have gone without any.
+  const level = LEVELS[1];
+  const spots = level.relics.spots.slice(0, 3);
+  const flown = (hunted) => {
+    const mine = new RelicHunt(level.relics);
+    const log = [];
+    const due = [];
+    const ends = [];
+    for (const spot of spots) {
+      let i = 0;
+      let reached = false;
+      const { touched } = flyWay(level, wayIn(level, spot, plane), plane, (from, s) => {
+        i++;
+        // When it should be, worked out apart: the first step that comes within reach.
+        const [x, y, z] = spot.position;
+        const [dx, dy, dz] = [s.x - from.x, s.y - from.y, s.z - from.z];
+        const t = Math.max(0, Math.min(1, ((x - from.x) * dx + (y - from.y) * dy + (z - from.z) * dz) / (dx * dx + dy * dy + dz * dz || 1)));
+        if (!reached && Math.hypot(from.x + dx * t - x, from.y + dy * t - y, from.z + dz * t - z) <= RELIC.reach) {
+          reached = true;
+          due.push(`${spot.id} at ${i}`);
+        }
+        const found = hunted ? mine.step(from.x, from.y, from.z, s.x, s.y, s.z) : -1;
+        if (found >= 0) log.push(`${level.relics.spots[found].id} at ${i}`);
+        ends[spots.indexOf(spot)] = [s.x, s.y, s.z, s.yaw, s.speed].join();
+      });
+      expect(touched === 0, `the plane touched rock on its way to ${spot.id}`);
+    }
+    return { log: log.join(), due: due.join(), ends: ends.join() };
+  };
+  const [one, two, without] = [flown(true), flown(true), flown(false)];
+  expect(one.due.split(",").length === 3 && one.log === one.due, `it found ${one.log || "nothing"}, where it came within reach of ${one.due}`);
+  expect(one.log === two.log && one.ends === two.ends && one.ends === without.ends, `two flights the same were not (${one.log}; ${two.log}), or a relic moved one`);
+  const counted = relicsOf(level, (key) => (key === relicsKey("canyon") ? '["mesa","slot","slot","nowhere"]' : null));
+  expect(counted.found === 2 && counted.hidden === 8, `the card would say ${counted.found} of ${counted.hidden}`);
+  return `a pass at 17.9 m finds it and one at 18.1 does not; the same flights twice find ${one.log}, and are the flights without them`;
+});
+
+/** A wall of rock along x = 0, and open air to the east of it. */
+const wall = { distance: (x) => x, normal: (x, y, z, out) => Object.assign(out, { x: 1, y: 0, z: 0 }) };
+/** The plane as the score run takes it, but with a hull of 2 m, for round numbers. */
+const hull2 = { id: "plane", radius: 2, maxSpeed: plane.maxSpeed };
+/** How near rock reads to the flight `clear` metres from it. */
+const proximityAt = (clear) => Math.max(0, 1 - clear / 50);
+
+check("Close Call: a run worked out by hand, the multiplier grown and lost, each bonus once, and ninety seconds to the step", () => {
+  const arch = { id: "arch", name: "Arch", points: 600, position: [0, 100, 0], heading: 0, wide: 20, high: 40 };
+  const run = { id: "test/close-call", name: "Close Call", features: [arch] };
+  // `speed` is how fast it comes to where it is, from the south.
+  const at = (x, over = {}) => ({ x, y: 100, z: 500, speed: 60, proximity: proximityAt(x), crash: 0, ...over });
+  // Northward, in lanes 200 m apart, so always over ground that is new.
+  const north = (way) => ({ x: 1000 + 200 * Math.floor(way / 4800), z: 2400 - (way % 4800) });
+  let gone = 0;
+  const go = (score, seconds, s, touched = false) => {
+    const events = [];
+    for (let i = 0; i < Math.round(seconds * 120); i++) {
+      const { x, z } = north((gone += s.speed * STEP));
+      const event = score.step(STEP, x, s.y, z + s.speed * STEP, { ...s, x, z }, touched);
+      if (event) events.push(event);
+    }
+    return events.join();
+  };
+  const score = new CloseCall(run, hull2);
+  // By hand: 17 m from the rock with a hull of 2 is 15 m clear of 30, half a point a metre. At 60 m/s that is 30 points
+  // a second. The multiplier goes up every 150 m, so every 2.5 s: 75 points at x1, 150 at x2, 225 at x3, 300 at x4, and
+  // from 10 s on 150 points a second at x5. After 12 s: 750 + 300 = 1050.
+  go(score, 12, at(17));
+  expect(Math.abs(score.points - 1050) < 2 && score.multiplier === 5 && score.growth === 1, `12 s at half a point a metre came to ${fmt(score.points)} at x${score.multiplier}, not 1050 at x5`);
+  // Half a second in the open keeps the multiplier, and earns nothing; a second loses it.
+  const held = score.points;
+  expect(go(score, 0.5, at(45)) === "" && score.multiplier === 5 && score.points === held, "half a second clear of rock lost the multiplier, or earned something");
+  expect(go(score, 0.5, at(45)) === "lost" && score.multiplier === 1, `a second clear of rock left it at x${score.multiplier}`);
+  // Nearer earns more, and faster earns more.
+  const rate = (x, speed) => {
+    const fresh = new CloseCall(run, hull2);
+    go(fresh, 1, at(x, { speed }));
+    return fresh.points;
+  };
+  expect(rate(7, 60) > rate(17, 60) * 1.5 && rate(17, 80) > rate(17, 60) * 1.3 && rate(33, 60) === 0 && rate(17, 0) === 0, "nearer or faster does not earn more, or hanging still earns something");
+  // A scrape, or a crash, costs the multiplier but no points and not the run.
+  go(score, 5, at(17));
+  const before = score.points;
+  expect(score.multiplier === 3 && go(score, STEP, at(2), true) === "lost" && score.multiplier === 1 && score.points === before, "a scrape did not cost the multiplier alone");
+  go(score, 5, at(17));
+  const kept = score.points;
+  expect(go(score, 0.7, at(2, { crash: 0.5 })) === "lost" && score.points === kept && score.result === null, "a crash did not cost the multiplier alone");
+  // Through the arch, from either side and only once; round it is not through it.
+  const past = (x, from, to, y = 100) => score.step(STEP, x, y, from, { ...at(45), x, y, z: to }, false);
+  expect(past(21, 1, -1) === null && past(5, 1, -1, 141) === null && past(5, 1, -1, 59) === null && past(5, -1, 1, 135) === "through" && past(5, 1, -1) === null && score.points === kept + 600 && score.features === 1 && score.through === arch, `the arch gave ${fmt(score.points - kept)}`);
+  // Low over open water is no close call, and a rock in it is.
+  const sea = new CloseCall({ ...run, water: 0 }, hull2);
+  go(sea, 1, { ...at(8), y: 8 });
+  expect(sea.points === 0, `skimming the sea earned ${fmt(sea.points)}`);
+  go(sea, 1, { ...at(8), y: 20 });
+  expect(sea.points > 40, "a rock standing in the sea earned nothing");
+  // The same ground again is worth nothing, is told of, and lets the multiplier go; what is beside it counts, and so does all of it in the next run.
+  const again = new CloseCall(run, hull2);
+  const lane = (score, x, metres, y = 100) => {
+    const was = score.points;
+    const events = [];
+    for (let z = 0; z < metres; z += 0.5) events.push(score.step(STEP, x, y, -z + 0.5, { ...at(17), x, y, z: -z }, false));
+    return { won: score.points - was, lost: events.includes("lost") };
+  };
+  const first = lane(again, 1000, 400);
+  const told = again.flown;
+  const second = lane(again, 1000, 400);
+  expect(first.won > 300 && !told && second.won === 0 && second.lost && again.flown && !again.near && again.multiplier === 1, `400 m earned ${fmt(first.won)}, and ${fmt(second.won)} the second time, at x${again.multiplier}`);
+  expect(lane(again, 1000, 400, 118).won === 0 && lane(again, 1000, 400, 82).won === 0, "the same ground earned again from 18 m higher or lower");
+  const beside = lane(again, 1040, 400);
+  go(again, 1, at(45));
+  const above = lane(again, 1000, 400, 220);
+  expect(Math.abs(beside.won - first.won) < 1e-6 && Math.abs(above.won - first.won) < 1e-6, `ground 40 m to the side earned ${fmt(beside.won)}, and a way 120 m higher up ${fmt(above.won)}, not ${fmt(first.won)}`);
+  expect(lane(new CloseCall(run, hull2), 1000, 400).won === first.won, "a run begun again remembers the one before");
+  // To and fro on one spot, sideways or up and down, is worth a pass or two of it.
+  for (const [what, dx, dy] of [["sideways", 1, 0], ["up and down", 0, 1]]) {
+    const hovering = new CloseCall(run, hull2);
+    let from = [1000, 100];
+    for (let i = 1; i <= 120 * 60; i++) {
+      const to = [1000 + dx * 8 * Math.sin(i / 60), 100 + dy * 8 * Math.sin(i / 60)];
+      hovering.step(STEP, from[0], from[1], 0, { ...at(17), x: to[0], y: to[1], z: 0 }, false);
+      from = to;
+    }
+    expect(hovering.points < 150, `a minute of ${what} on one spot earned ${fmt(hovering.points)}`);
+  }
+  // It is over after 90 s of steps, neither one more nor one less, and then nothing counts.
+  let text = '{"score":1000}';
+  const whole = new CloseCall(run, hull2, { load: () => text, save: (next) => void (text = next) });
+  let steps = 0;
+  gone = 0;
+  while (!whole.result && ++steps < 20000) go(whole, STEP, at(17));
+  // 750 for the first ten seconds, and 150 a second for the other eighty.
+  expect(steps === 90 * 120 && Math.abs(whole.result.score - 12750) <= 2 && whole.result.record && whole.result.before === 1000 && JSON.parse(text).score === whole.result.score, `over after ${steps} steps with ${JSON.stringify(whole.result)}`);
+  expect(whole.step(STEP, 5, 100, 1, { ...at(5), z: -1 }, false) === null && whole.result.features === 0, "it went on after its end");
+  const worse = new CloseCall(run, hull2, { load: () => '{"score":99999}', save: () => expect(false, "a worse score was kept") });
+  gone = 0;
+  while (!worse.result) go(worse, STEP, at(17));
+  expect(!worse.result.record, "a worse score is a record");
+  return "1050 points in 12 s by hand and by the rule; 12750 for ninety seconds the same way";
+});
+
+check("Close Call: points are for metres really flown: none held still against the world's edge or put back after a crash, and never faster than the vehicle can go", () => {
+  const run = { id: "test/close-call", name: "Close Call", features: [] };
+  // 15 m clear of a hull of 2 is half a point a metre. It says it does 60 m/s all along.
+  const s = { x: 17, y: 100, z: 0, speed: 60, proximity: proximityAt(17), crash: 0 };
+  const gained = (fromZ, touched = false) => {
+    const score = new CloseCall(run, hull2);
+    // Where it is moves on, over new ground; where it says it came from is `fromZ` off.
+    for (let i = 0; i < 120; i++) score.step(STEP, 17, 100, fromZ - i, { ...s, z: -i }, touched);
+    return [score.points, score.growth];
+  };
+  expect(gained(0).join() === "0,0", `a second standing still with its speed up earned ${gained(0)}`);
+  expect(gained(500, true).join() === "0,0", `being put back 500 m off earned ${gained(500, true)}`);
+  expect(Math.abs(gained(500)[0] - plane.maxSpeed / 2) < 1e-6, `jumps of 500 m a step earned ${fmt(gained(500)[0])} in a second, over the ${plane.maxSpeed / 2} of its top speed`);
+  // The flight that showed it: over the canyon with boost held, round to the left, down, and out to the world's edge.
+  const notes = [];
+  for (const turn of [1, -1]) for (const pitch of [1, -1]) {
+    const f = createFlightState(canyon.start, plane);
+    const score = new CloseCall(LEVELS[1].closeCall, plane);
+    let [flown, points, most] = [0, 0, 0];
+    for (let i = 0; i < 120 * 90; i++) {
+      const from = { x: f.x, y: f.y, z: f.z };
+      const before = score.points;
+      const bonuses = score.features;
+      const { respawned, grazed, crashed } = stepFlight(f, { ...NEUTRAL, throttle: 1, turn: i < 765 ? turn : 0, pitch: i < 105 ? pitch : 0 }, plane, canyon, STEP);
+      const at = respawned ? f : from;
+      score.step(STEP, at.x, at.y, at.z, f, respawned || grazed || crashed);
+      const way = Math.hypot(f.x - at.x, f.y - at.y, f.z - at.z);
+      if (score.features === bonuses) most = Math.max(most, score.points - before - way * CLOSE_CALL.most);
+      if (i >= 120 * 30) [flown, points] = [flown + way, points + score.points - before];
+    }
+    expect(most < 1e-6, `a step earned ${fmt(most)} points more than five for each metre it flew`);
+    notes.push(`${fmt(points, 0)} for ${fmt(flown, 0)} m`);
+  }
+  return `in the last minute of four flights to the edge, ${notes.join(", ")}`;
+});
+
+check("Close Call: a run that ends on the very step its multiplier goes up is told as over, and the page hears of it to send it", () => {
+  const heard = [];
+  // The session's own step of a score run, without the page and the scene round it.
+  const session = Object.assign(Object.create(FlightSession.prototype), {
+    state: { x: 17, y: 100, z: 0, speed: 60, proximity: proximityAt(17), crash: 0 },
+    scoreRun: new CloseCall({ id: "test/close-call", name: "Close Call", features: [] }, hull2),
+    scoreOut: { losses: 0 },
+    sound: { play: () => {} },
+    controls: { rumble: () => {} },
+    listener: { onEvent: (event) => heard.push(event) },
+  });
+  const run = session.scoreRun;
+  const near = { x: 17, y: 100, z: 60 * STEP };
+  const still = session.state;
+  // Out in the open until what is left is just what the next multiplier takes: 150 m at 60 m/s, 2.5 s.
+  session.state = { ...still, proximity: 0 };
+  while (run.left > 2.5 + STEP / 2) session.stepScore(STEP, near, false);
+  let multiplier = 1;
+  while (!run.result) {
+    multiplier = run.multiplier;
+    session.state = { ...still, z: near.z - 60 * STEP };
+    session.stepScore(STEP, near, false);
+    near.z -= 60 * STEP;
+  }
+  expect(multiplier === 1 && run.multiplier === 2, `the multiplier went from ${multiplier} to ${run.multiplier} on the last step: this is not the case to be tried`);
+  expect(heard.join() === "scored", `the page heard ${heard.join() || "nothing"}`);
+  return `over at x${run.multiplier} with ${run.result.score} points, and heard`;
+});
+
+check("Close Call: in every level a real flight never beats the ceiling the server holds it to, scores the same twice, and is the flight it would have been", () => {
+  const notes = [];
+  let highest = 0;
+  for (const level of LEVELS) {
+    const env = worldOf(level.courses[0]);
+    expect(level.closeCall.id === `${level.id}/close-call` && new Set(level.closeCall.features.map(({ id }) => id)).size === level.closeCall.features.length && level.closeCall.features.length >= 3, `${level.name}: its run is ${level.closeCall.id}`);
+    for (const profile of [plane, carpet, dragon]) {
+      const most = mostPoints(level.closeCall, profile);
+      const fly = (scored) => {
+        const s = createFlightState(env.start, profile);
+        const score = new CloseCall(level.closeCall, profile);
+        for (let i = 0; !score.result && i < 120 * 90; i++) {
+          const from = { x: s.x, y: s.y, z: s.z };
+          // Down at the ground at full speed, and along it.
+          const clear = env.collision.distance(s.x, s.y, s.z);
+          const events = stepFlight(s, { ...NEUTRAL, throttle: 1, turn: Math.sin(i / 700) * 0.5, pitch: Math.max(-1, Math.min(1, (18 - clear) / 12 - s.pitch * 2)) }, profile, env, STEP);
+          if (scored) score.step(STEP, events.respawned ? s.x : from.x, events.respawned ? s.y : from.y, events.respawned ? s.z : from.z, s, events.grazed || events.crashed);
+        }
+        return { score: score.result, at: [s.x, s.y, s.z, s.yaw, s.speed].join() };
+      };
+      const [one, two, without] = [fly(true), fly(true), fly(false)];
+      expect(JSON.stringify(one) === JSON.stringify(two) && one.at === without.at, `${level.name}, ${profile.id}: two flights the same were not, or the run moved one`);
+      expect(one.score && one.score.score <= most, `${level.name}, ${profile.id}: ${one.score?.score} points, over the ceiling of ${most}`);
+      highest = Math.max(highest, one.score.score / most);
+      if (profile === plane) notes.push(`${level.name} ${one.score.score} of ${most}`);
+    }
+  }
+  expect(highest > 0.05, "no flight scored anything to speak of");
+  // By hand for the canyon: 5 x 88 m/s x 90 s is 39600, less 150 m x (4 + 3 + 2 + 1) while the multiplier grows, and its bonuses are five of 600 and one of 1200.
+  expect(mostPoints(LEVELS[1].closeCall, plane) === 39600 - 1500 + 4200, `the canyon's ceiling is ${mostPoints(LEVELS[1].closeCall, plane)}`);
+  return notes.join("; ");
+});
+
+check("Relics and Close Call make next to no garbage as they are stepped", () => {
+  const { relics, closeCall } = LEVELS[1];
+  const s = { ...createFlightState({ x: 0, y: 100, z: 400, yaw: 0 }, plane), proximity: 0.7, speed: 60 };
+  const hunt = new RelicHunt(relics);
+  let score = new CloseCall(closeCall, plane);
+  const steps = {
+    "a hunt": () => void (hunt.step(s.x - 1, 900, 400, s.x, 900, 400), hunt.nearness(s.x, 900, 400)),
+    "a score run": () => void score.step(STEP, s.x - 1, 100, 400, s, false),
+    "a score run over new ground": () => {
+      s.z = s.z < -2400 ? 2400 : s.z - 1;
+      score.step(STEP, s.x, 100, s.z + 1, s, false);
+    },
+  };
+  const made = {};
+  for (const [what, step] of Object.entries(steps)) {
+    const times = (n) => {
+      for (let i = 0; i < n; i++) {
+        s.x = Math.sin(i / 99) * 900;
+        step();
+      }
+    };
+    // Warm first. Then the least of a few goes: a collection in between, or something else of Node's, is no fault of theirs.
+    for (let k = 0; k < 12; k++) {
+      score = new CloseCall(closeCall, plane);
+      times(5_000);
+    }
+    made[what] = Math.min(...Array.from({ length: 8 }, () => {
+      const before = process.memoryUsage().heapUsed;
+      times(500);
+      const grown = (process.memoryUsage().heapUsed - before) / 500;
+      return grown < 0 ? Infinity : grown;
+    }));
+    // A number that is not a whole one can cost 16 bytes each time it goes into a function; arrays and objects for eight
+    // relics or six arches come to over 600.
+    expect(made[what] < 200, `${what} makes ${fmt(made[what], 0)} bytes a step`);
+  }
+  return Object.entries(made).map(([what, bytes]) => `${what} ${fmt(bytes, 0)} bytes a step`).join(", ");
+});
+
+/** Flies a score run to its end by what `control` does at each step. */
+function flyScore(level, profile, start, control) {
+  const env = worldOf(level.courses[0]);
+  const s = createFlightState(start, profile);
+  const score = new CloseCall({ ...level.closeCall, features: [] }, profile);
+  for (let i = 0; !score.result; i++) {
+    const from = { x: s.x, y: s.y, z: s.z };
+    const { respawned, grazed, crashed } = stepFlight(s, { ...NEUTRAL, throttle: 1, ...control(s, env.collision, i) }, profile, env, STEP);
+    const a = respawned ? s : from;
+    score.step(STEP, a.x, a.y, a.z, s, respawned || grazed || crashed);
+  }
+  return score.result.score;
+}
+const within1 = (v) => Math.max(-1, Math.min(1, v));
+
+check("Close Call: round and round over the same flat ground is worth about one round, begun right over the best there is or flown to from the level's start", () => {
+  // Where a wide search (90 m apart, at 9 and 16 m, in every vehicle) had a held turn earn the most before ground counted once: up to 69% of the ceiling.
+  const spots = {
+    zhangjiajie: [[-630, 365, 2070], [-720, 361, 2070], [-540, 365, 2070], [450, 361, 2160], [-180, 86, 900]],
+    canyon: [[1710, 466, -180], [360, 465, 900], [1440, 466, -90], [1620, 466, 1350], [-2250, 466, 0]],
+    volcano: [[1260, 89, 450], [-90, 340, -270], [630, 95, 1170], [990, 125, -810]],
+    ocean: [[-860, 141, 130], [130, 114, -1040], [130, 119, -950]],
+    glacier: [[1800, 187, 270], [2160, 220, -270], [1710, 183, 270], [-360, 17, 1350]],
+  };
+  // Where a pilot who knew the place flew to, and began to turn.
+  const aims = { zhangjiajie: [[-540, 368, 2070], [-630, 363, 2160]], canyon: [[1260, 472, 1440], [810, 469, 1620], [1170, 469, 1440]], volcano: [[-90, 343, -270]], ocean: [], glacier: [[270, 419, -1890], [-360, 161, 630], [-90, 204, 180]] };
+  const notes = [];
+  for (const level of LEVELS) {
+    const { start } = worldOf(level.courses[0]);
+    for (const profile of [plane, carpet, dragon]) {
+      const most = mostPoints(level.closeCall, profile);
+      const over = spots[level.id].map(([x, y, z]) => flyScore(level, profile, { x, y, z, yaw: 0 }, () => ({ turn: 1 })));
+      const reached = aims[level.id].flatMap(([x, y, z]) => [20, 60].map((up) => {
+        let there = false;
+        return flyScore(level, profile, start, (s) => {
+          const off = Math.hypot(x - s.x, z - s.z);
+          there ||= off < 120 && Math.abs(s.y - y) < 6;
+          if (there) return { turn: 1 };
+          const aim = off > 500 ? Math.max(y, start.y) + up : y;
+          return { turn: -within1(wrapAngle(Math.atan2(s.x - x, s.z - z) - s.yaw) * 3), pitch: within1((aim - s.y) / 15) };
+        });
+      }));
+      const [right, from] = [Math.max(...over), Math.max(0, ...reached)];
+      expect(Math.max(right, from) < most * 0.11, `${level.name}: the ${profile.id} earned ${right} over flat ground and ${from} from the start, of ${most}`);
+      notes.push(`${level.name} ${profile.id} ${fmt((right / most) * 100)}% and ${fmt((from / most) * 100)}%`);
+    }
+  }
+  return `over it and from the start: ${notes.join("; ")}`;
+});
+
+check("Close Call: a long low run over new ground is worth what it was before ground counted once", () => {
+  // What these same flights scored by the rule without it.
+  const before = {
+    "volcano plane": 3427, "volcano carpet": 1943, "volcano dragon": 2023, "glacier plane": 2910, "glacier carpet": 4341, "glacier dragon": 4717, "ocean plane": 1096,
+    "zhangjiajie/pillar-slalom": 1828, "canyon/arches": 620, "volcano/fire-tube": 2899, "ocean/wreck-and-cave": 276, "glacier/jet-stream": 1451,
+  };
+  const notes = [];
+  const compare = (what, score) => {
+    expect(score >= before[what] * 0.95 && score <= before[what] + 1, `${what}: ${fmt(score)} points, and ${before[what]} before`);
+    notes.push(`${what} ${fmt(score, 0)} of ${before[what]}`);
+  };
+  for (const level of LEVELS) {
+    // Low along the ground in lanes 250 m apart, north and south by turns.
+    for (const profile of [plane, carpet, dragon]) {
+      if (!before[`${level.id} ${profile.id}`]) continue;
+      const { start } = worldOf(level.courses[0]);
+      let [south, lane, by] = [false, start.x, start.x > 0 ? -250 : 250];
+      compare(`${level.id} ${profile.id}`, flyScore(level, profile, start, (s, field) => {
+        if (south ? s.z > 1500 : s.z < -1500) {
+          south = !south;
+          lane += by;
+          if (Math.abs(lane) > 1700) by = -by;
+        }
+        const heading = (south ? Math.PI : 0) + within1((s.x - lane) / 150) * 0.8 * (south ? -1 : 1);
+        const top = Math.max(0, ...[0, 0.5, 1, 1.5, 2, 3].map((t) => field.groundHeight(s.x + s.vx * t, s.z + s.vz * t)));
+        return { turn: -within1(wrapAngle(heading - s.yaw) * 2), pitch: within1((top + 16 - s.y) / 12 - s.pitch * 2) };
+      }));
+    }
+    // And its courses' own ways between the rocks.
+    for (const course of level.courses) {
+      if (!before[course.id]) continue;
+      const score = new CloseCall({ ...level.closeCall, features: [] }, plane);
+      flyCourse(course, plane, () => 0, { after: (run, from, s, gone) => score.step(STEP, gone ? s.x : from.x, gone ? s.y : from.y, gone ? s.z : from.z, s, false) });
+      compare(course.id, Math.round(score.points));
+    }
+    const { bounds } = worldOf(level.courses[0]);
+    expect(bounds.center.every((c) => c === 0) && bounds.radius <= CLOSE_CALL.wide && bounds.ceiling <= CLOSE_CALL.tall, `${level.name} is larger than what Close Call keeps its flown ground in`);
+  }
+  expect(notes.length === Object.keys(before).length, `only ${notes.length} flights`);
+  return notes.join("; ");
+});
+
+/**
+ * The opening a bonus is for, told from the rock alone: in the upright plane across its heading, all the air that joins
+ * its middle with rock on both sides at its own height. It ends where that gets much wider than at the middle, which
+ * is over the top of one of its walls. By metres across and up from the middle, two apart.
+ */
+function openingOf(field, { position: [x, y, z], heading }) {
+  const at = (across, up, along = 0) => [x + Math.cos(heading) * across - Math.sin(heading) * along, y + up, z - Math.sin(heading) * across - Math.cos(heading) * along];
+  const air = (across, up) => field.distance(...at(across, up)) > 0;
+  /** From rock to rock at a height, through `from`; null if there is none on a side. */
+  const across = (from, up) => {
+    const ends = [-2, 2].map((by) => {
+      let a = from;
+      while (Math.abs(a - from) <= 200 && air(a, up)) a += by;
+      return a;
+    });
+    return ends[1] - ends[0] > 200 ? null : ends;
+  };
+  const middle = across(0, 0);
+  const wide = middle[1] - middle[0];
+  const rows = new Map([[0, [middle]]]);
+  for (const by of [2, -2])
+    for (let up = by; ; up += by) {
+      // Every stretch of air that touches one of the row before.
+      const found = [];
+      for (const [from, to] of rows.get(up - by)) for (let a = from + 2; a < to; a += 2) if (air(a, up) && !found.some((one) => one && a > one[0] && a < one[1])) found.push(across(a, up));
+      if (!found.length || found.some((one) => !one || one[1] - one[0] > wide * 1.7)) break;
+      rows.set(up, found);
+    }
+  return { at, rows, has: (a, up) => (rows.get(up) ?? []).some(([from, to]) => a > from && a < to) };
+}
+
+check("Close Call: every clean pass through an opening has its bonus and none outside it has, over the whole of each, from either side, and flown hands off in every vehicle", () => {
+  const notes = [];
+  for (const level of LEVELS) {
+    const env = worldOf(level.courses[0]);
+    for (const feature of level.closeCall.features) {
+      const { position, heading } = feature;
+      const { at, rows, has } = openingOf(env.collision, feature);
+      const ups = [...rows.keys()];
+      const [low, high] = [Math.min(...ups), Math.max(...ups)];
+      const side = Math.max(...[...rows.values()].flat(2).map(Math.abs));
+      const given = (from, to) => new CloseCall({ ...level.closeCall, features: [feature] }, plane).step(STEP, ...from, { x: to[0], y: to[1], z: to[2], proximity: 0, crash: 0 }, false) === "through";
+      const name = `${level.name}, ${feature.id}`;
+      const told = (across, up) => `${across} m across and at ${fmt(position[1] + up, 0)} m`;
+      let places = 0;
+      for (let up = low - 60; up <= high + 60; up += 2) {
+        // Where its walls end, to the two metres it is looked at by.
+        if (up === high + 2) continue;
+        for (let across = -2 * Math.ceil(side / 2) - 60; across <= side + 60; across += 2) {
+          const room = env.collision.distance(...at(across, up));
+          // Outside it, only where the narrowest vehicle can be: a crack behind its wall is nobody's way past.
+          if (room <= 0 || !has(across, up) && room < carpet.radius) continue;
+          places++;
+          for (const way of [1, -1]) expect(given(at(across, up, -way), at(across, up, way)) === has(across, up), `${name}: ${has(across, up) ? "no bonus in the opening" : "a bonus outside the opening"}, ${told(across, up)}`);
+        }
+      }
+      for (const profile of [plane, carpet, dragon]) {
+        let clean = 0;
+        for (const way of [1, -1]) for (let up = low; up <= high + 24; up += 8) for (let across = -8 * Math.ceil(side / 8) - 24; across <= side + 24; across += 8) {
+          // From near by: a cave bends.
+          const from = at(across, up, -20 * way);
+          if (env.collision.distance(...from) < profile.radius + 1) continue;
+          const s = createFlightState({ x: from[0], y: from[1], z: from[2], yaw: heading + (way < 0 ? Math.PI : 0) }, profile);
+          const score = new CloseCall({ ...level.closeCall, features: [feature] }, profile);
+          let touched = false;
+          for (let i = 0; !touched && i < 120 * 4 && Math.hypot(s.x - from[0], s.z - from[2]) < 40; i++) {
+            const last = { x: s.x, y: s.y, z: s.z };
+            const { grazed, crashed } = stepFlight(s, NEUTRAL, profile, env, STEP);
+            touched = grazed || crashed;
+            score.step(STEP, last.x, last.y, last.z, s, touched);
+          }
+          // Hands off it keeps its height and its line.
+          if (touched || up === high + 2) continue;
+          if (has(across, up)) clean++;
+          expect((score.features === 1) === has(across, up), `${name}: the ${profile.id} flew ${told(across, up)}, ${has(across, up) ? "in the opening, for no bonus" : "outside the opening, for a bonus"}`);
+        }
+        expect(clean >= 6, `${name}: only ${clean} clean passes of the ${profile.id} to go by`);
+        if (profile === plane) notes.push(`${feature.id} ${places} places, ${clean} flights`);
+      }
+    }
+  }
+  return notes.join("; ");
+});
+
+check("Close Call: a held circle over flat water or ice earns nothing, in every level that has any", () => {
+  const notes = [];
+  for (const level of LEVELS) {
+    const env = worldOf(level.courses[0]);
+    const field = env.collision;
+    // Water, open or frozen, is the one ground that is level to the last digit: told from the rock, not from the level's own word for it.
+    const grounds = new Map();
+    const spots = [];
+    for (let x = -2200; x <= 2200; x += 40) for (let z = -2200; z <= 2200; z += 40) {
+      if (x * x + z * z > 2200 * 2200) continue;
+      const ground = field.groundHeight(x, z);
+      grounds.set(ground, (grounds.get(ground) ?? 0) + 1);
+      spots.push([x, ground, z]);
+    }
+    const [flat, count] = [...grounds].sort((a, b) => b[1] - a[1])[0];
+    if (count < 20) {
+      expect(level.closeCall.water === undefined, `${level.name} has no water, and its run has some at ${level.closeCall.water} m`);
+      notes.push(`${level.name} has none`);
+      continue;
+    }
+    expect(level.closeCall.water === flat, `${level.name}'s water is at ${flat} m, and its run has it at ${level.closeCall.water}`);
+    // Nothing but the water is as near as the water.
+    const open = (x, y, z) => field.distance(x, y, z) > y - flat - 0.25;
+    const over = spots.filter(([x, ground, z]) => ground === flat && open(x, flat + 25, z));
+    let [passes, circles, most] = [0, 0, 0];
+    for (const profile of [plane, carpet, dragon]) {
+      const fly = ([x, , z], up, seconds, turn) => {
+        const s = createFlightState({ x, y: flat + up, z, yaw: 0 }, profile);
+        const score = new CloseCall({ ...level.closeCall, features: [] }, profile);
+        for (let i = 0; i < seconds * 120; i++) {
+          const from = { x: s.x, y: s.y, z: s.z };
+          stepFlight(s, { ...NEUTRAL, throttle: 1, turn }, profile, env, STEP);
+          // Over other than open water it is no longer this that is asked.
+          if (!open(s.x, s.y, s.z)) return null;
+          score.step(STEP, from.x, from.y, from.z, s, false);
+        }
+        return score.points;
+      };
+      for (const spot of over) for (const up of [8, 14, 25]) {
+        const pass = fly(spot, up, 0.5, 0);
+        if (pass === null) continue;
+        passes++;
+        expect(pass === 0, `${level.name}: half a second of the ${profile.id} ${up} m over the water at ${spot[0]}, ${spot[2]} earned ${fmt(pass)}`);
+      }
+      for (const spot of over.filter((_, i) => i % 7 === 0)) {
+        const round = fly(spot, 12, CLOSE_CALL.time, 1);
+        if (round === null) continue;
+        circles++;
+        most = Math.max(most, round);
+      }
+    }
+    expect(passes > 100 && most === 0, `${level.name}: ${passes} passes, and a circle held for the whole run earned ${fmt(most)}`);
+    notes.push(`${level.name} ${passes} passes and ${circles} circles`);
+  }
+  return notes.join("; ");
+});
+
+check("Close Call: every arch, cave and gap with a bonus can be flown through, by every vehicle, without touching rock", () => {
+  let count = 0;
+  for (const level of LEVELS) {
+    const { collision: field } = worldOf(level.courses[0]);
+    for (const feature of level.closeCall.features) {
+      const { id, position, heading } = feature;
+      const go = (far, up = 0) => [position[0] - Math.sin(heading) * far, position[1] + up, position[2] - Math.cos(heading) * far];
+      for (const profile of [plane, carpet, dragon]) {
+        // Through a cave, or straight through from either side, and on or up and away: the way with the most air.
+        const ways = [[1, 0], [-1, 0], [1, 50], [-1, 50]].map(([side, up]) => {
+          const [a, b, c] = [go(-160 * side), go(0), go(90 * side, up)];
+          return { way: [a, b, c], air: Math.min(clearWay(field, a, b).least, clearWay(field, b, c).least) };
+        });
+        const way = WAYS_IN[`${level.id}/${id}`] ?? ways.reduce((best, each) => (each.air > best.air ? each : best)).way;
+        const score = new CloseCall(level.closeCall, profile);
+        const { run, touched } = flyWay(level, way, profile, (from, s) => score.step(STEP, from.x, from.y, from.z, s, false));
+        expect(touched === 0 && run.state === "finished" && score.through === feature, `${level.name}: the ${profile.id} touched rock in ${touched} steps on its way to ${id}, and had ${score.features} bonuses`);
+      }
+      count++;
+    }
+  }
+  return `${count} of them`;
 });
 
 check("What a course adds to the air: a boost adds speed along the way the vehicle is going, comes and goes, and is there once a run; a wind carries it by the air's speed for as long as it blows; neither touches the controls' answer, the attitude or the airspeed", () => {

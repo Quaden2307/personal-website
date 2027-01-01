@@ -8,6 +8,7 @@ import type { CollisionField, QualityTier, SimContext, WorldFactory } from "../.
 import { DETAIL, Sunlight, load } from "../baked";
 import { createCollisionField } from "./collision";
 import { BOUNDS, COURSES } from "./courses";
+import { CLOSE_CALL, RELICS } from "./explore";
 import { readDistances, readScenery, type Scenery } from "./data";
 import { Land } from "./land";
 import { atmosphere } from "./look";
@@ -53,6 +54,8 @@ const createWorld: WorldFactory = () => {
     ],
 
     courses: COURSES,
+    relics: RELICS,
+    closeCall: CLOSE_CALL,
     // Wind over open rock, under the engine.
     breeze: 0.55,
 

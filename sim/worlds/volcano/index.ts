@@ -15,6 +15,7 @@ import { Plants } from "../canyon/plants";
 import { warmAir, type Glow } from "./air";
 import { createColumns } from "./columns";
 import { BOUNDS, COURSES, NAME } from "./courses";
+import { CLOSE_CALL, RELICS } from "./explore";
 import { createLava } from "./lava";
 import { atmosphere } from "./look";
 import { createRock, flicker } from "./rock";
@@ -118,6 +119,8 @@ const createWorld: WorldFactory = () => {
     ],
 
     courses: COURSES,
+    relics: RELICS,
+    closeCall: CLOSE_CALL,
     // A sea wind, and the low breath of the crater in it.
     breeze: 0.6,
 

@@ -351,6 +351,8 @@ export function createShape(seed) {
     at,
     /** Leaves out what ../canyon/build.mjs found to hang on nothing. */
     drop: (keys) => void (loose = new Set(keys)),
+    /** Nothing that flies comes higher than this: the world's ceiling and the plane's radius over it (sim/worlds/glacier/index.ts), metres. */
+    top: 624,
     /** Along the surface, metres: the light of a place is taken from here to there about it, as the roof of ice over it is told only by where it ends. */
     soft: [-10, -5, 0, 5, 10],
     /** How fine the land flown over is sampled and how near the drawing keeps to it, metres. */

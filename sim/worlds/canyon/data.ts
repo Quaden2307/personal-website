@@ -183,6 +183,9 @@ export function readColumns({ bytes, columns }: Scenery): Float32Array {
   return columns ? Float32Array.from(changes(bytes, columns.at, columns.count, 3), (v, i) => v / (i % 3 === 2 ? 20 : 10)) : new Float32Array(0);
 }
 
+/** A brick's kind, where eight of the stored ones are for it, one for each half of it along x, then y, then z, at half the step. */
+const FINE = 65535;
+
 /** The distances to the rock, as tools/worldgen/canyon/distance.mjs lays them out. */
 export interface DistanceData {
   step: number;
@@ -194,19 +197,21 @@ export interface DistanceData {
   z: number;
   low: number;
   unit: number;
-  /** For each brick: which of the stored ones it is, or below nought, all one distance: less that byte, less one. */
+  /** For each brick: which of the stored ones it is, or below nought, all one distance: less that byte, less one; or from -`fine` down, kept finer: the first of its eight, less. */
   bricks: Int32Array;
+  fine: number;
   samples: Uint8Array;
 }
 
 export function readDistances(file: Uint8Array): DistanceData {
-  const { head, bytes } = split<Omit<DistanceData, "bricks" | "samples"> & { bricks: number; kinds: number; samples: number }>(file);
+  const { head, bytes } = split<Omit<DistanceData, "bricks" | "samples" | "fine"> & { bricks: number; kinds: number; samples: number }>(file);
   const count = head.across * head.across * head.up;
   const bricks = new Int32Array(count);
   let stored = 0;
   for (let b = 0; b < count; b++) {
     const kind = bytes[head.kinds + b * 2] | (bytes[head.kinds + b * 2 + 1] << 8);
-    bricks[b] = kind === 0 ? stored++ : -kind;
+    bricks[b] = kind === 0 ? stored++ : kind === FINE ? -FINE - stored : -kind;
+    if (kind === FINE) stored += 8;
   }
   // Each sample was kept as its change from what the ones before it, along each side, make likely: added up again along each in turn.
   const side = head.cells + 1;
@@ -215,5 +220,5 @@ export function readDistances(file: Uint8Array): DistanceData {
   for (const [stride, skip] of [[1, side], [side, side * side], [side * side, size]]) {
     for (let i = stride; i < samples.length; i++) if (i % skip >= stride) samples[i] += samples[i - stride];
   }
-  return { ...head, bricks, samples };
+  return { ...head, bricks, samples, fine: FINE };
 }

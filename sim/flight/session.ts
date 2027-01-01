@@ -39,6 +39,9 @@ import { EnvelopeRun, type RunResult, type RunStore } from "./envelopeRun";
 import { EnvelopeRunView } from "./envelopeRunView";
 import { CourseRun, NO_MEDALS, bestKey, courseStore, loadBest, medalFor, medalTimes, placeAt, type CourseFinish, type Medal } from "./course";
 import { CourseView } from "./courseView";
+import { CloseCall, loadScore, scoreKey, type CloseCallRun, type Feature, type ScoreResult } from "./closeCall";
+import { RelicHunt, relicsKey, type RelicSet } from "./relics";
+import { RelicView, TRAIL } from "./relicView";
 import { GhostRecorder, type Ghost } from "./ghost";
 import { GhostView } from "./ghostView";
 import { markOnView, type ViewMark } from "./viewMark";
@@ -58,9 +61,10 @@ export type FlightSettings = Omit<FlightOptions, "vehicle">;
 /**
  * Besides what happens to the vehicle: a red envelope of the run in the air was caught ("envelope"), or the run ended
  * ("runOver"); a course was begun, begun again or left ("course"), or its last gate was taken ("finish", within the step
- * that took it, while `courseReadout` still says how it went).
+ * that took it, while `courseReadout` still says how it went); a relic was found ("relic"); a score run was begun, begun
+ * again or left ("score"), or its time was up ("scored", while `scoreReadout` still says how it went).
  */
-export type FlightEvent = "graze" | "crash" | "respawn" | "reset" | "vehicle" | "envelope" | "runOver" | "course" | "closed" | "finish";
+export type FlightEvent = "graze" | "crash" | "respawn" | "reset" | "vehicle" | "envelope" | "runOver" | "course" | "closed" | "finish" | "relic" | "score" | "scored";
 
 export interface FlightListener {
   /** A one-off key was pressed: pause, reset, next vehicle, tuning panel. */
@@ -120,6 +124,35 @@ export interface CourseReadout extends ViewMark {
   distance: number;
 }
 
+/** What the page shows about the score run being flown (closeCall.ts). */
+export interface ScoreReadout {
+  /** How many times one has been begun, or begun again, in this visit. */
+  attempt: number;
+  score: number;
+  multiplier: number;
+  /** How far the multiplier is on its way to the next, 0 to 1. */
+  growth: number;
+  /** Whether rock is near enough to count right now, and whether it is but was flown over before in this run. */
+  near: boolean;
+  flown: boolean;
+  /** Seconds left. */
+  left: number;
+  /** How many bonuses it has had, the last of them, and how often a multiplier was lost. */
+  features: number;
+  through: Feature | null;
+  losses: number;
+  result: ScoreResult | null;
+}
+
+/** What the page shows about the relics hidden here (relics.ts): never where one is that is not found. */
+export interface RelicReadout {
+  set: RelicSet;
+  found: number;
+  total: number;
+  /** The one found last on this visit, as its place in the set, or -1. */
+  last: number;
+}
+
 /** What the page shows about the red envelope run in the air (envelopeRun.ts). */
 export interface RunReadout extends ViewMark {
   state: "waiting" | "running" | "over";
@@ -159,6 +192,11 @@ export interface FlightDebugHandle {
   startCourse(id: string | null): boolean;
   /** The course being flown as the page is shown it, with the times at the gates so far; null in free flight. */
   course(): (CourseReadout & { id: string; splitsMs: readonly number[] }) | null;
+  /** Begins a score run as the page's menu does; false leaves it. And the one being flown as the page is shown it, or null. */
+  startScore(on?: boolean): boolean;
+  score(): ScoreReadout | null;
+  /** How many relics are found, and where each is: for scripts, as the page is never told. */
+  relics(): (RelicReadout & { spots: RelicSet["spots"] }) | null;
   /** The last course finished, as recorded, or null; and races one, as the page does with the one the visitor chose. */
   recording(): Ghost | null;
   race(rival: Rival | null): void;
@@ -384,6 +422,8 @@ export class FlightSession implements Pilot {
   private readonly sim: Sim;
   private readonly start: FlightStart;
   private readonly env: FlightEnvironment;
+  /** The same on a score run, where a crash with no safe way back puts the vehicle at the world's start, wherever the pilot took off. */
+  private readonly scoreEnv: FlightEnvironment;
   private readonly state: FlightState;
   private readonly chase: ChaseCamera;
   private readonly look = new LookAround();
@@ -428,6 +468,16 @@ export class FlightSession implements Pilot {
   private recorded: Ghost | null = null;
   private rival: Rival | null = null;
   private ghostView: GhostView | null = null;
+  /** The score run being flown, or null, and what the page is told of it. A course and a score run are never flown at once. */
+  private scoreRun: CloseCall | null = null;
+  private readonly scoreOut: ScoreReadout = { attempt: 0, score: 0, multiplier: 1, growth: 0, near: false, flown: false, left: 0, features: 0, through: null, losses: 0, result: null };
+  /** The relics hidden here, how they are drawn and by what clock, and what the page is told of them. */
+  private readonly relics: RelicHunt | null = null;
+  private readonly relicView: RelicView | null = null;
+  private relicsClock = 0;
+  private readonly relicOut: RelicReadout | null = null;
+  /** Seconds until a relic near by is heard again. */
+  private hearIn = 0;
   /** The speed a boost added over the last step (m/s), and what the vehicle last crashed into. */
   private surge = 0;
   private struck: CourseReadout["struck"] = "rock";
@@ -482,6 +532,7 @@ export class FlightSession implements Pilot {
     const [x, y, z] = world.spawn.position;
     this.start = { x, y, z, yaw: world.spawn.heading };
     this.env = { collision: world.collision, bounds: world.bounds, start: this.start };
+    this.scoreEnv = { ...this.env, start: { ...this.start } };
 
     // A start this near the edge would greet the pilot with the notice to turn back.
     const fromCentre = Math.hypot(x - world.bounds.center[0], z - world.bounds.center[1]);
@@ -504,6 +555,10 @@ export class FlightSession implements Pilot {
     this.applySpawnSpeed();
     this.path.reset(x, y, z, world.spawn.heading);
     this.motion = { dt: 0, time: 0, pace: 0, speed: 0, boost: 0, path: this.path };
+    if (world.relics) {
+      this.relics = new RelicHunt(world.relics, storeAt(relicsKey(world.id)));
+      this.relicOut = { set: world.relics, found: 0, total: 0, last: -1 };
+    }
     this.mesh = this.showVehicle(this.currentProfile.id);
     this.calm = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
     this.chase = new ChaseCamera(sim.camera, world.collision, this.calm);
@@ -513,6 +568,7 @@ export class FlightSession implements Pilot {
       this.envelopesView = new EnvelopeRunView(sim.scene, this.envelopes);
       this.envelopesView.update(0);
     }
+    if (this.relics) this.relicView = new RelicView(sim.scene, this.relics);
     if (world.courses?.length) this.courseView = new CourseView(sim.scene, world.courses, world.rings);
     this.refresh();
 
@@ -536,7 +592,7 @@ export class FlightSession implements Pilot {
       return;
     }
     const s = this.state;
-    const events = stepFlight(s, this.controls.read(this.input), this.currentProfile, this.env, dt, this.courseRun?.air(s.x, s.y, s.z));
+    const events = stepFlight(s, this.controls.read(this.input), this.currentProfile, this.scoreRun ? this.scoreEnv : this.env, dt, this.courseRun?.air(s.x, s.y, s.z));
     this.surge = events.surge;
     if (events.crashed) this.struck = s.y - this.currentProfile.radius < (this.sim.world.sea ?? -Infinity) + 1 ? "sea" : "rock";
     if (events.respawned) {
@@ -556,6 +612,8 @@ export class FlightSession implements Pilot {
         // As after any crash: the view fades back in, and a hit straight away is not another crash.
         s.grace = RESPAWN_GRACE;
       }
+      // The clock of a score run goes on, from where the vehicle is now.
+      this.stepScore(dt, s, true);
     } else {
       // Slow or hovering, the vehicle takes its path with it as it rises, sinks or slides, and drags it round behind
       // it as it turns, so the dragon's body follows without crumpling or folding.
@@ -573,7 +631,11 @@ export class FlightSession implements Pilot {
           events.crashed = true;
           this.struck = hazard.kind;
         }
-      } else this.stepEnvelopes(dt);
+      } else {
+        if (!this.scoreRun) this.stepEnvelopes(dt);
+        this.stepRelics();
+        this.stepScore(dt, from, events.grazed || events.crashed);
+      }
     }
     if (events.grazed && !events.respawned) {
       // A bounce turns the heading within this step. Drawn from where it pointed before, the vehicle turns smoothly.
@@ -601,7 +663,8 @@ export class FlightSession implements Pilot {
   frame(blend: number, frameSeconds: number): void {
     this.prepare();
     // On a course the envelopes are out of sight, and wait as they were.
-    if (!this.courseRun) this.envelopesView?.update((this.envelopesClock += frameSeconds));
+    if (!this.courseRun && !this.scoreRun) this.envelopesView?.update((this.envelopesClock += frameSeconds));
+    if (!this.courseRun) this.relicView?.update((this.relicsClock += frameSeconds), this.sim.camera.position);
     // What moves on a course is drawn where it was at the moment the vehicle is drawn at, between the last two steps.
     this.courseView?.update(this.courseRun, (this.courseClock += frameSeconds), this.courseRun ? Math.max(0, this.courseRun.clock - (1 - blend) * STEP) : 0);
     this.drawGhost(blend, frameSeconds);
@@ -694,6 +757,7 @@ export class FlightSession implements Pilot {
     heard.breeze = this.sim.world.breeze ?? 0;
     heard.rumble = this.courseRun && !crashed ? this.courseRun.rumble(s) : 0;
     this.sound.setScene(heard);
+    this.hearRelics(frameSeconds, crashed);
     const { creaks } = this.sim.world;
     if (creaks && (this.creakIn -= frameSeconds) < 0) {
       // Between half as often and half as often again, in no order that shows, from near and far.
@@ -747,6 +811,7 @@ export class FlightSession implements Pilot {
     if (window.__sim?.sound) delete window.__sim.sound;
     this.sound.dispose();
     this.envelopesView?.dispose();
+    this.relicView?.dispose();
     this.courseView?.dispose();
     this.ghostView?.dispose();
     this.liftShadows();
@@ -796,6 +861,7 @@ export class FlightSession implements Pilot {
     this.swapVehicle(id);
     // A course is flown in one vehicle from start to finish: another one begins it again.
     if (this.courseRun) this.startCourse(this.courseRun.course);
+    else if (this.scoreRun) this.startScore();
   }
 
   /** Another vehicle in this one's place, if it is another. What the visitor chose stays as it was. */
@@ -819,6 +885,12 @@ export class FlightSession implements Pilot {
   get courses(): readonly Course[] {
     return this.sim.world.courses ?? [];
   }
+
+  /** Everything there is a leaderboard of here: the courses, and the score run. The same list every time. */
+  get contests(): readonly (Course | CloseCallRun)[] {
+    return (this.contestList ??= [...this.courses, ...(this.closeCall ? [this.closeCall] : [])]);
+  }
+  private contestList: readonly (Course | CloseCallRun)[] | null = null;
 
   /** The course being flown, or null in free flight. */
   get course(): Course | null {
@@ -856,10 +928,11 @@ export class FlightSession implements Pilot {
     if (!course || this.closes(course)) return false;
     this.skipWalk?.();
     this.endRun();
+    this.leaveScore();
     const vehicle = this.vehicleFor(course);
     this.swapVehicle(vehicle);
-    this.envelopes?.abandon();
-    if (this.envelopesView) this.envelopesView.object.visible = false;
+    this.hideEnvelopes();
+    if (this.relicView) this.relicView.object.visible = false;
     // Flown, and timed for its medals, as shipped.
     this.currentProfile = courseProfile(this.profiles[vehicle]);
     this.beginCourse(new CourseRun(course, vehicle, vehicles[vehicle].boostSpeed, this.bestStore(course, vehicle), vehicles[vehicle].radius));
@@ -898,19 +971,151 @@ export class FlightSession implements Pilot {
     this.ghostView?.update(this.rival?.ghost ?? null, time, frameSeconds);
   }
 
-  /** Back to free flight, from where the vehicle is. */
+  // ----- Close Call ---------------------------------------------------------------
+
+  /** The score run there is to fly here, or null. */
+  get closeCall(): CloseCallRun | null {
+    return this.sim.world.closeCall ?? null;
+  }
+
+  /** The best score here in the vehicle that is flown, 0 for none yet. */
+  get bestScore(): number {
+    const run = this.closeCall;
+    return run ? loadScore(kept(scoreKey(run, this.currentOptions.vehicle))) : 0;
+  }
+
+  /**
+   * Begins a score run, or begins it again: free flight from the world's start, as shipped, against the clock. The
+   * relics stay where they are; the red envelopes are put away until it is left. False in a world without one.
+   */
+  startScore(): boolean {
+    const run = this.closeCall;
+    if (!run) return false;
+    this.skipWalk?.();
+    this.endRun();
+    this.leaveCourse();
+    this.hideEnvelopes();
+    const id = this.currentOptions.vehicle;
+    this.currentProfile = courseProfile(this.profiles[id]);
+    this.scoreRun = new CloseCall(run, vehicles[id], storeAt(scoreKey(run, id)));
+    this.scoreOut.attempt++;
+    this.scoreOut.losses = 0;
+    const { position, heading } = this.sim.world.spawn;
+    this.putVehicle(this.gateSpot.set(position[0], position[1], position[2]), heading);
+    this.listener.onEvent?.("score");
+    return true;
+  }
+
+  /** Back to free flight from a score run, from where the vehicle is. */
+  private leaveScore(): void {
+    if (!this.scoreRun) return;
+    this.scoreRun = null;
+    this.ownAgain();
+    this.listener.onEvent?.("score");
+  }
+
+  /** The score run: what this step was worth, heard and passed on to the page. `touched`: it scraped or hit rock, or was put back. */
+  private stepScore(dt: number, from: { readonly x: number; readonly y: number; readonly z: number }, touched: boolean): void {
+    const run = this.scoreRun;
+    if (!run || run.result) return;
+    const { multiplier } = run;
+    const event = run.step(dt, from.x, from.y, from.z, this.state, touched);
+    if (event === "lost") this.scoreOut.losses++;
+    // The end before all else: the multiplier may go up on the same step, and the page must hear that the run is over.
+    if (event === "over") {
+      this.sound.play("bell", 1);
+      this.controls.rumble(0.4, 0.7, 0.3);
+      this.listener.onEvent?.("scored");
+    } else if (event === "through") {
+      this.sound.play("chime");
+      this.controls.rumble(0.2, 0.5, 0.12);
+    } else if (run.multiplier > multiplier) this.sound.play("bell", 0.3 + 0.1 * run.multiplier);
+  }
+
+  /** The score run being flown as the page shows it, or null. The same object every time. */
+  scoreReadout(): ScoreReadout | null {
+    const run = this.scoreRun;
+    if (!run) return null;
+    const out = this.scoreOut;
+    out.score = Math.floor(run.points);
+    out.multiplier = run.multiplier;
+    out.growth = run.growth;
+    out.near = run.near;
+    out.flown = run.flown;
+    out.left = run.left;
+    out.features = run.features;
+    out.through = run.through;
+    out.result = run.result;
+    return out;
+  }
+
+  // ----- Relics -------------------------------------------------------------------
+
+  /** The relics hidden here as the page shows them, or null in a world with none. The same object every time. */
+  relicReadout(): RelicReadout | null {
+    const out = this.relicOut;
+    if (!out || !this.relics) return null;
+    out.found = this.relics.count;
+    out.total = this.relics.found.length;
+    return out;
+  }
+
+  /** What the vehicle's path over this step found. */
+  private stepRelics(): void {
+    const from = this.previous;
+    const s = this.state;
+    const at = s.crash > 0 ? -1 : (this.relics?.step(from.x, from.y, from.z, s.x, s.y, s.z) ?? -1);
+    if (at < 0 || !this.relics || !this.relicOut) return;
+    this.relicOut.last = at;
+    this.sound.play(this.relics.complete ? "chime" : "find", this.relics.count / this.relics.found.length);
+    this.controls.rumble(0.3, 0.6, 0.2);
+    if (this.relics.complete) this.tintTrails();
+    this.listener.onEvent?.("relic");
+  }
+
+  /** One not found yet rings faintly now and then while it is near: louder and sooner again the nearer it is, from no side. */
+  private hearRelics(frameSeconds: number, crashed: boolean): void {
+    if (!this.relics || this.courseRun || this.run || crashed || (this.hearIn -= frameSeconds) > 0) return;
+    const s = this.state;
+    const near = this.relics.nearness(s.x, s.y, s.z);
+    if (near <= 0) return;
+    this.sound.play("bell", 0.08 + 0.5 * near * near);
+    this.hearIn = 2.4 - 1.5 * near;
+  }
+
+  /** With all of a level's relics found, the vehicles' trails there are the relics' colour. */
+  private tintTrails(): void {
+    if (!this.relics?.complete) return;
+    const tint = TRAIL[this.relics.set.kind];
+    for (const { trails } of this.built.values()) for (const trail of trails) trail.tint.value.setHex(tint);
+  }
+
+  /** The red envelopes are out of sight, and back where they were, until `ownAgain`. */
+  private hideEnvelopes(): void {
+    this.envelopes?.abandon();
+    if (this.envelopesView) this.envelopesView.object.visible = false;
+  }
+
+  /** Free flight again, after a course or a score run: what is only there in free flight, and the visitor's own tuning. */
+  private ownAgain(): void {
+    if (this.envelopesView) this.envelopesView.object.visible = true;
+    if (this.relicView) this.relicView.object.visible = true;
+    this.currentProfile = this.profiles[this.currentProfile.id];
+    this.swapVehicle(this.currentOptions.vehicle);
+    this.state.speed = clamp(this.state.speed, this.currentProfile.minSpeed, this.currentProfile.maxSpeed);
+    this.sim.requestFrame();
+  }
+
+  /** Back to free flight from a course or a score run, from where the vehicle is. */
   leaveCourse(): void {
+    this.leaveScore();
     if (!this.courseRun) return;
     this.courseRun = null;
     this.race(null);
     this.surge = 0;
     this.courseView?.update(null, this.courseClock);
-    if (this.envelopesView) this.envelopesView.object.visible = true;
     // The visitor's own tuning is back, and their own vehicle.
-    this.currentProfile = this.profiles[this.currentProfile.id];
-    this.swapVehicle(this.currentOptions.vehicle);
-    this.state.speed = clamp(this.state.speed, this.currentProfile.minSpeed, this.currentProfile.maxSpeed);
-    this.sim.requestFrame();
+    this.ownAgain();
     this.listener.onEvent?.("course");
   }
 
@@ -1068,6 +1273,7 @@ export class FlightSession implements Pilot {
   frameParked(frameSeconds: number): void {
     this.prepare();
     this.envelopesView?.update((this.envelopesClock += frameSeconds));
+    this.relicView?.update((this.relicsClock += frameSeconds), this.sim.camera.position);
     this.courseView?.update(null, (this.courseClock += frameSeconds));
     const at = this.parked;
     if (!at) return;
@@ -1220,6 +1426,11 @@ export class FlightSession implements Pilot {
       this.listener.onEvent?.("reset");
       return;
     }
+    if (this.scoreRun) {
+      this.startScore();
+      this.listener.onEvent?.("reset");
+      return;
+    }
     this.endRun();
     resetFlight(this.state, this.start, this.currentProfile);
     this.applySpawnSpeed();
@@ -1230,9 +1441,9 @@ export class FlightSession implements Pilot {
     this.listener.onEvent?.("reset");
   }
 
-  /** On a course this does nothing, as the vehicle is flown as shipped; nor does `resetTuning`. */
+  /** On a course or a score run this does nothing, as the vehicle is flown as shipped; nor does `resetTuning`. */
   setTuning(key: TunableKey, value: number): void {
-    if (this.courseRun) return;
+    if (this.courseRun || this.scoreRun) return;
     const tunable = tunables.find((candidate) => candidate.key === key);
     if (!tunable || !Number.isFinite(value)) return;
     this.currentProfile[key] = clamp(value, tunable.min, tunable.max);
@@ -1242,7 +1453,7 @@ export class FlightSession implements Pilot {
   }
 
   resetTuning(): void {
-    if (this.courseRun) return;
+    if (this.courseRun || this.scoreRun) return;
     const defaults = vehicles[this.currentProfile.id];
     for (const { key } of tunables) this.currentProfile[key] = defaults[key];
     save(tuningKey(this.currentProfile.id), {});
@@ -1332,6 +1543,7 @@ export class FlightSession implements Pilot {
     const { tint, length, widthNear, widthFar, look } = mesh.streaks;
     const vehicle = { mesh, trails: mesh.streaks.points.map(() => new Trail(tint, length, widthNear, widthFar, look)) };
     this.built.set(id, vehicle);
+    this.tintTrails();
     return vehicle;
   }
 
@@ -1492,10 +1704,10 @@ export class FlightSession implements Pilot {
     markOnView(at.x, at.y, -at.z, projectionMatrix.elements[0], projectionMatrix.elements[5], out);
   }
 
-  /** The red envelope run as the page shows it, or null in a world without one and on a course. The same object every time. */
+  /** The red envelope run as the page shows it, or null in a world without one, on a course and on a score run. The same object every time. */
   runReadout(): RunReadout | null {
     const run = this.envelopes;
-    if (!run || this.courseRun) return null;
+    if (!run || this.courseRun || this.scoreRun) return null;
     const out = this.runOut;
     const s = this.state;
     out.state = run.state;
@@ -1573,6 +1785,16 @@ export class FlightSession implements Pilot {
       course: () => {
         const readout = this.courseReadout();
         return readout && this.courseRun ? { ...readout, id: this.courseRun.course.id, splitsMs: this.courseRun.splitsMs } : null;
+      },
+      startScore: (on = true) => {
+        if (on) return this.startScore();
+        this.leaveScore();
+        return true;
+      },
+      score: () => this.scoreReadout(),
+      relics: () => {
+        const readout = this.relicReadout();
+        return readout && { ...readout, spots: readout.set.spots };
       },
       recording: () => this.recorded,
       race: (rival) => this.race(rival),

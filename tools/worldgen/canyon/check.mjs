@@ -6,15 +6,16 @@
 // It reads scenery.bin and collision.bin with the site's own readers (sim/worlds/canyon/data.ts) and builds the field
 // as the world does (collision.ts). The truth is the distance to the very triangles that are drawn up close, and to the
 // plants and boulders; on the volcano, to its lava and its basalt columns too;
-// in the ocean, to what is built there. Prints one line per check and exits with 1 if any fails.
+// in the ocean, to what is built there. The relics must stand on those triangles too. Prints one line per check and exits with 1 if any fails.
 import { readFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { gunzipSync } from "node:zlib";
 import { createRng } from "../lib/rng.mjs";
-import { toTriangle } from "./distance.mjs";
-import { LATTICE, afloat } from "./mesh.mjs";
+import { CLEAR, SAFE, toTriangle } from "./distance.mjs";
+import { LATTICE, afloat, looseOf } from "./mesh.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const { values: args } = parseArgs({ options: { world: { type: "string", default: "canyon" }, out: { type: "string" } } });
@@ -25,8 +26,14 @@ const glacier = args.world === "glacier";
 const folder = args.out ?? path.join(root, "public/sim", args.world);
 const shape = await import(args.world === "canyon" ? "./shape.mjs" : `../${args.world}/shape.mjs`);
 const { ARCHES } = shape;
+// The site's sources leave the ending off what they import from beside them.
+registerHooks({ resolve: (name, context, next) => next(/^\.\.?\//.test(name) && /\/sim\/.*\.ts$/.test(context.parentURL ?? "") && !path.extname(name) ? `${name}.ts` : name, context) });
 const { readScenery, readLevel, readThings, readColumns, readDistances } = await import(path.join(root, "sim/worlds/canyon/data.ts"));
 const { createCollisionField, WATER: RIVER } = await import(path.join(root, "sim/worlds/canyon/collision.ts"));
+const { RELICS } = await import(path.join(root, "sim/worlds", args.world, "explore.ts"));
+const { createFlightState, stepFlight } = await import(path.join(root, "sim/flight/model.ts"));
+const { vehicles } = await import(path.join(root, "sim/flight/profile.ts"));
+const { FOOT } = await import(path.join(root, "sim/flight/relics.ts"));
 const unpack = async (name) => new Uint8Array(gunzipSync(await readFile(path.join(folder, name))));
 const scenery = readScenery(await unpack("scenery.bin"));
 /** The height of the river, of the sea (SEA in the worlds' index.ts), or of the frozen lake. */
@@ -39,7 +46,7 @@ const land = shape.createShape(1);
 /** Nothing flies further from the middle than this (the world's radius), metres. */
 const RADIUS = ocean ? 2450 : 2400;
 /** Nor higher than this: the glacier's peaks go on above its ceiling and the plane's radius over that, and above the grids with them. */
-const TOP = glacier ? 624 : Infinity;
+const TOP = land.top ?? Infinity;
 /** The field may be out by this much: positions are kept to a sixteenth of a metre. */
 const SLACK = 0.1;
 const CELL = 16;
@@ -241,26 +248,79 @@ if (glacier) {
     expect(!(all[0]?.size > 100), `${all.length} pieces, the largest ${fmt(all[0]?.size ?? 0)} m3 at ${all[0]?.at.map(fmt)}`);
     return `${all.length} splinters, the largest ${fmt(all[0]?.size ?? 0)} m3`;
   });
-  check("nor is any felt where such a piece was left out", () => {
-    const { h, hy } = land.fine;
-    let [pieces, places] = [0, 0];
-    for (let z = -2000; z < 2400; z += 800) for (let x = -2000; x < 2400; x += 800) {
-      for (const keys of afloat(land, { x, z, size: 400 }, h, hy)) {
-        const all = keys.map((key) => [((Math.floor(key / 1024) % 4096) - 2048) * h, LATTICE.low + (key % 1024) * hy, (Math.floor(key / 4194304) - 2048) * h]);
-        // One at the square's edge may be joined to the ground in the next.
-        if (all.some(([px, , pz]) => Math.max(Math.abs(px - x - 200), Math.abs(pz - z - 200)) > 200 - h * 1.5)) continue;
-        pieces++;
-        for (const [px, py, pz] of all) {
-          if (Math.hypot(px, pz) > RADIUS || py > TOP || truth(px, py, pz, 7) < 7) continue;
-          places++;
-          expect(field.distance(px, py, pz) > 0, `the flight hits nothing at ${[px, py, pz].map(fmt)}: the field is ${fmt(field.distance(px, py, pz))} m, and what is drawn ${fmt(truth(px, py, pz, 22))} m off`);
-        }
+  /** Whether a place well clear of all that is drawn is within it: as two of five lines up from there tell it, as the skirts at a square's edge throw the others out. */
+  const within = (x, y, z) => [[0, 0], [3, 0], [-3, 0], [0, 3], [0, -3]].filter(([dx, dz]) => depth(x + dx + 0.013, y, z + dz + 0.017) > 0).length > 1;
+  /** How many of the surfaces drawn over a place are left going up, less those entered. */
+  const depth = (x, y, z) => {
+    let sum = 0;
+    for (let j = Math.floor(y / CELL); j < 60; j++) {
+      const list = cells.get(key(Math.floor(x / CELL), j, Math.floor(z / CELL))) ?? [];
+      for (let n = 0; n < list.length; n += 2) {
+        const [ax, ay, az, bx, by, bz, cx, cy, cz] = soups[list[n]].subarray(list[n + 1], list[n + 1] + 9);
+        const whole = (bx - ax) * (cz - az) - (cx - ax) * (bz - az);
+        const u = ((x - ax) * (cz - az) - (cx - ax) * (z - az)) / whole;
+        const v = ((bx - ax) * (z - az) - (x - ax) * (bz - az)) / whole;
+        const at = ay + (by - ay) * u + (cy - ay) * v;
+        // A tall triangle is in a cell for each of its heights: counted in the one it is met in.
+        if (u >= 0 && v >= 0 && u + v <= 1 && at > y && Math.floor(at / CELL) === j) sum += whole < 0 ? 1 : -1;
       }
     }
-    expect(pieces > 50 && places > 20, `only ${pieces} pieces and ${places} places to go by`);
-    return `${places} places in ${pieces} pieces, all of them air`;
+    return sum;
+  };
+  /** The boulders and the trees, each as the ball it is hit as (see build.mjs). */
+  const balls = scenery.squares.filter((square) => square.things).flatMap((square) => {
+    const list = readThings(scenery, square);
+    return square.things.kinds.flatMap((n, kind) => Array.from({ length: n }, () => kind)).map((kind, i) => [list[i * 4], list[i * 4 + 1] + (kind === 3 ? 0.2 : 0.75) * list[i * 4 + 3], list[i * 4 + 2], list[i * 4 + 3]]);
+  });
+  /** The places that stop the plane, by its own radius, though all that is drawn is `away`. */
+  const stops = (places, away) => {
+    const wrong = [];
+    for (const [x, y, z] of places) {
+      if (Math.hypot(x, z) > RADIUS || y > TOP || y < WATER + away) continue;
+      const felt = field.distance(x, y, z);
+      if (felt <= CLEAR.plane && truth(x, y, z, away) >= away && !within(x, y, z) && !balls.some(([bx, by, bz, r]) => Math.hypot(x - bx, y - by, z - bz) - r < away)) wrong.push([x, y, z, felt]);
+    }
+    return wrong;
+  };
+  const told = (wrong) => `the plane is stopped by nothing at ${wrong.length} places, first at ${wrong[0]?.slice(0, 3).map(fmt)}: the field is ${fmt(wrong[0]?.[3] ?? 0)} m, and what is drawn ${fmt(wrong[0] ? truth(...wrong[0].slice(0, 3), 22) : 0)} m off`;
+  check("the plane is let through wherever a piece that hung on nothing was left out", () => {
+    const { h, hy } = land.fine;
+    const list = [];
+    for (let z = -2400; z < 2400; z += 400) for (let x = -2400; x < 2400; x += 400) list.push({ x, z, size: 400 });
+    const pieces = looseOf(list.map((square) => afloat(land, square, h, hy)), h);
+    const places = pieces.flat().map((key) => [((Math.floor(key / 1024) % 4096) - 2048) * h, LATTICE.low + (key % 1024) * hy, (Math.floor(key / 4194304) - 2048) * h]);
+    expect(pieces.length > 50 && places.length > 1000, `only ${pieces.length} pieces and ${places.length} places to go by`);
+    const wrong = stops(places, CLEAR.plane * 2);
+    expect(!wrong.length, told(wrong));
+    return `${places.length} places in ${pieces.length} pieces, over all ${list.length} squares`;
+  });
+  check("and wherever all that is drawn is as far again as its radius, and the half metre kept off everything, away", () => {
+    const away = CLEAR.plane * 2 + SAFE;
+    const places = Array.from({ length: 400000 }, () => {
+      const p = onSurface("land");
+      const [a, b, out] = [rng() * Math.PI * 2, rng() * 2 - 1, away + rng() * 8];
+      return [p[0] + Math.cos(a) * Math.sqrt(1 - b * b) * out, p[1] + b * out, p[2] + Math.sin(a) * Math.sqrt(1 - b * b) * out];
+    });
+    const wrong = stops(places, away);
+    expect(!wrong.length, told(wrong));
+    return `${places.length} places up to ${away + 8} m off the rock`;
   });
 }
+if (glacier)
+  check("the plane flown at a crest that had loose rock over it touches nothing before it is there", () => {
+    const { plane } = vehicles;
+    const start = { x: 746.667, y: 503, z: -2143.333, yaw: -Math.PI / 2 };
+    const s = createFlightState(start, plane);
+    const env = { collision: field, bounds: { center: [0, 0], radius: RADIUS, ceiling: TOP }, start };
+    let steps = 0;
+    for (; steps < 240; steps++) {
+      const { grazed, crashed } = stepFlight(s, { turn: 0, pitch: 0, throttle: 0, strafe: 0, cameraYaw: 0, cameraPitch: 0 }, plane, env, 1 / 120);
+      if (grazed || crashed) break;
+    }
+    const off = truth(s.x, s.y, s.z, 30);
+    expect(off < plane.radius + 1.5, `it hits something on step ${steps + 1} at ${[s.x, s.y, s.z].map(fmt)}, ${fmt(off)} m from all that is drawn`);
+    return `first touch on step ${steps + 1}, ${fmt(off)} m from what is drawn with a hull of ${plane.radius} m`;
+  });
 /** The middle of the way through the rock, each place with the height of its floor; only the part with a roof over it. */
 const TUNNEL = volcano ? shape.TUBE.slice(2, 9) : ocean ? shape.channel.filter((_, i, { length }) => i > 14 && i < length - 15).map(([x, z]) => [x, z, 0]) : glacier ? shape.WAY.slice(2, 7) : [];
 const tunnel = volcano ? "tube" : "cave";
@@ -365,6 +425,38 @@ if (args.world === "canyon") check("the arches and the slot are open", () => {
   });
   expect(Math.min(...rooms) > 12 && Math.min(...slot) > 12, `room of ${rooms.map(fmt)} m in the arches, ${slot.map(fmt)} m in the slot`);
   return `room of ${rooms.map(fmt).join(", ")} m in the arches, ${slot.map(fmt).join(", ")} m in the slot`;
+});
+/** The height of what is drawn under a place, or of the water. */
+function drawnUnder(x, y, z) {
+  let best = WATER;
+  for (let j = Math.floor(y / CELL); j >= Math.floor((y - 30) / CELL); j--) {
+    const list = cells.get(key(Math.floor(x / CELL), j, Math.floor(z / CELL))) ?? [];
+    for (let n = 0; n < list.length; n += 2) {
+      const [ax, ay, az, bx, by, bz, cx, cy, cz] = soups[list[n]].subarray(list[n + 1], list[n + 1] + 9);
+      const whole = (bx - ax) * (cz - az) - (cx - ax) * (bz - az);
+      const u = ((x - ax) * (cz - az) - (cx - ax) * (z - az)) / whole;
+      const v = ((bx - ax) * (z - az) - (x - ax) * (bz - az)) / whole;
+      if (!(u >= 0 && v >= 0 && u + v <= 1)) continue;
+      const at = ay + (by - ay) * u + (cy - ay) * v;
+      if (at < y && at > best) best = at;
+    }
+  }
+  return best;
+}
+check("every relic stands on what is drawn, not over it and not sunk in it", () => {
+  const foot = FOOT[RELICS.kind];
+  // A cairn and an idol are broad below; a float and a pole touch the ground in one place.
+  const broad = RELICS.kind === "cairn" || RELICS.kind === "idol" ? 1.1 : 0;
+  const wrong = [];
+  let [most, least] = [-Infinity, Infinity];
+  for (const { id, position: [x, y, z] } of RELICS.spots) {
+    const gaps = Array.from({ length: 9 }, (_, k) => y - foot - drawnUnder(x + (k && broad * Math.sin(k * Math.PI / 4)), y, z + (k && broad * Math.cos(k * Math.PI / 4))));
+    const [under, sunk] = [Math.max(...gaps), -gaps[0]];
+    [most, least] = [Math.max(most, under), Math.min(least, -sunk)];
+    if (under > 0.1 || sunk > 1.2) wrong.push(`${id} has ${fmt(under)} m of air under it and is ${fmt(sunk)} m deep at its middle`);
+  }
+  expect(!wrong.length, wrong.join("; "));
+  return `at most ${fmt(most)} m over it at any side, and at most ${fmt(-least)} m in it`;
 });
 check("the ground told under a place in the air is below it", () => {
   // The camera is kept over the ground told: a ground higher than the air it flies in would throw it up.

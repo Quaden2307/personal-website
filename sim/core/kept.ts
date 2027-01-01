@@ -14,21 +14,22 @@ function stored(key: string): string | null {
   }
 }
 
-/** How long the run took that a text tells of (a best, or one waiting to be sent), or NaN if it tells of none. */
-function timeOf(text: string | null): number {
+/** How good the run is that a text tells of (a best, or one waiting to be sent), less for better: how long it took, or its points below 0. NaN if it tells of none. */
+function costOf(text: string | null): number {
   try {
-    return Number((JSON.parse(text ?? "null") as { timeMs?: unknown } | null)?.timeMs ?? NaN);
+    const { timeMs, score } = (JSON.parse(text ?? "null") ?? {}) as { timeMs?: unknown; score?: unknown };
+    return score === undefined ? Number(timeMs ?? NaN) : -Number(score);
   } catch {
     return NaN;
   }
 }
 
-/** What is kept under a name, or null. If another tab has saved there since this one could not, that is newer and holds, but of two runs the faster. */
+/** What is kept under a name, or null. If another tab has saved there since this one could not, that is newer and holds, but of two runs the better. */
 export function kept(key: string): string | null {
   const disk = stored(key);
   const ours = unsaved.get(key);
   if (!ours) return disk;
-  if (disk === null || disk === ours.over || timeOf(ours.text) < timeOf(disk)) return ours.text;
+  if (disk === null || disk === ours.over || costOf(ours.text) < costOf(disk)) return ours.text;
   unsaved.delete(key);
   return disk;
 }

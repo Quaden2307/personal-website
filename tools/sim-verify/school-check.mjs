@@ -1,11 +1,13 @@
 #!/usr/bin/env node
-// Flight school, the day's challenge and the Pilot panel, in the page.
+// Flight school, the day's challenge, the relics, the score run and the Pilot panel, in the page.
 //
 // Goes through what only the page can show: that a lesson's words follow the
 // keys, that an exercise left out brings the lesson round again, that a day's
 // challenge cannot be begun after its day however that is asked for, that a
 // vehicle a course lends is the pilot's own again after it, and that the Pilot
-// panel shows what the visit has won with the browser's storage switched off.
+// panel shows what the visit has won with the browser's storage switched off;
+// that a relic found is counted, kept and not found on a course; and that a
+// score run begins, ends, is sent and begins again however it is asked to.
 //
 // The leaderboard is played by this script, with a clock it can move, so nothing
 // is asked of the site's own boards or written to them.
@@ -65,7 +67,7 @@ async function until(look, what, patience = 15_000) {
 }
 
 /** A visit, at a time of the server's (ms), with a leaderboard of this script's. */
-async function visit({ at = Date.now(), query = "", storage = true } = {}) {
+async function visit({ at = Date.now(), world = HOME.id, query = "", storage = true } = {}) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   const page = await context.newPage();
   const site = { ahead: at - Date.now(), rank: null, delay: 0, asked: [], posted: [], problems: [] };
@@ -74,8 +76,9 @@ async function visit({ at = Date.now(), query = "", storage = true } = {}) {
   await page.route("**/api/leaderboard**", async (route) => {
     const request = route.request();
     const asked = new URL(request.url()).searchParams;
-    const you = site.rank && { rank: site.rank, total: 9, name: "Ada", timeMs: 90_000, at: 0 };
-    const row = { rank: 1, name: "Bea", timeMs: 80_000, at: 0 };
+    const scored = /close-call/.test(asked.get("course") ?? request.postData() ?? "");
+    const you = site.rank && { rank: site.rank, total: 9, name: "Ada", timeMs: 90_000, ...(scored && { score: 4321 }), at: 0 };
+    const row = { rank: 1, name: "Bea", timeMs: 80_000, ...(scored && { score: 12_750 }), at: 0 };
     let body = { rows: [row], you };
     if (request.method() === "POST") {
       site.posted.push(JSON.parse(request.postData()));
@@ -93,7 +96,7 @@ async function visit({ at = Date.now(), query = "", storage = true } = {}) {
     window.__later = 0;
     Date.now = () => real() + window.__later;
   });
-  await page.goto(`${options.url.replace(/\/+$/, "")}/fly?world=${HOME.id}&q=low${query}`);
+  await page.goto(`${options.url.replace(/\/+$/, "")}/fly?world=${world}&q=low${query}`);
   await page.waitForFunction(() => window.__sim, null, { timeout: 120_000 });
   await page.evaluate(() => window.__sim.ready);
   await page.waitForSelector("[data-sim-start]");
@@ -268,6 +271,172 @@ await check("With the browser's storage switched off the Pilot panel shows what 
   await until(async () => /^#4 on/.test(await text("[data-sim-pilot-place]")), "the panel to take in a board's answer", 4000);
   await done();
   return panel;
+});
+
+await check("A relic flown through is counted in the air, on the level's card and in the Pilot panel, is there again on the next visit, and is not found on a course; the whole set wins its badge", async () => {
+  const level = LEVELS[1];
+  const { spots, plural } = level.relics;
+  const { page, course, text, done } = await visit({ world: level.id });
+  await page.click("[data-sim-begin]");
+  const relics = () => page.evaluate(() => window.__sim.flight.relics());
+  /** Through the middle of one, from 30 m before it. */
+  const through = (i) =>
+    page.evaluate(({ position: [x, y, z] }) => {
+      window.__sim.flight.place(x, y + 6, z + 30, 0);
+      window.__sim.step(0.6);
+    }, spots[i]);
+  // On a course it is neither there nor found.
+  await page.evaluate((id) => window.__sim.flight.startCourse(id), level.courses[0].id);
+  await through(0);
+  expect((await course()) && (await relics()).found === 0, "a relic was found on a course");
+  await page.evaluate(() => window.__sim.flight.startCourse(null));
+  await through(0);
+  expect((await relics()).found === 1, "flying through it did not find it");
+  await through(0);
+  expect((await relics()).found === 1, "it was found twice");
+  await page.waitForSelector('[data-sim-relic-toast="1"]');
+  const said = await text("[data-sim-relic-toast]");
+  expect(said === `Cairn found 1 of 8, ${spots[0].where}`, `the page says "${said}"`);
+  for (const i of [1, 2]) await through(i);
+  await page.keyboard.press("Escape");
+  await page.click("[data-sim-pilot-panel] summary");
+  const [card, panel] = [await text(`[data-sim-level="${level.id}"] [data-sim-level-relics]`), await text(`[data-sim-pilot-relics="${level.id}"]`)];
+  expect(card === `3 of 8 ${plural} found` && panel === `3 of 8 ${plural}`, `three found, and the card says "${card}", the panel "${panel}"`);
+  // Another visit in the same browser: from the first level, where this one is still locked, and then here.
+  const go = async (world) => {
+    await page.goto(page.url().replace(/world=[^&]*/, `world=${world}`));
+    await page.waitForFunction(() => window.__sim, null, { timeout: 120_000 });
+    await page.evaluate(() => window.__sim.ready);
+  };
+  await go(HOME.id);
+  const locked = await text(`[data-sim-level="${level.id}"]`);
+  expect(/Locked: win/.test(locked) && /3 of 8/.test(locked), `from the first level the locked card says "${locked}"`);
+  await go(level.id);
+  expect(/^3 of 8/.test(await text(`[data-sim-level="${level.id}"] [data-sim-level-relics]`)), "the next visit has lost them");
+  await page.click("[data-sim-begin]");
+  for (let i = 3; i < 7; i++) await through(i);
+  expect((await page.locator("[data-sim-badge-toast]").count()) === 0, "seven of eight won the badge");
+  await through(7);
+  await page.waitForSelector(`[data-sim-badge-toast="${level.relics.badge}"]`);
+  await page.keyboard.press("Escape");
+  await page.click("[data-sim-badges] summary");
+  expect((await page.locator(`[data-sim-badge="${level.relics.badge}"][data-won]`).count()) === 1, "the list of badges has not got it");
+  await done();
+  return `${said}; ${card}`;
+});
+
+await check("A score run does not depend on how the visit began: after a walk and without one, the same flight is put back at the same place after a crash and scores the same", async () => {
+  const fly = async (query, pitch) => {
+    const { page, done } = await visit({ query });
+    const flown = await page.evaluate((pitch) => {
+      const { flight, step } = window.__sim;
+      flight.setInput({ throttle: 1, pitch });
+      // Begun and flown in one go, so that no frame of the page's own comes between.
+      flight.startScore();
+      const ways = [];
+      for (let i = 0; i < 91 * 4; i++) {
+        step(0.25);
+        const { x, y, z } = flight.state();
+        ways.push([x, y, z].map(Math.round).join("/"));
+      }
+      return { score: flight.score().result.score, losses: flight.score().losses, ways };
+    }, pitch);
+    await done();
+    return flown;
+  };
+  const says = [];
+  for (const pitch of [-1, 1]) {
+    const [walked, flown] = [await fly("", pitch), await fly("&walk=0", pitch)];
+    const apart = walked.ways.findIndex((way, i) => way !== flown.ways[i]);
+    expect(walked.score === flown.score && apart < 0, `${walked.score} points after a walk and ${flown.score} without, apart from ${apart / 4} s on: ${walked.ways[apart]} and ${flown.ways[apart]}`);
+    says.push(walked.score);
+  }
+  return `${says.join(" and ")} points either way`;
+});
+
+await check("A score run begins from its card, and again by R and with another vehicle; ninety seconds later its card shows the score and the board, the best is sent once, and it leaves for free flight or a course", async () => {
+  const { page, site, course, vehicle, text, done } = await visit({ query: "&walk=0" });
+  const score = () => page.evaluate(() => window.__sim.flight.score());
+  const step = (seconds) => page.evaluate((s) => window.__sim.step(s), seconds);
+  await page.click("[data-sim-courses-open]");
+  expect(/Not flown yet/.test(await text("[data-sim-close-call]")), "a best is shown before any run");
+  await until(async () => /12,750 Bea/.test(await text('[data-sim-close-call] [data-sim-board-open]')), "the board's first score");
+  await page.click("[data-sim-close-call-fly]");
+  await page.waitForSelector("[data-sim-score-hud]");
+  const { attempt } = await score();
+  expect((await page.locator("[data-sim-run]").count()) === 0, "the red envelopes' clock is up as well");
+  await page.keyboard.press("t");
+  await step(10);
+  expect((await score()).left < 80.1, "its clock does not run");
+  await page.keyboard.press("r");
+  await until(async () => (await score()).attempt === attempt + 1 && (await score()).left > 88, "R to begin it again");
+  await page.keyboard.press("v");
+  await until(async () => (await score()).attempt === attempt + 2 && (await vehicle()) === "carpet", "another vehicle to begin it again");
+  expect((await page.locator("[data-sim-tuning]").count()) === 0, "the tuning panel can be opened on it");
+  // Round and round on the shelf in the south: new ground counts, and the second time round it is told as flown.
+  const ground = () => text("[data-sim-score-ground]");
+  const round = (seconds) =>
+    page.evaluate((s) => {
+      const { flight, step } = window.__sim;
+      flight.setInput({ throttle: 1, turn: 1 });
+      step(s);
+      flight.setInput(null);
+      return flight.score();
+    }, seconds);
+  await page.evaluate(() => window.__sim.flight.place(-630, 365, 2070, 0));
+  const fresh = await round(2);
+  expect(fresh.near && !fresh.flown && fresh.score > 0, `new ground is ${JSON.stringify(fresh)}`);
+  await until(async () => (await ground()) === "points", "the word for points");
+  const again = await round(30);
+  expect(again.flown && !again.near && again.multiplier === 1, `the same ground again is ${JSON.stringify(again)}`);
+  // The page's own frames go on meanwhile, over ground that is new: looked at with the flight put back on the circle.
+  await until(async () => {
+    await round(0.1);
+    return (await ground()) === "flown already";
+  }, "the word for ground flown before");
+  await page.keyboard.press("r");
+  await until(async () => (await score()).attempt === attempt + 3, "R after that");
+  // Through the gate in the cliff, for its bonus, and on.
+  const gate = HOME.closeCall.features[0];
+  await page.evaluate(({ position: [x, y, z], heading }) => {
+    window.__sim.flight.place(x + Math.sin(heading) * 20, y, z + Math.cos(heading) * 20, heading);
+    window.__sim.step(1);
+  }, gate);
+  await until(async () => /Heaven's Gate \+600/.test(await text("[data-sim-score-flash]")), "the word for the bonus");
+  await until(async () => Number((await text("[data-sim-score]")).replace(/\D/g, "")) >= 600, "the score to show it");
+  // The board has the run from then on, or the page would offer it again.
+  site.rank = 2;
+  await step(91);
+  const { result } = await score();
+  await page.waitForSelector("[data-sim-score-end]");
+  expect((await text("[data-sim-score-result]")) === result.score.toLocaleString("en-US"), "the card shows another score");
+  await until(() => site.posted.length > 0, "the run to be sent");
+  const [sent] = site.posted;
+  expect(sent.courseId === "zhangjiajie/close-call" && sent.vehicle === "carpet" && sent.timeMs === 90_000 && sent.score === result.score, `sent as ${JSON.stringify(sent)}`);
+  await until(async () => /Bea 12,750/.test(await text("[data-sim-score-end]")), "the board on the card");
+  // R on the card flies it again; with nothing gained there is nothing to send, and Esc flies on freely.
+  await page.keyboard.press("r");
+  await page.waitForSelector("[data-sim-score-hud]");
+  await page.evaluate(() => window.__sim.flight.place(0, 900, 0, 0));
+  await step(91);
+  await page.waitForSelector("[data-sim-score-end]");
+  expect(site.posted.length === 1, "a run that was no best was sent");
+  await page.keyboard.press("Escape");
+  await until(async () => (await score()) === null, "Esc to leave it");
+  await page.waitForSelector("[data-sim-score-hud]", { state: "detached" });
+  await page.keyboard.press("Escape");
+  expect((await text("[data-sim-close-call-best]")) === `Your best: ${result.score.toLocaleString("en-US")}`, "the card has not got the best");
+  // From one to a course, and back.
+  await page.click("[data-sim-close-call-fly]");
+  await until(async () => (await score()) !== null, "it to begin again");
+  await page.evaluate((id) => window.__sim.flight.startCourse(id), HOME.courses[0].id);
+  expect((await score()) === null && (await course()) !== null, "a course begun during it leaves both running");
+  await page.waitForSelector("[data-sim-course-hud]");
+  expect((await page.locator("[data-sim-score-hud]").count()) === 0, "both are shown");
+  await page.evaluate(() => window.__sim.flight.startScore());
+  expect((await score()) !== null && (await course()) === null, "a score run begun on a course leaves both running");
+  await done();
+  return `${result.score} points, ${result.features} bonus`;
 });
 
 await browser.close();

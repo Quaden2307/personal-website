@@ -63,6 +63,9 @@ export class Trail {
   /** Points are dropped this far apart (m). */
   private readonly spacing: number;
 
+  /** The ribbon's colour, which can be changed while it is drawn. */
+  readonly tint = uniform(new THREE.Color());
+
   constructor(
     tint: number,
     /** The ribbon has faded out this far behind the vehicle (m). */
@@ -109,7 +112,8 @@ export class Trail {
     const mark = attribute("mark", "float");
     // Full in the middle of the ribbon, nothing at its edges.
     const middle = across.mul(across).oneMinus().max(0);
-    const colour = color(tint);
+    const colour = this.tint;
+    this.tint.value.setHex(tint);
     if (sparkle) {
       // A dim glow down the middle, and round motes that come and go as the noise drifts with time. The motes
       // are thickest where the ribbon leaves the vehicle and thin out as it fades.

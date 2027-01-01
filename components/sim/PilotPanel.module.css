@@ -75,6 +75,12 @@
   margin: 0;
 }
 
+.relics {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
 .facts dt {
   color: var(--soft);
 }

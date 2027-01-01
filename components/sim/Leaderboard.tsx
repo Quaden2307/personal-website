@@ -3,9 +3,8 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { NAME_RULE } from "@/lib/leaderboard/names";
 import type { BoardRow } from "@/lib/leaderboard/store";
-import type { Course } from "@/sim/core/types";
 import { vehicles } from "@/sim/flight/profile";
-import { fetchBoard, lastBoard, listenRenamed, loadPilot, namePilot, sendWaiting, type Board, type Pilot, type Posted } from "./leaderboardClient";
+import { fetchBoard, isScoreRun, lastBoard, listenRenamed, loadPilot, namePilot, sendWaiting, type Board, type Contest, type Pilot, type Posted } from "./leaderboardClient";
 import hud from "./FlightHud.module.css";
 import styles from "./Leaderboard.module.css";
 
@@ -14,6 +13,12 @@ export function raceTime(ms: number): string {
   const hundredths = Math.floor(ms / 10);
   return `${Math.floor(hundredths / 6000)}:${String(Math.floor(hundredths / 100) % 60).padStart(2, "0")}.${String(hundredths % 100).padStart(2, "0")}`;
 }
+
+/** Points as they are read: 12,750. */
+export const pointsText = (points: number) => points.toLocaleString("en-US");
+
+/** What a row stands there for: its points on a score run's board, its time on a course's. */
+const markOf = ({ timeMs, score }: Pick<BoardRow, "timeMs" | "score">) => (score === undefined ? raceTime(timeMs) : pointsText(score));
 
 // ----- The pilot's name -------------------------------------------------------
 
@@ -164,7 +169,7 @@ function Rows({ rows, you }: { rows: readonly BoardRow[]; you: number | null }) 
             <bdi translate="no">{row.name}</bdi>
             {row.rank === you && <span className={styles.you}> you</span>}
           </span>
-          <span className={styles.time}>{raceTime(row.timeMs)}</span>
+          <span className={styles.time}>{markOf(row)}</span>
         </li>
       ))}
     </ol>
@@ -172,7 +177,7 @@ function Rows({ rows, you }: { rows: readonly BoardRow[]; you: number | null }) 
 }
 
 /** A board, asked for once when it comes up, after any run still waiting to go on it. Give what uses it a key of its own for each board. */
-function useBoard(courses: readonly Course[], course: Course, vehicle: string): { board: Board | null; failed: boolean; retry: () => void } {
+function useBoard(courses: readonly Contest[], course: Contest, vehicle: string): { board: Board | null; failed: boolean; retry: () => void } {
   const [board, setBoard] = useState(() => lastBoard(course, vehicle));
   const [failed, setFailed] = useState(false);
   const [tries, setTries] = useState(0);
@@ -193,18 +198,18 @@ function useBoard(courses: readonly Course[], course: Course, vehicle: string): 
 }
 
 /** Under a course in the list: the time to beat and where the pilot stands. It opens the board. */
-export function BoardButton({ courses, course, vehicle, onOpen }: { courses: readonly Course[]; course: Course; vehicle: string; onOpen: () => void }) {
+export function BoardButton({ courses, course, vehicle, onOpen }: { courses: readonly Contest[]; course: Contest; vehicle: string; onOpen: () => void }) {
   const { board } = useBoard(courses, course, vehicle);
   const first = board?.rows[0];
   return (
-    <button type="button" className={styles.open} data-sim-board-open={course.id} aria-label={`${course.name} leaderboard${first ? `: first is ${first.name}, ${raceTime(first.timeMs)}${board.you ? `; you are number ${board.you.rank}` : ""}` : ""}`} onClick={onOpen}>
+    <button type="button" className={styles.open} data-sim-board-open={course.id} aria-label={`${course.name} leaderboard${first ? `: first is ${first.name}, ${markOf(first)}${board.you ? `; you are number ${board.you.rank}` : ""}` : ""}`} onClick={onOpen}>
       <span className={styles.openName}>Leaderboard</span>
       {first ? (
         <span className={styles.leader}>
-          {raceTime(first.timeMs)} <bdi translate="no">{first.name}</bdi>
+          {markOf(first)} <bdi translate="no">{first.name}</bdi>
         </span>
       ) : (
-        board && <span className={styles.leader}>No times yet</span>
+        board && <span className={styles.leader}>{isScoreRun(course) ? "No scores yet" : "No times yet"}</span>
       )}
       {board?.you && <span className={styles.you}>you #{board.you.rank}</span>}
     </button>
@@ -212,7 +217,7 @@ export function BoardButton({ courses, course, vehicle, onOpen }: { courses: rea
 }
 
 /** A board's rows, or why there are none. */
-export function BoardRows({ courses, course, vehicle }: { courses: readonly Course[]; course: Course; vehicle: string }) {
+export function BoardRows({ courses, course, vehicle }: { courses: readonly Contest[]; course: Contest; vehicle: string }) {
   const { board, failed, retry } = useBoard(courses, course, vehicle);
   const rows = board?.rows ?? [];
   const you = board?.you ?? null;
@@ -228,7 +233,7 @@ export function BoardRows({ courses, course, vehicle }: { courses: readonly Cour
       ) : (
         rows.length === 0 && (
           <p className={styles.quiet} role="status">
-            {board ? "No times yet. The first one is there to be flown." : "Loading\u2026"}
+            {board ? `No ${isScoreRun(course) ? "scores" : "times"} yet. The first one is there to be flown.` : "Loading\u2026"}
           </p>
         )
       )}
@@ -243,7 +248,7 @@ export function BoardRows({ courses, course, vehicle }: { courses: readonly Cour
 }
 
 /** One course's board, in place of the list of courses, with a tab for each vehicle. */
-export function CourseBoard({ courses, course, vehicle, onClose }: { courses: readonly Course[]; course: Course; vehicle: string; onClose: () => void }) {
+export function CourseBoard({ courses, course, vehicle, onClose }: { courses: readonly Contest[]; course: Contest; vehicle: string; onClose: () => void }) {
   const [shown, setShown] = useState(vehicle);
   const tabsRef = useRef<HTMLDivElement>(null);
   useEffect(() => tabsRef.current?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus({ preventScroll: true }), []);
@@ -264,8 +269,8 @@ export function CourseBoard({ courses, course, vehicle, onClose }: { courses: re
   );
 }
 
-/** On the card at the end of a course, for a best: where it puts the pilot, with the rows round theirs. */
-export function RunStanding({ posting }: { posting: Promise<Posted> }) {
+/** On the card at the end of a course, for a best: where it puts the pilot, with the rows round theirs. `what` the run is there for. */
+export function RunStanding({ posting, what = "time" }: { posting: Promise<Posted>; what?: "time" | "score" }) {
   const [posted, setPosted] = useState<Posted | null>(null);
   useEffect(() => {
     let here = true;
@@ -280,9 +285,9 @@ export function RunStanding({ posting }: { posting: Promise<Posted> }) {
       {posted === null ? (
         <p className={styles.quiet}>Finding your place on the leaderboard{"\u2026"}</p>
       ) : posted === "later" ? (
-        <p className={styles.quiet}>The leaderboard is out of reach. Your time goes up when it is back.</p>
+        <p className={styles.quiet}>The leaderboard is out of reach. Your {what} goes up when it is back.</p>
       ) : posted.you === null ? (
-        <p className={styles.quiet}>The leaderboard is full, and this time is not yet fast enough for it.</p>
+        <p className={styles.quiet}>The leaderboard is full, and this {what} is not yet good enough for it.</p>
       ) : (
         <>
           <p className={styles.place}>
