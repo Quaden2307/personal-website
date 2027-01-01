@@ -1,7 +1,10 @@
-import type { Course } from "../../core/types";
+import type { Course, WorldBounds } from "../../core/types";
 
 /** What the level is called, here so that the list of levels can have it without the world's three.js. */
 export const NAME = "Ember Isle";
+
+/** How far out and how high it can be flown, here so that the leaderboard's server can have it without the world's three.js. */
+export const BOUNDS: WorldBounds = { center: [0, 0], radius: 2400, ceiling: 1000 };
 
 /**
  * The courses of the volcano, easiest first (sim/flight/course.ts has the rules). World x, y, z in metres.

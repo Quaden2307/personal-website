@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import type { StoredGhost } from "@/sim/flight/ghost";
 import { cleanName, isPilotId } from "./names";
 
 /** A pilot's best run on one course in one vehicle. */
@@ -24,6 +25,11 @@ export interface Standing extends BoardRow {
   total: number;
 }
 
+/** The recording of a board's first run, with the name on its row. */
+export interface LeaderGhost extends StoredGhost {
+  name: string;
+}
+
 /**
  * Where the leaderboards are kept: one board for each course and vehicle, with one row for each pilot, fastest first
  * and the earlier first of two alike. Everything is asynchronous so that a hosted store can take this one's place
@@ -35,6 +41,10 @@ export interface LeaderboardStore {
   top(course: string, vehicle: string, n: number, pilotId: string | null): Promise<{ rows: BoardRow[]; you: Standing | null }>;
   /** Takes the run if it is the pilot's first or faster than the one they have. Gives where they then stand, and the rows round theirs: `around` either side, or more below for one near the top. A run too slow for a full board gets no standing and no rows. */
   submit(course: string, vehicle: string, run: Run, around: number): Promise<{ you: Standing | null; around: BoardRow[] }>;
+  /** The recording of the board's first run, or null if there is none of that very run. */
+  ghost(course: string, vehicle: string): Promise<LeaderGhost | null>;
+  /** Keeps the recording of a run in place of the board's last one, if that run is the pilot's and the board's first. Says whether it is. */
+  keepGhost(course: string, vehicle: string, pilotId: string, ghost: StoredGhost): Promise<boolean>;
 }
 
 /** How many pilots a board holds. Once it is full the slowest makes way, so that made-up pilots cannot fill the memory. */
@@ -146,6 +156,8 @@ export class FileStore implements LeaderboardStore {
   private unsaved = false;
   /** The file is there but is not a store's. */
   private corrupt = false;
+  /** The recordings no file would take, as text, by their boards. */
+  private readonly ghosts = new Map<string, string>();
 
   constructor(file: string) {
     this.file = file;
@@ -206,6 +218,42 @@ export class FileStore implements LeaderboardStore {
     if (!you) return { you, around: [] };
     const from = Math.max(0, you.rank - 1 - around);
     return { you, around: board.rows(from, from + 2 * around + 1) };
+  }
+
+  /** The file of a board's recording, beside the boards': each has its own, as one is as large as many boards. */
+  private ghostFile(course: string, vehicle: string): string {
+    return path.join(path.dirname(this.file), "ghosts", `${boardKey(course, vehicle).replace(/\W+/g, "-")}.json`);
+  }
+
+  async ghost(course: string, vehicle: string): Promise<LeaderGhost | null> {
+    const key = boardKey(course, vehicle);
+    const first = this.read().get(key)?.runs[0];
+    if (!first) return null;
+    try {
+      const text = this.ghosts.get(key) ?? readFileSync(this.ghostFile(course, vehicle), "utf8");
+      const { pilotId, timeMs, splitsMs, track } = JSON.parse(text) as StoredGhost & Partial<Run>;
+      // Of a run that has been beaten since, or lost with a server's memory, it is nobody's to race.
+      return pilotId === first.pilotId && timeMs === first.timeMs ? { name: first.name, timeMs, splitsMs, track } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async keepGhost(course: string, vehicle: string, pilotId: string, ghost: StoredGhost): Promise<boolean> {
+    const key = boardKey(course, vehicle);
+    const first = this.read().get(key)?.runs[0];
+    if (first?.pilotId !== pilotId || first.timeMs !== ghost.timeMs) return false;
+    const text = JSON.stringify({ pilotId, ...ghost });
+    const file = this.ghostFile(course, vehicle);
+    try {
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(`${file}.${process.pid}.tmp`, text);
+      renameSync(`${file}.${process.pid}.tmp`, file);
+      this.ghosts.delete(key);
+    } catch {
+      this.ghosts.set(key, text);
+    }
+    return true;
   }
 }
 

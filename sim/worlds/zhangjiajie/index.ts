@@ -10,7 +10,7 @@ import { sunShadowFilter } from "../../atmosphere/sunShadow";
 import { LeanShadowNode } from "../../core/shadows";
 import type { CollisionField, QualityTier, SimContext, WorldFactory } from "../../core/types";
 import { AIR_ENVELOPES } from "./airEnvelopes";
-import { COURSES } from "./courses";
+import { BOUNDS, COURSES } from "./courses";
 import { loadWorldAssets, type WorldAssets } from "./assets";
 import { createCollisionField, GroundMesh } from "./collision";
 import { CrownMap, canopyGrid, crownTopAt, type ChunkArea } from "./crownLayout";
@@ -57,8 +57,6 @@ const NEAR_LEAVES: Record<QualityTier, { cover: NearCover; capacity: number } | 
   high: { cover: { full: 50, range: 260 }, capacity: 262_144 },
   ultra: { cover: { full: 65, range: 320 }, capacity: 393_216 },
 };
-/** Nothing in the world stands higher than this, metres. */
-const CEILING = 900;
 /** Half-width of the area around the camera that gets sun shadows, metres. */
 const SHADOW_REACH = 950;
 /** How far from the centre the ground is indexed for collisions: past the turn-back line with room to spare, metres. */
@@ -112,7 +110,7 @@ const createWorld: WorldFactory = () => {
     // The flight holds a vehicle inside this radius like a soft wall and tells the pilot to
     // turn back from 85% of it, about 2,040 m out, near the rim (2,080 m) and well outside the
     // spawn, which is 1,700 m from the centre.
-    bounds: { center: [0, 0], radius: 2400, ceiling: CEILING },
+    bounds: BOUNDS,
     airEnvelopes: AIR_ENVELOPES,
     courses: COURSES,
     // The visit starts on foot at the gate on the plateau behind the viewpoint (see gate.ts). Incense offered at its
@@ -329,7 +327,7 @@ const createWorld: WorldFactory = () => {
           ground: groundMesh,
           canopy: canopyGrid(crownMap),
         });
-        gate.shade(collision, CEILING + 100);
+        gate.shade(collision, BOUNDS.ceiling + 100);
       }
 
       // Air.

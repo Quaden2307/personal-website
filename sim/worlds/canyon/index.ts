@@ -7,7 +7,7 @@ import { createSky } from "../../atmosphere/sky";
 import type { CollisionField, QualityTier, SimContext, WorldFactory } from "../../core/types";
 import { DETAIL, Sunlight, load } from "../baked";
 import { createCollisionField } from "./collision";
-import { COURSES } from "./courses";
+import { BOUNDS, COURSES } from "./courses";
 import { readDistances, readScenery, type Scenery } from "./data";
 import { Land } from "./land";
 import { atmosphere } from "./look";
@@ -15,8 +15,6 @@ import { createLandMaterial, createShade, paintBeds } from "./materials";
 import { Plants } from "./plants";
 import { createRiver } from "./river";
 
-/** Nothing stands higher than this, metres. */
-const CEILING = 900;
 /** Steps along each ray through the dust, and the share of the frame's width it is traced at: it is thin and even, so few will do. */
 const DUST: Record<QualityTier, { steps: number; scale: number; light: number }> = {
   low: { steps: 8, scale: 0.34, light: 1 },
@@ -43,7 +41,7 @@ const createWorld: WorldFactory = () => {
     id: "canyon",
     name: "Red Canyon",
     spawn: { position: [170, 400, 1900], heading: 0.35 },
-    bounds: { center: [0, 0], radius: 2400, ceiling: CEILING },
+    bounds: BOUNDS,
     bookmarks: [
       { name: "gorge", position: [170, 420, 1900], target: [-180, 250, 700], fov: 60, note: "Up the gorge from the south, as the visit starts" },
       { name: "river", position: [-262, 46, 1330], target: [-225, 60, 760], fov: 62, note: "Low over the river" },

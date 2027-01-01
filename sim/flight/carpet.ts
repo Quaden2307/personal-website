@@ -128,6 +128,9 @@ function createBindingMaterial(): THREE.MeshPhysicalNodeMaterial {
 
 // ----- The carpet ------------------------------------------------------------------------------
 
+/** Painted once: it takes 40 ms, which a ghost that turns up in flight must not cost. */
+let painted: HTMLCanvasElement | undefined;
+
 export function createCarpet(): VehicleMesh {
   const object = new THREE.Group();
   object.name = "carpet";
@@ -168,7 +171,7 @@ export function createCarpet(): VehicleMesh {
   (clothGeometry.getAttribute("normal") as THREE.BufferAttribute).setUsage(THREE.DynamicDrawUsage);
   clothGeometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 3);
 
-  const pattern = new THREE.CanvasTexture(paintCarpetPattern());
+  const pattern = new THREE.CanvasTexture((painted ??= paintCarpetPattern()));
   pattern.colorSpace = THREE.SRGBColorSpace;
   // One texel per knot: crisp knots close up, smoothly blended far off.
   pattern.magFilter = THREE.NearestFilter;

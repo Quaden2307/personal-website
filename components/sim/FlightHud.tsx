@@ -19,6 +19,7 @@ import { LEVELS } from "@/sim/worlds/levels";
 import AvatarEditor from "./AvatarEditor";
 import { CaptureButton, CaptureFlash, CaptureList, CaptureViewer, useCaptures, type CaptureView } from "./Captures";
 import { CourseEnd, CourseHud, CourseList, CoursesHint } from "./Courses";
+import { keepGhost, race } from "./ghosts";
 import { PilotLine, useNaming } from "./Leaderboard";
 import { postRun, sendWaiting, type Posted } from "./leaderboardClient";
 import { LevelList } from "./Levels";
@@ -1703,11 +1704,14 @@ export default function FlightHud({
         } else if (event === "finish") {
           // A best goes to the leaderboard at once: the pilot may be off again before the card is up.
           const finish = flight.courseReadout()?.finish;
+          // Before it is sent: the leaderboard asks for the recording of a run that goes to its top.
+          if (finish?.record && flight.course) keepGhost(flight.course, finish.result.vehicle, flight.recording);
           postingRef.current = finish?.record && flight.course ? postRun(flight.course, finish.result) : null;
         } else if (event === "course") {
           const course = flight.course;
           setOnCourse((was) => course && { course, key: (was?.key ?? 0) + 1 });
           setCourseEnd(null);
+          void race(flight);
           // However it was changed (a card's button, or a script), the card it was changed behind has nothing more to
           // say. The pause menu stays: another vehicle picked there begins the course again.
           if (course && (phaseRef.current === "start" || phaseRef.current === "dressing")) settleName(true);

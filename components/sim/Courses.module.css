@@ -10,6 +10,31 @@
   font-weight: 650;
 }
 
+/* Whose ghost is raced, over the list and at the foot of the end card. */
+.race {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.8rem;
+  margin-block-end: 0.7rem;
+  font-size: 0.92rem;
+}
+
+.race button {
+  white-space: nowrap;
+}
+
+.instead {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--soft);
+  font-size: 0.82rem;
+}
+
+.end .race {
+  margin-block: 1rem 0;
+}
+
 .list {
   display: grid;
   gap: 0.4rem;
@@ -107,6 +132,21 @@
   min-inline-size: 7ch;
 }
 
+/* Hangs under the pill, which has no room to its side on a phone. */
+.rival {
+  position: absolute;
+  top: calc(100% + 0.25rem);
+  left: 50%;
+  padding: 0.1rem 0.7rem;
+  border-radius: 999px;
+  background-color: rgba(13, 18, 23, 0.6);
+  color: #cfe9ff;
+  font-size: 0.82rem;
+  font-weight: 600;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
 .flashes {
   position: absolute;
   top: clamp(3.6rem, 12vh, 6.2rem);
@@ -114,6 +154,10 @@
   margin: 0;
   transform: translateX(-50%);
   pointer-events: none;
+}
+
+.flashes[data-racing] {
+  margin-block-start: 1.75rem;
 }
 
 .flash {
@@ -259,6 +303,15 @@
 .penalty {
   display: block;
   color: var(--soft);
+}
+
+.rivalEnd {
+  display: block;
+  color: #ffb3a8;
+}
+
+.rivalEnd[data-tone="ahead"] {
+  color: #7df0a4;
 }
 
 .medals {

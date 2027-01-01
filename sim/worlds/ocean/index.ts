@@ -14,7 +14,7 @@ import { Plants } from "../canyon/plants";
 import { createGulls } from "./birds";
 import { withBuilt } from "./built";
 import { createBuilt } from "./builtView";
-import { COURSES, NAME } from "./courses";
+import { BOUNDS, COURSES, NAME } from "./courses";
 import { atmosphere } from "./look";
 import { createRain } from "./rain";
 import { KINDS, createRock } from "./rock";
@@ -54,7 +54,7 @@ const createWorld: WorldFactory = () => {
     id: "ocean",
     name: NAME,
     spawn: { position: [1240, 150, 1560], heading: 0.42 },
-    bounds: { center: [0, 0], radius: 2450, ceiling: 560 },
+    bounds: BOUNDS,
     bookmarks: [
       { name: "overview", position: [1750, 420, 1850], target: [-100, 40, -50], fov: 52, note: "Over the islands from the south-east, the storm beyond them" },
       { name: "arrival", position: [1240, 150, 1560], target: [900, 90, 660], fov: 60, note: "In from the sea, as the visit starts" },

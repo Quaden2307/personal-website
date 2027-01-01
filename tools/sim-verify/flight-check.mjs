@@ -21,7 +21,7 @@ import { registerHooks } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { readFile } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import { keysToward, wayFinder } from "./way.mjs";
@@ -84,7 +84,7 @@ const createWalk = () => gate.createWalk(undefined, zhangjiajie.around);
 // cannot strip from TypeScript, so the compiler reads them here. The kites are painted on a canvas.
 const sims = pathToFileURL(path.join(root, "sim")).href;
 const hook = registerHooks({
-  resolve: (specifier, context, next) => next(specifier.startsWith(".") && context.parentURL?.startsWith(sims) && !specifier.endsWith(".ts") ? `${specifier}.ts` : specifier, context),
+  resolve: (specifier, context, next) => next(specifier.startsWith(".") && context.parentURL?.startsWith(sims) && !specifier.endsWith(".ts") ? `${specifier}${existsSync(new URL(`${specifier}.ts`, context.parentURL)) ? "" : "/index"}.ts` : specifier, context),
   load: (url, context, next) => (url.startsWith(sims) ? { format: "module", shortCircuit: true, source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ESNext } }).outputText } : next(url, context)),
 });
 const { CourseView } = await load("sim/flight/courseView.ts");
@@ -96,6 +96,8 @@ const { createEmbers } = await load("sim/worlds/volcano/smoke.ts");
 const { Sunlight } = await load("sim/worlds/baked.ts");
 const { lightDirection } = await load("sim/atmosphere/settings.ts");
 const { levels } = await load("sim/audio/sound.ts");
+const { GHOST, GhostRecorder, ghostAt, readTrack, storeGhost } = await load("sim/flight/ghost.ts");
+const { GhostView } = await load("sim/flight/ghostView.ts");
 hook.deregister();
 const THREE = await import("three/webgpu");
 const { uniform } = await import("three/tsl");
@@ -5208,9 +5210,10 @@ const slice = { x: 0, z: 0, radius: 0 };
  * Of a waterspout they know only what they saw of it `reaction` seconds ago and before: that it goes on as it went then. Everything
  * else is as sim/flight/session.ts has it. `line` "gates", "boosts" or "skims" keeps to a smooth way through the gates instead,
  * and by the gold rings, down along the strips, or neither, looking `lead` seconds ahead along it. `crashes(run, state)` true flies
- * into something there and then. `each` is called after every step.
+ * into something there and then. `each` is called after every step, and `after` after those of a crash too, with where the vehicle
+ * was before it and whether it is gone: crashed, or just put back.
  */
-function flyCourse(course, profile, throttle, { lead = 0.35, line = null, crashes = () => false, each = () => {}, reaction = REACTION } = {}) {
+function flyCourse(course, profile, throttle, { lead = 0.35, line = null, crashes = () => false, each = () => {}, after = () => {}, reaction = REACTION } = {}) {
   const { gates, start } = course;
   const { collision: field } = worldOf(course);
   const run = new CourseRun(course, profile.id, profile.boostSpeed, null, profile.radius);
@@ -5311,7 +5314,8 @@ function flyCourse(course, profile, throttle, { lead = 0.35, line = null, crashe
       pitch: Math.max(-1, Math.min(1, (climb - s.pitch) * 4)),
       throttle: throttle(Math.abs(off), away),
     };
-    const { x: fromX, y: fromY, z: fromZ } = s;
+    const from = { ...s };
+    const { x: fromX, y: fromY, z: fromZ } = from;
     const events = stepFlight(s, input, profile, worldOf(course), STEP, run.air(s.x, s.y, s.z));
     if (events.crashed || events.grazed) touched++;
     if (events.respawned) {
@@ -5322,6 +5326,7 @@ function flyCourse(course, profile, throttle, { lead = 0.35, line = null, crashe
       } else {
         placeAt(back, run.clock, at);
         resetFlight(s, { ...at, yaw: back.putBack ?? back.heading }, profile);
+        after(run, from, s, true);
       }
       s.grace = RESPAWN_GRACE;
       // Somewhere else along the way now.
@@ -5329,6 +5334,7 @@ function flyCourse(course, profile, throttle, { lead = 0.35, line = null, crashe
       continue;
     }
     run.step(STEP, fromX, fromY, fromZ, s.x, s.y, s.z);
+    after(run, from, s, s.crash > 0);
     if (s.crash > 0) continue;
     if (s.grace <= 0 && run.hit(fromX, fromY, fromZ, s.x, s.y, s.z)) {
       hits++;
@@ -6562,6 +6568,152 @@ check("What a course has in the air is drawn by the run's clock: two runs that w
   }
   globalThis.document = had;
   return `${compared} numbers the same, whatever the wait`;
+});
+
+/** As much throttle as the next turn allows. */
+const worked = (off) => (off < 0.25 ? 1 : off > 0.7 ? -1 : 0);
+
+/** Flies a course as `flyCourse` does and records it, with the way flown beside it: after each step on the clock, when, where, and whether the vehicle was there. */
+function record(course, profile, options = {}) {
+  const recorder = new GhostRecorder();
+  const flown = [];
+  const gates = [];
+  const { run, touched } = flyCourse(course, profile, worked, {
+    ...options,
+    after: (run, from, s, gone) => {
+      recorder.step(run, STEP, from, s, gone);
+      if (run.state === "ready") return;
+      // At the finish the clock stops within the step: the vehicle is as far on as what is left of it.
+      const time = run.finish ? run.time + run.since : run.time;
+      flown.push({ time, x: s.x, y: s.y, z: s.z, yaw: s.yaw, pitch: s.pitch, roll: s.roll, gone });
+      if (run.taken > gates.length) gates.push({ ...placeAt(course.gates[run.taken - 1], run.clock, { x: 0, y: 0, z: 0 }), speed: s.speed });
+    },
+  });
+  expect(run.finish, `${course.name} was not finished`);
+  return { run, touched, ghost: recorder.take(run.finish.result), flown, gates };
+}
+const nowhere = () => ({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, shown: 0 });
+
+check("A ghost flies the run it was recorded from: in every level and vehicle it is within 30 cm and four degrees of it at every step, through each gate at the time it was taken, and the same once stored and read back", () => {
+  let furthest = 0;
+  let turned = 0;
+  let steps = 0;
+  let largest = 0;
+  for (const [course, profile] of [[COURSES[0], plane], [COURSES[4], carpet], [CANYON[1], dragon], [VOLCANO[0], plane], [OCEAN[1], dragon], [OCEAN[2], carpet]]) {
+    const { run, touched, ghost, flown, gates } = record(course, profile);
+    const name = `${course.name} in the ${profile.id}`;
+    // Off rock a vehicle turns at once, and the ghost in a tenth of a second: a little further out than in the air.
+    expect(touched === 0, `${name}: it touched rock ${touched} times`);
+    const { timeMs, splitsMs } = run.finish.result;
+    expect(ghost && ghost.timeMs === timeMs && String(ghost.splitsMs) === String(splitsMs), `${name}: the ghost's times are not the run's`);
+    const stored = JSON.parse(JSON.stringify(storeGhost(ghost)));
+    const track = readTrack(stored.track, timeMs, worldOf(course).bounds);
+    expect(track && track.length === ghost.track.length && track.every((v, i) => v === ghost.track[i]), `${name}: the track came back changed`);
+    largest = Math.max(largest, stored.track.length / (timeMs / 1000));
+    const at = nowhere();
+    for (const step of flown) {
+      // While it is gone, and in the tenths it fades out and in over, it is seen where the vehicle was last or is next.
+      if (step.gone || ghostAt(ghost, step.time, at).shown < 1) continue;
+      steps++;
+      furthest = Math.max(furthest, Math.hypot(at.x - step.x, at.y - step.y, at.z - step.z));
+      turned = Math.max(turned, ...["yaw", "pitch", "roll"].map((key) => Math.abs(wrapAngle(at[key] - step[key])) * DEG));
+    }
+    splitsMs.forEach((splitMs, i) => {
+      const gate = course.gates[i];
+      ghostAt(ghost, splitMs / 1000, at);
+      const off = Math.abs((at.x - gates[i].x) * Math.sin(gate.heading) + (at.z - gates[i].z) * Math.cos(gate.heading));
+      const aside = Math.hypot(at.x - gates[i].x, at.y - gates[i].y, at.z - gates[i].z);
+      // The splits are to the hundredth, half of which the vehicle flies meanwhile.
+      expect(at.shown === 1 && off < 0.25 + 0.005 * 1.4 * gates[i].speed && aside < gate.radius + 1, `${name}: at the time of gate ${i + 1} the ghost is ${fmt(off, 2)} m from its plane and ${fmt(aside)} m from its middle`);
+    });
+  }
+  expect(furthest < 0.3, `the ghost was ${fmt(furthest, 3)} m from where the run was`);
+  expect(turned < 4, `the ghost lay ${fmt(turned, 2)} degrees from how the run did`);
+  return `${steps} steps of six runs: never more than ${fmt(furthest * 100)} cm or ${fmt(turned, 2)} degrees out; ${fmt(largest, 0)} characters stored a second flown`;
+});
+
+check("A ghost of a run with crashes is gone from the crash until it flies on, with the seconds the crash cost, and finishes at the run's own time; a run too long to record leaves none, and the next one does again", () => {
+  const course = VOLCANO[0];
+  let crashed = 0;
+  const { run, ghost, flown } = record(course, plane, { crashes: (run) => run.taken === 3 + crashed * 2 && run.since > 1 && crashed < 2 && ++crashed > 0 });
+  expect(run.setbacks >= 2, `it was put back ${run.setbacks} times`);
+  const at = nowhere();
+  let hidden = 0;
+  const missing = flown.filter(({ gone }) => gone);
+  for (const { time } of missing) {
+    ghostAt(ghost, time, at);
+    // It fades within a tenth of a second of the crash.
+    if (!flown.some((other) => !other.gone && Math.abs(other.time - time) < 0.11)) expect(at.shown === 0, `${fmt(time, 2)} s: the ghost is still ${at.shown} there`);
+  }
+  for (let time = 0; time < run.time; time += 0.01) if (ghostAt(ghost, time, at).shown === 0) hidden += 0.01;
+  // The fade of 0.7 s and the 3 s added, for each, less the tenths it goes and comes in.
+  expect(Math.abs(hidden - run.setbacks * (CRASH_FADE + COURSE.penalty)) < 0.25 * run.setbacks, `it was out of sight for ${fmt(hidden, 2)} s in all`);
+  const last = course.gates.at(-1);
+  const off = (time) => {
+    ghostAt(ghost, time, at);
+    return -(at.x - last.position[0]) * Math.sin(last.heading) - (at.z - last.position[2]) * Math.cos(last.heading);
+  };
+  expect(off(run.time - 0.02) < 0 && off(run.time + 0.02) > 0, `it does not cross the finish at ${run.time}`);
+  ghostAt(ghost, run.time + GHOST.fade + 0.01, at);
+  expect(at.shown === 0, "it is still there long after its finish");
+
+  // By hand, straight through two gates with an hour between: too long, and then a short run with the same recorder.
+  const two = { kind: "rings", id: "test/two", medals: { gold: 1, silver: 2, bronze: 3 }, gates: [{ position: [0, 100, 0], heading: 0, radius: 20 }, { position: [0, 100, -100], heading: 0, radius: 20 }] };
+  const recorder = new GhostRecorder();
+  const fly = (seconds) => {
+    const run = new CourseRun(two, "plane", plane.boostSpeed);
+    const pose = { ...nowhere(), y: 100, z: 1 };
+    const on = (dt, z) => {
+      const from = { ...pose };
+      pose.z = z;
+      run.step(dt, from.x, from.y, from.z, pose.x, pose.y, pose.z);
+      recorder.step(run, dt, from, pose, false);
+    };
+    on(1, 1);
+    on(1, -1);
+    for (let i = 1; i <= 10; i++) on(seconds / 10, -1 - 9 * i);
+    on(1, -101);
+    return recorder.take(run.finish.result);
+  };
+  expect(fly(GHOST.most + 10) === null, "a run longer than is recorded has a ghost");
+  const short = fly(60);
+  expect(short && Math.abs(ghostAt(short, 30.5, at).z + 46) < 0.1, `after one that was too long the next is not recorded: ${at.z}`);
+  return `out of sight for ${fmt(hidden, 2)} s of ${fmt(run.time, 2)} with ${run.setbacks} crashes, and over the line at its time`;
+});
+
+check("A ghost is only a picture: a run flown with one recorded, playing and drawn beside it is the same to the last bit as one without", () => {
+  let compared = 0;
+  for (const [course, profile] of [[COURSES[0], plane], [OCEAN[1], dragon]]) {
+    const crashes = (run) => run.taken === 4 && run.setbacks === 0 && run.since > 0.5;
+    const { ghost } = record(course, profile);
+    const fly = (rival) => {
+      const states = [];
+      const recorder = rival && new GhostRecorder();
+      const view = rival && new GhostView(new THREE.Scene(), profile.id);
+      let seen = 0;
+      const { run } = flyCourse(course, profile, worked, {
+        crashes,
+        after: (run, from, s, gone) => {
+          if (rival) {
+            recorder.step(run, STEP, from, s, gone);
+            view.update(rival, run.time, STEP);
+            if (view.mesh.object.visible && view.opacity.value > 0) seen++;
+          }
+          states.push(...Object.values(s).map((v) => (typeof v === "object" ? JSON.stringify(v) : v)), run.time, run.clock, run.since, run.taken, run.misses, run.boosts, run.setbacks);
+        },
+      });
+      view?.dispose();
+      return { states, result: JSON.stringify(run.finish), seen };
+    };
+    const alone = fly(null);
+    const raced = fly(ghost);
+    expect(raced.seen > 1000, `${course.name}: the ghost was drawn in ${raced.seen} steps`);
+    const other = alone.states.length === raced.states.length ? alone.states.findIndex((v, i) => !Object.is(v, raced.states[i])) : 0;
+    expect(other < 0, `${course.name}: number ${other} of the flight is ${raced.states[other]} with a ghost and ${alone.states[other]} without`);
+    expect(alone.result === raced.result, `${course.name}: the results differ`);
+    compared += alone.states.length;
+  }
+  return `${compared} numbers of two flights, a crash in each, all the same`;
 });
 
 check("Red light, green light: the watcher turns before the light goes red, a walker still moving once they look is out and one standing still is not, the top wins, and the same round goes the same way twice", () => {

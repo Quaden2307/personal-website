@@ -38,6 +38,8 @@ import { EnvelopeRun, type RunResult, type RunStore } from "./envelopeRun";
 import { EnvelopeRunView } from "./envelopeRunView";
 import { CourseRun, bestKey, courseStore, loadBest, medalFor, medalTimes, placeAt, type CourseFinish, type Medal } from "./course";
 import { CourseView } from "./courseView";
+import { GhostRecorder, type Ghost } from "./ghost";
+import { GhostView } from "./ghostView";
 import { markOnView, type ViewMark } from "./viewMark";
 import { PLANE_FOOTPRINT } from "./plane";
 import { renderSound, Sound, SOUND_NAMES, type SoundName, type SoundScene } from "../audio/sound";
@@ -81,6 +83,12 @@ export interface FlightReadout {
   edge: number;
 }
 
+/** The run a course is raced against, and whose it is: a pilot's name, or null for the visitor's own. */
+export interface Rival {
+  readonly ghost: Ghost;
+  readonly name: string | null;
+}
+
 /** What the page shows about the course being flown (course.ts). */
 export interface CourseReadout extends ViewMark {
   state: CourseRun["state"];
@@ -92,6 +100,9 @@ export interface CourseReadout extends ViewMark {
   /** The time at the last gate taken (ms), and how far behind the best run's that was, or null with nothing to compare. */
   splitMs: number;
   gapMs: number | null;
+  /** Whose ghost is raced, or null for none, and how far behind it the last gate was taken (ms; null before the first). */
+  rival: Rival | null;
+  rivalGapMs: number | null;
   /** How many times the next gate has been passed outside its ring on this run. */
   misses: number;
   /** How many boosts have been taken, how many times a crash put the vehicle back at a gate, and what it hit the last time. */
@@ -143,6 +154,9 @@ export interface FlightDebugHandle {
   startCourse(id: string | null): boolean;
   /** The course being flown as the page is shown it, with the times at the gates so far; null in free flight. */
   course(): (CourseReadout & { id: string; splitsMs: readonly number[] }) | null;
+  /** The last course finished, as recorded, or null; and races one, as the page does with the one the visitor chose. */
+  recording(): Ghost | null;
+  race(rival: Rival | null): void;
   setVehicle(id: string): void;
   setTuning(key: string, value: number): void;
   /**
@@ -404,12 +418,17 @@ export class FlightSession implements Pilot {
   private courseRun: CourseRun | null = null;
   private readonly courseView: CourseView | null = null;
   private courseClock = 0;
+  /** The run being flown as it is written down, the last one finished, and the one raced against with how it is drawn (built when first wanted). */
+  private readonly recorder = new GhostRecorder();
+  private recorded: Ghost | null = null;
+  private rival: Rival | null = null;
+  private ghostView: GhostView | null = null;
   /** The speed a boost added over the last step (m/s), and what the vehicle last crashed into. */
   private surge = 0;
   private struck: CourseReadout["struck"] = "rock";
   /** The best runs of this visit, by vehicle and then by course. */
   private readonly visitBests = new Map<string, Map<string, string>>();
-  private readonly courseOut: CourseReadout = { state: "ready", taken: 0, since: 0, time: 0, splitMs: 0, gapMs: null, misses: 0, boosts: 0, setbacks: 0, struck: "rock", finish: null, distance: -1, markX: 0, markY: 0, markEdge: false, markTurn: 0 };
+  private readonly courseOut: CourseReadout = { state: "ready", taken: 0, since: 0, time: 0, splitMs: 0, gapMs: null, rival: null, rivalGapMs: null, misses: 0, boosts: 0, setbacks: 0, struck: "rock", finish: null, distance: -1, markX: 0, markY: 0, markEdge: false, markTurn: 0 };
   /** The vehicle was moved by something other than flying, so nothing should be smoothed across the move. */
   private jumped = true;
   /** How the drawn vehicle rides the air this frame (sim/flight/air.ts). */
@@ -527,6 +546,7 @@ export class FlightSession implements Pilot {
         if (gate) {
           placeAt(gate, run.clock, this.gateSpot);
           this.putVehicle(this.gateSpot, gate.putBack ?? gate.heading);
+          this.recorder.step(run, dt, this.previous, s, true);
         } else this.beginCourse(run);
         // As after any crash: the view fades back in, and a hit straight away is not another crash.
         s.grace = RESPAWN_GRACE;
@@ -579,6 +599,7 @@ export class FlightSession implements Pilot {
     if (!this.courseRun) this.envelopesView?.update((this.envelopesClock += frameSeconds));
     // What moves on a course is drawn where it was at the moment the vehicle is drawn at, between the last two steps.
     this.courseView?.update(this.courseRun, (this.courseClock += frameSeconds), this.courseRun ? Math.max(0, this.courseRun.clock - (1 - blend) * STEP) : 0);
+    this.drawGhost(blend, frameSeconds);
     const s = this.state;
     const from = this.previous;
     const pose = this.pose;
@@ -715,6 +736,7 @@ export class FlightSession implements Pilot {
     this.sound.dispose();
     this.envelopesView?.dispose();
     this.courseView?.dispose();
+    this.ghostView?.dispose();
     this.liftShadows();
     this.parkedShadow = null;
     if (this.parkedContact) {
@@ -818,10 +840,38 @@ export class FlightSession implements Pilot {
     return true;
   }
 
+  /** The last course finished, for the page to keep as a ghost; null if it was too long to record. */
+  get recording(): Ghost | null {
+    return this.recorded;
+  }
+
+  /**
+   * Flies a ghost beside the vehicle on the course being flown, until it is begun again or left: a run of the same
+   * course in the same vehicle. It is only drawn and timed against, and may come after the start. Null for none.
+   */
+  race(rival: Rival | null): void {
+    this.rival = this.courseRun && rival;
+    if (this.rival && this.ghostView?.vehicle !== this.currentProfile.id) {
+      this.ghostView?.dispose();
+      this.ghostView = new GhostView(this.sim.scene, this.currentProfile.id);
+    }
+    this.drawGhost(1, 0);
+    this.sim.requestFrame();
+  }
+
+  /** The ghost where it was on the run's clock, penalties and all, at the moment the vehicle is drawn at. */
+  private drawGhost(blend: number, frameSeconds: number): void {
+    const run = this.courseRun;
+    // The clock stops at the finish, but not for a ghost still on its way there.
+    const time = !run || run.state === "ready" ? 0 : run.time + (run.finish ? run.since : 0) - (1 - blend) * STEP;
+    this.ghostView?.update(this.rival?.ghost ?? null, time, frameSeconds);
+  }
+
   /** Back to free flight, from where the vehicle is. */
   leaveCourse(): void {
     if (!this.courseRun) return;
     this.courseRun = null;
+    this.race(null);
     this.surge = 0;
     this.courseView?.update(null, this.courseClock);
     if (this.envelopesView) this.envelopesView.object.visible = true;
@@ -836,6 +886,7 @@ export class FlightSession implements Pilot {
   private beginCourse(run: CourseRun): void {
     this.courseRun = run;
     run.restart();
+    this.rival = null;
     const { position, heading } = run.course.start;
     this.putVehicle(this.gateSpot.set(position[0], position[1], position[2]), heading);
     this.listener.onEvent?.("course");
@@ -856,11 +907,13 @@ export class FlightSession implements Pilot {
     const s = this.state;
     const { misses, boosts } = run;
     const event = run.step(dt, from.x, from.y, from.z, s.x, s.y, s.z);
+    this.recorder.step(run, dt, from, s, s.crash > 0);
     if (event === "gate") {
       // Each gate rings a little higher than the last.
       this.sound.play("find", run.taken / run.course.gates.length);
       this.controls.rumble(0.2, 0.5, 0.12);
     } else if (event === "finish") {
+      this.recorded = run.finish && this.recorder.take(run.finish.result);
       this.sound.play("chime");
       this.controls.rumble(0.4, 0.7, 0.3);
       this.listener.onEvent?.("finish");
@@ -883,6 +936,8 @@ export class FlightSession implements Pilot {
     out.time = run.time;
     out.splitMs = run.splitsMs[run.taken - 1] ?? 0;
     out.gapMs = run.gapMs;
+    out.rival = this.rival;
+    out.rivalGapMs = this.rival && run.taken > 0 ? out.splitMs - this.rival.ghost.splitsMs[run.taken - 1] : null;
     out.misses = run.misses;
     out.boosts = run.boosts;
     out.setbacks = run.setbacks;
@@ -1475,6 +1530,8 @@ export class FlightSession implements Pilot {
         const readout = this.courseReadout();
         return readout && this.courseRun ? { ...readout, id: this.courseRun.course.id, splitsMs: this.courseRun.splitsMs } : null;
       },
+      recording: () => this.recorded,
+      race: (rival) => this.race(rival),
       setVehicle: (id) => this.setVehicle(id),
       setTuning: (key, value) => this.setTuning(key as TunableKey, value),
       setLook: (angles) => {

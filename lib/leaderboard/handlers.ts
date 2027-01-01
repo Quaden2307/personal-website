@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { quickestTime } from "@/sim/flight/course";
+import { GHOST, readTrack } from "@/sim/flight/ghost";
 import { vehicles } from "@/sim/flight/profile";
 import type { Course } from "@/sim/core/types";
 import { LEVELS } from "@/sim/worlds/levels";
@@ -10,8 +11,9 @@ import type { LeaderboardStore } from "./store";
 /** How many rows a board shows, and how many either side of the pilot come back with a run. */
 const TOP = 20;
 const AROUND = 2;
-/** The largest body taken (bytes). */
+/** The largest body taken (bytes): a run's, and a ghost's, which is 16 characters for each tenth of a second. */
 const BODY_MOST = 2048;
+const GHOST_MOST = BODY_MOST + 16 * (GHOST.most * GHOST.rate + 1);
 /** Every course of every level has a board. */
 const COURSES = LEVELS.flatMap((level) => level.courses);
 /** The slowest run taken, and the fastest for each course in each vehicle: what nothing could beat (ms). */
@@ -54,9 +56,9 @@ function boardOf(courseId: unknown, vehicle: unknown): { course: Course; vehicle
   return course && typeof vehicle === "string" && Object.hasOwn(vehicles, vehicle) ? { course, vehicle } : null;
 }
 
-/** The body as text, or null if it is longer than is taken, whatever length it claims. */
-async function readBody(request: Request): Promise<string | null> {
-  if (Number(request.headers.get("content-length")) > BODY_MOST) return null;
+/** The body as text, or null if it is longer than `most` bytes, whatever length it claims. */
+async function readBody(request: Request, most: number): Promise<string | null> {
+  if (Number(request.headers.get("content-length")) > most) return null;
   const reader = request.body?.getReader();
   if (!reader) return "";
   const decoder = new TextDecoder();
@@ -66,7 +68,7 @@ async function readBody(request: Request): Promise<string | null> {
     const { done, value } = await reader.read();
     if (done) return text + decoder.decode();
     size += value.byteLength;
-    if (size > BODY_MOST) {
+    if (size > most) {
       await reader.cancel().catch(() => {});
       return null;
     }
@@ -88,8 +90,10 @@ function timesProblem(course: Course, vehicle: string, timeMs: unknown, splitsMs
 }
 
 /**
- * The leaderboard's two requests, over a store. Everything that comes in is checked here and nothing of it is sent
- * back in an error. The times are the browser's own word: a made-up one that is plausible gets in.
+ * The leaderboard's requests, over a store: GET a board, or with `ghost` the recording of its first run; POST a run; and
+ * PUT the recording of a run that has just become its board's first. Everything that comes in is checked here and
+ * nothing of it is sent back in an error. The times are the browser's own word, and so is the way a recording goes: a
+ * made-up one that is plausible gets in.
  */
 export function createHandlers(store: LeaderboardStore, now: () => number = Date.now) {
   // shortcut: counted in this process's memory, so each running copy of the server counts for itself and a restart
@@ -116,6 +120,7 @@ export function createHandlers(store: LeaderboardStore, now: () => number = Date
     const pilot = query.get("pilot");
     if (pilot !== null && !isPilotId(pilot)) return refuse(400, "pilot must be a UUID");
     try {
+      if (query.has("ghost")) return reply({ ghost: await store.ghost(board.course.id, board.vehicle) });
       return reply(await store.top(board.course.id, board.vehicle, TOP, pilot));
     } catch (error) {
       console.error("The leaderboard could not be read:", error);
@@ -123,13 +128,14 @@ export function createHandlers(store: LeaderboardStore, now: () => number = Date
     }
   }
 
-  async function POST(request: Request): Promise<Response> {
+  /** A run as it was sent, with its times checked, or why it is refused. */
+  async function receive(request: Request, most: number): Promise<Response | { run: Record<string, unknown>; pilotId: string; course: Course; vehicle: string; timeMs: number }> {
     if (!allowed(request)) return refuse(429, "too many runs, try again in a minute");
     // Only JSON, which another site's page cannot post here without asking first.
     if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") return refuse(415, "the body must be JSON");
     let run: Record<string, unknown>;
     try {
-      const text = await readBody(request);
+      const text = await readBody(request, most);
       if (text === null) return refuse(413, "the body is too large");
       run = JSON.parse(text);
     } catch {
@@ -142,6 +148,13 @@ export function createHandlers(store: LeaderboardStore, now: () => number = Date
     if (!board) return refuse(400, "unknown course or vehicle");
     const problem = timesProblem(board.course, board.vehicle, run.timeMs, run.splitsMs);
     if (problem) return refuse(400, problem);
+    return { run, pilotId, ...board, timeMs: run.timeMs as number };
+  }
+
+  async function POST(request: Request): Promise<Response> {
+    const sent = await receive(request, BODY_MOST);
+    if (sent instanceof Response) return sent;
+    const { run, pilotId, course, vehicle, timeMs } = sent;
     const name = cleanName(run.name);
     if (name === null) return refuse(400, "name is not a pilot's name");
     if (!byPilot.allows(pilotId, now())) return refuse(429, "too many runs, try again in a minute");
@@ -149,16 +162,32 @@ export function createHandlers(store: LeaderboardStore, now: () => number = Date
       const taken = {
         pilotId,
         name: isBlocked(name) ? generatedName(pilotId) : name,
-        timeMs: run.timeMs as number,
+        timeMs,
         at: now(),
       };
       // With the name that is used for the one sent: the pilot's row can still have another, from an earlier run.
-      return reply({ ...(await store.submit(board.course.id, board.vehicle, taken, AROUND)), name: taken.name });
+      return reply({ ...(await store.submit(course.id, vehicle, taken, AROUND)), name: taken.name });
     } catch (error) {
       console.error("The leaderboard could not be written:", error);
       return refuse(503, "the leaderboard is not available");
     }
   }
 
-  return { GET, POST };
+  async function PUT(request: Request): Promise<Response> {
+    const sent = await receive(request, GHOST_MOST);
+    if (sent instanceof Response) return sent;
+    const { run, pilotId, course, vehicle, timeMs } = sent;
+    const level = LEVELS.find(({ courses }) => courses.includes(course))!;
+    if (!readTrack(run.track, timeMs, level.bounds)) return refuse(400, "track is not a recording of that run");
+    if (!byPilot.allows(pilotId, now())) return refuse(429, "too many runs, try again in a minute");
+    try {
+      const kept = await store.keepGhost(course.id, vehicle, pilotId, { timeMs, splitsMs: run.splitsMs as number[], track: run.track as string });
+      return kept ? reply({ kept }) : refuse(409, "that run is not the first on its board");
+    } catch (error) {
+      console.error("The leaderboard could not be read:", error);
+      return refuse(503, "the leaderboard is not available");
+    }
+  }
+
+  return { GET, POST, PUT };
 }

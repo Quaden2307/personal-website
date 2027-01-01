@@ -4,9 +4,10 @@ import { useEffect, useRef, useState } from "react";
 import type { Course } from "@/sim/core/types";
 import { COURSE, medalTimes, type CourseFinish, type Medal } from "@/sim/flight/course";
 import { vehicles } from "@/sim/flight/profile";
-import type { FlightSession } from "@/sim/flight/session";
+import type { FlightSession, Rival } from "@/sim/flight/session";
 // The page's own styles first, so that where a course's add to them on one element, a course's win.
 import { BoardButton, CourseBoard, raceTime, RunStanding } from "./Leaderboard";
+import { chooseRace, race, raceChoice, type RaceChoice } from "./ghosts";
 import type { Posted } from "./leaderboardClient";
 import { createMarkRoom } from "./markRoom";
 import hud from "./FlightHud.module.css";
@@ -30,6 +31,38 @@ function clockText(tenths: number): string {
 /** A difference in ms as seconds with its sign, such as +0.42. */
 function gapText(ms: number): string {
   return `${ms > 0 ? "+" : ms < 0 ? "\u2212" : "\u00b1"}${(Math.abs(ms) / 1000).toFixed(2)}`;
+}
+
+const RIVALS = { best: "Your best", leader: "The leader", none: "No ghost" } as const satisfies Record<RaceChoice, string>;
+/** What is raced where the one chosen has not been recorded. */
+const INSTEAD = { best: "Where no run of yours is recorded yet, the leader\u2019s.", leader: "Where no leader is recorded yet, your best.", none: null } as const satisfies Record<RaceChoice, string | null>;
+
+/** Whose ghost the courses are raced against. Changed during a run, it changes in that run too. */
+function RaceAgainst({ flight, note = false }: { flight: FlightSession; note?: boolean }) {
+  const [choice, setChoice] = useState(raceChoice);
+  const pick = (next: RaceChoice) => {
+    chooseRace(next);
+    setChoice(next);
+    if (!flight.courseReadout()?.finish) void race(flight);
+  };
+  return (
+    <div className={styles.race} data-sim-race>
+      <span className={hud.fieldLabel}>Race against</span>
+      <div className={hud.segmented} role="group" aria-label="Race against">
+        {(Object.keys(RIVALS) as RaceChoice[]).map((each) => (
+          <button key={each} type="button" aria-pressed={choice === each} data-sim-race-choice={each} onClick={() => pick(each)}>
+            {RIVALS[each]}
+          </button>
+        ))}
+      </div>
+      {note && INSTEAD[choice] && <p className={styles.instead}>{INSTEAD[choice]}</p>}
+    </div>
+  );
+}
+
+/** A ghost by its pilot's name, which may be written in any script. */
+function RivalName({ rival }: { rival: Rival }) {
+  return rival.name === null ? "your best" : <bdi translate="no">{rival.name}</bdi>;
 }
 
 function MedalDot({ medal }: { medal: Medal }) {
@@ -65,6 +98,7 @@ export function CourseList({ flight, vehicle, onPick }: { flight: FlightSession;
       <h2 id="fly-courses-title" className={styles.heading}>
         Courses <span className={hud.badgesCount}>through the rings, against the clock</span>
       </h2>
+      <RaceAgainst flight={flight} note />
       <ul className={styles.list}>
         {flight.courses.map((course) => {
           const best = flight.courseBest(course);
@@ -102,11 +136,12 @@ export function CourseList({ flight, vehicle, onPick }: { flight: FlightSession;
 }
 
 /**
- * What shows while a course is flown: its name, the gate to take, the clock, the time at each gate against the best
- * run's, a word when a gate is missed, a boost taken or something hit, and a marker over the next gate, or at the view's edge on the way to it.
+ * What shows while a course is flown: its name, the gate to take, the clock, whose ghost is raced, the time at each gate
+ * against the ghost's (or the best run's, with none), a word when a gate is missed, a boost taken or something hit, and a marker over the next gate, or at the view's edge on the way to it.
  */
 export function CourseHud({ flight, course, running, onFinish }: { flight: FlightSession; course: Course; running: boolean; onFinish: (finish: CourseFinish) => void }) {
   const [flash, setFlash] = useState<{ key: number; text: string; tone: "ahead" | "behind" | "plain" | "missed" | "boost" } | null>(null);
+  const [rival, setRival] = useState<Rival | null>(null);
   /** How many flashes there have been: each has a number of its own, so that its animation plays. */
   const flashes = useRef(0);
   const gateRef = useRef<HTMLSpanElement>(null);
@@ -131,11 +166,14 @@ export function CourseHud({ flight, course, running, onFinish }: { flight: Fligh
       if (running) handle = requestAnimationFrame(tick);
       const run = flight.courseReadout();
       if (!run) return;
-      const took = run.taken === taken ? "" : run.taken === 1 ? "Go!" : run.gapMs === null ? raceTime(run.splitMs) : `${gapText(run.gapMs)} s`;
+      // The same object while the same ghost is raced, so this is nothing new to React.
+      setRival(run.rival);
+      const gap = run.rival ? run.rivalGapMs : run.gapMs;
+      const took = run.taken === taken ? "" : run.taken === 1 ? "Go!" : gap === null ? raceTime(run.splitMs) : `${gapText(gap)} s`;
       if (run.setbacks > setbacks) say(`Hit ${STRUCK[run.struck]}: +${COURSE.penalty} s`, "missed");
       // Both can come between two frames: then both are said.
       else if (run.misses > misses) say(took ? `${took} Missed the next` : "Missed: come round again", "missed");
-      else if (took) say(took, run.taken === 1 || run.gapMs === null ? "plain" : run.gapMs <= 0 ? "ahead" : "behind");
+      else if (took) say(took, run.taken === 1 || gap === null ? "plain" : gap <= 0 ? "ahead" : "behind");
       else if (run.boosts > boosts) say("Boost!", "boost");
       taken = run.taken;
       misses = run.misses;
@@ -187,8 +225,13 @@ export function CourseHud({ flight, course, running, onFinish }: { flight: Fligh
         <span ref={clockRef} className={`${hud.runClock} ${styles.clock}`} data-sim-course-clock>
           0:00.0
         </span>
+        {rival && (
+          <span className={styles.rival} data-sim-rival>
+            Racing <RivalName rival={rival} />
+          </span>
+        )}
       </div>
-      <p className={styles.flashes} data-sim-course-flash aria-live="polite">
+      <p className={styles.flashes} data-racing={rival ? "" : undefined} data-sim-course-flash aria-live="polite">
         {flash && (
           <span key={flash.key} className={styles.flash} data-tone={flash.tone}>
             {flash.text}
@@ -260,6 +303,8 @@ export function CourseEnd({
   const cardRef = useRef<HTMLElement>(null);
   useEffect(() => cardRef.current?.focus({ preventScroll: true }), []);
   const { medal, record, gapMs, result, setbacks } = end;
+  // As the race ended: what is chosen on the card is for the next one.
+  const [{ rival, rivalGapMs }] = useState(() => flight.courseReadout() ?? { rival: null, rivalGapMs: null });
   const times = medalTimes(course, vehicles[result.vehicle].boostSpeed);
   const next = flight.courses[(flight.courses.indexOf(course) + 1) % flight.courses.length];
   return (
@@ -302,6 +347,13 @@ export function CourseEnd({
               : gapMs === 0
                 ? "Level with your best."
                 : `${(gapMs / 1000).toFixed(2)} s behind your best of ${raceTime(result.timeMs - gapMs)}.`}
+          {/* Against the best, the line above has said it. */}
+          {rival && rival.name !== null && rivalGapMs !== null && (
+            <span className={styles.rivalEnd} data-tone={rivalGapMs <= 0 ? "ahead" : "behind"} data-sim-course-rival>
+              {rivalGapMs === 0 ? "Level" : `${(Math.abs(rivalGapMs) / 1000).toFixed(2)} s ${rivalGapMs < 0 ? "ahead of" : "behind"}`}
+              {rivalGapMs === 0 && " with"} <RivalName rival={rival} />, whose ghost you raced.
+            </span>
+          )}
           {setbacks > 0 && (
             <span className={styles.penalty} data-sim-course-penalty>
               {setbacks * COURSE.penalty} s of it {setbacks === 1 ? "for a crash" : `for ${setbacks} crashes`}.
@@ -329,6 +381,7 @@ export function CourseEnd({
           Free flight
         </button>
       </div>
+      <RaceAgainst flight={flight} />
       {posting && <RunStanding posting={posting} />}
     </section>
   );

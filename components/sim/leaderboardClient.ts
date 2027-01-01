@@ -3,6 +3,7 @@ import { cleanName, generatedName, isPilotId } from "@/lib/leaderboard/names";
 import type { Course } from "@/sim/core/types";
 import { bestKey, loadBest, type CourseBest, type CourseResult } from "@/sim/flight/course";
 import { vehicles } from "@/sim/flight/profile";
+import { sendGhost } from "./ghosts";
 
 /*
  * The page's side of the leaderboard: who the visitor is, their best runs on the way to the server, and the boards
@@ -37,7 +38,7 @@ export function read(key: string): string | null {
 }
 
 /** Says whether the storage took it. If not, what was to be kept lasts for the visit. */
-function write(key: string, text: string): boolean {
+export function write(key: string, text: string): boolean {
   try {
     window.localStorage.setItem(key, text);
     return true;
@@ -131,7 +132,7 @@ function savePending(course: Course, vehicle: string, run: Pending | null): void
   else waiting.set(key, text);
 }
 
-async function ask(query: string, options: RequestInit = {}): Promise<Response> {
+export async function ask(query: string, options: RequestInit = {}): Promise<Response> {
   return fetch(`/api/leaderboard${query}`, { ...options, signal: AbortSignal.timeout(PATIENCE) });
 }
 
@@ -157,6 +158,7 @@ async function send(course: Course, vehicle: string): Promise<Posted> {
       const pilot = loadPilot();
       const name = cleanName(posted.name);
       if (name !== null && name !== run.name && pilot?.id === run.pilotId && pilot.name === run.name) onRenamed?.(keepPilot({ ...pilot, name }));
+      if (posted.you?.rank === 1 && posted.you.timeMs === run.timeMs) void sendGhost(course, vehicle, run.pilotId, run.timeMs);
     }
   } catch {
     return "later";

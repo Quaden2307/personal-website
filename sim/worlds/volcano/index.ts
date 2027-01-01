@@ -14,7 +14,7 @@ import { createShade } from "../canyon/materials";
 import { Plants } from "../canyon/plants";
 import { warmAir, type Glow } from "./air";
 import { createColumns } from "./columns";
-import { COURSES, NAME } from "./courses";
+import { BOUNDS, COURSES, NAME } from "./courses";
 import { createLava } from "./lava";
 import { atmosphere } from "./look";
 import { createRock, flicker } from "./rock";
@@ -104,7 +104,7 @@ const createWorld: WorldFactory = () => {
     id: "volcano",
     name: NAME,
     spawn: { position: [535, 330, 1940], heading: 0.28 },
-    bounds: { center: [0, 0], radius: 2400, ceiling: 1000 },
+    bounds: BOUNDS,
     bookmarks: [
       { name: "overview", position: [1250, 620, 2500], target: [0, 190, -50], fov: 50, note: "The whole island from the south-east, over the sea" },
       { name: "arrival", position: [535, 330, 1940], target: [60, 230, 200], fov: 60, note: "In from the sea, as the visit starts" },

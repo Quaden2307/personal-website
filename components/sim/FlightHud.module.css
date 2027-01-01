@@ -2476,3 +2476,8 @@
     animation-duration: 0.01s;
   }
 }
+
+/* Below the "Racing …" label that hangs under the course pill, by as much as the gate gaps move for it. */
+:global(body:has([data-sim-course-flash][data-racing])) .vehicleName {
+  margin-block-start: 1.75rem;
+}

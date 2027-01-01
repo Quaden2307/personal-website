@@ -5,13 +5,13 @@
  * Plain data and arithmetic, without three.js: the leaderboard's server takes its list of courses from here too
  * (lib/leaderboard/handlers.ts), so a course of a level has its boards without a word more.
  */
-import type { Course } from "../core/types";
+import type { Course, WorldBounds } from "../core/types";
 import { bestKey, loadBest, medalFor, medalTimes } from "../flight/course";
 import { vehicles } from "../flight/profile";
-import { COURSES as canyon } from "./canyon/courses";
-import { COURSES as ocean, NAME as OCEAN } from "./ocean/courses";
-import { COURSES as volcano, NAME as VOLCANO } from "./volcano/courses";
-import { COURSES as zhangjiajie } from "./zhangjiajie/courses";
+import { BOUNDS as canyonBounds, COURSES as canyon } from "./canyon/courses";
+import { BOUNDS as oceanBounds, COURSES as ocean, NAME as OCEAN } from "./ocean/courses";
+import { BOUNDS as volcanoBounds, COURSES as volcano, NAME as VOLCANO } from "./volcano/courses";
+import { BOUNDS as zhangjiajieBounds, COURSES as zhangjiajie } from "./zhangjiajie/courses";
 
 export interface Level {
   /** The world's id, as in index.ts and `?world=`. */
@@ -22,6 +22,7 @@ export interface Level {
   /** A picture of it, 16 to 9, under public/. */
   readonly still: string;
   readonly courses: readonly Course[];
+  readonly bounds: WorldBounds;
   /** How many medals from another level's courses open it, or null if it is open from the start. */
   readonly unlock: { readonly medals: number; readonly from: string } | null;
 }
@@ -33,6 +34,7 @@ export const LEVELS: readonly Level[] = [
     description: "Sandstone pillars standing in the mist of a green valley.",
     still: "/sim/levels/zhangjiajie.jpg",
     courses: zhangjiajie,
+    bounds: zhangjiajieBounds,
     unlock: null,
   },
   {
@@ -41,6 +43,7 @@ export const LEVELS: readonly Level[] = [
     description: "A desert river gorge late in the day, with arches and a slot to fly through.",
     still: "/sim/levels/canyon.jpg",
     courses: canyon,
+    bounds: canyonBounds,
     unlock: { medals: 3, from: "zhangjiajie" },
   },
   {
@@ -49,6 +52,7 @@ export const LEVELS: readonly Level[] = [
     description: "A burning island at dusk, with lava to fly over and vents to time.",
     still: "/sim/levels/volcano.jpg",
     courses: volcano,
+    bounds: volcanoBounds,
     unlock: { medals: 3, from: "canyon" },
   },
   {
@@ -57,6 +61,7 @@ export const LEVELS: readonly Level[] = [
     description: "Open sea under a breaking storm, with arches, a cave and waterspouts.",
     still: "/sim/levels/ocean.jpg",
     courses: ocean,
+    bounds: oceanBounds,
     unlock: { medals: 3, from: "volcano" },
   },
 ];
