@@ -10,6 +10,11 @@
   font-weight: 650;
 }
 
+.finished {
+  margin-inline-start: 0.35rem;
+  color: #ffd257;
+}
+
 .list {
   display: grid;
   gap: 0.6rem;

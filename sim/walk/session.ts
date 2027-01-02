@@ -826,8 +826,8 @@ export class WalkSession implements Pilot {
   }
 
   /** Awards a badge won in the air, which the page hears of. */
-  award(badge: BadgeId): void {
-    this.badges.award(badge);
+  award(badge: BadgeId): boolean {
+    return this.badges.award(badge);
   }
 
   /** Every badge there is (sim/walk/badges.ts), won or not, as the pause menu lists them. */

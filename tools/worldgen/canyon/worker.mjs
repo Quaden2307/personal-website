@@ -32,7 +32,7 @@ const jobs = {
     }
     return { key, square, levels, things: plants ? scatter(canyon, mesh === full ? full : levelOf(levels), workerData.seed, key) : [], full: full.indices.length / 3 };
   },
-  block: ({ bx, bz, triangles, things }) => bakeBlock(canyon, bx, bz, triangles, things),
+  block: ({ bx, bz, triangles, things }) => bakeBlock(canyon, bx, bz, triangles, things, workerData.radius),
 };
 /** The finest level, as scatter takes a mesh (its skirt's triangles stand too steep to grow anything). */
 const levelOf = (levels) => levels[0] ?? { positions: [], normals: [], indices: [] };

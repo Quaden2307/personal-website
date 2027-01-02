@@ -1,6 +1,6 @@
 /**
  * The relics as they are drawn (relics.ts keeps which are found): a paper lantern, a cairn, an obsidian idol, a glass
- * float or a string of prayer flags, each about as tall as a house so that a pilot can make it out, with a soft glow
+ * float, a string of prayer flags or a ship's bell, each about as tall as a house so that a pilot can make it out, with a soft glow
  * round it that shows from a few hundred metres and is gone from across the map. A found one flares once and then stays,
  * dull and nearly without a glow, so that the place is remembered.
  *
@@ -12,9 +12,9 @@ import { attribute, cameraPosition, cameraWorldMatrix, float, mix, normalWorld, 
 import { FOOT, RELIC, type RelicHunt, type RelicKind } from "./relics";
 
 /** The vehicles' trails in a level whose relics are all found: the colour of what was found there. */
-export const TRAIL: Record<RelicKind, number> = { lantern: 0xff7a3d, cairn: 0x4ff0e0, idol: 0xff5a1f, float: 0xa8ffcf, flags: 0xffb45c };
+export const TRAIL: Record<RelicKind, number> = { lantern: 0xff7a3d, cairn: 0x4ff0e0, idol: 0xff5a1f, float: 0xa8ffcf, flags: 0xffb45c, bell: 0xffd36a };
 /** The glow's colour, linear RGB. */
-const GLOW: Record<RelicKind, readonly [number, number, number]> = { lantern: [1, 0.36, 0.1], cairn: [0.12, 0.9, 0.82], idol: [1, 0.25, 0.05], float: [0.45, 1, 0.84], flags: [1, 0.62, 0.24] };
+const GLOW: Record<RelicKind, readonly [number, number, number]> = { lantern: [1, 0.36, 0.1], cairn: [0.12, 0.9, 0.82], idol: [1, 0.25, 0.05], float: [0.45, 1, 0.84], flags: [1, 0.62, 0.24], bell: [1, 0.72, 0.28] };
 /** How wide the glow is (m), how much it covers at its middle as it breathes, and what is left of it round a found one. */
 const SHINE = { size: RELIC.reach * 2, least: 0.34, most: 0.5, time: 3.2, found: 0.07 } as const;
 /** The glow is whole from as near as this, and gone from as far as that (m). `dot`: on the way out to `near` it gets this much stronger, as it is ever smaller to look at. */
@@ -165,7 +165,25 @@ function flags(make: Maker): void {
   }
 }
 
-const MAKE: Record<RelicKind, (make: Maker) => void> = { lantern, cairn, idol, float: glassFloat, flags };
+/** A ship's brass bell hung in a frame of two posts, its rope hanging from the clapper. */
+function bell(make: Maker): void {
+  const brass: Rgb = [0.92, 0.58, 0.16];
+  const wood: Rgb = [0.16, 0.085, 0.05];
+  for (const side of [-1, 1]) {
+    make.add(new THREE.BoxGeometry(0.55, 7.2, 0.6), wood, 0.12, put(side * 2.75, 0.3, 0, [0, 0, side * 0.05]));
+    make.add(new THREE.BoxGeometry(0.6, 0.55, 3.4), wood, 0.12, put(side * 2.9, -3, 0));
+    for (const end of [-1, 1]) make.add(new THREE.BoxGeometry(0.34, 2.7, 0.34), wood, 0.12, put(side * 2.86, -1.9, end * 0.82, [end * 0.62, 0, 0]));
+  }
+  make.add(new THREE.BoxGeometry(7, 0.62, 0.72), wood, 0.12, put(0, 3.75, 0));
+  const shape: [number, number][] = [[0.02, 2.55], [0.75, 2.5], [1.08, 2.2], [1.2, 1.5], [1.34, 0.5], [1.62, -0.45], [2.05, -1.1], [2.16, -1.42], [1.95, -1.5], [1.6, -0.8]];
+  make.add(new THREE.LatheGeometry(shape.map(([r, y]) => new THREE.Vector2(r, y)).reverse(), 28), brass, 0.72, put(0, 0.35, 0));
+  for (const [y, r] of [[1.95, 1.2], [0.75, 1.38], [-0.55, 1.95]]) make.add(new THREE.TorusGeometry(r, 0.07, 6, 30), [1, 0.74, 0.3], 0.9, put(0, y, 0, [Math.PI / 2, 0, 0]));
+  make.add(new THREE.TorusGeometry(0.4, 0.13, 8, 16), brass, 0.6, put(0, 3.15, 0));
+  make.add(new THREE.SphereGeometry(0.42, 12, 8), brass, 0.5, put(0, -1.25, 0));
+  make.add(new THREE.CylinderGeometry(0.1, 0.16, 1.5, 7), [0.75, 0.68, 0.52], 0.3, put(0, -2.1, 0));
+}
+
+const MAKE: Record<RelicKind, (make: Maker) => void> = { lantern, cairn, idol, float: glassFloat, flags, bell };
 /** How each kind moves where it is: how far up and down (m), how far it leans (radians), and how fast it turns (radians a second). */
 const MOVES: Record<RelicKind, { bob: number; lean: number; spin: number }> = {
   lantern: { bob: 0.7, lean: 0.07, spin: 0.25 },
@@ -173,6 +191,7 @@ const MOVES: Record<RelicKind, { bob: number; lean: number; spin: number }> = {
   idol: { bob: 0, lean: 0, spin: 0 },
   float: { bob: 0.45, lean: 0.16, spin: 0.1 },
   flags: { bob: 0, lean: 0, spin: 0 },
+  bell: { bob: 0, lean: 0, spin: 0 },
 };
 
 export class RelicView {

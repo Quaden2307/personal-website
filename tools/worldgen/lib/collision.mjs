@@ -10,9 +10,9 @@
  *     It is worked out from the same sampled solid that the meshes are made from:
  *     the solid is marked cell by cell, an exact distance transform gives the
  *     distance from every cell to the nearest solid cell, and that is sampled
- *     every few cells. Every value is lowered by what the sampling and the
- *     runtime's interpolation between samples can get wrong, so it never
- *     over-states the distance to the drawn surface.
+ *     every few cells. The samples are lowered, by as little as will do, until the
+ *     runtime's interpolation between them says no more than the truth at the cells
+ *     between, so it never over-states the distance to the drawn surface.
  *   - Each ground chunk (the detailed ground near the viewpoint) gets a height
  *     map of its surface, tree tops included.
  *
@@ -34,10 +34,19 @@ export const HEIGHT_STEP = 0.05;
  * frame does not scale to the world by one number. The grids therefore measure distance
  * with vertical steps counted at SQUASH of their length: for any pillar squashed no further
  * than that, a horizontal scale times this distance is never more than the true distance in
- * the world, and for one squashed exactly that far it is the true distance. The pillars also
+ * the world, and for one squashed exactly that far it is the true distance. One squashed less would
+ * be felt well over its top, where nothing is drawn: so there is a grid for each of these, and a
+ * pillar takes the last that it is squashed no further than. The pillars also
  * change slowly upward, so the grids sample twice as far apart vertically.
  */
-export const SQUASH = 0.6;
+export const SQUASHES = [0.6, 0.8, 1];
+/** Taken off every distance, in cells and in metres besides: how much nearer the drawn surface may lie than the middle of the nearest solid cell (check-collision.mjs measures it against the triangles). */
+const CELLS_OFF = 0.6;
+const SAFE = 0.25;
+/** Metres of air a grid has round its shape: the smallest pillars stand at half their size, and the plane is 4 m. */
+const ROOM = 11;
+/** Times round all the places asked, in lowering the samples. */
+const ROUNDS = 30;
 
 const FAR = 1e20;
 
@@ -71,7 +80,7 @@ function transform1(f, n, out, v, z, w2) {
 
 /**
  * Squared distance, in cells, from every cell to the nearest site cell, with steps along y
- * counted `squash` times their length (see SQUASH).
+ * counted `squash` times their length (see SQUASHES).
  * @param {Uint8Array} solid  1 for solid cells.
  * @param {number[]} dims
  * @param {number} site       Which cells are the sites: 1 (solid) or 0 (air).
@@ -143,19 +152,65 @@ function sampleGridAt(grid, x, y, z, outside) {
 }
 
 /**
+ * By how much each sample of a grid is lowered so that straight lines between the samples say no more than `truth` at
+ * the cells between: the least, by its squares, that meets every place asked (as settle in canyon/distance.mjs).
+ * @param {(i: number, j: number, k: number) => number} truth  By cell, from the first sample on.
+ * @param {number[]} dims   Samples along each axis.
+ * @param {number[]} every  Cells from one sample to the next along each.
+ */
+function lowering(truth, [nx, ny, nz], [mx, my, mz]) {
+  const lower = new Float32Array(nx * ny * nz);
+  const kept = new Float32Array(lower.length);
+  for (let k = 0, n = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) kept[n++] = truth(i * mx, j * my, k * mz);
+  const CORNERS = [0, 1, 2, 3, 4, 5, 6, 7].map((c) => [c & 1, (c >> 1) & 1, c >> 2]);
+  const steps = CORNERS.map(([a, b, c]) => (c * ny + b) * nx + a);
+  const places = (m) => Array.from({ length: m + 1 }, (_, v) => v).filter((v) => m < 5 || v % 2 === 0 || v === m);
+  const inside = [];
+  for (const z of places(mz)) for (const y of places(my)) for (const x of places(mx)) inside.push([x, y, z, CORNERS.map(([a, b, c]) => (a ? x / mx : 1 - x / mx) * (b ? y / my : 1 - y / my) * (c ? z / mz : 1 - z / mz))]);
+  /** Of every place asked: its first corner, which of `inside` it is, and by how much the line is over there. */
+  const at = [], which = [], overs = [];
+  for (let k = 0; k < nz - 1; k++) for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
+    const first = (k * ny + j) * nx + i;
+    // Only where the surface is near: further off a little too much is no harm, and is all there can be.
+    let least = Infinity;
+    for (const step of steps) least = Math.min(least, Math.abs(kept[first + step]));
+    if (least > 12) continue;
+    inside.forEach(([x, y, z, shares], n) => {
+      let over = -truth(i * mx + x, j * my + y, k * mz + z);
+      for (let c = 0; c < 8; c++) over += kept[first + steps[c]] * shares[c];
+      if (over > 0) at.push(first), which.push(n), overs.push(over);
+    });
+  }
+  const taken = new Float64Array(overs.length);
+  const squares = inside.map(([, , , shares]) => shares.reduce((sum, v) => sum + v * v, 0));
+  for (let round = 0; round <= ROUNDS; round++)
+    for (let p = 0; p < overs.length; p++) {
+      const shares = inside[which[p]][3];
+      let lacks = overs[p];
+      for (let c = 0; c < 8; c++) lacks -= lower[at[p] + steps[c]] * shares[c];
+      // The last round only takes, so that none is left short.
+      const by = Math.max(lacks / squares[which[p]], round === ROUNDS ? 0 : -taken[p]);
+      taken[p] += by;
+      for (let c = 0; c < 8; c++) lower[at[p] + steps[c]] += by * shares[c];
+    }
+  return lower;
+}
+
+/**
  * A shape's distance grid.
  * @param {{values: Float32Array, dims: number[], origin: number[], h: number}} rockGrid  The sampled rock.
  * @param {{values: Float32Array, dims: number[], origin: number[], h: number} | null} canopyGrid  The sampled crowns.
+ * @param {{positions: Float32Array, indices: Uint32Array} | null} drawn  The crowns as they are drawn up close.
  * @param {number} target  Wanted spacing of the samples across, metres, rounded to a whole number of
  *                         cells. Upward they are twice as far apart, unless `options.upward` says otherwise.
- * @param {{squash?: number, upward?: number}} [options]  For a shape the layout never squashes and that is
+ * @param {{squash?: number, upward?: number, blanket?: boolean}} [options]  For a shape the layout never squashes and that is
  *                         flown close to (the gate, whose arch the plane flies through): `squash` 1 measures
  *                         upward steps at their full length, and `upward` 1 samples as closely upward as
  *                         across, so that less is taken off the distances.
  * @returns {{origin: number[], dims: number[], step: number, stepY: number, squash: number, data: Uint8Array, boundary: number}}
  */
-export function bakeDistanceGrid(rockGrid, canopyGrid, target, options = {}) {
-  const squash = options.squash ?? SQUASH;
+export function bakeDistanceGrid(rockGrid, canopyGrid, drawn, target, options = {}) {
+  const squash = options.squash ?? 1;
   const h = rockGrid.h;
   // The cells: the rock grid's lattice, widened to take in the crowns.
   const min = [...rockGrid.origin];
@@ -168,16 +223,40 @@ export function bakeDistanceGrid(rockGrid, canopyGrid, target, options = {}) {
       if (cMax > max[a]) max[a] = rockGrid.origin[a] + Math.ceil((cMax - rockGrid.origin[a]) / h) * h;
     }
   }
-  // A margin of air all round, so that the distance transform sees the outside.
+  // Samples every `m` cells, and air round the solid out to where nothing is stopped: outside the box the runtime only
+  // knows how far off the box is, and how far the nearest of its faces is from the solid.
+  const m = Math.max(1, Math.round(target / h + 1e-6));
+  const step = m * h;
+  const my = (options.upward ?? 2) * m;
+  const stepY = my * h;
+  const every = [m, my, m];
+  const { blanket = false } = options;
+  const room = every.map((n) => (blanket ? 2 : Math.max(2, Math.ceil(ROOM / (n * h)))) * n);
+  const air = blanket ? [2, 2, 2] : room;
   for (let a = 0; a < 3; a++) {
-    min[a] -= 2 * h;
-    max[a] += 2 * h;
+    min[a] -= air[a] * h;
+    max[a] += air[a] * h;
   }
   const dims = min.map((m, a) => Math.round((max[a] - m) / h) + 1);
   const [nx, ny, nz] = dims;
   const offset = min.map((m, a) => Math.round((rockGrid.origin[a] - m) / h));
 
   const solid = new Uint8Array(nx * ny * nz);
+  // The thinned mesh leaves out the smallest plants: only the cells of a crown within one of its drawn skin count.
+  const skin = canopyGrid && !blanket && new Uint8Array(solid.length);
+  for (let t = 0; skin && t < drawn.indices.length; t += 3) {
+    const [a, b, c] = [0, 1, 2].map((n) => Array.from(drawn.positions.subarray(drawn.indices[t + n] * 3, drawn.indices[t + n] * 3 + 3), (v, axis) => (v - min[axis]) / h));
+    const parts = Math.max(1, Math.ceil(Math.max(...[[a, b], [b, c], [c, a]].map(([p, q]) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2])))));
+    for (let p = 0; p <= parts; p++)
+      for (let q = 0; p + q <= parts; q++) {
+        const [i, j, k] = a.map((v, axis) => Math.round(v + ((b[axis] - v) * p + (c[axis] - v) * q) / parts));
+        for (let dk = Math.max(0, k - 1); dk <= Math.min(nz - 1, k + 1); dk++)
+          for (let dj = Math.max(0, j - 1); dj <= Math.min(ny - 1, j + 1); dj++) {
+            const row = (dk * ny + dj) * nx;
+            skin.fill(1, row + Math.max(0, i - 1), row + Math.min(nx, i + 2));
+          }
+      }
+  }
   const [rx, ry, rz] = rockGrid.dims;
   for (let k = 0; k < nz; k++) {
     const z = min[2] + k * h;
@@ -189,7 +268,7 @@ export function bakeDistanceGrid(rockGrid, canopyGrid, target, options = {}) {
         const ri = i - offset[0];
         let inside = false;
         if (ri >= 0 && rj >= 0 && rk >= 0 && ri < rx && rj < ry && rk < rz) inside = rockGrid.values[(rk * ry + rj) * rx + ri] < 0;
-        if (!inside && canopyGrid) inside = sampleGridAt(canopyGrid, min[0] + i * h, y, z, 1) < 0;
+        if (!inside && canopyGrid && (!skin || skin[(k * ny + j) * nx + i])) inside = sampleGridAt(canopyGrid, min[0] + i * h, y, z, 1) < 0;
         if (inside) solid[(k * ny + j) * nx + i] = 1;
       }
     }
@@ -198,13 +277,6 @@ export function bakeDistanceGrid(rockGrid, canopyGrid, target, options = {}) {
   const toSolid = squaredDistances(solid, dims, 1, squash);
   const toAir = squaredDistances(solid, dims, 0, squash);
 
-  // Samples every `m` cells, in a box around the solid with two samples of air on each side:
-  // the runtime works out the distance to anything outside the box from the box itself.
-  const m = Math.max(1, Math.round(target / h + 1e-6));
-  const step = m * h;
-  const my = (options.upward ?? 2) * m;
-  const stepY = my * h;
-  const every = [m, my, m];
   const lo = [Infinity, Infinity, Infinity];
   const hi = [-Infinity, -Infinity, -Infinity];
   for (let k = 0; k < nz; k++) {
@@ -221,21 +293,23 @@ export function bakeDistanceGrid(rockGrid, canopyGrid, target, options = {}) {
     }
   }
   if (lo[0] === Infinity) throw new Error("bakeDistanceGrid: the shape has no solid cells");
-  const start = lo.map((v, a) => Math.max(0, v - 2 * every[a]));
-  const sdims = start.map((v, a) => Math.floor((Math.min(dims[a] - 1, hi[a] + 2 * every[a]) - v) / every[a]) + 1);
+  const start = lo.map((v, a) => Math.max(0, v - room[a]));
+  const sdims = start.map((v, a) => Math.floor((Math.min(dims[a] - 1, hi[a] + room[a]) - v) / every[a]) + 1);
   const data = new Uint8Array(sdims[0] * sdims[1] * sdims[2]);
-  // What can be wrong is taken off. The drawn surface can lie up to a cell from the centre of
-  // the nearest solid cell (taken off each distance below), and between samples the runtime
-  // interpolates, which can overshoot by up to about half a sample spacing near an edge.
-  const margin = 0.5 * Math.max(step, squash * stepY);
+  /** What is taken off besides the cells: with `blanket`, half a sample off every one and no more. */
+  const off = blanket ? 0.5 * Math.max(step, squash * stepY) : SAFE;
+  const cells = blanket ? 1 : CELLS_OFF;
+  const truth = (i, j, k) => {
+    const c = ((start[2] + k) * ny + start[1] + j) * nx + start[0] + i;
+    return (solid[c] ? -Math.sqrt(toAir[c]) * h : Math.sqrt(toSolid[c]) * h - h * cells) - off;
+  };
+  const lower = blanket ? new Float32Array(data.length) : lowering(truth, sdims, [m, my, m]);
   let n = 0;
   let boundary = Infinity;
   for (let k = 0; k < sdims[2]; k++) {
     for (let j = 0; j < sdims[1]; j++) {
       for (let i = 0; i < sdims[0]; i++) {
-        const c = ((start[2] + k * m) * ny + start[1] + j * my) * nx + start[0] + i * m;
-        const d = solid[c] ? -Math.sqrt(toAir[c]) * h : Math.sqrt(toSolid[c]) * h - h;
-        const stored = Math.min(d - margin, DISTANCE_HIGH);
+        const stored = Math.min(truth(i * m, j * my, k * m) - lower[n], DISTANCE_HIGH);
         const byte = Math.max(0, Math.min(255, Math.floor((stored - DISTANCE_LOW) / DISTANCE_STEP)));
         data[n++] = byte;
         // The bottom face is left out: the solid is cut off there, deep underground.

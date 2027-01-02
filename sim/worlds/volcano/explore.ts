@@ -31,7 +31,7 @@ export const CLOSE_CALL: CloseCallRun = {
   water: 0,
   features: [
     { id: "west-arch", name: "The West Arch", points: 600, position: [-1735, 37, 40], heading: 0.12, wide: 52, high: 39 },
-    { id: "south-west-arch", name: "The South-West Arch", points: 600, position: [-1230, 34, 842], heading: -0.86, wide: 48, high: 35 },
+    { id: "south-west-arch", name: "The South-West Arch", points: 600, position: [-1230, 34, 842], heading: -0.86, wide: 49, high: 35 },
     { id: "north-arch", name: "The North Arch", points: 600, position: [560, 39, -1830], heading: 1.25, wide: 52, high: 41 },
     { id: "tube", name: "The Lava Tube", points: 1200, position: [960, 132, -180], heading: -0.34, wide: 46, high: 27 },
   ],

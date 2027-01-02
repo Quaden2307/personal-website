@@ -16,5 +16,5 @@ const shape =
       : await buildShape(spec, seed, scaled);
 const transfer = [];
 for (const mesh of [...shape.rock, ...shape.canopy]) transfer.push(mesh.positions.buffer, mesh.normals.buffer, mesh.colors.buffer, mesh.indices.buffer);
-transfer.push(shape.sites.buffer, shape.collision.data.buffer);
+transfer.push(shape.sites.buffer);
 parentPort.postMessage(shape, transfer);

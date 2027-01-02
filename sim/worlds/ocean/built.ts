@@ -8,7 +8,7 @@
  */
 import type { CollisionField, Vec3Like, Vec3Tuple } from "../../core/types";
 
-type Rgb = readonly [number, number, number];
+export type Rgb = readonly [number, number, number];
 
 export interface Solid {
   /** Nine numbers a triangle, wound so that it faces out. */
@@ -36,10 +36,10 @@ const PAINT = {
 } as const satisfies Record<string, Rgb>;
 
 /** Where a thing stands and how it is turned: heading, then how its nose is up and its right side down (radians). */
-interface Frame { at: readonly [number, number, number]; heading?: number; pitch?: number; roll?: number }
+export interface Frame { at: readonly [number, number, number]; heading?: number; pitch?: number; roll?: number }
 
 /** From a frame's own axes (+X right, +Y up, -Z ahead) into the world's. */
-function placed({ at, heading = 0, pitch = 0, roll = 0 }: Frame): (p: Vec3Tuple) => Vec3Tuple {
+export function placed({ at, heading = 0, pitch = 0, roll = 0 }: Frame): (p: Vec3Tuple) => Vec3Tuple {
   const [ch, sh, cp, sp, cr, sr] = [Math.cos(heading), Math.sin(heading), Math.cos(pitch), Math.sin(pitch), Math.cos(roll), Math.sin(roll)];
   return ([x, y, z]) => {
     const [x1, y1] = [x * cr + y * sr, y * cr - x * sr];
@@ -63,7 +63,7 @@ function standsOut(a: Vec3Tuple, b: Vec3Tuple, c: Vec3Tuple, d: Vec3Tuple, middl
 }
 
 /** The solid between two rings of as many points, both told counter-clockwise as seen from over them: a floor and a roof. */
-function between(low: readonly Vec3Tuple[], high: readonly Vec3Tuple[], colour: Rgb, glow = 0): Solid {
+export function between(low: readonly Vec3Tuple[], high: readonly Vec3Tuple[], colour: Rgb, glow = 0): Solid {
   const faces: Vec3Tuple[][] = [];
   const n = low.length;
   const points = [...low, ...high];
@@ -96,13 +96,13 @@ function between(low: readonly Vec3Tuple[], high: readonly Vec3Tuple[], colour: 
 }
 
 /** A box: the middle of its floor and its sizes, in a frame's axes. `top` draws its roof in, across and along. */
-function box(to: (p: Vec3Tuple) => Vec3Tuple, [x, y, z]: Vec3Tuple, [wide, high, long]: Vec3Tuple, colour: Rgb, top: readonly [number, number] = [1, 1], glow = 0): Solid {
+export function box(to: (p: Vec3Tuple) => Vec3Tuple, [x, y, z]: Vec3Tuple, [wide, high, long]: Vec3Tuple, colour: Rgb, top: readonly [number, number] = [1, 1], glow = 0): Solid {
   const ring = (h: number, a: number, b: number) => [[-1, 1], [1, 1], [1, -1], [-1, -1]].map(([i, k]) => to([x + (i * wide * a) / 2, y + h, z + (k * long * b) / 2]));
   return between(ring(0, 1, 1), ring(high, top[0], top[1]), colour, glow);
 }
 
 /** A round thing from one place to another, as wide at each end as given. */
-function round(a: Vec3Tuple, b: Vec3Tuple, from: number, to: number, colour: Rgb, sides = 10, glow = 0): Solid {
+export function round(a: Vec3Tuple, b: Vec3Tuple, from: number, to: number, colour: Rgb, sides = 10, glow = 0): Solid {
   const way = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
   const long = Math.hypot(...way);
   const [dx, dy, dz] = way.map((v) => v / long);
@@ -117,7 +117,7 @@ function round(a: Vec3Tuple, b: Vec3Tuple, from: number, to: number, colour: Rgb
   return between(ring(a, from), ring(b, to), colour, glow);
 }
 
-function group(name: string, solids: Solid[]): Group {
+export function group(name: string, solids: Solid[]): Group {
   const middle = average(solids.map(({ ball }) => ball));
   return { name, solids, ball: [...middle, Math.max(...solids.map(({ ball }) => Math.hypot(ball[0] - middle[0], ball[1] - middle[1], ball[2] - middle[2]) + ball[3]))] };
 }
@@ -321,17 +321,20 @@ function offTriangle(t: Float64Array, i: number, px: number, py: number, pz: num
 /** Further off than this a solid's own planes tell how far it is, which is never more than it really is (m). */
 const PLAINLY = 14;
 
-/** How far a place is from the nearest thing built (below nought inside one), or `most` if nothing is nearer than that. Never more than it is. */
-export function offBuilt(x: number, y: number, z: number, most: number): number {
+/** How far a place is from the nearest thing built (below nought inside one), or `most` if nothing is nearer than that. Never more than it is. `all` is what is built, where that is another world's. */
+export function offBuilt(x: number, y: number, z: number, most: number, all: readonly Group[] = BUILT): number {
   let near = most;
-  for (const { ball, solids } of BUILT) {
-    if (Math.hypot(x - ball[0], y - ball[1], z - ball[2]) - ball[3] >= near) continue;
+  for (const { ball, solids } of all) {
+    const reach = near + ball[3];
+    if (reach <= 0 || (x - ball[0]) ** 2 + (y - ball[1]) ** 2 + (z - ball[2]) ** 2 >= reach * reach) continue;
     for (const solid of solids) {
-      const [bx, by, bz, wide] = solid.ball;
-      if (Math.hypot(x - bx, y - by, z - bz) - wide >= near) continue;
+      const own = solid.ball;
+      const far = near + own[3];
+      if (far <= 0 || (x - own[0]) ** 2 + (y - own[1]) ** 2 + (z - own[2]) ** 2 >= far * far) continue;
       const { planes, triangles } = solid;
       let out = -Infinity;
-      for (let i = 0; i < planes.length; i += 4) out = Math.max(out, planes[i] * x + planes[i + 1] * y + planes[i + 2] * z - planes[i + 3]);
+      // No further once it is known to lie past what is nearer.
+      for (let i = 0; i < planes.length && out < near; i += 4) out = Math.max(out, planes[i] * x + planes[i + 1] * y + planes[i + 2] * z - planes[i + 3]);
       if (out >= near) continue;
       if (out > 0 && out < PLAINLY) {
         let least = Infinity;
@@ -345,8 +348,8 @@ export function offBuilt(x: number, y: number, z: number, most: number): number 
 }
 
 /** The islands and the sea as the flight feels them, with what is built on them. */
-export function withBuilt(land: CollisionField): CollisionField {
-  const distance = (x: number, y: number, z: number) => offBuilt(x, y, z, land.distance(x, y, z));
+export function withBuilt(land: CollisionField, all: readonly Group[] = BUILT): CollisionField {
+  const distance = (x: number, y: number, z: number) => offBuilt(x, y, z, land.distance(x, y, z), all);
   return {
     distance,
     normal<T extends Vec3Like>(x: number, y: number, z: number, out: T): T {

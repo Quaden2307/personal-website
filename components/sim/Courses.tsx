@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { Course } from "@/sim/core/types";
+import { BATTLE } from "@/sim/flight/battle";
 import { COURSE, medalTimes, type CourseFinish, type Medal } from "@/sim/flight/course";
 import { vehicles } from "@/sim/flight/profile";
 import type { FlightSession, Rival } from "@/sim/flight/session";
@@ -16,7 +17,7 @@ import styles from "./Courses.module.css";
 const LEVELS = { 1: "Easy", 2: "Medium", 3: "Hard" } as const;
 const MEDALS = { gold: "Gold", silver: "Silver", bronze: "Bronze" } as const satisfies Record<Medal, string>;
 /** What a pilot put back at a gate ran into. */
-const STRUCK = { rock: "the rock", lantern: "a lantern", kite: "a kite", condor: "a condor", eruption: "an eruption", icefall: "falling ice", waterspout: "a waterspout", sea: "the sea" } as const;
+const STRUCK = { rock: "the rock", lantern: "a lantern", kite: "a kite", condor: "a condor", eruption: "an eruption", icefall: "falling ice", waterspout: "a waterspout", splash: "a shell splash", flak: "flak", broadside: "a broadside", searchlight: "a searchlight", fighter: "a fighter’s fire", sea: "the sea" } as const;
 /** How long after the last gate the flight goes on before the card that says how it went (s). */
 export const SAVOUR = 0.9;
 /** How long the flight has gone on before the hint that there are courses, once the key hints have gone, and how long it stays (ms). */
@@ -158,6 +159,7 @@ export function CourseHud({ flight, course, running, onFinish }: { flight: Fligh
     let misses = flight.courseReadout()?.misses ?? 0;
     let boosts = flight.courseReadout()?.boosts ?? 0;
     let setbacks = flight.courseReadout()?.setbacks ?? 0;
+    let lit = flight.courseReadout()?.lit ?? 0;
     let raced: Rival | null | undefined;
     const shown = { taken: -1, clock: -1, stopped: false, on: false, edge: null as boolean | null, low: null as boolean | null, x: NaN, y: NaN, turn: NaN, away: -1 };
     if (markRef.current) markRef.current.dataset.on = "false";
@@ -170,16 +172,20 @@ export function CourseHud({ flight, course, running, onFinish }: { flight: Fligh
       if (!run) return;
       if (run.rival !== raced) setRival((raced = run.rival));
       const gap = run.rival ? run.rivalGapMs : run.gapMs;
+      const act = run.taken === taken ? undefined : course.acts?.find(({ gate }) => (gate || 1) === run.taken);
       const took = run.taken === taken ? "" : run.taken === 1 ? "Go!" : gap === null ? raceTime(run.splitMs) : `${gapText(gap)} s`;
       if (run.setbacks > setbacks) say(`Hit ${STRUCK[run.struck]}: +${COURSE.penalty} s`, "missed");
+      else if (run.lit > lit) say(`Caught in the light: +${BATTLE.light.cost} s`, "missed");
       // Both can come between two frames: then both are said.
       else if (run.misses > misses) say(took ? `${took} Missed the next` : "Missed: come round again", "missed");
+      else if (act) say(act.name, "plain");
       else if (took) say(took, run.taken === 1 || gap === null ? "plain" : gap <= 0 ? "ahead" : "behind");
       else if (run.boosts > boosts) say("Boost!", "boost");
       taken = run.taken;
       misses = run.misses;
       boosts = run.boosts;
       setbacks = run.setbacks;
+      lit = run.lit;
       if (gateRef.current && run.taken !== shown.taken) {
         shown.taken = run.taken;
         gateRef.current.textContent = `Gate ${Math.min(total, run.taken + 1)} of ${total}`;
@@ -305,7 +311,7 @@ export function CourseEnd({
   useEffect(() => cardRef.current?.focus({ preventScroll: true }), []);
   const { medal, record, gapMs, result, setbacks } = end;
   // As the race ended: what is chosen on the card is for the next one.
-  const [{ rival, rivalGapMs }] = useState(() => flight.courseReadout() ?? { rival: null, rivalGapMs: null });
+  const [{ rival, rivalGapMs, lit }] = useState(() => flight.courseReadout() ?? { rival: null, rivalGapMs: null, lit: 0 });
   const times = medalTimes(course, vehicles[result.vehicle].boostSpeed);
   const next = flight.courses[(flight.courses.indexOf(course) + 1) % flight.courses.length];
   return (
@@ -358,6 +364,11 @@ export function CourseEnd({
           {setbacks > 0 && (
             <span className={styles.penalty} data-sim-course-penalty>
               {setbacks * COURSE.penalty} s of it {setbacks === 1 ? "for a crash" : `for ${setbacks} crashes`}.
+            </span>
+          )}
+          {lit > 0 && (
+            <span className={styles.penalty} data-sim-course-lit>
+              {lit * BATTLE.light.cost} s of it for being caught in the light{lit > 1 && ` ${lit} times`}.
             </span>
           )}
         </p>

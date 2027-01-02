@@ -72,7 +72,7 @@ export function perVent(shape: THREE.BufferGeometry): THREE.InstancedBufferGeome
  * brighter as the next one comes, a thread of smoke over it that is lit up to the height the column will stand at, and
  * the column itself, as wide and as tall as it is felt, sinking and cooling from gold to dark red for as long as it stands. Four draws, however many vents there are.
  */
-export function createEruptions(courses: readonly Course[], clock: THREE.UniformNode<"float", number>) {
+export function createEruptions(courses: readonly Pick<Course, "hazards">[], clock: THREE.UniformNode<"float", number>) {
   const count = Math.max(...courses.map((course) => (course.hazards ?? []).filter(({ kind }) => kind === "eruption").length));
   const numbers = (size: number) => new THREE.InstancedBufferAttribute(new Float32Array(count * size), size).setUsage(THREE.DynamicDrawUsage) as THREE.InstancedBufferAttribute;
   /** Per vent: its mouth and its radius; and its height, how much of that stands, its glow, and how long ago it last fell (s, 0 while it stands). */

@@ -23,6 +23,8 @@ export const CLOSE_CALL = {
   most: 5,
   /** Rock may be out of reach for this long before the multiplier is lost, seconds: the gap from one pillar to the next. */
   linger: 0.6,
+  /** So many metres may be flown over ground flown before until the multiplier is lost: enough to cross its own way in most places, and the same for a slow vehicle as for a fast one. */
+  crossing: 30,
   /** What has been flown is kept by cells this wide and this high, metres. */
   cell: 20,
   band: 30,
@@ -110,9 +112,10 @@ export class CloseCall {
   /** Metres flown in all, and for each cell how many whole ones that was as rock was first near in it, 0 for never. One more band above and below. */
   private way = 1;
   private readonly cells = new Uint16Array(ACROSS * ACROSS * (CLOSE_CALL.tall / CLOSE_CALL.band + 2));
-  /** Metres flown near since the multiplier was last 1, and seconds since rock was last near. */
+  /** Metres flown near since the multiplier was last 1, and since ground last counted the seconds out of reach of any and the metres over ground flown before. */
   private chain = 0;
   private away = 0;
+  private over = 0;
   private highest = 1;
   /** The vehicle's radius, metres, and the fastest it can fly (m/s). */
   private readonly hull: number;
@@ -154,9 +157,11 @@ export class CloseCall {
       this.points += flown * Math.min(1, 1 - (clear - this.hull) / CLOSE_CALL.reach) * this.multiplier;
       this.chain += flown;
       this.away = 0;
+      this.over = 0;
     } else {
-      this.away += dt;
-      if (touched || s.crash > 0 || this.away > CLOSE_CALL.linger) {
+      if (this.flown) this.over += flown;
+      else this.away += dt;
+      if (touched || s.crash > 0 || this.away > CLOSE_CALL.linger || this.over > CLOSE_CALL.crossing) {
         if (this.multiplier > 1) event = "lost";
         this.chain = 0;
       }
@@ -180,6 +185,14 @@ export class CloseCall {
     this.left = 0;
     this.end();
     return "over";
+  }
+
+  /** The chain is lost though nothing was touched: caught in a searchlight. Whether there was any to lose. */
+  lose(): boolean {
+    const had = this.multiplier > 1;
+    this.chain = 0;
+    this.multiplier = 1;
+    return had;
   }
 
   /** Whether this cell was first flown longer ago than the longest straight way through it, and so not on this pass. */

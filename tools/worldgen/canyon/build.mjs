@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Bakes a world's scenery, the canyon's, the volcano's, the ocean's or the glacier's, into public/sim/<world>/: scenery.bin (the land, square by square in a
+// Bakes a world's scenery, the canyon's, the volcano's, the ocean's, the glacier's or the warzone's, into public/sim/<world>/: scenery.bin (the land, square by square in a
 // few levels of detail, its plants and boulders, and a map of its heights) and collision.bin (distances to it). Both are gzipped;
 // sim/worlds/canyon/data.ts reads them. check.mjs checks the collision data afterwards.
 //
@@ -13,6 +13,7 @@
 //
 // It needs nothing installed beyond the site itself: the mesh simplifier comes with three.js.
 import { mkdir, writeFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,15 +34,20 @@ const { values: args } = parseArgs({
   },
 });
 /** Where each world's shape is told. */
-const SHAPES = { canyon: "./shape.mjs", volcano: "../volcano/shape.mjs", ocean: "../ocean/shape.mjs", glacier: "../glacier/shape.mjs" };
+const SHAPES = { canyon: "./shape.mjs", volcano: "../volcano/shape.mjs", ocean: "../ocean/shape.mjs", glacier: "../glacier/shape.mjs", warzone: "../warzone/shape.mjs" };
 if (!SHAPES[args.world]) throw new Error(`No world "${args.world}": there are ${Object.keys(SHAPES).join(", ")}.`);
 const shape = new URL(SHAPES[args.world], import.meta.url).href;
-const folder = args.out ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../public/sim", args.world);
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+const folder = args.out ?? path.join(root, "public/sim", args.world);
+// The site's sources leave the ending off what they import from beside them.
+registerHooks({ resolve: (name, context, next) => next(/^\.\.?\//.test(name) && /\/sim\/.*\.ts$/.test(context.parentURL ?? "") && !path.extname(name) ? `${name}.ts` : name, context) });
+/** How far from the middle the world is flown in, metres. */
+const { radius } = (await import(path.join(root, "sim/worlds", args.world, "courses.ts"))).BOUNDS;
 const seed = Number(args.seed) >>> 0;
 const started = performance.now();
 const say = (text) => console.log(`${((performance.now() - started) / 1000).toFixed(1).padStart(6)} s  ${text}`);
 
-const workers = Array.from({ length: Math.max(1, os.cpus().length - 2) }, () => new Worker(new URL("./worker.mjs", import.meta.url), { workerData: { seed, shape } }));
+const workers = Array.from({ length: Math.max(1, os.cpus().length - 2) }, () => new Worker(new URL("./worker.mjs", import.meta.url), { workerData: { seed, shape, radius } }));
 let next = 0;
 const ask = (worker, kind, job) =>
   new Promise((resolve, reject) => {

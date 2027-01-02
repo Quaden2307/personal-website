@@ -11,7 +11,7 @@ import type { RelicSet } from "@/sim/flight/relics";
 import type { FlightOptions, FlightReadout, FlightSession, FlightSettings, RunReadout } from "@/sim/flight/session";
 import { LOOK_SPEEDS, type Controls, type MenuAction, type PointingMenu } from "@/sim/input/controls";
 import type { BubbleView, MarkView, WalkPrompt, WalkReadout, WalkSession, WalkStage } from "@/sim/walk/session";
-import { awardText, BADGES, BADGES_KEY, Badges, type Badge, type BadgeView } from "@/sim/walk/badges";
+import { awardText, BADGES, BADGES_KEY, Badges, type Badge, type BadgeId, type BadgeView } from "@/sim/walk/badges";
 import type { EnvelopeFind } from "@/sim/walk/envelopes";
 import { PHONE_HOTBAR_SLOTS, type SlotView, type ToolId } from "@/sim/walk/backpack";
 import { EMOTE_NAMES, EMOTES, WHEEL, wheelSlot as slotPointedAt } from "@/sim/walk/emotes";
@@ -21,12 +21,15 @@ import type { Avatar } from "@/sim/walk/avatar";
 import { keep, kept } from "@/sim/core/kept";
 import { isDaily, mayBegin } from "@/sim/worlds/daily";
 import { LEVELS } from "@/sim/worlds/levels";
+import { FINALE } from "@/sim/worlds/warzone/courses";
 import { SCHOOL } from "@/sim/worlds/zhangjiajie/school";
+import Attack from "./Attack";
 import AvatarEditor from "./AvatarEditor";
 import { CaptureButton, CaptureFlash, CaptureList, CaptureViewer, useCaptures, type CaptureView } from "./Captures";
 import { CourseEnd, CourseHud, CourseList, CoursesHint } from "./Courses";
 import { CloseCallCard, ScoreEnd, ScoreHud } from "./CloseCall";
 import { countDaily, DailyCard, DailyEnd } from "./Daily";
+import { endSeen, GameEnd } from "./GameEnd";
 import { keepGhost, race } from "./ghosts";
 import { PilotLine, useNaming } from "./Leaderboard";
 import { postRun, sendWaiting, serverTime, settleDailies, type Posted } from "./leaderboardClient";
@@ -517,7 +520,7 @@ const SAME_ROW = 8;
 function openCard(): HTMLElement | null {
   return (
     document.querySelector<HTMLElement>("[data-sim-capture-viewer]") ??
-    document.querySelector<HTMLElement>("[data-sim-start], [data-sim-pause], [data-sim-avatar], [data-sim-course-end]")
+    document.querySelector<HTMLElement>("[data-sim-start], [data-sim-pause], [data-sim-avatar], [data-sim-course-end], [data-sim-game-end]")
   );
 }
 
@@ -1225,6 +1228,8 @@ export default function FlightHud({
   const listingRef = useRef(false);
   listingRef.current = listing;
   const [courseEnd, setCourseEnd] = useState<CourseFinish | null>(null);
+  /** Whether the card that ends the game is to come before the card of the run that did. */
+  const [finale, setFinale] = useState(false);
   // The score run being flown (sim/flight/closeCall.ts), by a number that is new each time one is begun, or 0; and how
   // it went once its time is up.
   const [scoring, setScoring] = useState(0);
@@ -1346,16 +1351,23 @@ export default function FlightHud({
     [go],
   );
 
+  /** Gives a badge for what is done in the air. True if it is won now. */
+  const award = useCallback(
+    (id: BadgeId) => {
+      if (walk) return walk.award(id);
+      if (!ownBadges?.award(id)) return false;
+      const badge = BADGES.find((each) => each.id === id)!;
+      setToasts((up) => [...up.slice(-(MOST_TOASTS - 1)), { key: nextToast.current++, badge }]);
+      return true;
+    },
+    [walk, ownBadges],
+  );
+
   /** Every relic here found wins its badge: now, or on an earlier visit that ended before it was given. */
   const awardRelics = useCallback(() => {
     const relics = flight.relicReadout();
-    if (!relics || relics.found < relics.total) return;
-    if (walk) walk.award(relics.set.badge);
-    else if (ownBadges?.award(relics.set.badge)) {
-      const badge = BADGES.find(({ id }) => id === relics.set.badge)!;
-      setToasts((up) => [...up.slice(-(MOST_TOASTS - 1)), { key: nextToast.current++, badge }]);
-    }
-  }, [flight, walk, ownBadges]);
+    if (relics && relics.found === relics.total) award(relics.set.badge);
+  }, [flight, award]);
 
   const endCourse = useCallback(
     (finish: CourseFinish) => {
@@ -1798,10 +1810,15 @@ export default function FlightHud({
           // Before it is sent: the leaderboard asks for the recording of a run that goes to its top.
           else if (counts) keepGhost(course, finish.result.vehicle, flight.recording);
           postingRef.current = counts ? postRun(course, finish.result) : null;
+          if (course.id === FINALE) {
+            award("finale");
+            setFinale(!endSeen());
+          }
         } else if (event === "course") {
           const course = flight.course;
           setOnCourse((was) => course && { course, key: (was?.key ?? 0) + 1 });
           setCourseEnd(null);
+          setFinale(false);
           void race(flight);
           begun(course !== null);
         } else if (event === "score") {
@@ -1824,7 +1841,7 @@ export default function FlightHud({
       },
     });
     return () => flight.listen({});
-  }, [flight, walk, go, change, closeChat, openWheel, closeWheel, pickTalk, closeAvatar, takeCapture, closeViewer, startCourse, startScore, awardRelics, freeFlight, settleName]);
+  }, [flight, walk, go, change, closeChat, openWheel, closeWheel, pickTalk, closeAvatar, takeCapture, closeViewer, startCourse, startScore, award, awardRelics, freeFlight, settleName]);
 
   useEffect(() => {
     flight.controls.listenDevice((pad) => {
@@ -2682,6 +2699,7 @@ export default function FlightHud({
       {phase !== "start" && phase !== "finished" && flying && lesson && (
         <SchoolHud key={lesson.course.id} flight={flight} lesson={lesson} running={phase === "running"} usingPad={usingPad} inverted={options.invertPitch} onDone={endCourse} onLeave={freeFlight} />
       )}
+      {phase !== "start" && phase !== "finished" && flying && flight.fought && <Attack flight={flight} running={phase === "running"} />}
       {phase !== "start" && phase !== "finished" && flying && scoring > 0 && <ScoreHud key={scoring} flight={flight} running={phase === "running"} onFinish={endScore} />}
       {phase === "running" && free && <CoursesHint count={flight.courses.length} usingPad={usingPad} />}
 
@@ -3501,6 +3519,8 @@ export default function FlightHud({
             <LessonEnd lesson={lesson} onPick={startLesson} onLeave={freeFlight} />
           ) : isDaily(onCourse.course.id) ? (
             <DailyEnd course={onCourse.course} end={courseEnd} posting={postingRef.current} onPick={startCourse} onLeave={freeFlight} />
+          ) : finale ? (
+            <GameEnd onFly={freeFlight} onRun={() => setFinale(false)} />
           ) : (
             <CourseEnd flight={flight} course={onCourse.course} end={courseEnd} posting={postingRef.current} onPick={startCourse} onLeave={freeFlight} />
           )}

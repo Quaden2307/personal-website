@@ -26,8 +26,8 @@ const rgb = (value: readonly [number, number, number]) => vec3(value[0], value[1
 type FloatNode = THREE.Node<"float">;
 type Rgb = readonly [number, number, number];
 
-/** The plume over the crater and the steam where lava meets the sea: soft puffs that face the camera, all in one draw. `colours` are those of the smoke, the steam and the light on them, where they are another world's. */
-export function createSmoke(vents: readonly Vent[], volume: THREE.Data3DTexture, random: () => number, colours: { smoke: Rgb; steam: Rgb; sun: Rgb } = { smoke: palette.smoke, steam: palette.steam, sun: atmosphere.sun.color }) {
+/** The plume over the crater and the steam where lava meets the sea: soft puffs that face the camera, all in one draw. `colours` are those of the smoke, the steam and the light on them, where they are another world's; with `air`, what the air between does to a colour seen at a place. */
+export function createSmoke(vents: readonly Vent[], volume: THREE.Data3DTexture, random: () => number, colours: { smoke: Rgb; steam: Rgb; sun: Rgb; air?: (colour: THREE.Node<"vec3">, at: THREE.Node<"vec3">) => THREE.Node<"vec3"> } = { smoke: palette.smoke, steam: palette.steam, sun: atmosphere.sun.color }) {
   const quad = new THREE.PlaneGeometry(2, 2);
   const geometry = new THREE.InstancedBufferGeometry();
   geometry.setIndex(quad.index);
@@ -81,7 +81,8 @@ export function createSmoke(vents: readonly Vent[], volume: THREE.Data3DTexture,
     const sunny = clamp(dot(normalize(vec3(at.x.mul(0.8), at.y, 0)), vec3(-0.75, 0.6, 0)).mul(0.5).add(0.5).add(lumps.mul(0.5)), 0, 1);
     const base = mix(rgb(colours.smoke), rgb(colours.steam), look.w).mul(sunny.mul(0.9).add(0.45)).add(rgb(colours.sun).mul(sunny.mul(sunny)).mul(0.1));
     const under = exp(positionWorld.y.sub(mid.y.sub(on.mul(big).mul(4))).div(big.mul(2)).negate().min(0.5)).mul(on.mul(-4.5).exp()).mul(tail.x);
-    material.colorNode = base.add(rgb(LAVA_AIR).mul(under).mul(lumps.mul(0.8).add(0.9).max(0.1)));
+    const colour = base.add(rgb(LAVA_AIR).mul(under).mul(lumps.mul(0.8).add(0.9).max(0.1)));
+    material.colorNode = colours.air ? colours.air(colour, positionWorld) : colour;
     material.opacityNode = clamp(thick, 0, 1);
   }
 

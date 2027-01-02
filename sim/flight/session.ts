@@ -37,7 +37,8 @@ import { emptyMoment, planTakeoff, takeoffAt, type TakeoffRun } from "./takeoff"
 import { createContactShadow } from "./contact";
 import { EnvelopeRun, type RunResult, type RunStore } from "./envelopeRun";
 import { EnvelopeRunView } from "./envelopeRunView";
-import { CourseRun, NO_MEDALS, bestKey, courseStore, loadBest, medalFor, medalTimes, placeAt, type CourseFinish, type Medal } from "./course";
+import { clearWay } from "./battle";
+import { CourseRun, NO_MEDALS, Skirmish, bestKey, courseStore, loadBest, medalFor, medalTimes, placeAt, type CourseFinish, type Medal, type Report } from "./course";
 import { CourseView } from "./courseView";
 import { CloseCall, loadScore, scoreKey, type CloseCallRun, type Feature, type ScoreResult } from "./closeCall";
 import { RelicHunt, relicsKey, type RelicSet } from "./relics";
@@ -118,6 +119,8 @@ export interface CourseReadout extends ViewMark {
   boosts: number;
   setbacks: number;
   struck: CourseHazard["kind"] | "rock" | "sea";
+  /** How many times a searchlight has caught it, each of which put BATTLE.light.cost on the clock. */
+  lit: number;
   /** How the run went, once finished. */
   finish: CourseFinish | null;
   /** How far the next gate is (m), or -1 with none left. */
@@ -137,11 +140,19 @@ export interface ScoreReadout {
   flown: boolean;
   /** Seconds left. */
   left: number;
-  /** How many bonuses it has had, the last of them, and how often a multiplier was lost. */
+  /** How many bonuses it has had, the last of them, how often a multiplier was lost, and how often to a searchlight. */
   features: number;
   through: Feature | null;
   losses: number;
+  lit: number;
   result: ScoreResult | null;
+}
+
+/** What the page shows about a fighter that has taken aim at the vehicle (battle.ts): a number that is new for each, which side it comes from, and whether it fires yet. */
+export interface AttackReadout {
+  key: number;
+  from: "ahead" | "left" | "right" | "behind";
+  firing: boolean;
 }
 
 /** What the page shows about the relics hidden here (relics.ts): never where one is that is not found. */
@@ -463,6 +474,10 @@ export class FlightSession implements Pilot {
   private courseRun: CourseRun | null = null;
   private readonly courseView: CourseView | null = null;
   private courseClock = 0;
+  /** What is fired here at whoever flies with no course, or null in a world at peace; and what the page is told of a fighter. */
+  private readonly skirmish: Skirmish | null = null;
+  private readonly attackOut: AttackReadout = { key: 0, from: "ahead", firing: false };
+  private attackAt = -1;
   /** The run being flown as it is written down, the last one finished, and the one raced against with how it is drawn (built when first wanted). */
   private readonly recorder = new GhostRecorder();
   private recorded: Ghost | null = null;
@@ -470,7 +485,7 @@ export class FlightSession implements Pilot {
   private ghostView: GhostView | null = null;
   /** The score run being flown, or null, and what the page is told of it. A course and a score run are never flown at once. */
   private scoreRun: CloseCall | null = null;
-  private readonly scoreOut: ScoreReadout = { attempt: 0, score: 0, multiplier: 1, growth: 0, near: false, flown: false, left: 0, features: 0, through: null, losses: 0, result: null };
+  private readonly scoreOut: ScoreReadout = { attempt: 0, score: 0, multiplier: 1, growth: 0, near: false, flown: false, left: 0, features: 0, through: null, losses: 0, lit: 0, result: null };
   /** The relics hidden here, how they are drawn and by what clock, and what the page is told of them. */
   private readonly relics: RelicHunt | null = null;
   private readonly relicView: RelicView | null = null;
@@ -483,7 +498,7 @@ export class FlightSession implements Pilot {
   private struck: CourseReadout["struck"] = "rock";
   /** The best runs of this visit, by vehicle and then by course. */
   private readonly visitBests = new Map<string, Map<string, string>>();
-  private readonly courseOut: CourseReadout = { attempt: 0, state: "ready", taken: 0, since: 0, time: 0, splitMs: 0, gapMs: null, rival: null, rivalGapMs: null, misses: 0, boosts: 0, setbacks: 0, struck: "rock", finish: null, distance: -1, markX: 0, markY: 0, markEdge: false, markTurn: 0 };
+  private readonly courseOut: CourseReadout = { attempt: 0, state: "ready", taken: 0, since: 0, time: 0, splitMs: 0, gapMs: null, rival: null, rivalGapMs: null, misses: 0, boosts: 0, setbacks: 0, struck: "rock", lit: 0, finish: null, distance: -1, markX: 0, markY: 0, markEdge: false, markTurn: 0 };
   /** The vehicle was moved by something other than flying, so nothing should be smoothed across the move. */
   private jumped = true;
   /** How the drawn vehicle rides the air this frame (sim/flight/air.ts). */
@@ -531,7 +546,7 @@ export class FlightSession implements Pilot {
     const world = sim.world;
     const [x, y, z] = world.spawn.position;
     this.start = { x, y, z, yaw: world.spawn.heading };
-    this.env = { collision: world.collision, bounds: world.bounds, start: this.start };
+    this.env = { collision: world.collision, bounds: world.bounds, start: this.start, calm: this.unopposed };
     this.scoreEnv = { ...this.env, start: { ...this.start } };
 
     // A start this near the edge would greet the pilot with the notice to turn back.
@@ -545,7 +560,7 @@ export class FlightSession implements Pilot {
     }
 
     this.currentOptions = loadOptions();
-    this.sound = new Sound(!this.currentOptions.sound);
+    this.sound = new Sound(!this.currentOptions.sound, sim.ctx.rng("sound"));
     for (const [id, defaults] of Object.entries(vehicles)) this.profiles[id] = loadProfile(defaults);
     this.currentProfile = this.profiles[this.currentOptions.vehicle];
 
@@ -569,7 +584,8 @@ export class FlightSession implements Pilot {
       this.envelopesView.update(0);
     }
     if (this.relics) this.relicView = new RelicView(sim.scene, this.relics);
-    if (world.courses?.length) this.courseView = new CourseView(sim.scene, world.courses, world.rings);
+    if (world.battle) this.skirmish = new Skirmish(world.battle, this.clearBetween);
+    if (world.courses?.length) this.courseView = new CourseView(sim.scene, world.courses, world.rings, world.battle);
     this.refresh();
 
     if (sim.ctx.debug && window.__sim) {
@@ -612,6 +628,7 @@ export class FlightSession implements Pilot {
         // As after any crash: the view fades back in, and a hit straight away is not another crash.
         s.grace = RESPAWN_GRACE;
       }
+      this.skirmish?.spare();
       // The clock of a score run goes on, from where the vehicle is now.
       this.stepScore(dt, s, true);
     } else {
@@ -624,14 +641,17 @@ export class FlightSession implements Pilot {
       if (share > 0) this.path.pullBehind(s.x, s.y, s.z, s.yaw, s.pitch, s.roll, share, dt);
       if (this.courseRun) {
         this.stepCourse(this.courseRun, dt);
-        const hazard = s.crash === 0 && s.grace <= 0 ? this.courseRun.hit(from.x, from.y, from.z, s.x, s.y, s.z) : null;
-        if (hazard) {
-          crash(s);
-          this.surge = 0;
-          events.crashed = true;
-          this.struck = hazard.kind;
-        }
+        if (this.shotDown(this.courseRun)) events.crashed = true;
       } else {
+        if (this.skirmish) {
+          const { lit } = this.skirmish;
+          this.skirmish.down = s.crash > 0;
+          this.skirmish.reach = this.currentProfile.radius;
+          this.skirmish.step(dt, from.x, from.y, from.z, s.x, s.y, s.z);
+          this.skirmish.reports(s, this.report);
+          if (this.skirmish.lit > lit) this.caught();
+          if (this.shotDown(this.skirmish)) events.crashed = true;
+        }
         if (!this.scoreRun) this.stepEnvelopes(dt);
         this.stepRelics();
         this.stepScore(dt, from, events.grazed || events.crashed);
@@ -660,13 +680,67 @@ export class FlightSession implements Pilot {
     }
   }
 
+  /** Whether something in the air of a run was hit in the step just made, and if so what a crash there does. */
+  private shotDown(run: CourseRun): boolean {
+    const s = this.state;
+    const from = this.previous;
+    const hazard = s.crash === 0 && s.grace <= 0 ? run.hit(from.x, from.y, from.z, s.x, s.y, s.z) : null;
+    if (!hazard) return false;
+    crash(s);
+    this.surge = 0;
+    this.struck = hazard.kind;
+    return true;
+  }
+
+  /** A searchlight has found the vehicle: on a score run the multiplier is lost. */
+  private caught(): void {
+    this.sound.play("bell", 0.7);
+    this.controls.rumble(0.2, 0.4, 0.2);
+    if (!this.scoreRun || this.scoreRun.result || !this.scoreRun.lose()) return;
+    this.scoreOut.losses++;
+    this.scoreOut.lit++;
+  }
+
+  private readonly report = (name: Report, loud: number): void => {
+    this.sound.play(name, loud);
+  };
+
+  /** Whether a fighter would have a clear way from one place to another: no rock and no ship too near it. */
+  private readonly clearBetween = (ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean => clearWay(this.sim.world.collision, ax, ay, az, bx, by, bz);
+
+  /** Whether nothing of the battle hits whoever is put back at a place in free flight or on a score run, and flies straight on. On a course it is the gates that are put back at. */
+  private readonly unopposed = (point: FlightStart, speed: number): boolean => !this.skirmish || this.courseRun !== null || this.skirmish.calm(point, speed, this.currentProfile.radius);
+
+  /** Whether there is a battle in this world. */
+  get fought(): boolean {
+    return this.skirmish !== null;
+  }
+
+  /** The fighter that has taken aim at the vehicle, as the page shows it, or null for none. The same object every time. */
+  attackReadout(): AttackReadout | null {
+    const run = this.courseRun ?? this.skirmish;
+    const i = run && !this.run && !this.parked ? run.attacker : -1;
+    const aim = run?.aims[i];
+    if (!run || !aim || this.state.crash > 0) return null;
+    const out = this.attackOut;
+    if (aim.at !== this.attackAt) {
+      this.attackAt = aim.at;
+      out.key++;
+    }
+    const side = Math.abs(wrapAngle(aim.from));
+    out.from = side < 0.6 ? "ahead" : side > 2.5 ? "behind" : wrapAngle(aim.from) > 0 ? "left" : "right";
+    const hazard = run.course.hazards![i];
+    out.firing = hazard.kind === "fighter" && run.clock >= aim.at + hazard.cycle.warning;
+    return out;
+  }
+
   frame(blend: number, frameSeconds: number): void {
     this.prepare();
     // On a course the envelopes are out of sight, and wait as they were.
     if (!this.courseRun && !this.scoreRun) this.envelopesView?.update((this.envelopesClock += frameSeconds));
     if (!this.courseRun) this.relicView?.update((this.relicsClock += frameSeconds), this.sim.camera.position);
     // What moves on a course is drawn where it was at the moment the vehicle is drawn at, between the last two steps.
-    this.courseView?.update(this.courseRun, (this.courseClock += frameSeconds), this.courseRun ? Math.max(0, this.courseRun.clock - (1 - blend) * STEP) : 0);
+    this.courseView?.update(this.courseRun, (this.courseClock += frameSeconds), Math.max(0, ((this.courseRun ?? this.skirmish)?.clock ?? 0) - (1 - blend) * STEP), this.skirmish);
     this.drawGhost(blend, frameSeconds);
     const s = this.state;
     const from = this.previous;
@@ -758,12 +832,13 @@ export class FlightSession implements Pilot {
     heard.rumble = this.courseRun && !crashed ? this.courseRun.rumble(s) : 0;
     this.sound.setScene(heard);
     this.hearRelics(frameSeconds, crashed);
-    const { creaks } = this.sim.world;
-    if (creaks && (this.creakIn -= frameSeconds) < 0) {
+    const { creaks, guns } = this.sim.world;
+    const every = creaks ?? guns;
+    if (every && (this.creakIn -= frameSeconds) < 0) {
       // Between half as often and half as often again, in no order that shows, from near and far.
       const turn = (++this.creaked * 0.618034) % 1;
-      this.creakIn = creaks * (0.5 + turn);
-      this.sound.play("creak", 0.12 + 0.2 * ((this.creaked * 0.754878) % 1));
+      this.creakIn = every * (0.5 + turn);
+      this.sound.play(creaks ? "creak" : "far guns", 0.12 + 0.2 * ((this.creaked * 0.754878) % 1));
     }
   }
 
@@ -935,7 +1010,7 @@ export class FlightSession implements Pilot {
     if (this.relicView) this.relicView.object.visible = false;
     // Flown, and timed for its medals, as shipped.
     this.currentProfile = courseProfile(this.profiles[vehicle]);
-    this.beginCourse(new CourseRun(course, vehicle, vehicles[vehicle].boostSpeed, this.bestStore(course, vehicle), vehicles[vehicle].radius));
+    this.beginCourse(new CourseRun(course, vehicle, vehicles[vehicle].boostSpeed, this.bestStore(course, vehicle), vehicles[vehicle].radius, this.clearBetween));
     return true;
   }
 
@@ -1000,6 +1075,9 @@ export class FlightSession implements Pilot {
     this.scoreRun = new CloseCall(run, vehicles[id], storeAt(scoreKey(run, id)));
     this.scoreOut.attempt++;
     this.scoreOut.losses = 0;
+    this.scoreOut.lit = 0;
+    // Every score run is fought the same.
+    this.skirmish?.restart();
     const { position, heading } = this.sim.world.spawn;
     this.putVehicle(this.gateSpot.set(position[0], position[1], position[2]), heading);
     this.listener.onEvent?.("score");
@@ -1116,6 +1194,7 @@ export class FlightSession implements Pilot {
     this.courseView?.update(null, this.courseClock);
     // The visitor's own tuning is back, and their own vehicle.
     this.ownAgain();
+    this.skirmish?.restart();
     this.listener.onEvent?.("course");
   }
 
@@ -1151,7 +1230,8 @@ export class FlightSession implements Pilot {
   private stepCourse(run: CourseRun, dt: number): void {
     const from = this.previous;
     const s = this.state;
-    const { misses, boosts } = run;
+    const { misses, boosts, lit } = run;
+    run.down = s.crash > 0;
     const event = run.step(dt, from.x, from.y, from.z, s.x, s.y, s.z);
     this.recorder.step(run, dt, from, s, s.crash > 0);
     if (event === "gate") {
@@ -1171,6 +1251,8 @@ export class FlightSession implements Pilot {
     if (run.misses > misses) this.sound.play("bell", 0.5);
     const cracks = run.cracks(s);
     if (cracks > 0) this.sound.play("creak", cracks);
+    run.reports(s, this.report);
+    if (run.lit > lit) this.caught();
   }
 
   /** The course being flown as the page shows it, or null in free flight. The same object every time. */
@@ -1190,6 +1272,7 @@ export class FlightSession implements Pilot {
     out.boosts = run.boosts;
     out.setbacks = run.setbacks;
     out.struck = this.struck;
+    out.lit = run.lit;
     out.finish = run.finish;
     const next = run.course.gates[run.taken];
     if (!next) out.distance = -1;
@@ -1432,6 +1515,8 @@ export class FlightSession implements Pilot {
       return;
     }
     this.endRun();
+    // The battle begins again with the flight, as on a course.
+    this.skirmish?.restart();
     resetFlight(this.state, this.start, this.currentProfile);
     this.applySpawnSpeed();
     this.path.reset(this.start.x, this.start.y, this.start.z, this.start.yaw);

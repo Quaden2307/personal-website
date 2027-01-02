@@ -1,5 +1,5 @@
 /**
- * Badges for things done on a visit to the gate and for the relics found in every level, as a Roblox experience awards them: each is won once and kept
+ * Badges for things done on a visit to the gate, for the relics found in every level and for the last course of the game, as a Roblox experience awards them: each is won once and kept
  * (here in the browser's storage, as Roblox keeps them on the player's account), and winning one puts up Roblox's
  * notification, "Badge Awarded", at the bottom right for five seconds (drawn by the page, components/sim/FlightHud.tsx).
  *
@@ -34,6 +34,8 @@ export const BADGES = [
   { id: "idols", name: "Fire Keeper", description: "Find all eight obsidian idols hidden on the volcano." },
   { id: "floats", name: "Beachcomber", description: "Find all eight glass floats hidden in the ocean." },
   { id: "flags", name: "High Pass", description: "Find all eight prayer flags hidden on the glacier." },
+  { id: "bells", name: "Eight Bells", description: "Find all eight ship’s bells hidden round Iron Sound." },
+  { id: "finale", name: "Last Light", description: "Finish The Flagship, the last course of the game." },
 ] as const;
 
 export type BadgeId = (typeof BADGES)[number]["id"];

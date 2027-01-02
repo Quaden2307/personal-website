@@ -10,7 +10,8 @@
  *
  * Only arithmetic: session.ts steps it with the flight, courseView.ts draws it, and the page shows its readout.
  */
-import type { CourseEruption, CourseGate, CourseHazard, CourseIcefall, CourseMotion, CourseSkim, CourseWaterspout, RingCourse, Vec3Like, Vec3Tuple } from "../core/types";
+import type { CourseEruption, CourseGate, CourseHazard, CourseIcefall, CourseMotion, CourseSkim, CourseSplash, CourseWaterspout, RingCourse, Vec3Like, Vec3Tuple } from "../core/types";
+import { BATTLE, firing, inBeam, isFired, meets, noAim, takeAim, type Aim, type Clear } from "./battle";
 import type { RunStore } from "./envelopeRun";
 import type { AirMotion } from "./model";
 
@@ -266,10 +267,13 @@ export function icefallAt(icefall: CourseIcefall, time: number, out: Icefall): I
   return out;
 }
 
+/** What goes up, or comes down, and stands for a while: an eruption, the water a shell throws up, an icefall. */
+type Column = CourseEruption | CourseSplash | CourseIcefall;
+
 /** What of an eruption or an icefall stands over its foot at `time` on the course's clock: from how high to how high (m). Nothing, if the second is not above the first. */
-function standsOver(hazard: CourseEruption | CourseIcefall, time: number): void {
+function standsOver(hazard: Column, time: number): void {
   const { tear } = COURSE.eruption;
-  if (hazard.kind === "eruption") {
+  if (hazard.kind !== "icefall") {
     band.low = 0;
     band.high = hazard.height * eruptionAt(hazard, time, erupting).high - tear;
     return;
@@ -280,7 +284,7 @@ function standsOver(hazard: CourseEruption | CourseIcefall, time: number): void 
 }
 
 /** How far a place is from the column of an eruption or an icefall at `time` on the course's clock, upright and flat at its ends, as it stands then (0 inside it); or if none stands, from the mouth or the lip it comes out of. */
-function offColumn(hazard: CourseEruption | CourseIcefall, time: number, x: number, y: number, z: number): number {
+function offColumn(hazard: Column, time: number, x: number, y: number, z: number): number {
   const [footX, footY, footZ] = hazard.position;
   standsOver(hazard, time);
   const high = footY + Math.max(0, band.high);
@@ -289,7 +293,7 @@ function offColumn(hazard: CourseEruption | CourseIcefall, time: number, x: numb
 }
 
 /** The same for a hit. What of an icefall is too short yet, or still, to be anything between its torn ends is no nearer than a good way off, the further the more it lacks, so that it can be searched. */
-function offSolid(hazard: CourseEruption | CourseIcefall, time: number, x: number, y: number, z: number): number {
+function offSolid(hazard: Column, time: number, x: number, y: number, z: number): number {
   const off = offColumn(hazard, time, x, y, z);
   return hazard.kind === "icefall" ? off + 20 * Math.max(0, band.low - band.high) : off;
 }
@@ -299,7 +303,7 @@ function offSolid(hazard: CourseEruption | CourseIcefall, time: number, x: numbe
  * comes nearer than `near` to the column of an eruption or an icefall. Only the part of the way counts on which the column stands, and at
  * each moment of that the column as high as it is then.
  */
-function strikes(hazard: CourseEruption | CourseIcefall, near: number, before: number, after: number, fromX: number, fromY: number, fromZ: number, toX: number, toY: number, toZ: number): boolean {
+function strikes(hazard: Column, near: number, before: number, after: number, fromX: number, fromY: number, fromZ: number, toX: number, toY: number, toZ: number): boolean {
   const { position, cycle } = hazard;
   const wayX = toX - fromX;
   const wayY = toY - fromY;
@@ -435,6 +439,12 @@ function skimAt(skims: readonly CourseSkim[] | undefined, topSpeed: number, x: n
   }
 }
 
+/** What is heard of a battle (sim/audio/sound.ts): shells bursting, a ship's guns and the horn before them, water thrown up, a fighter coming down and its guns. */
+export type Report = "flak" | "gun" | "klaxon" | "splash" | "dive" | "rounds";
+type Timed = Extract<CourseHazard, { readonly cycle: unknown }>;
+/** Whether something on a cycle was `early` seconds from its danger at a moment after `before` and no later than `after`. */
+const begins = ({ cycle }: Timed, early: number, before: number, after: number) => firing(cycle, before) + early < 0 !== firing(cycle, after) + early < 0 && firing(cycle, after) + early >= 0;
+
 /** Scratch, so that a step allocates nothing. */
 const spot = { x: 0, y: 0, z: 0 };
 const spotBefore = { x: 0, y: 0, z: 0 };
@@ -461,7 +471,16 @@ export class CourseRun {
    */
   clock = 0;
   /** What the clock was as the last step began. */
-  private clockBefore = 0;
+  protected clockBefore = 0;
+  /** What each fighter there is has aimed at, in the order of the hazards, and the clock as the vehicle was last put back. */
+  readonly aims: (Aim | null)[];
+  private putBack = -Infinity;
+  /** How many times the vehicle has been caught in a searchlight, and the clock as it last was. */
+  lit = 0;
+  /** Whether it lies crashed, as whoever steps the run says before each step: no light finds it then. */
+  down = false;
+  private litAt = -Infinity;
+  private readonly clear: Clear | null;
   /** Which of the course's boosts have been taken, and how many: each is there once a run. */
   readonly boosted: boolean[];
   boosts = 0;
@@ -470,7 +489,8 @@ export class CourseRun {
   /** Seconds since the last boost was taken. */
   private surging = Infinity;
   private readonly topSpeed: number;
-  private readonly reach: number;
+  /** The vehicle's radius (m), for what can be hit. */
+  reach: number;
   private readonly airOut: AirMotion = { surge: 0, x: 0, y: 0, z: 0 };
   /** The time at each gate taken (ms), and how far behind the best run's the last was (null at the first gate, and with no best). */
   splitsMs: number[] = [];
@@ -480,8 +500,8 @@ export class CourseRun {
   finish: CourseFinish | null = null;
   private readonly store: RunStore | null;
 
-  /** `topSpeed` is the vehicle's (m/s), which its medal times and its boosts go by, and `reach` its radius (m), for hazards. */
-  constructor(course: RingCourse, vehicle: string, topSpeed: number, store: RunStore | null = null, reach = 0) {
+  /** `topSpeed` is the vehicle's (m/s), which its medal times and its boosts go by, and `reach` its radius (m), for hazards. `clear` tells what rock a fighter would have to come through. */
+  constructor(course: RingCourse, vehicle: string, topSpeed: number, store: RunStore | null = null, reach = 0, clear: Clear | null = null) {
     this.course = course;
     this.vehicle = vehicle;
     this.medals = medalTimes(course, topSpeed);
@@ -489,6 +509,8 @@ export class CourseRun {
     this.topSpeed = topSpeed;
     this.reach = reach;
     this.boosted = (course.boosts ?? []).map(() => false);
+    this.aims = (course.hazards ?? []).map(({ kind }) => (kind === "fighter" ? noAim() : null));
+    this.clear = clear;
     this.best = loadBest(course, store);
   }
 
@@ -508,6 +530,8 @@ export class CourseRun {
     this.misses = 0;
     this.clock = 0;
     this.clockBefore = 0;
+    this.spare(-Infinity);
+    this.lit = 0;
     this.boosted.fill(false);
     this.boosts = 0;
     this.setbacks = 0;
@@ -567,8 +591,43 @@ export class CourseRun {
     if (from >= 0) {
       this.state = "running";
       this.time = began + (1 - from) * dt;
+      this.underFire(fromX, fromY, fromZ, toX, toY, toZ);
     }
     return event;
+  }
+
+  /** The vehicle was put back: nothing is aimed at it any more, and nothing catches it or takes aim for a while from this moment of the clock on. */
+  spare(from = this.clock): void {
+    this.putBack = from;
+    this.litAt = from;
+    for (const aim of this.aims) if (aim) aim.at = -1;
+  }
+
+  /** What the battle did in the step just made: a fighter took aim, or a searchlight caught the vehicle, which costs time. */
+  protected underFire(fromX: number, fromY: number, fromZ: number, toX: number, toY: number, toZ: number): void {
+    const { hazards } = this.course;
+    if (!hazards) return;
+    for (let i = 0; i < hazards.length; i++) {
+      const hazard = hazards[i];
+      const aim = this.aims[i];
+      if (hazard.kind === "fighter" && aim) {
+        spotBefore.x = fromX;
+        spotBefore.y = fromY;
+        spotBefore.z = fromZ;
+        spot.x = toX;
+        spot.y = toY;
+        spot.z = toZ;
+        takeAim(hazard, this.clockBefore, this.clock, spotBefore, spot, this.putBack, this.clear, aim);
+      } else if (hazard.kind === "searchlight" && !this.down && this.clock - this.litAt > BATTLE.light.again) {
+        spot.x = toX;
+        spot.y = toY;
+        spot.z = toZ;
+        if (!inBeam(hazard, this.clock, spot)) continue;
+        this.litAt = this.clock;
+        this.lit++;
+        this.time += BATTLE.light.cost;
+      }
+    }
   }
 
   /** Takes the boosts flown through since the clock started, `from` (0 to 1) along a step. */
@@ -601,19 +660,30 @@ export class CourseRun {
    * to the other, or null. The hazard moved meanwhile, so what counts is how near the two were at one moment.
    */
   hit(fromX: number, fromY: number, fromZ: number, toX: number, toY: number, toZ: number): CourseHazard | null {
+    return this.state === "finished" ? null : this.struckBetween(this.clockBefore, this.clock, this.reach, fromX, fromY, fromZ, toX, toY, toZ);
+  }
+
+  /** The hazard something `reach` wide touches that goes in a straight line from one point to the other between two moments of the clock, or null. */
+  protected struckBetween(before: number, after: number, reach: number, fromX: number, fromY: number, fromZ: number, toX: number, toY: number, toZ: number): CourseHazard | null {
     const hazards = this.course.hazards;
-    if (!hazards || this.state === "finished") return null;
-    for (const hazard of hazards) {
-      if (hazard.kind === "eruption" || hazard.kind === "icefall") {
-        if (strikes(hazard, this.reach, this.clockBefore, this.clock, fromX, fromY, fromZ, toX, toY, toZ)) return hazard;
+    if (!hazards) return null;
+    for (let i = 0; i < hazards.length; i++) {
+      const hazard = hazards[i];
+      if (hazard.kind === "searchlight") continue;
+      if (isFired(hazard)) {
+        if (meets(hazard, this.aims[i], reach, before, after, fromX, fromY, fromZ, toX, toY, toZ)) return hazard;
+        continue;
+      }
+      if (hazard.kind === "eruption" || hazard.kind === "splash" || hazard.kind === "icefall") {
+        if (strikes(hazard, reach, before, after, fromX, fromY, fromZ, toX, toY, toZ)) return hazard;
         continue;
       }
       if (hazard.kind === "waterspout") {
-        if (inSpout(hazard, this.reach, this.clockBefore, this.clock, fromX, fromY, fromZ, toX, toY, toZ)) return hazard;
+        if (inSpout(hazard, reach, before, after, fromX, fromY, fromZ, toX, toY, toZ)) return hazard;
         continue;
       }
-      const was = placeAt(hazard, this.clockBefore, spotBefore);
-      const now = placeAt(hazard, this.clock, spot);
+      const was = placeAt(hazard, before, spotBefore);
+      const now = placeAt(hazard, after, spot);
       // The vehicle from the hazard: where it was, and how that changed.
       const x = fromX - was.x;
       const y = fromY - was.y;
@@ -623,7 +693,7 @@ export class CourseRun {
       const wayZ = toZ - now.z - z;
       const length = wayX * wayX + wayY * wayY + wayZ * wayZ;
       const at = length > 0 ? Math.min(1, Math.max(0, -(x * wayX + y * wayY + z * wayZ) / length)) : 0;
-      if (Math.hypot(x + wayX * at, y + wayY * at, z + wayZ * at) < hazard.radius + this.reach) return hazard;
+      if (Math.hypot(x + wayX * at, y + wayY * at, z + wayZ * at) < hazard.radius + reach) return hazard;
     }
     return null;
   }
@@ -638,6 +708,43 @@ export class CourseRun {
         most = Math.max(most, 1 - offColumn(hazard, this.clock, at.x, at.y, at.z) / COURSE.heard);
       }
     return most * most;
+  }
+
+  /** What of a battle is heard at a place to have begun in the step just made, each with how loud it is there, 0 to 1. */
+  reports(at: Vec3Like, play: (name: Report, loud: number) => void): void {
+    const { hazards } = this.course;
+    if (!hazards || this.state !== "running") return;
+    for (let i = 0; i < hazards.length; i++) {
+      const hazard = hazards[i];
+      const aim = this.aims[i];
+      if (aim) {
+        if (aim.at > this.clockBefore && aim.at <= this.clock) play("dive", 1);
+        // By its own aim: the round of the clock goes on without it after that.
+        else if (aim.at >= 0 && hazard.kind === "fighter" && aim.at + hazard.cycle.warning > this.clockBefore && aim.at + hazard.cycle.warning <= this.clock) play("rounds", 1);
+        continue;
+      }
+      if (hazard.kind !== "flak" && hazard.kind !== "broadside" && hazard.kind !== "splash") continue;
+      const near = Math.max(0, 1 - Math.hypot(at.x - hazard.position[0], at.y - hazard.position[1], at.z - hazard.position[2]) / COURSE.heard);
+      if (near === 0) continue;
+      if (hazard.kind === "broadside" && begins(hazard, hazard.cycle.warning, this.clockBefore, this.clock)) play("klaxon", near);
+      if (begins(hazard, 0, this.clockBefore, this.clock)) play(hazard.kind === "broadside" ? "gun" : hazard.kind, near * near);
+    }
+  }
+
+  /** The fighter whose fire is still to come or is coming, by its place among the hazards, the soonest first; -1 for none. */
+  get attacker(): number {
+    let first = -1;
+    let soonest = Infinity;
+    for (let i = 0; i < this.aims.length; i++) {
+      const aim = this.aims[i];
+      const hazard = this.course.hazards![i];
+      if (!aim || aim.at < 0 || hazard.kind !== "fighter") continue;
+      const left = aim.at + hazard.cycle.warning + hazard.cycle.standing - this.clock;
+      if (left <= 0 || left >= soonest) continue;
+      first = i;
+      soonest = left;
+    }
+    return first;
   }
 
   /** How loud it rumbles at a place now, 0 to 1. A waterspout roars all the while, the louder the nearer. The ground by a vent: not at all by a vent at rest, more and more through its warning, all of it beside one that has just gone up, and less and less as that one dies down; ice cracking and falling the same. */
@@ -669,6 +776,7 @@ export class CourseRun {
     this.clock += dt;
     this.time += dt + COURSE.penalty;
     this.setbacks++;
+    this.spare();
     // What was left of a boost is lost, and the ring it came from stays taken.
     this.surging = Infinity;
     return this.course.gates[this.taken - 1];
@@ -694,5 +802,40 @@ export class CourseRun {
     } catch {
       // Storage that is full or shut keeps nothing: the best lasts for this visit only.
     }
+  }
+}
+
+/** How long a place to be put back at is to be safe with the controls let go, the steps it is looked at in (s), and the room there is to be besides the vehicle's own (m). */
+const CALM = { time: 3, step: 0.1, room: 2 } as const;
+
+/** What is fired at whoever flies free, or a score run (WorldModule.battle): hazards on a clock of their own, with no course to them. */
+export class Skirmish extends CourseRun {
+  constructor(hazards: readonly CourseHazard[], clear: Clear) {
+    super({ kind: "rings", id: "", name: "", description: "", difficulty: 3, start: { position: [0, 0, 0], heading: 0 }, gates: [], medals: NO_MEDALS, hazards }, "", 0, null, 0, clear);
+    this.state = "running";
+  }
+
+  override restart(): void {
+    super.restart();
+    this.state = "running";
+  }
+
+  /** Whether whoever goes straight on from a place from now is hit by nothing for a while. No fighter counts: none is aimed at who was just put back. */
+  calm({ x, y, z, yaw }: { readonly x: number; readonly y: number; readonly z: number; readonly yaw: number }, speed: number, reach: number): boolean {
+    for (const aim of this.aims) if (aim) aim.at = -1;
+    const dx = -Math.sin(yaw) * speed * CALM.step;
+    const dz = -Math.cos(yaw) * speed * CALM.step;
+    for (let i = 0; i * CALM.step < CALM.time; i++) {
+      const at = this.clock + i * CALM.step;
+      if (this.struckBetween(at, at + CALM.step, reach + CALM.room, x + dx * i, y, z + dz * i, x + dx * (i + 1), y, z + dz * (i + 1))) return false;
+    }
+    return true;
+  }
+
+  override step(dt: number, fromX: number, fromY: number, fromZ: number, toX: number, toY: number, toZ: number): null {
+    this.clockBefore = this.clock;
+    this.clock += dt;
+    this.underFire(fromX, fromY, fromZ, toX, toY, toZ);
+    return null;
   }
 }

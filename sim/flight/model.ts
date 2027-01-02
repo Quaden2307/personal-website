@@ -82,6 +82,8 @@ export interface FlightEnvironment {
   collision?: CollisionField;
   bounds: WorldBounds;
   start: FlightStart;
+  /** Whether nothing that comes and goes in the air will be in the way of whoever is put back at a place now and lets the controls go. */
+  calm?: (point: FlightStart, speed: number) => boolean;
 }
 
 /** What moves the vehicle besides its own flying (course.ts), without touching its controls, its attitude or its airspeed. */
@@ -429,7 +431,7 @@ function respawn(s: FlightState, p: VehicleProfile, env: FlightEnvironment): voi
   for (let i = s.history.length - 1; i >= 0; i--) {
     const candidate = s.history[i];
     if (crashedAt - candidate.time < 2.5) continue;
-    if (clearAhead(candidate, p, env)) {
+    if (clearAhead(candidate, p, env) && (env.calm?.(candidate, p.cruiseSpeed) ?? true)) {
       chosen = candidate;
       s.history.length = i;
       break;

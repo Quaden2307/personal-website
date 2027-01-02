@@ -26,7 +26,8 @@
  * In the air the plane's engine follows the throttle and the
  * speed, every vehicle has the wind, rising with the airspeed, and rock
  * scrapes or crashes. Over the glacier the ice creaks and cracks, far off now
- * and then and close by where some of it is about to fall.
+ * and then and close by where some of it is about to fall. Over the warzone guns are heard far off; near by shells burst, a
+ * ship's horn sounds and her guns go off, and a fighter howls down and fires.
  *
  * A browser lets a page make sound only once the visitor has clicked, tapped
  * or pressed a key on it, so nothing is made until `unlock()` is called from
@@ -39,12 +40,16 @@
  * look at what it makes (`renderSound`, behind `__sim.sound`).
  */
 
+import { createRng } from "../core/rng";
+
 /** Where a sound is played: a context, the node it goes into, when it starts (s, on the context's clock), and some white noise to draw on. */
 interface Voice {
   context: BaseAudioContext;
   out: AudioNode;
   at: number;
   noise: AudioBuffer;
+  /** 0 to 1, from the simulator's own seed: what makes each time a little different. */
+  random: () => number;
 }
 
 /**
@@ -53,13 +58,13 @@ interface Voice {
  * speed (m/s); for "paper", a paper plane coming down or striking something, "meow", and "bonk" and "thump", the
  * walker's head and body striking the floor as they fall apart, and "bell", a wind bell's clapper striking it, how
  * loud, 0 to 1; for "crunch" and "munch", a bite of a tanghulu and of a sweet potato, how much is left after it, 0 to
- * 1; for "creak", ice working under its own weight, how loud, 0 to 1; for "reel", the kite's line running off its reel or onto it, how long it runs, 0 to 1 (a second and a
+ * 1; for "creak", ice working under its own weight, and for all that is fired ("far guns" to "rounds"), how loud, 0 to 1; for "reel", the kite's line running off its reel or onto it, how long it runs, 0 to 1 (a second and a
  * half). The others take none.
  */
-export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper" | "light" | "bowl" | "meow" | "purr" | "oof" | "bonk" | "thump" | "find" | "reel" | "tug" | "shutter" | "bell" | "crunch" | "munch" | "paid" | "snatch" | "creak";
+export type SoundName = "step" | "jump" | "land" | "chime" | "rush" | "scrape" | "crash" | "toss" | "paper" | "light" | "bowl" | "meow" | "purr" | "oof" | "bonk" | "thump" | "find" | "reel" | "tug" | "shutter" | "bell" | "crunch" | "munch" | "paid" | "snatch" | "creak" | "far guns" | "flak" | "gun" | "klaxon" | "splash" | "dive" | "rounds";
 
 /** The one-off sounds, for a script to go through. */
-export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper", "light", "bowl", "meow", "purr", "oof", "bonk", "thump", "find", "reel", "tug", "shutter", "bell", "crunch", "munch", "paid", "snatch", "creak"];
+export const SOUND_NAMES: readonly SoundName[] = ["step", "jump", "land", "chime", "rush", "scrape", "crash", "toss", "paper", "light", "bowl", "meow", "purr", "oof", "bonk", "thump", "find", "reel", "tug", "shutter", "bell", "crunch", "munch", "paid", "snatch", "creak", "far guns", "flak", "gun", "klaxon", "splash", "dive", "rounds"];
 
 /** What the steady sounds should be doing, as the walk and the flight say each frame. */
 export interface SoundScene {
@@ -150,7 +155,7 @@ function noiseBurst(voice: Voice, to: AudioNode, seconds: number): AudioBufferSo
   const source = voice.context.createBufferSource();
   source.buffer = voice.noise;
   source.connect(to);
-  source.start(voice.at, Math.random() * Math.max(0, voice.noise.duration - seconds - 0.01), seconds + 0.01);
+  source.start(voice.at, voice.random() * Math.max(0, voice.noise.duration - seconds - 0.01), seconds + 0.01);
   return source;
 }
 
@@ -205,8 +210,8 @@ function noiseBand(voice: Voice, to: AudioNode, frequency: number, q: number, pe
  */
 function playStep(voice: Voice, pace: number): void {
   const strength = 0.6 + 0.4 * clamp(pace, 0, 1);
-  noiseBand(voice, voice.out, 230 + Math.random() * 60, 0.9, 1.9 * strength, 0.002, 0.07, 0.1);
-  noiseBand(voice, voice.out, 1000 + 500 * strength + Math.random() * 300, 0.8, 0.9 * strength, 0.002, 0.08, 0.12);
+  noiseBand(voice, voice.out, 230 + voice.random() * 60, 0.9, 1.9 * strength, 0.002, 0.07, 0.1);
+  noiseBand(voice, voice.out, 1000 + 500 * strength + voice.random() * 300, 0.8, 0.9 * strength, 0.002, 0.08, 0.12);
   noiseBand(voice, voice.out, 4200, 0.8, 0.2 * strength, 0.001, 0.025, 0.04);
 }
 
@@ -269,18 +274,18 @@ function playFind(voice: Voice): void {
 function playCreak(voice: Voice, strength: number): void {
   const loud = clamp(strength, 0, 1);
   if (loud <= 0.01) return;
-  const pitch = 150 * (0.85 + Math.random() * 0.4);
+  const pitch = 150 * (0.85 + voice.random() * 0.4);
   const groan = envelope(voice, voice.out, 0.5 * loud, 0.18, 1.5);
   for (const [band, q] of [[420, 6], [980, 8]]) {
     const body = filter(voice, groan, "bandpass", band, q);
     const bow = tone(voice, body, "sawtooth", pitch, pitch * 0.62, 1.1, 1.6);
     // It catches and slips.
-    for (let i = 1; i <= 5; i++) bow.detune.setValueAtTime((Math.random() - 0.5) * 260, voice.at + i * 0.19);
+    for (let i = 1; i <= 5; i++) bow.detune.setValueAtTime((voice.random() - 0.5) * 260, voice.at + i * 0.19);
   }
   for (let i = 0; i < 4; i++) {
-    const crack: Voice = { ...voice, at: voice.at + 0.25 + i * 0.17 + Math.random() * 0.14 };
-    const hard = loud * (0.5 + 0.5 * Math.random());
-    noiseBand(crack, voice.out, 3200 + Math.random() * 1600, 1.2, 0.5 * hard, 0.001, 0.05, 0.07);
+    const crack: Voice = { ...voice, at: voice.at + 0.25 + i * 0.17 + voice.random() * 0.14 };
+    const hard = loud * (0.5 + 0.5 * voice.random());
+    noiseBand(crack, voice.out, 3200 + voice.random() * 1600, 1.2, 0.5 * hard, 0.001, 0.05, 0.07);
     tone(crack, envelope(crack, voice.out, 0.16 * hard, 0.001, 0.22), "sine", 2400, 240, 0.12, 0.26);
   }
 }
@@ -304,7 +309,7 @@ function playScrape(voice: Voice, speed: number): void {
   const fast = clamp(speed / 60, 0.2, 1);
   // Grit: the noise through a band that jitters, as it would dragged over uneven stone.
   const band = noiseBand(voice, voice.out, 1400 + 1200 * fast, 1.2, 0.55 * fast, 0.01, 0.3, 0.35);
-  for (let i = 1; i <= 4; i++) band.frequency.setValueAtTime((1100 + 1600 * fast) * (0.75 + 0.5 * Math.random()), voice.at + i * 0.04);
+  for (let i = 1; i <= 4; i++) band.frequency.setValueAtTime((1100 + 1600 * fast) * (0.75 + 0.5 * voice.random()), voice.at + i * 0.04);
   noiseBand(voice, voice.out, 180, 1, 0.9 * fast, 0.003, 0.12, 0.15);
 }
 
@@ -330,7 +335,7 @@ function playToss(voice: Voice): void {
 /** A paper plane coming down on stone, or into something: a light, dry tap of folded paper, `strength` 0 to 1. */
 function playPaper(voice: Voice, strength: number): void {
   const loud = clamp(strength, 0, 1);
-  noiseBand(voice, voice.out, 2400 + Math.random() * 600, 1.3, 0.5 * loud, 0.001, 0.05, 0.07);
+  noiseBand(voice, voice.out, 2400 + voice.random() * 600, 1.3, 0.5 * loud, 0.001, 0.05, 0.07);
   noiseBand(voice, voice.out, 700, 1, 0.35 * loud, 0.002, 0.04, 0.06);
 }
 
@@ -340,8 +345,8 @@ function playLight(voice: Voice): void {
   breath.frequency.exponentialRampToValueAtTime(2600, voice.at + 0.12);
   breath.frequency.exponentialRampToValueAtTime(1300, voice.at + 0.5);
   for (let i = 0; i < 4; i++) {
-    const crackle: Voice = { ...voice, at: voice.at + 0.04 + i * 0.07 + Math.random() * 0.04 };
-    noiseBand(crackle, voice.out, 3500 + Math.random() * 1800, 2, 0.1 + Math.random() * 0.06, 0.001, 0.02, 0.03);
+    const crackle: Voice = { ...voice, at: voice.at + 0.04 + i * 0.07 + voice.random() * 0.04 };
+    noiseBand(crackle, voice.out, 3500 + voice.random() * 1800, 2, 0.1 + voice.random() * 0.06, 0.001, 0.02, 0.03);
   }
 }
 
@@ -386,7 +391,7 @@ const BELL = {
 function playBell(voice: Voice, strength: number): void {
   const loud = clamp(strength, 0, 1);
   if (loud <= 0.01) return;
-  const pitch = BELL.pitch * (1 + (Math.random() * 2 - 1) * BELL.spread);
+  const pitch = BELL.pitch * (1 + (voice.random() * 2 - 1) * BELL.spread);
   noiseBand(voice, voice.out, 6500, 1.4, 0.03 * loud, 0.0005, 0.012, 0.02);
   for (const [ratio, level, decay, beat] of BELL.partials) {
     const note = pitch * ratio;
@@ -406,8 +411,8 @@ const MEOW = { time: 0.6, level: 0.28, pitch: [560, 760, 470], low: [380, 950, 5
 function playMeow(voice: Voice, strength: number): void {
   const loud = clamp(strength, 0, 1);
   const { context, at } = voice;
-  const pitch = 0.9 + Math.random() * 0.2;
-  const time = MEOW.time * (0.85 + Math.random() * 0.3);
+  const pitch = 0.9 + voice.random() * 0.2;
+  const time = MEOW.time * (0.85 + voice.random() * 0.3);
   const mouth = context.createGain();
   mouth.gain.setValueAtTime(0, at);
   mouth.gain.linearRampToValueAtTime(MEOW.level * loud, at + 0.05);
@@ -495,7 +500,7 @@ const OOF = {
 
 function playOof(voice: Voice): void {
   const { context, at } = voice;
-  const pitch = 0.95 + Math.random() * 0.1;
+  const pitch = 0.95 + voice.random() * 0.1;
   const mouth = context.createGain();
   mouth.gain.setValueAtTime(0, at);
   mouth.gain.linearRampToValueAtTime(OOF.level, at + 0.012);
@@ -529,7 +534,7 @@ function playOof(voice: Voice): void {
 function playBonk(voice: Voice, strength: number): void {
   const loud = clamp(strength, 0, 1);
   if (loud <= 0.01) return;
-  const pitch = (430 + 120 * loud) * (0.96 + Math.random() * 0.08);
+  const pitch = (430 + 120 * loud) * (0.96 + voice.random() * 0.08);
   tone(voice, envelope(voice, voice.out, 0.32 * loud, 0.002, 0.09), "sine", pitch * 1.25, pitch, 0.02, 0.12);
   tone(voice, envelope(voice, voice.out, 0.1 * loud, 0.001, 0.045), "sine", pitch * 2.63, pitch * 2.5, 0.02, 0.06);
   noiseBand(voice, voice.out, 1900, 1.1, 0.45 * loud, 0.001, 0.025, 0.035);
@@ -601,13 +606,13 @@ function playShutter(voice: Voice): void {
  */
 function playCrunch(voice: Voice, left: number): void {
   for (let i = 0; i < 4; i++) {
-    const snap: Voice = { ...voice, at: voice.at + i * 0.014 + Math.random() * 0.01 };
-    noiseBand(snap, voice.out, 3000 + Math.random() * 2600, 1.8, 0.3 - i * 0.05, 0.0005, 0.018, 0.03);
+    const snap: Voice = { ...voice, at: voice.at + i * 0.014 + voice.random() * 0.01 };
+    noiseBand(snap, voice.out, 3000 + voice.random() * 2600, 1.8, 0.3 - i * 0.05, 0.0005, 0.018, 0.03);
   }
-  noiseBand(voice, voice.out, 850 + Math.random() * 150, 1, 0.5, 0.002, 0.07, 0.09);
+  noiseBand(voice, voice.out, 850 + voice.random() * 150, 1, 0.5, 0.002, 0.07, 0.09);
   for (const [after, loud] of [[0.2, 0.55], [0.36, 0.4]]) {
-    const chew: Voice = { ...voice, at: voice.at + after + Math.random() * 0.03 };
-    noiseBand(chew, voice.out, 2200 + Math.random() * 1500, 1.4, 0.16 * loud, 0.002, 0.035, 0.05);
+    const chew: Voice = { ...voice, at: voice.at + after + voice.random() * 0.03 };
+    noiseBand(chew, voice.out, 2200 + voice.random() * 1500, 1.4, 0.16 * loud, 0.002, 0.035, 0.05);
     noiseBand(chew, voice.out, 650, 1, 0.3 * loud, 0.004, 0.06, 0.08);
   }
   if (left <= 0) {
@@ -622,11 +627,11 @@ function playCrunch(voice: Voice, left: number): void {
  * down in its paper, with a rustle of the paper.
  */
 function playMunch(voice: Voice, left: number): void {
-  noiseBand(voice, voice.out, 520 + Math.random() * 120, 1.1, 0.55, 0.004, 0.09, 0.12);
+  noiseBand(voice, voice.out, 520 + voice.random() * 120, 1.1, 0.55, 0.004, 0.09, 0.12);
   noiseBand(voice, voice.out, 1700, 1.2, 0.08, 0.003, 0.05, 0.07);
   const puff: Voice = { ...voice, at: voice.at + 0.08 };
   noiseBand(puff, voice.out, 2600, 0.6, 0.05, 0.04, 0.22, 0.28);
-  const chew: Voice = { ...voice, at: voice.at + 0.3 + Math.random() * 0.03 };
+  const chew: Voice = { ...voice, at: voice.at + 0.3 + voice.random() * 0.03 };
   noiseBand(chew, voice.out, 600, 1, 0.22, 0.006, 0.07, 0.09);
   if (left <= 0) {
     const rustle: Voice = { ...voice, at: voice.at + 0.02 };
@@ -660,12 +665,91 @@ function playSnatch(voice: Voice): void {
   noiseBand(rip, voice.out, 2400, 1.6, 0.24, 0.002, 0.04, 0.06);
   // Two barks, a harsh buzz through the throat's resonance with a rasp of breath over it.
   [0.17, 0.3].forEach((after, i) => {
-    const bark: Voice = { ...voice, at: voice.at + after + Math.random() * 0.02 };
-    const pitch = (i === 0 ? 1650 : 1500) * (0.94 + Math.random() * 0.12);
+    const bark: Voice = { ...voice, at: voice.at + after + voice.random() * 0.02 };
+    const pitch = (i === 0 ? 1650 : 1500) * (0.94 + voice.random() * 0.12);
     const throat = filter(bark, envelope(bark, voice.out, 0.26, 0.006, 0.07), "bandpass", 2300, 1.4);
     tone(bark, throat, "sawtooth", pitch, pitch * 0.72, 0.06, 0.075);
     noiseBand(bark, voice.out, 3000, 1.5, 0.1, 0.004, 0.05, 0.07);
   });
+}
+
+/** Guns beyond the horizon: a dull double thud with no edge to it, and its roll over the water. */
+function playFarGuns(voice: Voice, loud: number): void {
+  const shots = 1 + Math.floor(voice.random() * 3);
+  for (let i = 0; i < shots; i++) {
+    const shot: Voice = { ...voice, at: voice.at + i * (0.28 + voice.random() * 0.25) };
+    const soft = loud * (0.7 + 0.3 * voice.random());
+    tone(shot, envelope(shot, voice.out, 0.55 * soft, 0.03, 0.7), "sine", 62, 36, 0.5, 0.9);
+    noiseBand(shot, voice.out, 150, 0.7, 1.5 * soft, 0.04, 0.9, 1.3);
+  }
+}
+
+/** A shell bursting: a hard flat crack, then a thump, shorter and drier than rock. */
+function playFlak(voice: Voice, loud: number): void {
+  noiseBand(voice, voice.out, 1900, 0.7, 0.9 * loud, 0.001, 0.05, 0.08);
+  noiseBand(voice, voice.out, 340, 0.7, 1.5 * loud, 0.002, 0.2, 0.3);
+  tone(voice, envelope(voice, voice.out, 0.6 * loud, 0.002, 0.28), "sine", 130, 44, 0.16, 0.34);
+}
+
+/** A ship's big guns together: a blow that is felt, a tearing roar, and a long roll after it. */
+function playGun(voice: Voice, loud: number): void {
+  for (const [after, hard] of [[0, 1], [0.05, 0.8], [0.11, 0.7]]) {
+    const shot: Voice = { ...voice, at: voice.at + after };
+    tone(shot, envelope(shot, voice.out, 0.62 * loud * hard, 0.003, 0.75), "sine", 96, 27, 0.45, 0.95);
+    noiseBand(shot, voice.out, 900, 0.5, 0.8 * loud * hard, 0.002, 0.14, 0.2);
+  }
+  const roar = filter(voice, envelope(voice, voice.out, 1.1 * loud, 0.01, 1.7), "lowpass", 1300, 0.5);
+  roar.frequency.exponentialRampToValueAtTime(130, voice.at + 1.5);
+  noiseBurst(voice, roar, 1.9);
+}
+
+/** The horn before a broadside: three harsh blasts, each rising into itself. */
+function playKlaxon(voice: Voice, loud: number): void {
+  for (let i = 0; i < 3; i++) {
+    const blast: Voice = { ...voice, at: voice.at + i * 0.42 };
+    const horn = filter(blast, envelope(blast, voice.out, 0.2 * loud, 0.03, 0.34), "bandpass", 760, 1.6);
+    tone(blast, horn, "sawtooth", 205, 262, 0.12, 0.38);
+    tone(blast, horn, "square", 309, 394, 0.12, 0.38);
+  }
+}
+
+/** Water thrown up by a shell and coming down again. */
+function playSplash(voice: Voice, loud: number): void {
+  tone(voice, envelope(voice, voice.out, 0.4 * loud, 0.004, 0.35), "sine", 84, 38, 0.25, 0.45);
+  const up = noiseBand(voice, voice.out, 700, 0.6, 0.9 * loud, 0.03, 0.5, 0.8);
+  up.frequency.exponentialRampToValueAtTime(2400, voice.at + 0.35);
+  noiseBand({ ...voice, at: voice.at + 0.9 }, voice.out, 3000, 0.5, 0.32 * loud, 0.35, 0.8, 1.3);
+}
+
+/** A fighter coming down: its engine rising to a howl over the two seconds of its dive, past, and away lower. */
+function playDive(voice: Voice, loud: number): void {
+  const { at } = voice;
+  const gain = voice.context.createGain();
+  gain.gain.setValueAtTime(0.0001, at);
+  gain.gain.exponentialRampToValueAtTime(0.34 * loud, at + 2.3);
+  gain.gain.setValueAtTime(0.34 * loud, at + 3.6);
+  gain.gain.exponentialRampToValueAtTime(0.0008, at + 6.6);
+  gain.connect(voice.out);
+  const body = filter(voice, gain, "lowpass", 900, 0.8);
+  body.frequency.exponentialRampToValueAtTime(3000, at + 2.5);
+  body.frequency.setValueAtTime(3000, at + 4.2);
+  body.frequency.exponentialRampToValueAtTime(420, at + 5.6);
+  for (const [part, wave] of [[1, "sawtooth"], [1.498, "sawtooth"], [2.01, "square"]] as const) {
+    const engine = tone(voice, body, wave, 92 * part, 92 * part, 0, 6.7);
+    engine.frequency.setValueAtTime(92 * part, at);
+    engine.frequency.exponentialRampToValueAtTime(212 * part, at + 3.4);
+    engine.frequency.setValueAtTime(212 * part, at + 4.2);
+    engine.frequency.exponentialRampToValueAtTime(118 * part, at + 5.1);
+  }
+}
+
+/** Its guns: a fast hard rattle. */
+function playRounds(voice: Voice, loud: number): void {
+  for (let i = 0; i < 15; i++) {
+    const shot: Voice = { ...voice, at: voice.at + i * 0.062 + voice.random() * 0.008 };
+    noiseBand(shot, voice.out, 1500 + 500 * voice.random(), 0.8, 0.62 * loud, 0.001, 0.028, 0.045);
+    tone(shot, envelope(shot, voice.out, 0.22 * loud, 0.001, 0.05), "square", 165, 70, 0.04, 0.06);
+  }
 }
 
 /** Plays a one-off sound. Returns whether it made one: a soft landing makes none. */
@@ -695,6 +779,13 @@ function play(name: SoundName, voice: Voice, value: number): boolean {
   else if (name === "paid") playPaid(voice);
   else if (name === "snatch") playSnatch(voice);
   else if (name === "creak") playCreak(voice, value);
+  else if (name === "far guns") playFarGuns(voice, value);
+  else if (name === "flak") playFlak(voice, value);
+  else if (name === "gun") playGun(voice, value);
+  else if (name === "klaxon") playKlaxon(voice, value);
+  else if (name === "splash") playSplash(voice, value);
+  else if (name === "dive") playDive(voice, value);
+  else if (name === "rounds") playRounds(voice, value);
   else playCrash(voice, value);
   return true;
 }
@@ -936,7 +1027,10 @@ export class Sound {
     if (this.context?.state === "suspended" && !this.muted && !this.hidden) this.context.resume().catch(() => {});
   };
 
-  constructor(muted: boolean) {
+  constructor(
+    muted: boolean,
+    private readonly random: () => number,
+  ) {
     this.muted = muted;
     this.hidden = document.visibilityState === "hidden";
     document.addEventListener("visibilitychange", this.onVisibility);
@@ -1072,7 +1166,7 @@ export class Sound {
   private voice(): Voice | null {
     const { context, master, noise } = this;
     if (!context || !master || !noise || this.muted || this.hidden || context.state !== "running") return null;
-    return { context, out: master, at: context.currentTime + 0.005, noise };
+    return { context, out: master, at: context.currentTime + 0.005, noise, random: this.random };
   }
 
   /** Starts or stops the context and brings the master volume to where it belongs. */
@@ -1128,7 +1222,7 @@ export async function renderSound(what: SoundName | SoundScene, seconds: number,
   out.gain.setValueAtTime(MASTER, 0);
   out.connect(context.destination);
   if (typeof what === "string") {
-    play(what, { context, out, at: 0.01, noise }, value);
+    play(what, { context, out, at: 0.01, noise, random: createRng(0, what) }, value);
   } else {
     const steady = new Steady(context, out, noise);
     const level = levels(what);

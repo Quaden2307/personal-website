@@ -141,7 +141,7 @@ export const COURSES: readonly Course[] = [
       { kind: "eruption", position: [-989, 117.5, 355], heading: -0.942, radius: 10, height: 160, cycle: { period: 8, phase: 0.1, warning: 1.5, standing: 2.8 } },
       { kind: "eruption", position: [-613, 299.8, 29], heading: -0.847, radius: 10, height: 160, cycle: { period: 8, phase: 0.1, warning: 1.5, standing: 2.8 } },
       { kind: "eruption", position: [-358, 493.3, -364], heading: -0.359, radius: 10, height: 160, cycle: { period: 8, phase: 0.1, warning: 1.5, standing: 2.8 } },
-      { kind: "eruption", position: [39, 306.4, 63], heading: 3.051, radius: 10, height: 160, cycle: { period: 8, phase: 0.1, warning: 1.5, standing: 2.8 } },
+      { kind: "eruption", position: [39, 305.6, 63], heading: 3.051, radius: 10, height: 160, cycle: { period: 8, phase: 0.1, warning: 1.5, standing: 2.8 } },
       { kind: "eruption", position: [-31, 201, 526], heading: 2.999, radius: 10, height: 160, cycle: { period: 9, phase: 0.02, warning: 1.5, standing: 2.8 } },
       { kind: "eruption", position: [-67, 178.1, 521], heading: 2.999, radius: 10, height: 160, cycle: { period: 9, phase: 0.52, warning: 1.5, standing: 2.8 } },
       { kind: "eruption", position: [96, 89.1, 953], heading: -2.937, radius: 10, height: 160, cycle: { period: 8, phase: 0.1, warning: 1.5, standing: 2.8 } },

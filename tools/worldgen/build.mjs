@@ -101,7 +101,8 @@ const gate = {
   crackPlants: 0,
   buriedPlants: 1.5,
   collisionStep: 2.6,
-  collisionGrid: { squash: 1, upward: 1 },
+  // The walk was laid out on its field, and where a paper plane comes down rests on that: kept as it was.
+  collisionGrid: { squash: 1, upward: 1, blanket: true },
 };
 const specs = [...SHAPES, ...chunks, gate].filter((spec) => !only || only.has(spec.id));
 const outDir = path.resolve(args.out);
@@ -192,33 +193,37 @@ async function bakeShapes() {
   }
   if (args.sites) await writeFile(path.join(outDir, "trees.bin"), new Uint8Array(sites.buffer));
 
-  // --- Collision: one block per shape, the whole file gzipped -----------------------------------
+  // --- Collision: a block for each grid and height map, the whole file gzipped -----------------------------------
   // A distance grid is stored as the difference of each byte from the one before it along x
   // (wrapping at 256): the values change slowly, so the differences are small numbers that
   // compress far better. See lib/collision.mjs.
   const collisionBlocks = [];
   let collisionLength = 0;
   shapes.forEach((shape, i) => {
-    const c = shape.collision;
-    let bytes;
-    if (c.kind === "grid") {
-      bytes = new Uint8Array(c.data.length);
-      const nx = c.dims[0];
-      for (let row = 0; row < c.data.length; row += nx) {
-        let previous = 0;
-        for (let x = 0; x < nx; x++) {
-          const value = c.data[row + x];
-          bytes[row + x] = (value - previous) & 255;
-          previous = value;
+    const { kind, grids = [shape.collision] } = shape.collision;
+    const [first, ...more] = grids.map((c) => {
+      let bytes;
+      if (kind === "grid") {
+        bytes = new Uint8Array(c.data.length);
+        const nx = c.dims[0];
+        for (let row = 0; row < c.data.length; row += nx) {
+          let previous = 0;
+          for (let x = 0; x < nx; x++) {
+            const value = c.data[row + x];
+            bytes[row + x] = (value - previous) & 255;
+            previous = value;
+          }
         }
+      } else {
+        bytes = new Uint8Array(c.data.buffer, c.data.byteOffset, c.data.byteLength);
       }
-    } else {
-      bytes = new Uint8Array(c.data.buffer, c.data.byteOffset, c.data.byteLength);
-    }
-    table[i].collision = { kind: c.kind, offset: collisionLength, origin: c.origin.map((v) => Math.round(v * 1000) / 1000), dims: c.dims, step: Math.round(c.step * 1e6) / 1e6 };
-    if (c.kind === "grid") Object.assign(table[i].collision, { stepY: Math.round(c.stepY * 1e6) / 1e6, squash: c.squash, boundary: c.boundary });
-    collisionBlocks.push(bytes);
-    collisionLength += Math.ceil(bytes.byteLength / 4) * 4;
+      const entry = { kind, offset: collisionLength, origin: c.origin.map((v) => Math.round(v * 1000) / 1000), dims: c.dims, step: Math.round(c.step * 1e6) / 1e6 };
+      if (kind === "grid") Object.assign(entry, { stepY: Math.round(c.stepY * 1e6) / 1e6, squash: c.squash, boundary: c.boundary });
+      collisionBlocks.push(bytes);
+      collisionLength += Math.ceil(bytes.byteLength / 4) * 4;
+      return entry;
+    });
+    table[i].collision = more.length ? { ...first, more } : first;
   });
   const collisionData = new Uint8Array(collisionLength);
   {

@@ -33,7 +33,7 @@ export const CLOSE_CALL: CloseCallRun = {
   features: [
     { id: "bridge", name: "The Bridge", points: 600, position: [745, 168, 1352], heading: -0.9, wide: 46, high: 61 },
     { id: "window", name: "The Window", points: 600, position: [1118, 190, 745], heading: -0.12, wide: 42, high: 46 },
-    { id: "slot", name: "The Slot", points: 1200, position: [1052, 316, 131], heading: 0.24, wide: 64, high: 147 },
+    { id: "slot", name: "The Slot", points: 1200, position: [1052, 316, 131], heading: 0.24, wide: 65, high: 147 },
     { id: "gate", name: "The Gate", points: 600, position: [722, 158, -362], heading: 1.2, wide: 46, high: 55 },
     { id: "river-arch", name: "The River Arch", points: 600, position: [-150, 66, -1196], heading: 0.95, wide: 72, high: 61 },
     { id: "west-arch", name: "The West Arch", points: 600, position: [-930, 171, 540], heading: 1, wide: 44, high: 51 },

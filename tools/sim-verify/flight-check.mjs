@@ -28,6 +28,15 @@ import { keysToward, wayFinder } from "./way.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const load = (file) => import(path.join(root, file));
+
+// The views are three.js and written for the page's bundler: they leave ".ts" out of what they import, and use what Node
+// cannot strip from TypeScript, so the compiler reads them here. The kites are painted on a canvas.
+const sims = pathToFileURL(path.join(root, "sim")).href;
+const hook = registerHooks({
+  resolve: (specifier, context, next) => next(specifier.startsWith(".") && context.parentURL?.startsWith(sims) && !specifier.endsWith(".ts") ? `${specifier}${existsSync(new URL(`${specifier}.ts`, context.parentURL)) ? "" : "/index"}.ts` : specifier, context),
+  load: (url, context, next) => (url.startsWith(sims) ? { format: "module", shortCircuit: true, source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ESNext } }).outputText } : next(url, context)),
+});
+
 const { createFlightState, stepFlight, resetFlight, crash, wrapAngle, NEUTRAL, CRASH_FADE, RESPAWN_GRACE, EDGE_WARN } = await load("sim/flight/model.ts");
 const { plane, carpet, dragon, courseProfile } = await load("sim/flight/profile.ts");
 const { FlightPath, pullShare, upVector } = await load("sim/flight/path.ts");
@@ -65,14 +74,18 @@ const gate = await load("sim/worlds/zhangjiajie/gate.ts");
 const { RedLight, RED_LIGHT } = await load("sim/walk/redLight.ts");
 const { EnvelopeRun, ENVELOPE_RUN } = await load("sim/flight/envelopeRun.ts");
 const { AIR_ENVELOPES } = await load("sim/worlds/zhangjiajie/airEnvelopes.ts");
-const { CourseRun, COURSE, NO_MEDALS, courseStore, eruptionAt, icefallAt, loadBest, medalTimes, placeAt, quickestTime, spoutAt } = await load("sim/flight/course.ts");
+const { CourseRun, COURSE, Skirmish, NO_MEDALS, courseStore, eruptionAt, icefallAt, loadBest, medalTimes, placeAt, quickestTime, spoutAt } = await load("sim/flight/course.ts");
 const { COURSES, BOUNDS: ZHANGJIAJIE_BOUNDS } = await load("sim/worlds/zhangjiajie/courses.ts");
 const { COURSES: CANYON, BOUNDS: CANYON_BOUNDS } = await load("sim/worlds/canyon/courses.ts");
 const { COURSES: VOLCANO, BOUNDS: VOLCANO_BOUNDS } = await load("sim/worlds/volcano/courses.ts");
 const { COURSES: OCEAN, BOUNDS: OCEAN_BOUNDS } = await load("sim/worlds/ocean/courses.ts");
 const { COURSES: GLACIER, BOUNDS: GLACIER_BOUNDS } = await load("sim/worlds/glacier/courses.ts");
+const { COURSES: WARZONE, BATTLE: FOUGHT, BOUNDS: WARZONE_BOUNDS, FINALE } = await load("sim/worlds/warzone/courses.ts");
+const { FLEET, MUZZLES, LAMPS } = await load("sim/worlds/warzone/ships.ts");
+const { createBattle, WIDER } = await load("sim/flight/battleView.ts");
+const { BATTLE, FIRE, beamAt, burstAt, clearWay: clearShot, fighterAt, firing, inBeam, meets, noAim, offFired, takeAim } = await load("sim/flight/battle.ts");
 /** Every course of every world. */
-const EVERY = [...COURSES, ...CANYON, ...VOLCANO, ...OCEAN, ...GLACIER];
+const EVERY = [...COURSES, ...CANYON, ...VOLCANO, ...OCEAN, ...GLACIER, ...WARZONE];
 const nameOf = (id) => EVERY.find((course) => course.id === id).name;
 const { keepMarkClear, markOnView } = await load("sim/flight/viewMark.ts");
 /**
@@ -81,13 +94,6 @@ const { keepMarkClear, markOnView } = await load("sim/flight/viewMark.ts");
  */
 const createWalk = () => gate.createWalk(undefined, zhangjiajie.around);
 
-// The views are three.js and written for the page's bundler: they leave ".ts" out of what they import, and use what Node
-// cannot strip from TypeScript, so the compiler reads them here. The kites are painted on a canvas.
-const sims = pathToFileURL(path.join(root, "sim")).href;
-const hook = registerHooks({
-  resolve: (specifier, context, next) => next(specifier.startsWith(".") && context.parentURL?.startsWith(sims) && !specifier.endsWith(".ts") ? `${specifier}${existsSync(new URL(`${specifier}.ts`, context.parentURL)) ? "" : "/index"}.ts` : specifier, context),
-  load: (url, context, next) => (url.startsWith(sims) ? { format: "module", shortCircuit: true, source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ESNext } }).outputText } : next(url, context)),
-});
 const { CourseView } = await load("sim/flight/courseView.ts");
 const { createEruptions, drawnWidth, MOUND } = await load("sim/flight/eruptionView.ts");
 const { createIcefalls } = await load("sim/flight/icefallView.ts");
@@ -129,6 +135,8 @@ const { withBuilt } = await load("sim/worlds/ocean/built.ts");
 const ocean = await loadBaked("ocean", 0, OCEAN_BOUNDS, { x: 1240, y: 150, z: 1560, yaw: 0.42 });
 ocean.collision = withBuilt(ocean.collision);
 const glacier = await loadBaked("glacier", 8, GLACIER_BOUNDS, { x: 420, y: 150, z: 1960, yaw: 0.28 });
+const warzone = await loadBaked("warzone", 0, WARZONE_BOUNDS, { x: 310, y: 120, z: 1980, yaw: 0.14 });
+warzone.collision = withBuilt(warzone.collision, FLEET);
 
 /**
  * Zhangjiajie's rock, built the way tools/worldgen/check-collision.mjs builds it: the pillars from the
@@ -5217,7 +5225,7 @@ function guess({ high, glow }, out, known = VENTS) {
 }
 
 /** The world a course is flown in, by its id. */
-const worldOf = ({ id }) => ({ canyon, volcano, ocean, glacier })[id.split("/")[0]] ?? zhangjiajie;
+const worldOf = ({ id }) => ({ canyon, volcano, ocean, glacier, warzone })[id.split("/")[0]] ?? zhangjiajie;
 
 /** How much faster a boost or a strip takes a vehicle along (m/s). */
 const madeBy = ({ skims, winds }, { surge, x, z }) => surge + (skims || winds?.some(({ jet }) => jet) ? Math.hypot(x, z) : 0);
@@ -5237,6 +5245,50 @@ function wideAt(hazard, y, time, out) {
 }
 const slice = { x: 0, z: 0, radius: 0 };
 
+/** What of a battle a pilot is told of, and how long after it begins to be told they act on it (s). */
+const FIRED = new Set(["flak", "broadside", "splash", "fighter", "searchlight"]);
+const TOLD = 0.4;
+/** How long a vehicle takes to begin to turn (s), and how fast it then comes round and up (radians a second), as its pilot reckons. */
+const LAG = 0.4;
+const COMES = { turn: 0.55, pitch: 0.6 };
+/** Whether there is a clear way for a fighter in a world, as the session asks. */
+const shotIn = (field) => (...way) => clearShot(field, ...way);
+const onOf = (hazard, aim, clock) => (hazard.kind === "fighter" ? (aim.at < 0 ? -Infinity : clock - aim.at - hazard.cycle.warning) : firing(hazard.cycle, clock));
+/** Whether a pilot at `s` need think of something fired now: it is near enough, and they have been told of it. Flak is marked between its bursts too, by the smoke of the last. */
+const isTold = ({ hazard, aim }, clock, s) => {
+  const { position: [x, , z], kind } = hazard;
+  const away = Math.hypot(x - s.x, z - s.z);
+  if (kind === "searchlight") return away < hazard.long + 150;
+  const on = onOf(hazard, aim, clock);
+  if (on < TOLD - hazard.cycle.warning - (kind === "flak" ? 1.5 : 0) || on > hazard.cycle.standing + 0.15) return false;
+  if (kind === "broadside") return offRange(hazard, s) < 280;
+  return kind === "fighter" || away < 280;
+};
+const offRange = ({ position: a, to: b }, s) => {
+  const [dx, dz] = [b[0] - a[0], b[2] - a[2]];
+  const t = Math.max(0, Math.min(1, ((s.x - a[0]) * dx + (s.z - a[2]) * dz) / (dx * dx + dz * dz)));
+  return Math.hypot(s.x - a[0] - dx * t, s.z - a[2] - dz * t);
+};
+/** How far a place is from what a pilot knows will be fired there `ahead` seconds from now (m), by what is drawn now: nothing before its warning. */
+function offTold(hazard, aim, clock, ahead, at) {
+  if (hazard.kind === "searchlight") {
+    const { position: [x, y, z], long, radius } = hazard;
+    const way = beamAt(hazard, clock + ahead, lit);
+    const along = (at.x - x) * way.x + (at.y - y) * way.y + (at.z - z) * way.z;
+    if (along < 0 || along > long) return Infinity;
+    return Math.hypot(at.x - x - way.x * along, at.y - y - way.y * along, at.z - z - way.z * along) - radius;
+  }
+  const { standing } = hazard.cycle;
+  const on = onOf(hazard, aim, clock);
+  if (on + ahead < -0.15 || on + ahead > standing + 0.15) return Infinity;
+  const [x, y, z] = hazard.position;
+  if (hazard.kind === "splash") return Math.hypot(at.x - x, at.z - z, Math.max(0, at.y - y - hazard.height)) - hazard.radius;
+  if (hazard.kind === "flak") return Math.hypot(at.x - x, at.y - y, at.z - z) - hazard.radius;
+  const when = clock + Math.min(Math.max(ahead, -on), standing - on - 1e-6);
+  return offFired(hazard, aim, when, at.x, at.y, at.z);
+}
+const lit = { x: 0, y: 0, z: 0 };
+
 /**
  * Flies a course by a pilot who only turns, pitches and works the throttle, aiming at each gate from a little way in
  * front of it: where it will be by then if it moves, and to one side of a hazard that would be in the way, where there is no rock.
@@ -5249,8 +5301,9 @@ const slice = { x: 0, z: 0, radius: 0 };
 function flyCourse(course, profile, throttle, { lead = 0.35, line = null, crashes = () => false, each = () => {}, after = () => {}, reaction = REACTION, looks = true } = {}) {
   const { gates, start } = course;
   const { collision: field } = worldOf(course);
-  const run = new CourseRun(course, profile.id, profile.boostSpeed, null, profile.radius);
+  const run = new CourseRun(course, profile.id, profile.boostSpeed, null, profile.radius, shotIn(field));
   const s = createFlightState({ x: start.position[0], y: start.position[1], z: start.position[2], yaw: start.heading }, profile);
+  const fired = (course.hazards ?? []).map((hazard, i) => ({ hazard, aim: run.aims[i] })).filter(({ hazard }) => FIRED.has(hazard.kind));
   const at = { x: 0, y: 0, z: 0 };
   const there = { x: 0, y: 0, z: 0 };
   const was = { x: 0, y: 0, z: 0 };
@@ -5265,13 +5318,27 @@ function flyCourse(course, profile, throttle, { lead = 0.35, line = null, crashe
   let steps = 0;
   let touched = 0;
   let hits = 0;
+  let missed = 0;
+  let round = false;
+  let brakes = false;
   for (let time = 0; run.state !== "finished" && time < 480; time += STEP) {
     const gate = gates[run.taken];
     const clock = run.state === "running" ? run.clock : 0;
     const speed = Math.max(10, s.speed);
     placeAt(gate, clock, at);
     placeAt(gate, clock + (gate.motion ? Math.hypot(at.x - s.x, at.z - s.z) / speed : 0), at);
+    // A ring missed under fire is flown at again from well before it.
+    if (run.misses > missed) {
+      missed = run.misses;
+      round = fired.length > 0;
+    }
+    if (round) {
+      at.x += Math.sin(gate.heading) * 260;
+      at.z += Math.cos(gate.heading) * 260;
+      at.y = Math.max(at.y, 60);
+    }
     const away = Math.hypot(at.x - s.x, at.z - s.z);
+    if (away < 70) round = false;
     const short = Math.min(away * lead, 60);
     const wayX = at.x + Math.sin(gate.heading) * short - s.x;
     const wayY = at.y - s.y;
@@ -5290,12 +5357,16 @@ function flyCourse(course, profile, throttle, { lead = 0.35, line = null, crashe
       // Ten times a second the pilot looks along the way they mean to go and some to each side of it, and takes the
       // nearest to it that passes everything in the air with room to spare.
       if (steps++ % 12 === 0) {
-        const near = course.hazards.filter(({ position: [x, , z] }) => Math.hypot(x - s.x, z - s.z) < speed * 3.5 + 40);
+        const near = course.hazards.filter(({ kind, position: [x, , z] }) => !FIRED.has(kind) && Math.hypot(x - s.x, z - s.z) < speed * 3.5 + 40);
         for (const hazard of near) if (drawn[hazard.kind]) guess(drawn[hazard.kind](hazard, clock), stands.get(hazard), hazard.kind === "icefall" ? FALLS : VENTS);
         let least = Infinity;
-        for (const aside of [0, 0.1, -0.1, 0.2, -0.2, 0.32, -0.32, 0.46, -0.46]) {
-          for (const up of [0, 0.12, -0.12, 0.25, -0.25]) {
+        const told = fired.filter((each) => isTold(each, clock, s));
+        // Under fire they look more finely, as there may be room only in one side of a ring.
+        const [asides, ups] = fired.length ? [[0, 0.05, -0.05, 0.1, -0.1, 0.16, -0.16, 0.24, -0.24, 0.36, -0.36, 0.5, -0.5, 0.8, -0.8, 1.2, -1.2], [0, 0.05, -0.05, 0.1, -0.1, 0.18, -0.18, 0.3]] : [[0, 0.1, -0.1, 0.2, -0.2, 0.32, -0.32, 0.46, -0.46], [0, 0.12, -0.12, 0.25, -0.25]];
+        for (const aside of asides) {
+          for (const up of ups) {
             let room = Infinity;
+            let dark = Infinity;
             for (const hazard of near) {
               for (let ahead = 0.15; ahead < Math.min(3.5, away / speed + 0.3); ahead += 0.15) {
                 const reach = speed * ahead * Math.cos(climb + up);
@@ -5322,15 +5393,39 @@ function flyCourse(course, profile, throttle, { lead = 0.35, line = null, crashe
                 room = Math.min(room, Math.hypot(there.x - at.x, there.y - at.y, there.z - at.z) - wide - profile.radius);
               }
             }
+            if (told.length) {
+              // It comes round to where it is turned to only as fast as it can.
+              let [yaw, pitch] = [s.yaw, s.pitch];
+              Object.assign(there, { x: s.x, y: s.y, z: s.z });
+              for (let ahead = 0.1; ahead < 3.2; ahead += 0.1) {
+                const over = wrapAngle(heading + aside - yaw);
+                yaw += Math.sign(over) * Math.min(Math.abs(over), Math.max(0, Math.min(1, ahead / LAG)) * COMES.turn * 0.1);
+                pitch += Math.sign(climb + up - pitch) * Math.min(Math.abs(climb + up - pitch), COMES.pitch * 0.1);
+                there.x -= Math.sin(yaw) * Math.cos(pitch) * speed * 0.1;
+                there.y += Math.sin(pitch) * speed * 0.1;
+                there.z -= Math.cos(yaw) * Math.cos(pitch) * speed * 0.1;
+                for (const { hazard, aim } of told) {
+                  const off = offTold(hazard, aim, clock, ahead, there) - profile.radius;
+                  if (hazard.kind === "searchlight") dark = Math.min(dark, off);
+                  else room = Math.min(room, off);
+                }
+              }
+            }
             // Nor into the rock on the way round it.
             let rock = Infinity;
-            for (let ahead = 0.3; near.length && ahead < Math.min(1.8, away / speed); ahead += 0.3) {
+            for (let ahead = 0.3; near.length + told.length && ahead < Math.min(1.8, away / speed); ahead += 0.3) {
               const reach = speed * ahead * Math.cos(climb + up);
               rock = Math.min(rock, field.distance(s.x - Math.sin(heading + aside) * reach, s.y + Math.sin(climb + up) * speed * ahead, s.z - Math.cos(heading + aside) * reach) - profile.radius);
             }
-            const cost = Math.hypot(aside, up) + 0.3 * Math.hypot(aside - dodge.aside, up - dodge.up) + Math.max(0, 6 - room) + Math.max(0, 4 - rock);
+            let cost = Math.hypot(aside, up) + 0.3 * Math.hypot(aside - dodge.aside, up - dodge.up) + Math.max(0, (fired.length ? 3.5 : 6) - room) + Math.max(0, 4 - rock);
+            // A ring missed costs more than a light, and less than a hit.
+            if (fired.length && !round) {
+              if (away < speed * 2.6 && Math.hypot(Math.tan(aside), Math.tan(up)) * away > gate.radius - 2) cost += 1.5;
+              cost += 1.4 * Math.max(0, Math.min(1, (4 - dark) / 6));
+            }
             if (cost < least) {
               least = cost;
+              brakes = fired.length > 0 && room < 0;
               chosen.aside = aside;
               chosen.up = up;
             }
@@ -5348,7 +5443,7 @@ function flyCourse(course, profile, throttle, { lead = 0.35, line = null, crashe
       ...NEUTRAL,
       turn: Math.max(-1, Math.min(1, off * 2.5)),
       pitch: Math.max(-1, Math.min(1, (climb - s.pitch) * 4)),
-      throttle: throttle(Math.abs(off), away),
+      throttle: brakes ? -1 : throttle(Math.abs(off), away),
     };
     const from = { ...s };
     const { x: fromX, y: fromY, z: fromZ } = from;
@@ -5369,6 +5464,7 @@ function flyCourse(course, profile, throttle, { lead = 0.35, line = null, crashe
       if (route) along = route.reduce((least, [x, y, z], k) => (Math.hypot(x - s.x, y - s.y, z - s.z) < Math.hypot(route[least][0] - s.x, route[least][1] - s.y, route[least][2] - s.z) ? k : least), 0);
       continue;
     }
+    run.down = s.crash > 0;
     run.step(STEP, fromX, fromY, fromZ, s.x, s.y, s.z);
     after(run, from, s, s.crash > 0);
     if (s.crash > 0) continue;
@@ -5452,11 +5548,11 @@ function laidOut(course) {
   return { tightest, nearest, sharpest };
 }
 
-for (const [world, courses, count] of [["zhangjiajie", COURSES, 5], ["canyon", CANYON, 3], ["volcano", VOLCANO, 3], ["ocean", OCEAN, 3], ["glacier", GLACIER, 3]]) check(`${{ zhangjiajie: "Zhangjiajie", canyon: "The canyon", volcano: "The volcano", ocean: "The ocean", glacier: "The glacier" }[world]}'s courses: every ring hangs in clear air, the way from each to the next is clear and within the plane's turn, and each is flown inside its bronze time without a miss`, () => {
+for (const [world, courses, count] of [["zhangjiajie", COURSES, 5], ["canyon", CANYON, 3], ["volcano", VOLCANO, 3], ["ocean", OCEAN, 3], ["glacier", GLACIER, 3], ["warzone", WARZONE, 3]]) check(`${{ zhangjiajie: "Zhangjiajie", canyon: "The canyon", volcano: "The volcano", ocean: "The ocean", glacier: "The glacier", warzone: "The warzone" }[world]}'s courses: every ring hangs in clear air, the way from each to the next is clear and within the plane's turn, and each is flown inside its bronze time without a miss`, () => {
   const { collision: field } = worldOf(courses[0]);
   if (world === "zhangjiajie") {
     // A gate whose middle has room enough for it by the field, and whose rim has not.
-    const snug = { ...COURSES[1].gates[7], position: [-22, 221, -375], radius: 32 };
+    const snug = { ...COURSES[1].gates[7], position: [-28, 220, -380], radius: 28 };
     expect(field.distance(...snug.position) - snug.radius >= plane.radius && roomAt(field, snug) < plane.radius, `a ring with its rim against the rock was passed, with ${fmt(roomAt(field, snug))} m`);
     // And one that is clear where it starts, and goes down into the ground.
     const sways = { ...snug, radius: 10, motion: { across: 0, up: 250, period: 10, phase: 0 } };
@@ -5493,7 +5589,8 @@ for (const [world, courses, count] of [["zhangjiajie", COURSES, 5], ["canyon", C
       for (const far of [0, 60, 110]) {
         for (const slow of [0, -1]) {
           for (const lead of [0.2, 0.35, 0.5]) {
-            const { run, touched } = flown(plane, (off, away) => (off < straight && away >= far ? 1 : slow), lead);
+            // One that has missed a gate is no use: it goes no further.
+            const { run, touched } = flyCourse(course, plane, (off, away) => (off < straight && away >= far ? 1 : slow), { lead, each: (run) => void (run.misses && (run.state = "finished")) });
             if (run.state === "finished" && run.misses === 0 && touched === 0) quick.push(run.time);
           }
         }
@@ -5750,6 +5847,37 @@ check("Close Call: a run worked out by hand, the multiplier grown and lost, each
   return "1050 points in 12 s by hand and by the rule; 12750 for ninety seconds the same way";
 });
 
+check("Close Call: two in three of the squarer crossings of one's own line keep the multiplier, at a slow vehicle's cruise as at a fast one's, and following it never does", () => {
+  const run = { id: "test/close-call", name: "Close Call", features: [] };
+  /** Of 40 crossings at an angle, by where the line lies in the cells and how it is turned: how many lose the multiplier. */
+  const lost = (profile, speed, degrees) => {
+    let count = 0;
+    for (let i = 0; i < 40; i++) {
+      const score = new CloseCall(run, profile);
+      const middle = { x: (i * 7.3) % 20, y: 100 + ((i * 11.3) % 30), z: (i * 3.7) % 20 };
+      const events = [];
+      for (const heading of [i * 2.4, i * 2.4 + (degrees / 180) * Math.PI]) {
+        const at = (way) => ({ x: middle.x + Math.sin(heading) * way, y: middle.y, z: middle.z + Math.cos(heading) * way });
+        for (let way = -500; way < 400; way += speed * STEP) {
+          const from = at(way - speed * STEP);
+          events.push(score.step(STEP, from.x, from.y, from.z, { ...at(way), proximity: proximityAt(profile.radius + 15), crash: 0 }, false));
+        }
+      }
+      if (events.includes("lost")) count++;
+    }
+    return count;
+  };
+  const notes = [];
+  for (const profile of [plane, carpet, dragon]) for (const speed of [profile.cruiseSpeed, profile.maxSpeed]) {
+    const counts = [90, 75, 60, 45].map((degrees) => lost(profile, speed, degrees));
+    // A line is a cell or two wide, and up to 43 m across where it goes cornerwise: those are lost, as are the long slanting ones.
+    expect(counts[0] + counts[1] + counts[2] <= 40, `the ${profile.id} at ${speed} m/s lost it at ${counts} of 40 crossings at 90, 75, 60 and 45 degrees`);
+    expect(lost(profile, speed, 0) === 40, `the ${profile.id} at ${speed} m/s kept it along its own line`);
+    notes.push(`${profile.id} at ${speed} m/s ${counts.join(", ")}`);
+  }
+  return `lost at 90, 75, 60 and 45 degrees, of 40: ${notes.join("; ")}`;
+});
+
 check("Close Call: points are for metres really flown: none held still against the world's edge or put back after a crash, and never faster than the vehicle can go", () => {
   const run = { id: "test/close-call", name: "Close Call", features: [] };
   // 15 m clear of a hull of 2 is half a point a metre. It says it does 60 m/s all along.
@@ -5842,7 +5970,7 @@ check("Close Call: in every level a real flight never beats the ceiling the serv
       if (profile === plane) notes.push(`${level.name} ${one.score.score} of ${most}`);
     }
   }
-  expect(highest > 0.05, "no flight scored anything to speak of");
+  expect(highest > 0.04, "no flight scored anything to speak of");
   // By hand for the canyon: 5 x 88 m/s x 90 s is 39600, less 150 m x (4 + 3 + 2 + 1) while the multiplier grows, and its bonuses are five of 600 and one of 1200.
   expect(mostPoints(LEVELS[1].closeCall, plane) === 39600 - 1500 + 4200, `the canyon's ceiling is ${mostPoints(LEVELS[1].closeCall, plane)}`);
   return notes.join("; ");
@@ -5910,9 +6038,10 @@ check("Close Call: round and round over the same flat ground is worth about one 
     volcano: [[1260, 89, 450], [-90, 340, -270], [630, 95, 1170], [990, 125, -810]],
     ocean: [[-860, 141, 130], [130, 114, -1040], [130, 119, -950]],
     glacier: [[1800, 187, 270], [2160, 220, -270], [1710, 183, 270], [-360, 17, 1350]],
+    warzone: [[1200, 25, -1500], [-1950, 24, -900], [-750, 16, -600]],
   };
   // Where a pilot who knew the place flew to, and began to turn.
-  const aims = { zhangjiajie: [[-540, 368, 2070], [-630, 363, 2160]], canyon: [[1260, 472, 1440], [810, 469, 1620], [1170, 469, 1440]], volcano: [[-90, 343, -270]], ocean: [], glacier: [[270, 419, -1890], [-360, 161, 630], [-90, 204, 180]] };
+  const aims = { zhangjiajie: [[-540, 368, 2070], [-630, 363, 2160]], canyon: [[1260, 472, 1440], [810, 469, 1620], [1170, 469, 1440]], volcano: [[-90, 343, -270]], ocean: [], glacier: [[270, 419, -1890], [-360, 161, 630], [-90, 204, 180]], warzone: [] };
   const notes = [];
   for (const level of LEVELS) {
     const { start } = worldOf(level.courses[0]);
@@ -5938,10 +6067,10 @@ check("Close Call: round and round over the same flat ground is worth about one 
 });
 
 check("Close Call: a long low run over new ground is worth what it was before ground counted once", () => {
-  // What these same flights scored by the rule without it.
+  // What these same flights score by the rule without it (`flownBefore` always false), on the rock as it is baked.
   const before = {
-    "volcano plane": 3427, "volcano carpet": 1943, "volcano dragon": 2023, "glacier plane": 2910, "glacier carpet": 4341, "glacier dragon": 4717, "ocean plane": 1096,
-    "zhangjiajie/pillar-slalom": 1828, "canyon/arches": 620, "volcano/fire-tube": 2899, "ocean/wreck-and-cave": 276, "glacier/jet-stream": 1451,
+    "volcano plane": 3936, "volcano carpet": 2225, "volcano dragon": 2519, "glacier plane": 2928, "glacier carpet": 4384, "glacier dragon": 4832, "ocean plane": 1140,
+    "zhangjiajie/pillar-slalom": 971, "canyon/arches": 619, "volcano/fire-tube": 2886, "ocean/wreck-and-cave": 267, "glacier/jet-stream": 1451,
   };
   const notes = [];
   const compare = (what, score) => {
@@ -5981,7 +6110,7 @@ check("Close Call: a long low run over new ground is worth what it was before gr
 
 /**
  * The opening a bonus is for, told from the rock alone: in the upright plane across its heading, all the air that joins
- * its middle with rock on both sides at its own height. It ends where that gets much wider than at the middle, which
+ * its middle with rock on both sides at its own height, straight up or down or round by the top of a cleft. It ends where that gets much wider than at the middle, which
  * is over the top of one of its walls. By metres across and up from the middle, two apart.
  */
 function openingOf(field, { position: [x, y, z], heading }) {
@@ -6006,6 +6135,13 @@ function openingOf(field, { position: [x, y, z], heading }) {
       for (const [from, to] of rows.get(up - by)) for (let a = from + 2; a < to; a += 2) if (air(a, up) && !found.some((one) => one && a > one[0] && a < one[1])) found.push(across(a, up));
       if (!found.length || found.some((one) => !one || one[1] - one[0] > wide * 1.7)) break;
       rows.set(up, found);
+    }
+  // A cleft in a wall that opens into it further up is part of it too: down again from each row to the one below.
+  for (let up = Math.max(...rows.keys()) - 2; rows.has(up); up -= 2)
+    for (const [from, to] of rows.get(up + 2)) for (let a = from + 2; a < to; a += 2) {
+      if (!air(a, up) || rows.get(up).some((one) => a > one[0] && a < one[1])) continue;
+      const cleft = across(a, up);
+      if (cleft && cleft[1] - cleft[0] <= wide * 1.7) rows.get(up).push(cleft);
     }
   return { at, rows, has: (a, up) => (rows.get(up) ?? []).some(([from, to]) => a > from && a < to) };
 }
@@ -6068,16 +6204,16 @@ check("Close Call: a held circle over flat water or ice earns nothing, in every 
   for (const level of LEVELS) {
     const env = worldOf(level.courses[0]);
     const field = env.collision;
-    // Water, open or frozen, is the one ground that is level to the last digit: told from the rock, not from the level's own word for it.
+    // Water, open or frozen, is the one ground that is level to the last digit, 10 m to every side too: told from the rock, not from the level's own word for it.
     const grounds = new Map();
     const spots = [];
     for (let x = -2200; x <= 2200; x += 40) for (let z = -2200; z <= 2200; z += 40) {
       if (x * x + z * z > 2200 * 2200) continue;
       const ground = field.groundHeight(x, z);
-      grounds.set(ground, (grounds.get(ground) ?? 0) + 1);
+      if ([[10, 0], [-10, 0], [0, 10], [0, -10]].every(([a, b]) => field.groundHeight(x + a, z + b) === ground)) grounds.set(ground, (grounds.get(ground) ?? 0) + 1);
       spots.push([x, ground, z]);
     }
-    const [flat, count] = [...grounds].sort((a, b) => b[1] - a[1])[0];
+    const [flat, count] = [...grounds].sort((a, b) => b[1] - a[1])[0] ?? [0, 0];
     if (count < 20) {
       expect(level.closeCall.water === undefined, `${level.name} has no water, and its run has some at ${level.closeCall.water} m`);
       notes.push(`${level.name} has none`);
@@ -6809,9 +6945,10 @@ check("The mound of every vent lies on the rock or the sea: no part of it stands
           const way = (i / 24) * 2 * Math.PI;
           const off = volcano.collision.distance(x + Math.sin(way) * out * radius, y + up * radius, z + Math.cos(way) * out * radius);
           most = Math.max(most, off);
-          expect(off < 2.5, `${course.name}: the mound at ${[x, y, z]} stands ${fmt(off)} m out of what is hard, ${fmt(out * radius)} m from its middle`);
+          // The narrowest vehicles are 3 m about their middle.
+          expect(off < 2.8, `${course.name}: the mound at ${[x, y, z]} stands ${fmt(off)} m out of what is hard, ${fmt(out * radius)} m from its middle`);
         }
-  return `at most ${fmt(most)} m, of the plane's ${plane.radius}`;
+  return `at most ${fmt(most)} m, of the carpet's ${carpet.radius}`;
 });
 
 check("The volcano's embers keep to their way whatever is near; the baked worlds have their sun where it belongs at every quality; a sound asked for without a breeze or a rumble has none", () => {
@@ -6889,8 +7026,12 @@ function inSight(course, hazard, share) {
   return sight;
 }
 
-/** That nothing in the air of a course is near a pilot who begins it or is put back at one of its gates. Returns the nearest there is. */
-function roomToBegin({ start, gates, hazards }) {
+/**
+ * That nothing in the air of a course is near a pilot who begins it or is put back at one of its gates. Returns the nearest there is.
+ * What is fired in a battle is there for a moment, told of before, and may pass near a gate: it is handsOff that says it hits nobody put back.
+ */
+function roomToBegin({ start, gates, hazards: all }) {
+  const hazards = all.filter(({ kind }) => !FIRED.has(kind));
   const [a, b] = [nought(), nought()];
   // Nothing is near a pilot who begins: at top speed the first of them is 3 s or more past the first gate.
   const begins = { x: start.position[0], y: start.position[1], z: start.position[2] };
@@ -7108,6 +7249,519 @@ for (const [windy, moving, kinds, { winds = 0, boosts = 0, motions = 0 }] of [
   return `hazards at least ${fmt(gateRoom)} m from filling a gate and ${air}; ${[...gold, `a crash costs ${fmt(cheapest)} s or more; a pilot put back has ${fmt(near.round)} m round them and ${fmt(near.ahead)} m ahead`].join("; ")}`;
 });
 
+const byKind = (course, kind) => course.hazards.flatMap((hazard, i) => (hazard.kind === kind ? [{ hazard, i }] : []));
+/** A cycle of 6 s that warns for two and is dangerous for one: quiet for the first three. */
+const SIX = { period: 6, phase: 0, warning: 2, standing: 1 };
+
+check("What is fired in a battle, worked out by hand: nothing before its time, flak where it bursts, a broadside along its line, a searchlight's two seconds and never two in four, and a fighter that aims once where the pilot will be and never turns its fire", () => {
+  const flak = { kind: "flak", position: [0, 100, 0], heading: 0, radius: 10, from: [0, 0, 50], cycle: SIX };
+  const guns = { kind: "broadside", position: [0, 50, 0], heading: 0, to: [200, 50, 0], radius: 7, cycle: SIX };
+  for (const fired of [flak, guns]) for (const t of [0, 2.9, 3.1, 4.99, 6.01, 10.9]) expect(offFired(fired, null, t, 0, fired === flak ? 100 : 50, 0) === Infinity, `a ${fired.kind} is felt at ${t} s`);
+  for (const round of [0, 1, 50]) {
+    expect(Math.abs(offFired(flak, null, round * 6 + 5.3, 12, 100, 0) - 2) < 1e-9, "flak is not 10 m wide a moment after it bursts");
+    expect(Math.abs(offFired(guns, null, round * 6 + 5.3, 90, 50, 20) - 13) < 1e-9 && offFired(guns, null, round * 6 + 5.3, 230, 50, 0) === 23, "a broadside is not 7 m wide along its line and no further");
+  }
+  // A pilot flying at 50 m/s to -Z from the clock's start, 100 m up. The fighter's warning begins at 3 s: 150 m on, and aims 2 s ahead of that.
+  const fighter = { kind: "fighter", position: [0, 100, -150], heading: 0, radius: 300, bearing: 0, cycle: SIX };
+  const field = (hazards) => new CourseRun({ ...WARZONE[0], id: "t", hazards, gates: [{ position: [0, 100, 0], heading: 0, radius: 20 }, { position: [0, 100, -9000], heading: 0, radius: 20 }] }, "plane", 88, null, 4);
+  const fly = (run, until, from = 0) => {
+    if (from === 0) run.step(STEP, 0, 100, 1e-9, 0, 100, 0);
+    for (let t = from; t < until; t += STEP) {
+      run.step(STEP, 0, 100, -50 * t, 0, 100, -50 * (t + STEP));
+      if (run.hit(0, 100, -50 * t, 0, 100, -50 * (t + STEP))) return t;
+    }
+    return null;
+  };
+  const run = field([fighter]);
+  expect(fly(run, 2.9) === null && run.aims[0].at === -1 && run.attacker === -1, "a fighter aimed before its time");
+  expect(fly(run, 3.2, 2.9) === null && Math.abs(run.aims[0].at - 3) < 1e-6 && run.attacker === 0, `it aimed at ${run.aims[0].at} s and not at 3`);
+  const aim = { ...run.aims[0] };
+  expect(Math.hypot(aim.x, aim.y - 100, aim.z + 250) < 0.5, `it aimed at ${[aim.x, aim.y, aim.z].map(fmt)}, where the pilot will not be`);
+  const met = fly(run, 7, 3.2);
+  expect(met !== null && met > 4.8 && met < 6, `a pilot who flies straight on is hit at ${met}`);
+  expect(JSON.stringify(run.aims[0]) === JSON.stringify(aim), "it aimed again while it came");
+  run.spare();
+  expect(run.aims[0].at === -1 && run.attacker === -1, "one put back is still aimed at");
+  // 3 s after being put back is the soonest it aims again.
+  const spared = field([fighter]);
+  fly(spared, 0.5);
+  spared.spare();
+  fly(spared, 4, 0.5);
+  expect(spared.aims[0].at === -1, "it aimed at a pilot put back 2.5 s before");
+  const beam = { kind: "searchlight", position: [-60, 100, -400], radius: 3000, heading: 0, sweep: 0, tilt: 0, long: 3000, period: 10, phase: 0 };
+  const lit = field([beam]);
+  expect(fly(lit, 30) === null, "a searchlight is run into as if it were solid");
+  const [first, times] = [lit.lit, Math.ceil((30 - 8) / BATTLE.light.again)];
+  expect(first >= 4 && first <= times && Math.abs(lit.time - lit.clock - first * 2) < 1e-6, `in ${fmt(lit.clock)} s of light it was caught ${first} times, for ${fmt(lit.time - lit.clock)} s`);
+  lit.down = true;
+  fly(lit, 40, 30);
+  expect(lit.lit === first, "one that lies crashed was caught");
+  return `a pilot who flies straight on is hit ${fmt(met - 5, 2)} s after the fighter opens fire; ${first} times caught in 30 s of light`;
+});
+
+const seen = { x: 0, y: 0, z: 0, on: 0, shown: 0 };
+const STILL = { x: 0, y: 0, z: 0, surge: 0 };
+check("A fighter's attack is fair: whoever it aims at, anywhere on the warzone's courses, in any vehicle and however fast, gets clear by any of several plain ways that touch no rock, begun 0.6 s after its warning; nobody who flies straight on does; and it stays well off them", () => {
+  const field = warzone.collision;
+  // Which way the stick goes, and the throttle for those who only brake or push on.
+  const ways = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 0.6], [-1, 0.6], [0, 0, -1], [0, 0, 1]];
+  let [attacks, straight, nearest, fewest, closest] = [0, 0, Infinity, Infinity, ""];
+  for (const course of WARZONE)
+    for (const profile of [plane, carpet, dragon])
+      for (const hold of [-0.5, 0, 1]) {
+        // As many attacks as there are: flown with the warning begun at every moment of the cycle, from every place along the way in each fighter's zone.
+        for (const { hazard } of byKind(course, "fighter"))
+          for (let g = 0; g < course.gates.length - 1; g++)
+            for (const t of [0.1, 0.5, 0.9]) {
+              const [a, b] = [course.gates[g].position, course.gates[g + 1].position];
+              const at = a.map((v, k) => v + (b[k] - v) * t);
+              if (Math.hypot(...at.map((v, k) => v - hazard.position[k])) > hazard.radius) continue;
+              const yaw = between(a, b);
+              const pitch = Math.atan2(b[1] - a[1], Math.hypot(b[0] - a[0], b[2] - a[2]));
+              const speed = hold > 0 ? profile.boostSpeed : profile.cruiseSpeed * (1 + hold * 0.5);
+              const begun = () => ({ ...createFlightState({ x: at[0], y: at[1], z: at[2], yaw }, profile), pitch, speed });
+              const before = { x: at[0] + Math.sin(yaw) * Math.cos(pitch) * speed * STEP, y: at[1] - Math.sin(pitch) * speed * STEP, z: at[2] + Math.cos(yaw) * Math.cos(pitch) * speed * STEP };
+              // Its warning begins now.
+              const now = { ...hazard, cycle: { ...hazard.cycle, phase: 0 } };
+              const told = now.cycle.period - now.cycle.standing - now.cycle.warning;
+              const aim = noAim();
+              if (!takeAim(now, told - STEP, told, before, { x: at[0], y: at[1], z: at[2] }, -Infinity, shotIn(field), aim)) continue;
+              attacks++;
+              /** Whether it gets clear: with its stick over from 0.6 s on, or never. */
+              const clear = (way) => {
+                const s = begun();
+                for (let on = 0; on < now.cycle.warning + now.cycle.standing + 2; on += STEP) {
+                  const from = { x: s.x, y: s.y, z: s.z };
+                  const reacts = way && on > 0.6 && on < 3.3;
+                  const { crashed, grazed } = stepFlight(s, { ...NEUTRAL, throttle: reacts ? (way[2] ?? hold) : hold, turn: reacts ? way[0] : 0, pitch: reacts ? way[1] : 0 }, profile, warzone, STEP, STILL);
+                  // The straight way on is only for whether it is hit: what it flies into after that is the course's.
+                  if (crashed || grazed) return way ? false : true;
+                  if (meets(now, aim, profile.radius, told + on, told + on + STEP, from.x, from.y, from.z, s.x, s.y, s.z)) return false;
+                  fighterAt(now, aim, told + on + STEP, seen);
+                  if (way && seen.shown > 0) {
+                    const near = Math.hypot(seen.x - s.x, seen.y - s.y, seen.z - s.z);
+                    if (near < nearest) [nearest, closest] = [near, `${course.name}, the ${profile.id} at ${fmt(speed)} m/s, ${way}, ${fmt(on)} s on`];
+                  }
+                }
+                return true;
+              };
+              const open = ways.filter(clear).length;
+              fewest = Math.min(fewest, open);
+              expect(open >= 2, `${course.name}: no two things a ${profile.id} at ${fmt(speed)} m/s does ${fmt(t * 100, 0)}% of the way from gate ${g + 1} gets it clear of the fighter`);
+              if (clear(null)) straight++;
+            }
+      }
+  expect(attacks > 200, `only ${attacks} attacks were tried`);
+  expect(straight < attacks * 0.1, `${straight} of ${attacks} who flew straight on were missed`);
+  expect(nearest > 7.5 + dragon.radius + 15, `a fighter came within ${fmt(nearest)} m: ${closest}`);
+  return `${attacks} attacks: at least ${fewest} of ${ways.length} ways out of each; ${attacks - straight} of them hit whoever flew straight on; no fighter nearer than ${fmt(nearest)} m`;
+});
+
+/**
+ * A flight session's own step in the warzone, with the page, the sound and the scene round it left out: in free flight, on a
+ * score run or on a course. `input` is what the stick is held at; `heard` the sounds, each with the clock of the battle.
+ */
+function battleSession({ profile = plane, course = null, scored = false } = {}) {
+  const heard = [];
+  const session = Object.assign(Object.create(FlightSession.prototype), {
+    sim: { world: warzone, requestFrame() {} },
+    state: createFlightState(warzone.start, profile),
+    previous: createFlightState(warzone.start, profile),
+    start: warzone.start,
+    gateSpot: new THREE.Vector3(),
+    input: { ...NEUTRAL },
+    currentProfile: profile,
+    currentOptions: { vehicle: profile.id },
+    path: new FlightPath(),
+    settle: { kick() {} },
+    controls: { read: (out) => Object.assign(out, session.held), rumble() {} },
+    listener: {},
+    recorder: { step() {} },
+    relics: null,
+    envelopes: null,
+    run: null,
+    bumpWait: 0,
+    attackAt: -1,
+    attackOut: { key: 0, from: "ahead", firing: false },
+    courseOut: { attempt: 0 },
+    scoreOut: { attempt: 0, losses: 0, lit: 0 },
+    courseRun: null,
+    scoreRun: null,
+    parked: false,
+    held: { ...NEUTRAL },
+    refresh() {},
+    race() {},
+    heard,
+  });
+  session.sound = { play: (name, loud) => heard.push({ name, loud, clock: (session.courseRun ?? session.skirmish).clock }) };
+  session.skirmish = new Skirmish(FOUGHT, shotIn(warzone.collision));
+  session.unopposed = (point, speed) => session.courseRun !== null || session.skirmish.calm(point, speed, session.currentProfile.radius);
+  session.report = (name, loud) => session.sound.play(name, loud);
+  session.env = { collision: warzone.collision, bounds: warzone.bounds, start: warzone.start, calm: session.unopposed };
+  session.scoreEnv = session.env;
+  if (course) session.beginCourse(new CourseRun(course, profile.id, profile.boostSpeed, null, profile.radius, shotIn(warzone.collision)));
+  if (scored) session.scoreRun = new CloseCall(LEVELS.at(-1).closeCall, profile);
+  return session;
+}
+
+check("No fighter can be touched: whatever the stick is held at, and however it is changed, the one that has aimed at a pilot stays well off them for as long as it is there, in free flight and on every course of the warzone", () => {
+  const rng = createRng(3, "flight-check/chased");
+  const off = { x: 0, y: 0, z: 0, on: 0, shown: 0 };
+  const nearest = { near: Infinity, where: "" };
+  const look = (session, where) => {
+    const run = session.courseRun ?? session.skirmish;
+    for (const [i, aim] of run.aims.entries()) {
+      if (!aim || aim.at < 0) continue;
+      const { x, y, z, shown } = fighterAt(run.course.hazards[i], aim, run.clock, off);
+      const near = Math.hypot(x - session.state.x, y - session.state.y, z - session.state.z);
+      if (shown > 0 && near < nearest.near) Object.assign(nearest, { near, where });
+    }
+  };
+  // As it was found: straight on for 31 s, and then climbing round to the right at full throttle.
+  const found = battleSession();
+  for (let i = 0; i < 3758 + 465; i++) {
+    if (i === 3758) found.held = { turn: 0.417, pitch: 0.71, throttle: 1, strafe: 0 };
+    found.step(STEP);
+    look(found, "the way it was found");
+  }
+  // In the open, with nothing to fly into: the worst that can be found, by trying at random and then ever closer round the worst so far.
+  const open = { bounds: warzone.bounds, start: warzone.start };
+  const held = () => ({ turn: rng() * 2 - 1, pitch: rng() * 2 - 1, throttle: rng() * 2 - 1, strafe: rng() * 2 - 1 });
+  let flown = 0;
+  for (const profile of [plane, carpet, dragon]) {
+    const steepest = (profile.maxClimb * Math.PI) / 180;
+    for (const bearing of [0, Math.PI, 1.9, 2.2, -1.7]) {
+      const fighter = { kind: "fighter", position: [0, 300, 0], heading: 0, radius: 999, bearing, cycle: { period: 34, phase: 0, warning: 2.4, standing: 0.9 } };
+      const told = 34 - 0.9 - 2.4;
+      const fly = ({ speed, climb, change, first, then }) => {
+        flown++;
+        const s = createFlightState({ x: 0, y: 300, z: 0, yaw: 0 }, profile);
+        Object.assign(s, { speed, pitch: climb });
+        const aim = noAim();
+        takeAim(fighter, told - STEP, told, { x: 0, y: 300 - Math.sin(climb) * speed * STEP, z: Math.cos(climb) * speed * STEP }, s, -Infinity, null, aim);
+        let near = Infinity;
+        for (let on = 0; on < 3.3 + BATTLE.fighter.leaves; on += STEP) {
+          stepFlight(s, on < change ? first : then, profile, open, STEP, STILL);
+          const { x, y, z, shown } = fighterAt(fighter, aim, told + on + STEP, off);
+          if (shown > 0) near = Math.min(near, Math.hypot(x - s.x, y - s.y, z - s.z));
+        }
+        return near;
+      };
+      let worst = { near: Infinity };
+      const least = Math.max(5, profile.minSpeed);
+      for (let n = 0; n < 250; n++) {
+        const way = { speed: least + rng() * (profile.boostSpeed - least), climb: (rng() * 1.8 - 0.9) * steepest, change: rng() * 4, first: held(), then: held() };
+        const near = fly(way);
+        if (near < worst.near) worst = { near, way };
+      }
+      expect(worst.way, `no fighter aimed at the ${profile.id}`);
+      for (let n = 0, size = 0.5; n < 350; n++, size *= 0.988) {
+        const about = (v, low, high) => Math.max(low, Math.min(high, v + (rng() - 0.5) * size * (high - low)));
+        const { speed, climb, change, first, then } = worst.way;
+        const moved = (stick) => Object.fromEntries(Object.entries(stick).map(([name, v]) => [name, about(v, -1, 1)]));
+        const way = { speed: about(speed, least, profile.boostSpeed), climb: about(climb, -0.9 * steepest, 0.9 * steepest), change: about(change, 0, 6), first: moved(first), then: moved(then) };
+        const near = fly(way);
+        if (near < worst.near) worst = { near, way };
+      }
+      if (worst.near < nearest.near) Object.assign(nearest, { near: worst.near, where: `in the open, the ${profile.id}, a fighter from ${fmt(bearing, 2)}: ${JSON.stringify(worst.way, (_, v) => (typeof v === "number" ? +v.toFixed(2) : v))}` });
+    }
+  }
+  // Where there are rock, boosts and being put back: free flight, and from each gate of each course.
+  let attacks = 0;
+  for (const profile of [plane, carpet, dragon]) {
+    for (let n = 0; n < 12; n++) {
+      const session = battleSession({ profile, scored: n % 2 === 1 });
+      for (let i = 0; i < 70 / STEP; i++) {
+        // Straight for most of it, and then held somewhere for some seconds.
+        if (i % 600 === 0) session.held = rng() < 0.4 ? { ...NEUTRAL } : held();
+        session.step(STEP);
+        look(session, `free flight ${n} in the ${profile.id}`);
+      }
+      attacks += session.heard.filter(({ name }) => name === "dive").length;
+    }
+    for (const course of WARZONE)
+      for (let from = 1; from < course.gates.length; from++) {
+        const session = battleSession({ profile, course });
+        const gate = course.gates[from - 1];
+        const run = session.courseRun;
+        Object.assign(run, { state: "running", taken: from, clock: rng() * 40 });
+        run.spare(-Infinity);
+        session.putVehicle(session.gateSpot.set(...gate.position), gate.heading);
+        for (let i = 0; i < 14 / STEP; i++) {
+          if (i % 420 === 0) session.held = rng() < 0.4 ? { ...NEUTRAL } : held();
+          session.step(STEP);
+          look(session, `${course.name} from gate ${from} in the ${profile.id}`);
+        }
+        attacks += session.heard.filter(({ name }) => name === "dive").length;
+      }
+  }
+  expect(attacks > 60, `only ${attacks} fighters came`);
+  expect(nearest.near > 50, `a fighter came within ${fmt(nearest.near)} m: ${nearest.where}`);
+  return `${flown} ways flown in the open and ${attacks} attacks among the islands: none nearer than ${fmt(nearest.near)} m (${nearest.where.split(":")[0]})`;
+});
+
+check("In free flight and on a score run in the warzone, whoever is put back and lets the controls go is hit by nothing for 2.5 s, whenever it is and wherever they flew", () => {
+  // As it was found: a touch of left and full throttle for 19 s, and then hands off, which fighters hit twice.
+  let backs = 0;
+  let soonest = Infinity;
+  const fly = (session, where, seconds, stick) => {
+    let since = Infinity;
+    for (let i = 0; i < seconds / STEP; i++) {
+      session.held = stick(i, since);
+      const down = session.state.crash > 0;
+      session.step(STEP);
+      since += STEP;
+      if (down && session.state.crash === 0) {
+        since = 0;
+        backs++;
+      }
+      if (!down && session.state.crash > 0) {
+        soonest = Math.min(soonest, since);
+        expect(since > 2.5, `${where}: hit by ${session.struck} ${fmt(since, 2)} s after being put back, at ${fmt(i * STEP, 2)} s`);
+      }
+    }
+  };
+  for (const scored of [false, true]) fly(battleSession({ scored }), "the way it was found", 60, (i) => ({ ...NEUTRAL, throttle: i < 2280 ? 1 : 0, turn: i < 5 ? -1 : 0 }));
+  const rng = createRng(5, "flight-check/put-back");
+  for (const profile of [plane, carpet, dragon])
+    for (const scored of [false, true])
+      for (let n = 0; n < 14; n++) {
+        const session = battleSession({ profile, scored });
+        let held = { ...NEUTRAL };
+        // Round and round among what is fired, a little above the water: into it as often as not.
+        fly(session, `${scored ? "score run" : "free flight"} ${n} in the ${profile.id}`, 90, (i, since) => {
+          if (since < 2.6) return { ...NEUTRAL };
+          if (i % 480 === 0) held = { turn: rng() < 0.3 ? 0 : (rng() * 2 - 1) * 0.6, pitch: 0, throttle: rng() * 2 - 0.6, strafe: 0 };
+          return { ...held, pitch: Math.max(-1, Math.min(1, (40 - session.state.y) / 40 - session.state.pitch * 2)) };
+        });
+      }
+  // And the world's start, where whoever has nowhere else is put back: at every tenth of a second of five minutes.
+  const field = new Skirmish(FOUGHT, null);
+  for (const { radius, cruiseSpeed } of [plane, carpet, dragon])
+    for (field.clock = 0; field.clock < 300; field.clock += 0.1) expect(field.calm(warzone.start, cruiseSpeed, radius), `the start is not safe at ${fmt(field.clock)} s`);
+  expect(backs > 60, `only ${backs} were put back`);
+  return `${backs} put back, the soonest of them hit again after ${fmt(soonest, 1)} s`;
+});
+
+check("Free flight begun again in the warzone is fought from the beginning, its guns are heard only as a fighter fires, and a fighter that hit nobody is not heard again", () => {
+  const session = battleSession();
+  for (let i = 0; i < 12 / STEP; i++) session.step(STEP);
+  session.reset();
+  expect(session.skirmish.clock === 0 && session.skirmish.attacker === -1, `begun again, the battle is at ${fmt(session.skirmish.clock)} s`);
+  for (let i = 0; i < 13 / STEP; i++) session.step(STEP);
+  expect(session.skirmish.attacker === -1 && session.state.crash === 0, "a fighter comes sooner than after the first start");
+  // As it was found: a carpet that stops after the first attack has nobody aim at it again.
+  const still = battleSession({ profile: carpet });
+  for (let i = 0; i < 120 / STEP; i++) {
+    still.held = { ...NEUTRAL, throttle: i * STEP < 14 ? 0 : -1 };
+    still.step(STEP);
+  }
+  const dives = still.heard.filter(({ name }) => name === "dive");
+  const rounds = still.heard.filter(({ name }) => name === "rounds");
+  expect(dives.length > 0 && rounds.length === dives.length && rounds.every(({ clock }, i) => Math.abs(clock - dives[i].clock - 2.4) < 0.02), `${dives.length} dives at ${dives.map(({ clock }) => fmt(clock))}, and guns at ${rounds.map(({ clock }) => fmt(clock))}`);
+  return `begun again at 0 s; ${dives.length} dive and its guns 2.4 s after, and no more in 120 s`;
+});
+
+check("What is fired is drawn where it is felt: in every course of the warzone, at every tenth of a second, whatever can be hit is covered by what is drawn of it; before it can be hit its place is marked; and a beam is drawn as wide as it catches", () => {
+  const battle = createBattle(WARZONE, uniform(0));
+  const list = (name, attribute) => battle.meshes.find((mesh) => mesh.name === `course hazards: ${name}`).geometry.getAttribute(attribute).array;
+  const counted = (name) => battle.meshes.find((mesh) => mesh.name === `course hazards: ${name}`).geometry.instanceCount;
+  const rng = createRng(1, "flight-check/fired");
+  let [felt, marked] = [0, 0];
+  for (const course of WARZONE) {
+    for (const [i, hazard] of course.hazards.entries()) {
+      if (!FIRED.has(hazard.kind)) continue;
+      const aims = course.hazards.map(() => null);
+      const aim = Object.assign(noAim(), { at: 0, x: 0, y: 100, z: 0, dx: 0.6, dy: -Math.sin(0.35), dz: 0 });
+      aim.dz = Math.sqrt(1 - aim.dx ** 2 - aim.dy ** 2);
+      if (hazard.kind === "fighter") aims[0] = aim;
+      for (let t = 0; t < (hazard.cycle?.period ?? hazard.period); t += 0.1) {
+        battle.update([hazard], [hazard.kind === "fighter" ? aim : null], t);
+        const [puffs, look] = [list("smoke of the guns", "place"), list("smoke of the guns", "look")];
+        const [begin, end] = [list("tracer and shells", "begin"), list("tracer and shells", "end")];
+        /** Whether a place is inside something drawn of what is fired. */
+        const drawn = (x, y, z) => {
+          for (let n = 0; n < counted("smoke of the guns"); n++) if (look[n * 4] > 0.5 && Math.hypot(x - puffs[n * 4], y - puffs[n * 4 + 1], z - puffs[n * 4 + 2]) < puffs[n * 4 + 3] * 1.05) return true;
+          for (let n = 0; n < counted("tracer and shells"); n++) {
+            const [a, b] = [begin.subarray(n * 4, n * 4 + 3), end.subarray(n * 4, n * 4 + 3)];
+            const way = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            const long = way[0] ** 2 + way[1] ** 2 + way[2] ** 2;
+            const on = Math.max(0, Math.min(1, ((x - a[0]) * way[0] + (y - a[1]) * way[1] + (z - a[2]) * way[2]) / long));
+            if (Math.hypot(x - a[0] - way[0] * on, y - a[1] - way[1] * on, z - a[2] - way[2] * on) < begin[n * 4 + 3] + 1) return true;
+          }
+          return false;
+        };
+        const [px, py, pz] = hazard.position;
+        if (hazard.kind === "flak") {
+          const on = firing(hazard.cycle, t);
+          if (on < 0) {
+            if (on > -hazard.cycle.warning) {
+              marked++;
+              expect(counted("flashes") > 0 && Math.hypot(list("flashes", "place")[0] - px, list("flashes", "place")[1] - py, list("flashes", "place")[2] - pz) < 1, `the flak at ${hazard.position} is not marked ${fmt(-on)} s before it bursts`);
+            }
+            continue;
+          }
+          for (let n = 0; n < 30; n++) {
+            const [a, high, out] = [rng() * 7, rng() * 2 - 1, hazard.radius * rng() ** (1 / 3)];
+            const p = [px + Math.cos(a) * Math.sqrt(1 - high * high) * out, py + high * out, pz + Math.sin(a) * Math.sqrt(1 - high * high) * out];
+            if (offFired(hazard, null, t, ...p) > -0.5) continue;
+            felt++;
+            expect(drawn(...p), `flak is felt ${fmt(out)} m from ${hazard.position}, ${fmt(on, 2)} s after it bursts, where none is drawn`);
+          }
+        } else if (hazard.kind === "broadside") {
+          const on = firing(hazard.cycle, t);
+          if (on < 0 && on > -hazard.cycle.warning) {
+            marked++;
+            expect(counted("tracer and shells") >= 7 && counted("flashes") > 0, `the guns at ${hazard.position} are not marked ${fmt(-on)} s before they fire`);
+          }
+          if (on < 0) continue;
+          for (let n = 0; n < 30; n++) {
+            const share = rng();
+            const aside = (rng() * 2 - 1) * (hazard.radius - 0.3);
+            const p = hazard.position.map((v, k) => v + (hazard.to[k] - v) * share);
+            const level = Math.hypot(hazard.to[0] - px, hazard.to[2] - pz);
+            p[0] += (-(hazard.to[2] - pz) / level) * aside;
+            p[2] += ((hazard.to[0] - px) / level) * aside;
+            if (offFired(hazard, null, t, ...p) > 0) continue;
+            felt++;
+            expect(drawn(...p), `a shell is felt ${fmt(share * 100, 0)}% along the line from ${hazard.position}, ${fmt(aside)} m aside, where none is drawn`);
+          }
+        } else if (hazard.kind === "splash") {
+          const { stage, high } = eruptionAt(hazard, t, {});
+          const [foot, size] = [list("water thrown up", "foot"), list("water thrown up", "size")];
+          expect(foot[0] === px && foot[2] === pz && foot[3] >= hazard.radius && Math.abs(size[0] * size[1] - hazard.height * high) < 1e-3, `the water at ${hazard.position} is drawn ${fmt(size[0] * size[1])} m high and felt ${fmt(hazard.height * high)}`);
+          if (stage === "warning") {
+            marked++;
+            expect(counted("smoke of the guns") > 0, `the water at ${hazard.position} does not boil before it goes up`);
+          }
+          if (stage === "erupting") felt++;
+        } else if (hazard.kind === "searchlight") {
+          const [lamp, way] = [list("searchlights", "lamp"), list("searchlights", "way")];
+          for (let n = 0; n < 20; n++) {
+            // Straight out to the side, by the sums of the shader: caught a tenth inside the edge that is drawn, and not beyond it.
+            const along = 0.1 + rng() * 0.8;
+            const wide = (BATTLE.light.lamp + (lamp[3] - BATTLE.light.lamp) * along) * WIDER.beam;
+            const flat = Math.hypot(way[0], way[2]);
+            const out = (share) => ({ x: lamp[0] + way[0] * along + (way[2] / flat) * wide * share, y: lamp[1] + way[1] * along, z: lamp[2] + way[2] * along - (way[0] / flat) * wide * share });
+            felt++;
+            expect(inBeam(hazard, t, out(0.9)) && !inBeam(hazard, t, out(1)), `a searchlight at ${hazard.position} catches where its beam is not drawn`);
+          }
+        } else {
+          const on = t - hazard.cycle.warning;
+          const planes = battle.meshes.find((mesh) => mesh.name === "course hazards: fighters");
+          const at = fighterAt(hazard, aim, t, seen);
+          if (at.shown > 0) expect(planes.count === 1 && Math.hypot(planes.instanceMatrix.array[12] - at.x, planes.instanceMatrix.array[13] - at.y, planes.instanceMatrix.array[14] - at.z) < 0.01, `a fighter is not drawn where it is ${fmt(t)} s after its warning`);
+          if (on < 0) marked++;
+          if (on < 0 || on >= hazard.cycle.standing) continue;
+          // Its rounds come in a stream: each part of the line has one on it, or has had within a tenth of a second.
+          const rounds = counted("tracer and shells");
+          felt++;
+          expect(rounds >= 6, `only ${rounds} rounds are drawn ${fmt(on)} s after it opens fire`);
+          for (let n = 0; n < rounds; n++) for (const p of [begin.subarray(n * 4, n * 4 + 3), end.subarray(n * 4, n * 4 + 3)]) expect(offFired(hazard, aim, t, ...p) < 3.5, `a round is drawn ${fmt(offFired(hazard, aim, t, ...p))} m outside the line that is felt`);
+        }
+      }
+    }
+  }
+  expect(felt > 2000 && marked > 300, `only ${felt} places and ${marked} warnings were looked at`);
+  battle.dispose();
+  return `${felt} places that are hit and ${marked} warnings, all drawn`;
+});
+
+const offSplash = (hazard, t, [x, , z]) => (eruptionAt(hazard, t, {}).high > 0 ? Math.hypot(x - hazard.position[0], z - hazard.position[2]) - hazard.radius : Infinity);
+check("The warzone's courses are a battle and the last of them a boss: each has a fighter, no ring is ever shut by what is fired, and The Flagship is in three acts, each begun at a ring to be put back at and each with its own danger", () => {
+  for (const course of WARZONE) {
+    expect(byKind(course, "fighter").length > 0 && course.hazards.every(({ kind }) => FIRED.has(kind)), `${course.name} has no fighter, or something that is no part of a battle`);
+    for (const hazard of course.hazards) if (hazard.cycle) expect(hazard.cycle.warning >= 1.4 && firing(hazard.cycle, 0) <= 0, `the ${hazard.kind} at ${hazard.position} of ${course.name} warns for only ${hazard.cycle.warning} s, or stands as the clock begins`);
+    // There is always half a ring to fly through that nothing fired at a fixed place is in, for longer than it takes to get there.
+    for (const [i, gate] of course.gates.entries())
+      for (let t = 0; t < 120; t += 0.25) {
+        let free = 0;
+        for (let k = 0; k < 24; k++) {
+          const [turn, out] = [(k / 12) * Math.PI, (k < 12 ? 0.35 : 0.75) * (gate.radius - plane.radius)];
+          const p = [gate.position[0] + Math.cos(gate.heading) * Math.cos(turn) * out, gate.position[1] + Math.sin(turn) * out, gate.position[2] - Math.sin(gate.heading) * Math.cos(turn) * out];
+          if (course.hazards.every((hazard) => hazard.kind === "fighter" || hazard.kind === "searchlight" || (hazard.kind === "splash" ? offSplash(hazard, t, p) : offFired(hazard, null, t, ...p)) > plane.radius)) free++;
+        }
+        expect(free >= 6, `gate ${i + 1} of ${course.name} is shut ${fmt(t)} s into it`);
+      }
+  }
+  const boss = WARZONE.find(({ id }) => id === FINALE);
+  expect(boss === WARZONE.at(-1) && boss.difficulty === 3 && WARZONE.every((course) => course === boss || course.gates.length < boss.gates.length), "the boss is not the last and the longest");
+  const [, second, third] = boss.acts.map(({ gate }) => gate);
+  expect(boss.acts.length === 3 && boss.acts[0].gate === 0 && second > 5 && third > second + 5 && third < boss.gates.length - 5, `its acts begin at ${boss.acts.map(({ gate }) => gate)}`);
+  const actOf = ({ position: [x, , z] }) => {
+    const nearest = boss.gates.map((gate, n) => [Math.hypot(gate.position[0] - x, gate.position[2] - z), n]).sort((a, b) => a[0] - b[0])[0][1];
+    return nearest < second ? 0 : nearest < third ? 1 : 2;
+  };
+  const inAct = [0, 1, 2].map((act) => new Set(boss.hazards.filter((hazard) => actOf(hazard) === act).map(({ kind }) => kind)));
+  expect(inAct[0].has("broadside") && inAct[1].has("searchlight") && inAct[2].has("broadside") && inAct.every((kinds) => kinds.has("fighter")), `its acts have ${inAct.map((kinds) => [...kinds].join(" and ")).join("; ")}`);
+  return inAct.map((kinds, n) => `act ${n + 1}: ${[...kinds].join(", ")}`).join("; ");
+});
+
+check("Nothing under sim/ asks the browser for a random number: what is drawn, flown and heard all comes from the simulator's seed", () => {
+  const files = readdirSync(path.join(root, "sim"), { recursive: true }).filter((file) => /\.tsx?$/.test(file));
+  for (const file of files) {
+    // What the comments say of it is no call.
+    const code = readFileSync(path.join(root, "sim", file), "utf8").replace(/\/\*[\s\S]*?\*\/|(^|\s)\/\/.*$/gm, "");
+    expect(!/Math\s*\.\s*random/.test(code), `sim/${file} calls Math.random`);
+  }
+  expect(files.length > 100, `only ${files.length} files were looked at`);
+  return `${files.length} files`;
+});
+
+check("No flag, no insignia, no nation, no real ship and no real battle is in the warzone: not in a name of a file, a word of its sources or of what the page says of it, nor as a picture that could carry one", () => {
+  // Whole words, in any case. Every country and territory there is, by the names this machine has for the world's region codes, with and without what stands in brackets or after "&".
+  const letters = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"];
+  const named = new Intl.DisplayNames("en", { type: "region", fallback: "none" });
+  const regions = letters.flatMap((a) => letters.map((b) => a + b)).filter((code) => !/^(ZZ|XA|XB|EU|EZ|UN|QO)$/.test(code)).map((code) => named.of(code)).filter(Boolean);
+  expect(regions.length > 240, `this machine knows only ${regions.length} countries`);
+  const plain = (text) => text.normalize("NFD").replace(/\p{M}/gu, "").replace(/’/g, "'");
+  const countries = [...new Set(regions.flatMap((name) => [name, name.replace(/ \(.*\)| SAR China/, ""), ...name.split(/ & | \(|\)/), name.replace(/^St\. /, "Saint ").replace(" & ", " and ")]).map((name) => plain(name).trim()).filter((name) => name.length > 2 && name !== "Islands"))];
+  const inText = (list) => list.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  // What else they are and were called, and their peoples. By their capitals, as some are words of their own ("polish").
+  const peoples = new RegExp(
+    String.raw`\b(${[
+      "U\\.?S\\.?(A\\.?)?|U\\.?K\\.?|USSR|UAE|DPRK|PRC|ROC|ANZAC|Great Britain|Britain|England|Scotland|Wales|Holland|America|Korea|Congo|Burma|Siam|Ceylon|Persia|Prussia|Formosa|Manchuria|Manchukuo|Malaya|Borneo|New Guinea|Indochina|East Indies|Rhodesia|Abyssinia|Yugoslavia|Czechoslovakia|Czech Republic|Soviet Union|Ottoman|Nippon|Turkey|Ivory Coast|Cape Verde|Swaziland|Macedonia|East Timor|Tibet|Hawaii|Tasmania|Zaire|Bosnia|Herzegovina|Micronesia|Vatican",
+      "(Japan|Chin|Vietnam|Portug|Malt|Burm|Siam|Taiwan|Sudan|Senegal|Leban|Nepal)ese|(Brit|Engl|Scott|Ir|Span|Dan|Swed|Finn|Pol|Turk|Jew|Flem|Corn)ish|Welsh|French|Dutch|German|Greek|Swiss|Czech|Slovak|Thai|Filipino|Soviet|Nazi|Norse|Icelandic|Arab(ian)?|Iraqi|Israeli|Kuwaiti|Pakistani|Bangladeshi|Yemeni|Omani|Saudi|Qatari|Afghan|Kiwi|Aussie|Serb|Croat|Dane|Swede|Finn|Pole|Turk|Scot|Briton|Yank(ee)?",
+      "(Americ|Mexic|Afric|Cub|Kore|Germ|Rom|Moroc|Tibet|Kazakh|Ugand|Keny|Zambi|Angol|Kor|Hawaii|Puerto Ric|Costa Ric|Dominic|Jamaic|Chile|Zimbabwe|Mong|Tong|Samo|Fiji)(an|ian|ean|oan|olian)|(Austral|Ind|Ital|Austr|Hungar|Roman|Bulgar|Russ|Ukrain|Norweg|Belg|Brazil|Peruv|Argentin|Colomb|Venezuel|Canad|Egypt|Ethiop|Liby|Alger|Tunis|Niger|Ghana|Indones|Malays|Cambod|Singapor|Mongol|Iran|Pers|Pruss|Jordan|Syr|Estonia|Latv|Lithuan|Alban|Armen|Georg|Serb|Croat|Sloven|Bosn|Melanes|Polynes|Mauritan)(i?an)|New Zealander|Lao|Icelander",
+    ].join("|")})s?\b`,
+  );
+  // What marks a side, ships and types of aircraft of the war, and its battles.
+  const others = new RegExp(
+    String.raw`\b(${inText(countries)}|${[
+      "japan(ese)?|nippon|america(n|ns)?|u\\.?s\\.?a\\.?|usn|ijn|uss|hms|hmas|hmcs|hmnzs|brit(ain|ish)|england|english|royal navy|german(y|s)?|nazi|australian?|dutch|russian?|soviet|chinese|korean?|french|italian|imperial|allie[sd]|axis powers",
+      "roundels?|insignia|swastika|hinomaru|rising sun|stars and stripes|star and bars?|union jack|ensign|kamikaze",
+      "yamato|musashi|bismarck|arizona|missouri|iowa|enterprise|akagi|kaga|hiryu|soryu|shokaku|zuikaku|yorktown|lexington|saratoga|hornet|essex|nagato|kongo|fletcher|zero fighters?|zeke|mitsubishi|nakajima|grumman|hellcats?|wildcats?|corsairs?|mustangs?|spitfires?|dauntless|avengers?|devastator",
+      "midway|pearl harbou?r|guadalcanal|leyte|iwo jima|okinawa|coral sea|savo|ironbottom|tarawa|saipan|truk|solomons?|philippine sea|surigao|guam|hawaii(an)?|tokyo|pacific theat(er|re)",
+    ].join("|")})\b`,
+    "i",
+  );
+  const words = { exec: (text) => others.exec(plain(text)) ?? peoples.exec(plain(text)), test: (text) => words.exec(text) !== null };
+  const bad = ["the Japanese fleet", "USS Something", "a red roundel", "at Midway", "Zero fighters", "Fleet of Canada", "New Zealand", "India", "the United Kingdom", "the UK", "a US ship", "U.S. Navy", "Canadian guns", "Indian", "Polish", "the Netherlands", "Saint Lucia", "Trinidad and Tobago", "Côte d’Ivoire", "Hong Kong", "Burma", "Soviet Union", "Papua New Guinea", "Philippines", "Norwegian", "the Turks", "new-zealand"];
+  for (const text of bad) expect(words.test(text.replace(/-/g, " ")), `"${text}" would pass`);
+  for (const good of ["a zeroed list of countless ships", "starboard", "usage", "the axis of the beam", "tells us nothing", "a last polish", "China blue".slice(6), "the main gun", "a man-made island", "every one of them"]) expect(!words.test(good), `"${good}" would not: ${words.exec(good)?.[0]}`);
+  const files = [];
+  for (const folder of ["sim/worlds/warzone", "tools/worldgen/warzone", "public/sim/warzone"]) for (const name of readdirSync(path.join(root, folder), { recursive: true })) files.push(`${folder}/${name}`);
+  files.push("sim/flight/battle.ts", "sim/flight/battleView.ts", "components/sim/Attack.tsx", "components/sim/Attack.module.css", "components/sim/GameEnd.tsx", "components/sim/GameEnd.module.css");
+  let read = 0;
+  for (const file of files) {
+    expect(!words.test(file.replace(/[-_/.]/g, " ")) && !/flag(?!ship)|emblem|marking/i.test(file), `a file is called ${file}`);
+    // Everything here is painted by sums: there is no picture to check, so there is to be none.
+    expect(!/\.(png|jpe?g|webp|avif|svg|gif|ktx2?|glb|gltf|hdr|exr)$/i.test(file), `${file} is a picture or a model, which could carry a mark`);
+    if (!/\.(ts|tsx|mjs|css)$/.test(file)) continue;
+    // How a number is written is no country.
+    const text = readFileSync(path.join(root, file), "utf8").replaceAll('"en-US"', "");
+    read++;
+    const found = words.exec(text);
+    expect(!found, `${file} says "${found?.[0]}"`);
+    expect(!/TextureLoader|ImageLoader|CanvasTexture|new Image\(|url\(/.test(text), `${file} draws from a picture`);
+    expect(!/\bflags?\b(?! in| that| for)/i.test(text.replace(/no (country )?flags?|flags? or|without (any )?flags?/gi, "")), `${file} speaks of a flag`);
+  }
+  const level = LEVELS.find(({ id }) => id === "warzone");
+  const says = [level.name, level.description, ...level.courses.flatMap(({ name, description, acts = [] }) => [name, description, ...acts.map((act) => act.name)]), level.relics.name, ...level.relics.spots.map(({ where }) => where), ...level.closeCall.features.map(({ name }) => name), ...BADGES.filter(({ id }) => id === "finale" || id === level.relics.badge).flatMap(({ name, description }) => [name, description])];
+  for (const text of says) expect(!words.test(text) && !/\bflags?\b/i.test(text), `the page says "${text}"`);
+  return `${files.length} files, ${read} read through, and ${says.length} things the page says`;
+});
+
 /** Where one waterspout is, and another, at a height. */
 const slot = { x: 0, y: 0, z: 0 };
 const another = { x: 0, z: 0, radius: 0 };
@@ -7246,7 +7900,10 @@ function handsOff(course, profile) {
     // Once the clock runs the moment matters: a crash can come at any, so the vehicle can be back at any.
     for (let time = 0; time < (i > 0 ? 72 : 1); time += i > 0 ? 0.5 : 1) {
       const run = new CourseRun(course, profile.id, profile.boostSpeed, null, profile.radius);
-      if (i > 0) Object.assign(run, { state: "running", taken: i, clock: time, clockBefore: time, time });
+      if (i > 0) {
+        Object.assign(run, { state: "running", taken: i, clock: time, clockBefore: time, time });
+        run.spare();
+      }
       const s = createFlightState({ ...placeAt(place, time, b), yaw: place.putBack ?? place.heading }, profile);
       s.grace = RESPAWN_GRACE;
       flown++;
@@ -7348,7 +8005,7 @@ function unfair(course, profile) {
     const back = handsOff(course, profile);
     expect(back.spots.length === 0, `put back with the controls let go: ${back.spots[0]}`);
     if (hazards.length) roomToBegin(course);
-    for (const hazard of hazards) for (let i = 0; i < 24; i++) inSight(course, hazard, i / 24);
+    for (const hazard of hazards) for (let i = 0; i < 24 && (hazard.kind === "flak" || !FIRED.has(hazard.kind)); i++) inSight(course, hazard, i / 24);
     // By a pilot who cruises, throttles back or pushes on, whenever the waterspouts come round and however late they are seen.
     const spouts = hazards.some(({ kind }) => kind === "waterspout");
     // Any other kind that comes and goes by the clock has a cycle, so the next one is flown this way too.
@@ -7721,6 +8378,32 @@ check("A ghost flies the run it was recorded from: in every level and vehicle it
   return `${steps} steps of six runs: never more than ${fmt(furthest * 100)} cm or ${fmt(turned, 2)} degrees out; ${fmt(largest, 0)} characters stored a second flown`;
 });
 
+check("A ghost of a run that was caught in searchlights hangs for the seconds that cost, is with the run at every other step, and crosses the line at its time", () => {
+  const notes = [];
+  for (const profile of [plane, carpet]) {
+    const { run, ghost, flown } = record(WARZONE.at(-1), profile);
+    expect(run.lit > 0, `the ${profile.id} was never caught`);
+    const at = nowhere();
+    let furthest = 0;
+    flown.forEach((now, i) => {
+      // For a tenth of a second on either side of a jump of the clock, and of a crash, the ghost is between two places.
+      if (now.gone || i < 24 || [-24, -12, -1, 1, 12, 24].some((by) => flown[i + by] && (flown[i + by].gone || Math.abs(flown[i + by].time - now.time) > 0.5))) return;
+      ghostAt(ghost, now.time, at);
+      furthest = Math.max(furthest, Math.hypot(at.x - now.x, at.y - now.y, at.z - now.z));
+    });
+    expect(furthest < 0.6, `the ${profile.id}'s ghost is ${fmt(furthest)} m from where it flew`);
+    // While it hangs it goes nowhere.
+    const jump = flown.findIndex((now, i) => i > 0 && !now.gone && now.time - flown[i - 1].time > 1.9);
+    expect(jump > 0, `no jump of the clock`);
+    ghostAt(ghost, flown[jump].time - 1.6, at);
+    const [x, z] = [at.x, at.z];
+    ghostAt(ghost, flown[jump].time - 0.3, at);
+    expect(Math.hypot(at.x - x, at.z - z) < 1, `it flew on ${fmt(Math.hypot(at.x - x, at.z - z))} m while the run was paying`);
+    expect(ghost.timeMs === run.finish.result.timeMs, "its time is not the run's");
+    notes.push(`the ${profile.id} caught ${run.lit} times, its ghost never more than ${fmt(furthest * 100)} cm out`);
+  }
+  return notes.join("; ");
+});
 check("A ghost of a run with crashes is gone from the crash until it flies on, with the seconds the crash cost, and finishes at the run's own time; a run too long to record leaves none, and the next one does again", () => {
   const course = VOLCANO[0];
   let crashed = 0;

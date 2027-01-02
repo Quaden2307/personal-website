@@ -18,6 +18,7 @@
 // Options
 //   --url <address>       Where the site is running        (http://localhost:3000)
 //   --channel <name>      Use an installed browser, for example "chrome"
+//   --only <pattern>      Only the checks whose names match
 //
 // Prints one line per check and exits with 1 if any of them fails.
 
@@ -27,7 +28,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
-const { values: options } = parseArgs({ options: { url: { type: "string", default: "http://localhost:3000" }, channel: { type: "string" } } });
+const { values: options } = parseArgs({ options: { url: { type: "string", default: "http://localhost:3000" }, channel: { type: "string" }, only: { type: "string", default: "" } } });
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 // The site's files leave ".ts" out of what they import.
 registerHooks({ resolve: (specifier, context, next) => next(specifier.startsWith(".") && existsSync(new URL(`${specifier}.ts`, context.parentURL)) ? `${specifier}.ts` : specifier, context) });
@@ -132,6 +133,7 @@ async function visit({ at = Date.now(), world = HOME.id, query = "", storage = t
 
 const results = [];
 async function check(name, run) {
+  if (!new RegExp(options.only).test(name)) return;
   try {
     console.log(`ok   ${name}\n     ${(await run()) ?? ""}`);
     results.push(true);
@@ -437,6 +439,87 @@ await check("A score run begins from its card, and again by R and with another v
   expect((await score()) !== null && (await course()) === null, "a score run begun on a course leaves both running");
   await done();
   return `${result.score} points, ${result.features} bonus`;
+});
+
+await check("The card for the end of the game comes up after the first finish of the last course that is stayed for: whoever begins again before it is up has it after the next, and once it has been shown it does not come again", async () => {
+  const level = LEVELS.at(-1);
+  const last = level.courses.at(-1);
+  const { page, course, take, done } = await visit({ world: level.id });
+  await page.click("[data-sim-begin]");
+  const fly = async () => {
+    await until(async () => (await course())?.finish === null, "the course to begin");
+    // Something fired may take the plane on the way: then from that ring again.
+    for (let tries = 0; !(await course()).finish; tries++) {
+      expect(tries < 60, `stuck at ring ${(await course()).taken}`);
+      const { taken } = await course();
+      await take(last, taken, taken + 1);
+    }
+  };
+  const card = page.locator("[data-sim-game-end]");
+  await page.evaluate((id) => window.__sim.flight.startCourse(id), last.id);
+  await fly();
+  await page.keyboard.press("r");
+  await until(async () => (await course()).finish === null, "R to begin it again");
+  await sleep(1500);
+  expect((await card.count()) === 0, "the card is up over the course begun again");
+  await fly();
+  await page.waitForSelector("[data-sim-game-end]", { timeout: 6000 }).catch(() => expect(false, "begun again before the card was up, it never comes"));
+  const said = (await card.innerText()).replace(/\s+/g, " ");
+  expect(!/every level|stays? open/i.test(said), `it promises what is not so: "${said}"`);
+  await page.click("[data-sim-game-run]");
+  await page.waitForSelector("[data-sim-course-end]");
+  await page.keyboard.press("r");
+  await fly();
+  await page.waitForSelector("[data-sim-course-end]");
+  expect((await card.count()) === 0, "shown once, it comes again");
+  await done();
+  return said.slice(0, 80);
+});
+
+await check("The warning of a fighter goes with the fighter: paused under it and begun again, as a score run or as a course, nothing is left of it on the screen", async () => {
+  const level = LEVELS.at(-1);
+  const { page, done } = await visit({ world: level.id, query: "&walk=0" });
+  const sign = () => page.locator("[data-sim-attack]").getAttribute("data-sim-attack");
+  const attack = () => page.evaluate(() => window.__sim.flight.attackReadout?.() ?? null);
+  /** A score run, straight on until the first fighter has taken aim, and paused there. */
+  const warned = async () => {
+    await page.evaluate(() => {
+      window.__sim.flight.startScore();
+      window.__sim.step(13);
+    });
+    await until(async () => (await sign()) !== "", "the first warning", 6000);
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("[data-sim-pause]");
+    expect((await sign()) !== "", "the warning was over before the pause");
+  };
+  await page.evaluate(() => window.__sim.flight.startScore());
+  await warned();
+  await page.click("[data-sim-restart]");
+  await sleep(600);
+  expect((await sign()) === "", `the score run begun again says "${await sign()}"`);
+  await warned();
+  await page.click(`[data-sim-course="${level.courses[0].id}"]`);
+  await sleep(600);
+  expect((await sign()) === "", `the course picked says "${await sign()}"`);
+  await done();
+  return "nothing left either way";
+});
+
+await check("Flight school is the same from the last level as from any other: its card there leads to the first level's lessons", async () => {
+  const seen = [];
+  for (const level of LEVELS.slice(-2)) {
+    const { page, done } = await visit({ world: level.id, query: "&walk=0" });
+    await page.keyboard.press("Escape");
+    const card = page.locator("[data-sim-school]").first();
+    seen.push(`${(await card.innerText()).replace(/\s+/g, " ")} -> ${await card.locator("a").getAttribute("href")}`);
+    await card.locator("a").click();
+    await page.waitForFunction((id) => window.__sim && location.search.includes(id), HOME.id, { timeout: 120_000 });
+    await page.waitForSelector("[data-sim-lesson]", { state: "attached" });
+    expect((await page.locator("[data-sim-lesson]").count()) >= SCHOOL.length, "the lessons are not there");
+    await done();
+  }
+  expect(seen[0] === seen[1], `from one "${seen[0]}", from the other "${seen[1]}"`);
+  return seen[0];
 });
 
 await browser.close();

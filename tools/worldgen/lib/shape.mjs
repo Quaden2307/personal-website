@@ -8,7 +8,7 @@
  *   canopy  R ambient occlusion   G sky visibility   B per-tree hue       A unused (255)
  */
 import { createCanopy, findSites } from "./canopy.mjs";
-import { bakeDistanceGrid, bakeHeightMap } from "./collision.mjs";
+import { SQUASHES, bakeDistanceGrid, bakeHeightMap } from "./collision.mjs";
 import { dropSmallParts, simplifyMesh } from "./lod.mjs";
 import { dropLooseParts, orientOutward, sampleGrid, sdfNormals, sdfOcclusion, skyVisibility, surfaceNets } from "./mesher.mjs";
 import { clamp, smoothstep } from "./noise.mjs";
@@ -218,7 +218,7 @@ export async function buildSolid(pillar, spec, seed, options) {
   // coarse for the cliff blocks of the rim, unless the shape asks for its own. See collision.mjs.
   const collision = pillar.clip
     ? { kind: "height", ...bakeHeightMap([rockLevels[0], canopyLevels[0]], pillar.clip, 2) }
-    : { kind: "grid", ...bakeDistanceGrid(grid, canopyGrid, spec.collisionStep ?? Math.max(1.4, Math.min(5.8, 2.8 * (spec.voxelScale ?? 1))), spec.collisionGrid) };
+    : { kind: "grid", grids: (spec.collisionGrid ? [spec.collisionGrid] : SQUASHES.map((squash) => ({ squash }))).map((options) => bakeDistanceGrid(grid, canopyGrid, canopyLevels[0], spec.collisionStep ?? Math.max(1.4, Math.min(4.4, 2.8 * (spec.voxelScale ?? 1))), options)) };
   lap("collision");
 
   // --- Tree sites: where each tree stands, kept for `--sites` and for the tree counts ------

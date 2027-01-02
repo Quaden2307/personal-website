@@ -3,7 +3,7 @@
  * be told roughly from those before it, low bytes apart from high, which gzip packs to about a third.
  * sim/worlds/canyon/data.ts undoes it.
  */
-import { BYTE, GRID } from "./distance.mjs";
+import { ALL, BYTE, GRID } from "./distance.mjs";
 import { MAPS } from "./land.mjs";
 import { clamp } from "../lib/noise.mjs";
 
@@ -164,18 +164,19 @@ function walk(out, indices, values, count) {
 /** What a corner across an edge from `far` is likely to have: its place from the parallelogram, the rest from the edge's ends. */
 const guess = (values, a, b, far, w) => (w < 3 ? values[a * WIDTH + w] + values[b * WIDTH + w] - values[far * WIDTH + w] : (values[a * WIDTH + w] + values[b * WIDTH + w]) >> 1);
 
-/** As FINE in sim/worlds/canyon/data.ts. */
+/** As FINE and PARTS in sim/worlds/canyon/data.ts. */
 const FINE = 65535;
+const PARTS = 65024;
 
 export function packCollision(bricks) {
   const out = writer();
   const side = GRID.cells + 1;
   bricks.sort((a, b) => a[0] - b[0]);
-  // For each brick: nought if it is stored, FINE if eight are for it, at half the step, else the one byte it is full of, plus one.
+  // For each brick: nought if it is stored, FINE if eight are for it, at half the step, PARTS and a bit for each eighth so kept if it is stored with those after it, else the one byte it is full of, plus one.
   const kinds = new Uint16Array(GRID.across * GRID.across * GRID.up).fill(256);
   const stored = [];
-  for (const [key, bytes] of bricks) {
-    kinds[key] = bytes.length === 1 ? bytes[0] + 1 : bytes.length > side ** 3 ? FINE : 0;
+  for (const [key, bytes, parts] of bricks) {
+    kinds[key] = parts === ALL ? FINE : parts ? PARTS + parts : bytes.length === 1 ? bytes[0] + 1 : 0;
     if (bytes.length > 1) for (let at = 0; at < bytes.length; at += side ** 3) stored.push(bytes.subarray(at, at + side ** 3));
   }
   const all = new Uint8Array(stored.length * side ** 3);

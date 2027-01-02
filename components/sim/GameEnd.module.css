@@ -1,0 +1,52 @@
+/* The card at the end of the game (GameEnd.tsx): the other cards', with the pilot's totals set large. */
+
+.title {
+  font-size: 2.1rem;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+
+.totals {
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  gap: 0.9rem 1rem;
+  margin: 0 0 1.4rem;
+}
+
+.totals > :last-child {
+  grid-column: 1 / -1;
+}
+
+.totals dt {
+  color: var(--soft);
+  font-size: 0.88rem;
+}
+
+.totals dd {
+  margin: 0;
+  font-size: 1.7rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.of {
+  color: var(--soft);
+  font-size: 1rem;
+  font-weight: 400;
+}
+
+@media (max-height: 32rem) {
+  .totals {
+    grid-template-columns: repeat(4, auto);
+    margin-block-end: 0.9rem;
+  }
+
+  .totals > :last-child {
+    grid-column: auto;
+  }
+
+  .totals dd {
+    font-size: 1.3rem;
+  }
+}

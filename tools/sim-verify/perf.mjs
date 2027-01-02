@@ -112,7 +112,19 @@ const STRETCHES = {
     // Down the whole of it from over the snowfield.
     snowfield: [-40, 480, -1300, 3.1],
   },
+  warzone: {
+    // The start: in from the sea, the whole battle ahead.
+    spawn: [310, 120, 1980, 0.14],
+    // Up the lane between the two lines of battleships, past the first guns as they fire.
+    line: [0, 34, 1300, 0],
+    // Past the burning wreck and through its smoke, toward the flagship.
+    wreck: [-690, 75, 30, -0.35],
+    // Over the ring of low islands and the lagoon, palms below.
+    lagoon: [1240, 60, 1500, 0.12],
+  },
 };
+/** What the plane flies at with hands off (m/s), sim/flight/profile.ts. */
+const CRUISE = 50;
 const VIEWS = STRETCHES[options.world];
 if (!VIEWS) {
   console.error(`No stretches to fly in "${options.world}". There are some for ${Object.keys(STRETCHES).join(" and ")}.`);
@@ -153,11 +165,27 @@ async function open(query) {
 }
 
 async function measure(page, view) {
-  await page.evaluate(([x, y, z, yaw]) => window.__sim.flight.place(x, y, z, yaw), VIEWS[view]);
+  const [x, y, z, yaw] = VIEWS[view];
+  const where = () => page.evaluate(() => (({ x, y, z }) => [x, y, z])(window.__sim.flight.state()));
+  await page.evaluate(([x, y, z, yaw]) => {
+    // From the beginning, and so is a battle: what is fired on the way is the same each time.
+    window.__sim.flight.reset();
+    window.__sim.flight.place(x, y, z, yaw);
+  }, VIEWS[view]);
   await wait(warm * 1000);
+  const from = await where();
   await page.evaluate(() => window.__sim.perfReset());
   await wait(seconds * 1000);
-  return page.evaluate(() => window.__sim.perf());
+  const report = await page.evaluate(() => window.__sim.perf());
+  const to = await where();
+  // A plane that struck something is put back, and what was measured is another view.
+  const along = ([px, , pz]) => -Math.sin(yaw) * (px - x) - Math.cos(yaw) * (pz - z);
+  report.flown = [along(from), along(to)];
+  if (along(from) < warm * CRUISE * 0.8 || along(to) - along(from) < seconds * CRUISE * 0.85) {
+    console.log(`  ${view}: NOT FLOWN to its end: ${along(from).toFixed(0)} m and then ${(along(to) - along(from)).toFixed(0)} m, at ${to.map(Math.round)}`);
+    process.exitCode = 1;
+  }
+  return report;
 }
 
 const fmt = (value, digits = 1) => Number(value).toFixed(digits);

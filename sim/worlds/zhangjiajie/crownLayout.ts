@@ -76,8 +76,8 @@ export const CONIFER_HEIGHT = [2.8, 3.8] as const;
  * many it has on each side of the centre, which takes it past EDGE_END and the reach of the
  * last crowns there.
  */
-const LID_STEP = CELL / 2;
-const LID_CELLS = 543;
+const LID_STEP = CELL / 4;
+const LID_CELLS = 1086;
 /** What a cell holds where no crown reaches over it: far below any ground. */
 const LID_NONE = -1000;
 /**
@@ -482,16 +482,19 @@ export function drawnSize(map: CrownMap, crown: Crown): number {
 /**
  * The highest a unit crown's surface stands at each distance from its centre or further, for
  * canopyGrid: PROFILE_STEPS steps out to 1.25 (past the widest lump), the dome's from its own
- * shape and the cone's from its curve.
+ * shape and the cone's from its curve. `sides` is the dome's again for each of SIDES ways out from
+ * its centre: between two lumps it is up to a third narrower than over the widest.
  */
 const PROFILE_STEPS = 128;
 const PROFILE_END = 1.25;
-let profiles: { dome: Float32Array; cone: Float32Array } | null = null;
+const SIDES = 96;
+let profiles: { dome: Float32Array; cone: Float32Array; sides: Float32Array[] } | null = null;
 
-function crownProfiles(): { dome: Float32Array; cone: Float32Array } {
+function crownProfiles(): NonNullable<typeof profiles> {
   if (profiles) return profiles;
   const dome = new Float32Array(PROFILE_STEPS + 1);
   const cone = new Float32Array(PROFILE_STEPS + 1);
+  const sides = Array.from({ length: SIDES }, () => new Float32Array(PROFILE_STEPS + 1).fill(-Infinity));
   const bin = (distance: number) => Math.min(PROFILE_STEPS, Math.floor((distance / PROFILE_END) * PROFILE_STEPS));
   // Every point of the dome, finely: the highest in each step of distance from the centre.
   dome.fill(-Infinity);
@@ -505,6 +508,8 @@ function crownProfiles(): { dome: Float32Array; cone: Float32Array } {
       const k = domeLumps(x, y, z);
       const step = bin(k * Math.sin(polar));
       dome[step] = Math.max(dome[step], k * y);
+      const side = sides[Math.floor((b / 720) * SIDES)];
+      side[step] = Math.max(side[step], k * y);
     }
   }
   // The cone's sides: the height at the inner edge of each step.
@@ -515,11 +520,11 @@ function crownProfiles(): { dome: Float32Array; cone: Float32Array } {
   // From the outside in, each step takes the highest of itself and every step beyond it, so a
   // point at a distance in a step is never higher than its value; then room for the facets
   // and the finite sampling.
-  for (const profile of [dome, cone]) {
+  for (const profile of [dome, cone, ...sides]) {
     for (let step = PROFILE_STEPS - 1; step >= 0; step--) profile[step] = Math.max(profile[step], profile[step + 1]);
     for (let step = 0; step <= PROFILE_STEPS; step++) if (profile[step] > -Infinity) profile[step] += LID_FACETS;
   }
-  profiles = { dome, cone };
+  profiles = { dome, cone, sides };
   return profiles;
 }
 
@@ -600,11 +605,12 @@ export function crownTopAt(map: CrownMap, x: number, z: number): number {
 /**
  * The top of the canopy for collisions: for each cell of a grid LID_STEP metres wide, the
  * highest any crown's surface reaches over it, from the nearest point of the cell to the
- * crown's middle, so never lower than the crown itself. Crowns are taken at full size
- * wherever they grow, however far from the camera.
+ * crown's middle and in the lumpy oval it is drawn as, so never lower than the crown itself. Crowns are taken at full size
+ * wherever they grow, however far from the camera. Under its rim a crown is solid to the ground, as its skirt is drawn
+ * down to there on every slope (crownNodes in crowns.ts).
  */
 export function canopyGrid(map: CrownMap): CanopyCells {
-  const { dome, cone } = crownProfiles();
+  const { dome, cone, sides } = crownProfiles();
   const size = 2 * LID_CELLS;
   const origin = -LID_CELLS * LID_STEP;
   const half = LID_STEP / 2;
@@ -616,25 +622,44 @@ export function canopyGrid(map: CrownMap): CanopyCells {
         const drawn = drawnSize(map, crown);
         if (drawn <= 0) continue;
         const [sx, sy, sz] = crown.stretch;
-        // A crown and its lumps reach at most this far from its middle; a dome's height at a
-        // distance is read as if it were round at its widest.
-        const across = Math.max(sx, sz) * drawn;
-        const reach = across * (crown.conifer ? 1 : PROFILE_END);
+        // A crown and its lumps reach at most this far from its middle, each way in its own shares of its width and its depth.
+        const wide = crown.conifer ? 1 : PROFILE_END;
+        const reach = Math.max(sx, sz) * drawn * wide;
+        const c = Math.cos(crown.turn);
+        const s = Math.sin(crown.turn);
+        // How far a cell's corners are from its middle along the crown's own axes.
+        const corner = half * (Math.abs(c) + Math.abs(s));
         const profile = crown.conifer ? cone : dome;
         const foot = map.sample(map.foot, crown.x, crown.z) - SINK + crown.lift * drawn;
         const height = sy * drawn;
+        const spread = (corner * Math.SQRT2) / (Math.min(sx, sz) * drawn);
         const i0 = Math.max(0, Math.floor((crown.x - reach - origin) / LID_STEP));
         const i1 = Math.min(size - 1, Math.floor((crown.x + reach - origin) / LID_STEP));
         const j0 = Math.max(0, Math.floor((crown.z - reach - origin) / LID_STEP));
         const j1 = Math.min(size - 1, Math.floor((crown.z + reach - origin) / LID_STEP));
         for (let j = j0; j <= j1; j++) {
-          const dz = Math.max(0, Math.abs(crown.z - (origin + (j + 0.5) * LID_STEP)) - half);
+          const dz = origin + (j + 0.5) * LID_STEP - crown.z;
           for (let i = i0; i <= i1; i++) {
-            // The nearest point of the cell to the crown's middle.
-            const dx = Math.max(0, Math.abs(crown.x - (origin + (i + 0.5) * LID_STEP)) - half);
-            const distance = Math.sqrt(dx * dx + dz * dz);
-            if (distance >= reach) continue;
-            const top = foot + height * profile[Math.floor((distance / across / PROFILE_END) * PROFILE_STEPS)] + LID_MARGIN;
+            const dx = origin + (i + 0.5) * LID_STEP - crown.x;
+            // The cell's nearest point to the crown's middle, or a little nearer.
+            const a = dx * c - dz * s;
+            const b = dx * s + dz * c;
+            const u = Math.max(0, Math.abs(a) - corner) / (sx * drawn);
+            const v = Math.max(0, Math.abs(b) - corner) / (sz * drawn);
+            const distance = Math.sqrt(u * u + v * v);
+            if (distance >= wide) continue;
+            const step = Math.floor((distance / PROFILE_END) * PROFILE_STEPS);
+            let top = foot + height * profile[step] + LID_MARGIN;
+            if (top <= tops[j * size + i]) continue;
+            // Further in than this the dome is much the same all round; out here, as it is the ways the cell lies.
+            if (!crown.conifer && distance > 0.6) {
+              const way = (Math.atan2(b / sz, a / sx) / (2 * Math.PI)) * SIDES;
+              // The cell's half width seen from the middle, in SIDES: never less than it is, as an arcsine is at most pi / 2 times its sine.
+              const aside = (Math.min(1, spread / distance) / 4) * SIDES;
+              let unit = -Infinity;
+              for (let w = Math.floor(way - aside); w <= Math.floor(way + aside); w++) unit = Math.max(unit, sides[(w + 2 * SIDES) % SIDES][step]);
+              top = foot + height * unit + LID_MARGIN;
+            }
             if (top > tops[j * size + i]) tops[j * size + i] = top;
           }
         }

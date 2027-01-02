@@ -11,7 +11,7 @@ const RISE = 3;
  * surface as it is drawn (tools/worldgen/canyon/distance.mjs), read in straight lines between the samples.
  */
 export function createCollisionField(data: DistanceData, water = WATER): CollisionField {
-  const { step, cells, across, up, bricks, samples, low, unit, fine } = data;
+  const { step, cells, across, up, bricks, parts, samples, low, unit, fine } = data;
   const side = cells + 1;
   const size = side ** 3;
   const width = across * cells;
@@ -33,10 +33,13 @@ export function createCollisionField(data: DistanceData, water = WATER): Collisi
       const hx = Math.floor((cx * 2) / cells);
       const hy = Math.floor((cy * 2) / cells);
       const hz = Math.floor((cz * 2) / cells);
-      brick = -fine - brick + hx + hy * 2 + hz * 4;
-      cx = cx * 2 - hx * cells;
-      cy = cy * 2 - hy * cells;
-      cz = cz * 2 - hz * cells;
+      brick = parts[-fine - brick + hx + hy * 2 + hz * 4];
+      if (brick < 0) brick = -brick - 1;
+      else {
+        cx = cx * 2 - hx * cells;
+        cy = cy * 2 - hy * cells;
+        cz = cz * 2 - hz * cells;
+      }
     } else if (brick < 0) return low + (-brick - 1) * unit;
     const i = Math.floor(cx);
     const j = Math.floor(cy);
@@ -77,7 +80,8 @@ export function createCollisionField(data: DistanceData, water = WATER): Collisi
       let before = 0;
       for (let y = water; y < top; y += RISE) {
         const free = distance(x, y, z);
-        if (free > 0) return y === water ? y : y - (RISE * free) / (free - before);
+        // Nor is it any nearer than there is air: where a finer part of the grid meets a coarser one, the line between the two would say so.
+        if (free > 0) return y === water ? y : y - Math.max(free, (RISE * free) / (free - before));
         before = free;
       }
       return top;

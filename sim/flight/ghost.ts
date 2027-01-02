@@ -20,6 +20,8 @@ const CHARS = 16;
 /** Steps to a metre, which puts every level within a 16-bit number, and to a radian. */
 const METRE = 12;
 const RADIAN = 10_000;
+/** A searchlight puts seconds on the clock within a step (battle.ts): the ghost hangs where it was caught for them. A finish may be rounded to this much after its step all the same (s). */
+const HELD = 0.006;
 /** In place of the roll: the vehicle is not there, from a crash until it flies on. */
 const GONE = -32768;
 /** How far outside a level's bounds a sample may be (m), and how far under its zero height the ground may lie. */
@@ -74,7 +76,7 @@ export class GhostRecorder {
       const ticks = ticksIn(finish.result.timeMs);
       // The finish is rounded to the hundredth, so a sample can have been taken just after it.
       this.count = Math.min(this.count, ticks);
-      while (this.count < ticks && this.keep(from, to, (this.count / GHOST.rate - this.time) / dt, gone));
+      while (this.count < ticks && this.keep(from, to, Math.min(HELD / dt + 1, (this.count / GHOST.rate - this.time) / dt), gone));
       // `since` is what was left of the step when the last gate was crossed.
       this.keep(from, to, 1 - run.since / dt, gone);
       this.time = -1;
@@ -82,7 +84,7 @@ export class GhostRecorder {
     }
     // The clock started within the step that took the first gate.
     const began = this.count === 0 ? run.time - dt : this.time;
-    while (this.count / GHOST.rate <= run.time && this.keep(from, to, (this.count / GHOST.rate - began) / dt, gone));
+    while (this.count / GHOST.rate <= run.time && this.keep(from, to, Math.min(1, (this.count / GHOST.rate - began) / dt), gone));
     this.time = run.time;
   }
 

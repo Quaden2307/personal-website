@@ -18,10 +18,10 @@ export const RELIC = {
 } as const;
 
 /** What a level's relics look like (relicView.ts). */
-export type RelicKind = "lantern" | "cairn" | "idol" | "float" | "flags";
+export type RelicKind = "lantern" | "cairn" | "idol" | "float" | "flags" | "bell";
 
 /** How far below its middle a relic stands on the ground (m), or none for one that hangs. */
-export const FOOT: Record<RelicKind, number> = { lantern: Infinity, cairn: 3, idol: 3, float: 1.4, flags: 3.6 };
+export const FOOT: Record<RelicKind, number> = { lantern: Infinity, cairn: 3, idol: 3, float: 1.4, flags: 3.6, bell: 3.3 };
 
 export interface RelicSet {
   readonly kind: RelicKind;

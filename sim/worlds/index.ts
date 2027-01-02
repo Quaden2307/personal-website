@@ -12,6 +12,7 @@ export const worlds: Record<string, () => Promise<{ default: WorldFactory }>> = 
   volcano: () => import("./volcano"),
   ocean: () => import("./ocean"),
   glacier: () => import("./glacier"),
+  warzone: () => import("./warzone"),
 };
 
 /** What /fly opens without `world=`: the first level, whose start card has the others on it (levels.ts). */

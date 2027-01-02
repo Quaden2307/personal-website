@@ -15,7 +15,7 @@ import type { CollisionField, Vec3Like } from "../../core/types";
  *     the plane meets the ground exactly where it is seen.
  *   - The tree crowns that stand on the plain ground come as the highest any of
  *     them reaches over each cell of a grid, worked out when the world loads
- *     (see crownLayout.ts): solid up to that height, like a block of forest.
+ *     (see crownLayout.ts): solid up to that height, like a block of forest, as the crowns' skirts are drawn down to the ground.
  *
  * The baked values are already lowered by what their sampling can get wrong,
  * so the field never says a point is further from the solid than it is.
@@ -43,6 +43,8 @@ export interface CollisionInfo {
   squash?: number;
   /** Grids only: the least distance stored on the box's sides and top. */
   boundary?: number;
+  /** Grids only: the same shape again for pillars squashed less, each with a greater `squash` than the one before. */
+  more?: CollisionInfo[];
 }
 
 /** What the field is made from. */
@@ -98,7 +100,7 @@ const GROUND_SAFETY = 0.92;
  * for a crown nearer than that many cells, which is all the flight model needs to touch them.
  * Crowns further off are left to the blocks around them.
  */
-const CANOPY_WINDOW = 3;
+const CANOPY_WINDOW = 6;
 
 /** The ground mesh, triangle by triangle, findable by position. */
 export class GroundMesh {
@@ -281,6 +283,8 @@ interface BlockTops {
  * point, which bounds the distance from below by the height above them.
  */
 const TOP_BLOCKS = [8, 32, 64];
+/** And how many of a height map's cells are looked at one by one on each side of a point's own, where the blocks do not reach as far. */
+const TOPS_WINDOW = 5;
 
 function blockTops(data: Int16Array, nx: number, nz: number, step: number, size: number): BlockTops {
   const cells = Math.max(1, Math.round(size / step));
@@ -368,7 +372,7 @@ function shapeDistance(g: ShapeGrid, x: number, y: number, z: number): number {
 
 /** Builds the field. The grids in `source.bytes` are decoded in place, so pass each buffer once. */
 export function createCollisionField(source: CollisionSource): CollisionField & { pillarCount: number } {
-  const grids = new Map<number, ShapeGrid>();
+  const grids = new Map<number, ShapeGrid[]>();
   const maps: HeightMap[] = [];
   source.shapes.forEach((shape, index) => {
     const info = shape.collision;
@@ -379,6 +383,7 @@ export function createCollisionField(source: CollisionSource): CollisionField & 
       maps.push({ data, x0: info.origin[0], z0: info.origin[1], nx, nz, step: info.step, tops: TOP_BLOCKS.map((size) => blockTops(data, nx, nz, info.step, size)) });
       return;
     }
+    grids.set(index, [info, ...(info.more ?? [])].map((info) => {
     const [nx, ny, nz] = info.dims;
     const data = source.bytes.subarray(info.offset, info.offset + nx * ny * nz);
     // Undo the bake's packing: each byte was stored as its difference from the one before it along x.
@@ -392,7 +397,7 @@ export function createCollisionField(source: CollisionSource): CollisionField & 
     const [ox, oy, oz] = info.origin;
     const far = (a: number, b: number) => Math.max(Math.abs(a), Math.abs(b));
     const radius = Math.hypot(far(ox, ox + (nx - 1) * info.step), far(oz, oz + (nz - 1) * info.step));
-    grids.set(index, {
+    return {
       data,
       ox,
       oy,
@@ -405,7 +410,8 @@ export function createCollisionField(source: CollisionSource): CollisionField & 
       squash: info.squash ?? 1,
       boundary: info.boundary ?? 0,
       radius,
-    });
+    };
+    }));
   });
 
   // A shape's distances count upward steps at `squash` of their length. For a pillar scaled
@@ -416,9 +422,11 @@ export function createCollisionField(source: CollisionSource): CollisionField & 
   // r > squash. Hence the two scales below.
   const pillars: Pillar[] = [];
   for (const [shapeIndex, x, y, z, turn, scale, scaleY] of source.instances) {
-    const grid = grids.get(shapeIndex);
-    if (!grid) continue;
     const ratio = scaleY / scale;
+    const own = grids.get(shapeIndex);
+    // The layout's numbers are rounded.
+    const grid = own?.findLast(({ squash }) => squash <= ratio + 0.002) ?? own?.[0];
+    if (!grid) continue;
     const reach = grid.radius * scale + REACH;
     pillars.push({
       grid,
@@ -506,6 +514,7 @@ export function createCollisionField(source: CollisionSource): CollisionField & 
       if (dz >= best) continue;
       for (let i = Math.max(0, ci - CANOPY_WINDOW); i <= Math.min(size - 1, ci + CANOPY_WINDOW); i++) {
         const dx = Math.max(0, Math.abs(x - (x0 + (i + 0.5) * step)) - half);
+        if (dx >= best) continue;
         const below = y - data[j * size + i];
         if (dx === 0 && dz === 0 && below < 0) {
           // Inside the block over the point: how far below its top, so the way out is up.
@@ -548,7 +557,7 @@ export function createCollisionField(source: CollisionSource): CollisionField & 
    * The least the distance from a point `above` metres over a height map's surface at (x, z) can be:
    * for each size of block, nothing within a block's width across is higher than the 3 x 3 blocks
    * around the point, so the surface is at least as far as the lesser of that width and the height
-   * over them.
+   * over them. Close by, no less than the cells themselves are off.
    */
   const clearOfTops = (map: HeightMap, x: number, y: number, z: number): number => {
     let least = 0;
@@ -561,7 +570,26 @@ export function createCollisionField(source: CollisionSource): CollisionField & 
       }
       least = Math.max(least, Math.min(level.size, y - top));
     }
-    return least;
+    if (least >= TOPS_WINDOW * map.step) return least;
+    // Beside something steep the blocks are too wide to tell: the distance to the cells round about, each solid up to its highest corner.
+    const ci = Math.floor((x - map.x0) / map.step);
+    const cj = Math.floor((z - map.z0) / map.step);
+    // (What lies past the map's edge is not in it.)
+    const edge = Math.min(x - map.x0, z - map.z0, map.x0 + (map.nx - 1) * map.step - x, map.z0 + (map.nz - 1) * map.step - z);
+    let near = Math.max(0, Math.min(TOPS_WINDOW * map.step, edge)) ** 2;
+    for (let j = Math.max(0, cj - TOPS_WINDOW); j <= Math.min(map.nz - 2, cj + TOPS_WINDOW); j++) {
+      const dz = Math.max(0, map.z0 + j * map.step - z, z - (map.z0 + (j + 1) * map.step));
+      for (let i = Math.max(0, ci - TOPS_WINDOW); i <= Math.min(map.nx - 2, ci + TOPS_WINDOW); i++) {
+        const dx = Math.max(0, map.x0 + i * map.step - x, x - (map.x0 + (i + 1) * map.step));
+        const across = dx * dx + dz * dz;
+        if (across >= near) continue;
+        const at = j * map.nx + i;
+        const dy = Math.max(0, y - Math.max(map.data[at], map.data[at + 1], map.data[at + map.nx], map.data[at + map.nx + 1]) * HEIGHT_STEP);
+        near = Math.min(near, across + dy * dy);
+      }
+    }
+    // A peak between the samples may stand a step nearer than any of them.
+    return Math.max(least, Math.sqrt(near) - map.step);
   };
 
   const distance = (x: number, y: number, z: number): number => {

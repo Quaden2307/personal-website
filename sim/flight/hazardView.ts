@@ -7,13 +7,15 @@
  * (eruptionView.ts), ice that falls off a wall (icefallView.ts), and waterspouts (spoutView.ts).
  *
  * Four draws on a course with hazards, however many there are: the lanterns, their glow, the kites, and every line
- * and streamer. In a world with condors one more, in one with eruptions four, in one with icefalls four, in one with waterspouts two. None on any other course.
+ * and streamer. In a world with condors one more, in one with eruptions four, in one with icefalls four, in one with waterspouts two, and where there is a battle seven (battleView.ts). None on any other course.
  */
 import * as THREE from "three/webgpu";
 import { attribute, cameraPosition, cross, float, frontFacing, mix, normalize, positionGeometry, sin, smoothstep, texture, uniform, uv, varying, vec3 } from "three/tsl";
 import type { Course, CourseHazard, CourseKite } from "../core/types";
 import { PICTURE, SHEET, SILK_GLOW, createSheet, paintSwallow } from "../walk/kiteView";
 import { createCondors } from "./condor";
+import type { Aim } from "./battle";
+import { createBattle, isBattle } from "./battleView";
 import { placeAt } from "./course";
 import { createEruptions } from "./eruptionView";
 import { createIcefalls } from "./icefallView";
@@ -40,6 +42,8 @@ const LINE = { wide: 0.16, least: 0.0011, sag: 0.05, colour: [0.5, 0.44, 0.35] }
 const STREAMER = { wide: 0.075, long: 2.1, flutter: 0.13, colour: [0.75, 0.035, 0.03] } as const;
 const RIBBONS = 3;
 
+const NO_AIMS: readonly (Aim | null)[] = [];
+
 export class HazardView {
   readonly object = new THREE.Group();
   private readonly lanterns: THREE.InstancedMesh;
@@ -51,6 +55,7 @@ export class HazardView {
   private readonly eruptions: ReturnType<typeof createEruptions> | null;
   private readonly icefalls: ReturnType<typeof createIcefalls> | null;
   private readonly spouts: ReturnType<typeof createSpouts> | null;
+  private readonly battle: ReturnType<typeof createBattle> | null;
   /** Per glow: its middle and size. Per ribbon: where it begins and how wide it is, where it ends and how far it sags (or, below 0, ripples). */
   private readonly places: THREE.InstancedBufferAttribute;
   private readonly begins: THREE.InstancedBufferAttribute;
@@ -66,7 +71,8 @@ export class HazardView {
   /** Drawn once with nothing to see, so that the shaders are ready when a course begins. */
   private warm = false;
 
-  constructor(scene: THREE.Scene, courses: readonly Course[]) {
+  /** `courses`: whatever there is with hazards to draw. */
+  constructor(scene: THREE.Scene, courses: readonly Pick<Course, "hazards">[]) {
     this.object.name = "course hazards";
     const most = (kind: CourseHazard["kind"]) => Math.max(1, ...courses.map((course) => (course.hazards ?? []).filter((hazard) => hazard.kind === kind).length));
     const lanterns = most("lantern");
@@ -157,6 +163,9 @@ export class HazardView {
     if (this.icefalls) this.object.add(this.icefalls.group);
     this.spouts = has("waterspout") ? createSpouts(most("waterspout"), this.clock) : null;
 
+    this.battle = courses.some(({ hazards }) => hazards?.some(isBattle)) ? createBattle(courses, this.clock) : null;
+    if (this.battle) this.object.add(this.battle.group);
+
     for (const mesh of this.meshes()) {
       // All over the valley.
       mesh.frustumCulled = false;
@@ -173,15 +182,15 @@ export class HazardView {
   }
 
   private meshes(): THREE.Mesh[] {
-    return [this.lanterns, this.glows, this.kites, this.ribbons, ...(this.condors ? [this.condors] : []), ...(this.eruptions?.meshes ?? []), ...(this.icefalls?.meshes ?? []), ...(this.spouts?.meshes ?? [])];
+    return [this.lanterns, this.glows, this.kites, this.ribbons, ...(this.condors ? [this.condors] : []), ...(this.eruptions?.meshes ?? []), ...(this.icefalls?.meshes ?? []), ...(this.spouts?.meshes ?? []), ...(this.battle?.meshes ?? [])];
   }
 
   private perInstance(count: number): THREE.InstancedBufferAttribute {
     return new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4).setUsage(THREE.DynamicDrawUsage) as THREE.InstancedBufferAttribute;
   }
 
-  /** Draws the hazards of `course` where they are at `clock` on the run's clock, or none. */
-  update(course: Course | null, clock: number): void {
+  /** Draws the hazards of `course` where they are at `clock` on the run's clock, or none. `aims`: what its fighters aim at (CourseRun.aims). */
+  update(course: Pick<Course, "hazards"> | null, clock: number, aims: readonly (Aim | null)[] = NO_AIMS): void {
     const hazards = course?.hazards;
     this.object.visible = Boolean(hazards) || !this.warm;
     if (!hazards) return;
@@ -192,7 +201,9 @@ export class HazardView {
     let eruption = 0;
     let icefall = 0;
     let spout = 0;
+    this.battle?.update(hazards, aims, clock);
     for (const hazard of hazards) {
+      if (hazard.kind === "splash" || hazard.kind === "flak" || hazard.kind === "broadside" || hazard.kind === "searchlight" || hazard.kind === "fighter") continue;
       if (hazard.kind === "eruption") {
         this.eruptions?.set(eruption++, hazard, clock);
         continue;
@@ -276,6 +287,7 @@ export class HazardView {
     this.lanterns.dispose();
     this.kites.dispose();
     this.condors?.dispose();
+    this.battle?.dispose();
     for (const map of this.textures) map.dispose();
   }
 }

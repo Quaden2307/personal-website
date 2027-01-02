@@ -65,7 +65,7 @@ export class CourseView {
   /** The rings have been drawn once, with nothing to see, so that their shaders are ready when a course begins. */
   private warm = false;
 
-  constructor(scene: THREE.Scene, courses: readonly Course[], private readonly rings: NonNullable<WorldModule["rings"]> = WAITING) {
+  constructor(scene: THREE.Scene, courses: readonly Course[], private readonly rings: NonNullable<WorldModule["rings"]> = WAITING, battle: WorldModule["battle"] = undefined) {
     this.object.name = "course rings";
     const count = Math.max(...courses.map((course) => course.gates.length + (course.boosts?.length ?? 0)));
     this.looks = new Float32Array(count);
@@ -133,7 +133,7 @@ export class CourseView {
       this.object.add(mesh);
     }
     scene.add(this.object);
-    this.hazards = new HazardView(scene, courses);
+    this.hazards = new HazardView(scene, battle ? [...courses, { hazards: battle }] : courses);
     this.winds = new WindView(scene, courses);
     this.jets = new JetView(scene, courses);
     this.skims = new SkimView(scene, courses);
@@ -142,9 +142,11 @@ export class CourseView {
   /**
    * Draws what `run` has in the air as it is at `time` (s, a clock that only runs while the sim does), or nothing with
    * null. All that moves, and the winds, are drawn as they are at `clock` on the run's own clock, the same on every run.
+   * `skirmish`: what is fired at whoever flies with no course, drawn while there is no run.
    */
-  update(run: CourseRun | null, time: number, clock = 0): void {
-    this.hazards.update(run?.course ?? null, clock);
+  update(run: CourseRun | null, time: number, clock = 0, skirmish: CourseRun | null = null): void {
+    const fought = run ?? skirmish;
+    this.hazards.update(fought?.course ?? null, clock, fought?.aims);
     this.winds.update(run?.course ?? null, clock);
     this.jets.update(run?.course ?? null, clock);
     this.skims.update(run?.course ?? null, time);

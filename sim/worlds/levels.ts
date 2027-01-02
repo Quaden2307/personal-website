@@ -18,6 +18,8 @@ import { BOUNDS as oceanBounds, COURSES as ocean, NAME as OCEAN } from "./ocean/
 import { CLOSE_CALL as oceanCall, RELICS as oceanRelics } from "./ocean/explore";
 import { BOUNDS as volcanoBounds, COURSES as volcano, NAME as VOLCANO } from "./volcano/courses";
 import { CLOSE_CALL as volcanoCall, RELICS as volcanoRelics } from "./volcano/explore";
+import { BOUNDS as warzoneBounds, COURSES as warzone, FINALE, NAME as WARZONE } from "./warzone/courses";
+import { CLOSE_CALL as warzoneCall, RELICS as warzoneRelics } from "./warzone/explore";
 import { BOUNDS as zhangjiajieBounds, COURSES as zhangjiajie } from "./zhangjiajie/courses";
 import { CLOSE_CALL as zhangjiajieCall, RELICS as zhangjiajieRelics } from "./zhangjiajie/explore";
 
@@ -93,6 +95,17 @@ export const LEVELS: readonly Level[] = [
     bounds: glacierBounds,
     unlock: { medals: 3, from: "ocean" },
   },
+  {
+    id: "warzone",
+    name: WARZONE,
+    description: "The last level: a sea battle at last light, with guns and lights to time and fighters out of nowhere.",
+    still: "/sim/levels/warzone.jpg",
+    courses: warzone,
+    relics: warzoneRelics,
+    closeCall: warzoneCall,
+    bounds: warzoneBounds,
+    unlock: { medals: 3, from: "glacier" },
+  },
 ];
 
 /** What the browser keeps under a name, or null. */
@@ -112,6 +125,11 @@ export function metalsOf(level: Level, kept: Kept): (Medal | null)[] {
 export function medalsOf(level: Level, kept: Kept): { held: number; offered: number } {
   const all = metalsOf(level, kept);
   return { held: all.filter(Boolean).length, offered: all.length };
+}
+
+/** Whether the last course of the game has been finished, in any vehicle. */
+export function gameFinished(kept: Kept): boolean {
+  return warzone.some((course) => course.id === FINALE && Object.keys(vehicles).some((vehicle) => loadBest(course, { load: () => kept(bestKey(course, vehicle)), save: () => {} }) !== null));
 }
 
 /** How many of a level's relics are found. */

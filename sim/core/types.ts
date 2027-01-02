@@ -175,10 +175,14 @@ export interface WorldModule {
   /** What is hidden here for free flight to find (sim/flight/relics.ts), and the score run flown here (sim/flight/closeCall.ts). Leave undefined for a world without. */
   readonly relics?: RelicSet;
   readonly closeCall?: CloseCallRun;
+  /** What is fired here at whoever flies free or a score run, by a clock that starts with each (Skirmish in sim/flight/course.ts). Leave undefined for a world at peace. */
+  readonly battle?: readonly CourseHazard[];
   /** How much of the breeze is heard in the air here (SoundScene.breeze), 0 to 1: left out, none. */
   readonly breeze?: number;
   /** About how often ice is heard creaking far off in the air here (s): left out, never. */
   readonly creaks?: number;
+  /** About how often guns are heard far off in the air here (s): left out, never. */
+  readonly guns?: number;
   /** How the rings after the next one are drawn, for a world whose own colours they would be lost in: their colour (linear RGB) and the least of them that is solid, 0 to 1. Left out, as everywhere else: CourseView. */
   readonly rings?: { readonly waiting: readonly [number, number, number]; readonly solid: number };
   /** How high the sea stands as the flight feels it (m), for a world where a crash into it should be told as one. */
@@ -324,7 +328,48 @@ export interface CourseWaterspout extends HazardBase {
 }
 
 /** Something in the air that ends the attempt as rock does, felt as a ball of `radius` metres (an eruption, an icefall and a waterspout as upright columns): as big as it is drawn. */
-export type CourseHazard = CourseLantern | CourseKite | CourseCondor | CourseEruption | CourseIcefall | CourseWaterspout;
+/** Water thrown up by a shell that has fallen: a column that stands and sinks as an eruption's does, `radius` across its half and `height` high, on its `cycle`. */
+export interface CourseSplash extends HazardBase {
+  readonly kind: "splash";
+  readonly motion?: undefined;
+  readonly height: number;
+  readonly cycle: CourseEruption["cycle"];
+}
+/** Flak (sim/flight/battle.ts): shells that burst in a ball of sky, on its `cycle`. In the warning tracer climbs to it from `from`. */
+export interface CourseFlak extends HazardBase {
+  readonly kind: "flak";
+  readonly motion?: undefined;
+  readonly from: Vec3Tuple;
+  readonly cycle: CourseEruption["cycle"];
+}
+/** A ship's big guns, fired on their `cycle` along a line from `position`, their muzzles, to `to`: nothing within `radius` of that line while they fire is safe. */
+export interface CourseBroadside extends HazardBase {
+  readonly kind: "broadside";
+  readonly motion?: undefined;
+  readonly to: Vec3Tuple;
+  readonly cycle: CourseEruption["cycle"];
+}
+/**
+ * A searchlight at `position`, its beam `long` metres and `radius` wide (half) at its end. It points up by `tilt` and sweeps by
+ * `sweep` to either side of its heading (radians), once there and back in `period` seconds. To be caught in it is no crash: it costs time.
+ */
+export interface CourseSearchlight extends HazardBase {
+  readonly kind: "searchlight";
+  readonly motion?: undefined;
+  readonly long: number;
+  readonly tilt: number;
+  readonly sweep: number;
+  readonly period: number;
+  readonly phase: number;
+}
+/** A fighter that comes down on whoever is within `radius` of `position` as its warning begins, from `bearing` to the left of the way they fly (radians), and fires along a line that never moves after that (sim/flight/battle.ts). */
+export interface CourseFighter extends HazardBase {
+  readonly kind: "fighter";
+  readonly motion?: undefined;
+  readonly bearing: number;
+  readonly cycle: CourseEruption["cycle"];
+}
+export type CourseHazard = CourseLantern | CourseKite | CourseCondor | CourseEruption | CourseIcefall | CourseWaterspout | CourseSplash | CourseFlak | CourseBroadside | CourseSearchlight | CourseFighter;
 
 /** A course of rings taken in order against the clock, which starts at the first and stops at the last. */
 export interface RingCourse extends CourseBase {
@@ -340,6 +385,8 @@ export interface RingCourse extends CourseBase {
   readonly skims?: readonly CourseSkim[];
   /** On a course with any, a crash puts the vehicle back at the last gate taken with time added, and not at the start. */
   readonly hazards?: readonly CourseHazard[];
+  /** The parts a long course is in, in order: each with its name and the gate it begins after, from 0. */
+  readonly acts?: readonly { readonly gate: number; readonly name: string }[];
   /** The one vehicle it is flown in, by its id, whichever the visitor had. Left out, any. */
   readonly vehicle?: string;
 }

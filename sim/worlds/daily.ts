@@ -45,6 +45,7 @@ export const TWISTS: readonly Twist[] = [
         ...course,
         start: { position: [x + Math.sin(heading) * RUN_UP, y, z + Math.cos(heading) * RUN_UP], heading },
         gates,
+        acts: undefined,
         boosts: course.boosts?.map(about),
         skims: course.skims?.map(about),
       };
@@ -87,6 +88,16 @@ export const UNFIT: ReadonlySet<string> = new Set([
   "glacier/under-the-seracs/crosswind",
   "glacier/under-the-seracs/backwards",
   "glacier/under-the-seracs/small-rings",
+  "warzone/picket-line/crosswind",
+  "warzone/picket-line/backwards",
+  "warzone/picket-line/small-rings",
+  "warzone/flight-deck/crosswind",
+  "warzone/flight-deck/backwards",
+  "warzone/flight-deck/small-rings",
+  "warzone/the-flagship/crosswind",
+  "warzone/the-flagship/backwards",
+  "warzone/the-flagship/small-rings",
+  "warzone/the-flagship/carpet",
 ]);
 
 /** A course and a twist, as one word. */
@@ -109,7 +120,7 @@ export interface Daily {
 }
 
 /** From one day's place in the list to the next's: picked so that every challenge comes up before any does again, and no two days in a row share a course or a twist. `npm run sim:flight-check` fails if a change to the list spoils that. */
-const STRIDE = 37;
+const STRIDE = 23;
 
 /** The challenge of the day that `time` (ms since 1970) is in. */
 export function dailyAt(time: number): Daily {

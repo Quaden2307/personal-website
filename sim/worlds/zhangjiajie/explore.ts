@@ -30,8 +30,8 @@ export const CLOSE_CALL: CloseCallRun = {
   name: "Close Call",
   features: [
     { id: "gate", name: "Heaven's Gate", points: 600, position: [36, 387, 2094], heading: 0.9948, wide: 18, high: 27 },
-    { id: "west-split", name: "The Split", points: 500, position: [-750, 212, -704], heading: -2.75, wide: 28, high: 39 },
-    { id: "middle-split", name: "The Narrows", points: 500, position: [-225, 188, 341], heading: -0.1, wide: 36, high: 47 },
+    { id: "west-split", name: "The Split", points: 500, position: [-750, 207, -704], heading: -2.75, wide: 28, high: 39 },
+    { id: "middle-split", name: "The Narrows", points: 500, position: [-225, 186, 341], heading: -0.1, wide: 38, high: 45 },
     { id: "south-split", name: "The Twins", points: 500, position: [-695, 224, 706], heading: -0.79, wide: 38, high: 49 },
   ],
 };

@@ -41,7 +41,7 @@ const { createHandlers, POSTS } = await load("lib/leaderboard/handlers.ts");
 const { FileStore, MOST } = await load("lib/leaderboard/store.ts");
 const { cleanName, generatedName, isPilotId } = await load("lib/leaderboard/names.ts");
 const { isBlocked } = await load("lib/leaderboard/blocklist.ts");
-const { LEVELS, lockOf, medalsOf } = await load("sim/worlds/levels.ts");
+const { LEVELS, gameFinished, lockOf, medalsOf } = await load("sim/worlds/levels.ts");
 const { SCHOOL } = await load("sim/worlds/zhangjiajie/school.ts");
 const { CHALLENGES, DAILY_GRACE, dailyAt, mayBegin } = await load("sim/worlds/daily.ts");
 /** Every level's courses, Zhangjiajie's first. */
@@ -180,6 +180,9 @@ await check("Every course has a board in every vehicle: the quickest runs flown 
     "black-ice": [60.34, 97.69, 70.58],
     "jet-stream": [76.55, 120.5, 87.27],
     "under-the-seracs": [86.5, 129.78, 94.84],
+    "picket-line": [43.3, 64.91, 47.09],
+    "flight-deck": [65.04, 105.14, 74.71],
+    "the-flagship": [88.15, 137.55, 101.89],
   };
   let taken = 0;
   let least = Infinity;
@@ -542,7 +545,7 @@ await check("Posts are limited for each pilot, for each address on Vercel and fo
 });
 
 await check("A run in a later level goes up on that course's own board, and nowhere on Zhangjiajie's", async () => {
-  for (const courseId of ["canyon/river-run", "volcano/black-coast", "ocean/low-water", "glacier/black-ice"]) {
+  for (const courseId of ["canyon/river-run", "volcano/black-coast", "ocean/low-water", "glacier/black-ice", "warzone/picket-line"]) {
     const site = server();
     const run = COURSES.find(({ id }) => id === courseId);
     const { status, body } = await site.post(runOf(randomUUID(), "Ada", 70_000, { courseId, splitsMs: splitsFor(70_000, run.gates.length) }));
@@ -870,7 +873,7 @@ await check("The pilot's place on the day's board counts among their places unti
 });
 
 await check("A level opens with its medals: one counts for each course in each vehicle, whatever the metal; other levels' medals, slow runs and spoiled ones count for nothing", () => {
-  const [first, canyon, volcano, ocean, glacier] = ["zhangjiajie", "canyon", "volcano", "ocean", "glacier"].map((id) => LEVELS.find((level) => level.id === id));
+  const [first, canyon, volcano, ocean, glacier, warzone] = ["zhangjiajie", "canyon", "volcano", "ocean", "glacier", "warzone"].map((id) => LEVELS.find((level) => level.id === id));
   assert.equal(new Set(COURSES.map(({ id }) => id)).size, COURSES.length, "two courses have one id");
   for (const level of LEVELS) {
     assert.ok(level.courses.every(({ id }) => id.startsWith(`${level.id}/`)), `a course of ${level.name} has another level's id`);
@@ -905,6 +908,16 @@ await check("A level opens with its medals: one counts for each course in each v
   assert.deepEqual([lockOf(glacier, look)?.more, lockOf(glacier, look)?.from.id], [3, "ocean"]);
   for (const vehicle of ["plane", "carpet", "dragon"]) keep(ocean.courses[2], vehicle, medalTimes(ocean.courses[2], vehicles[vehicle].boostSpeed).bronze);
   assert.equal(lockOf(glacier, look), null, "three medals on the ocean do not open the glacier");
+  assert.deepEqual([lockOf(warzone, look)?.more, lockOf(warzone, look)?.from.id], [3, "glacier"]);
+  for (const vehicle of ["plane", "carpet", "dragon"]) keep(glacier.courses[0], vehicle, medalTimes(glacier.courses[0], vehicles[vehicle].boostSpeed).bronze);
+  assert.equal(lockOf(warzone, look), null, "three medals on the glacier do not open the warzone");
+  // The game is finished by its last course alone, at any time and in any vehicle.
+  assert.equal(gameFinished(look), false, "a game is finished with its last course unflown");
+  for (const course of warzone.courses.slice(0, -1)) keep(course, "plane", medalTimes(course, vehicles.plane.boostSpeed).gold);
+  assert.equal(gameFinished(look), false, "a game is finished by another course than the last");
+  const last = warzone.courses.at(-1);
+  keep(last, "dragon", medalTimes(last, vehicles.dragon.boostSpeed).bronze + 60_000);
+  assert.equal(gameFinished(look), true, "the last course finished, outside its medals, does not finish the game");
   return "each locked at 0, 1 and 2 medals in the level before it, open at 3";
 });
 

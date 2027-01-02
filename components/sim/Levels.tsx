@@ -1,7 +1,7 @@
 "use client";
 
 import { kept } from "@/sim/core/kept";
-import { LEVELS, lockOf, medalsOf, relicsOf, type Level } from "@/sim/worlds/levels";
+import { gameFinished, LEVELS, lockOf, medalsOf, relicsOf, type Level } from "@/sim/worlds/levels";
 import hud from "./FlightHud.module.css";
 import styles from "./Levels.module.css";
 
@@ -20,10 +20,16 @@ export function addressOf(level: Level): string {
  */
 export function LevelList({ current, onLeave }: { current: string; onLeave?: () => boolean }) {
   const held = (level: Level) => medalsOf(level, kept).held > 0;
+  const finished = gameFinished(kept);
   return (
     <section className={styles.levels} data-sim-levels aria-labelledby="fly-levels-title">
       <h2 id="fly-levels-title" className={styles.heading}>
-        Levels
+        Levels{" "}
+        {finished && (
+          <span className={styles.finished} data-sim-game-finished>
+            Game complete
+          </span>
+        )}
       </h2>
       <ul className={styles.list}>
         {LEVELS.map((level) => {

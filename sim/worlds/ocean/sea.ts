@@ -8,6 +8,15 @@ import { atmosphere, palette } from "./look";
 import { LIFT, REACH, SHARP, WAVES, wave } from "./swell";
 import type { Weather } from "./weather";
 
+type Rgb = readonly [number, number, number];
+/** The sun and the water's colours, where the sea is another world's; with `shelf`, how far down the bottom is counts over shallows: how many metres under it the water is as dark as the deep. */
+interface SeaLook {
+  atmosphere: { readonly sun: { readonly color: Rgb } };
+  palette: Record<"deep" | "lit" | "shallow" | "foam", Rgb>;
+  shelf?: number;
+}
+const OWN: SeaLook = { atmosphere, palette };
+
 type FloatNode = THREE.Node<"float">;
 type Vec2Node = THREE.Node<"vec2">;
 type Vec3Node = THREE.Node<"vec3">;
@@ -24,15 +33,32 @@ const FLAT = [480, 1500] as const;
 /** How far rock, or what is built, is from each place on the water, read once from what the flight feels: half the map's width, its texels a side, and the most it holds (m). Past the circle that is flown in there is only open water. */
 const SHORE = { half: 2400, count: 800, most: 60 } as const;
 
-/** The map of how far off the nearest thing is that stands in the water. `solid` is the islands without the sea. */
-export function createShore(solid: CollisionField) {
+/**
+ * The map of how far off the nearest thing is that stands in the water. `solid` is the islands without the sea. With
+ * `shoals` the bottom comes near the surface where nothing stands in it, and must not count as shore: only what is
+ * within three metres of the surface is read, and the rest worked out from there.
+ */
+export function createShore(solid: CollisionField, shoals = false) {
   const { half, count, most } = SHORE;
   const data = new Uint16Array(count * count);
+  const off = shoals ? new Float32Array(count * count).fill(most) : null;
   for (let k = 0; k < count; k++)
     for (let i = 0; i < count; i++) {
       const [x, z] = [i, k].map((n) => ((n + 0.5) / count) * 2 * half - half);
-      data[k * count + i] = THREE.DataUtils.toHalfFloat(Math.hypot(x, z) > half ? most : Math.min(most, Math.max(-20, solid.distance(x, 0.5, z))));
+      const near = Math.hypot(x, z) > half ? most : Math.min(most, Math.max(-20, solid.distance(x, 0.5, z)));
+      if (!off) data[k * count + i] = THREE.DataUtils.toHalfFloat(near);
+      else if (near < 3) off[k * count + i] = near;
     }
+  if (off) {
+    // Once down the map and once up it, each place from those before it round it.
+    const cell = (2 * half) / count;
+    for (const way of [1, -1])
+      for (let n = count + 1; n < count * (count - 1) - 1; n++) {
+        const at = way > 0 ? n : count * count - 1 - n;
+        off[at] = Math.min(off[at], off[at - way] + cell, off[at - way * count] + cell, off[at - way * (count + 1)] + cell * Math.SQRT2, off[at - way * (count - 1)] + cell * Math.SQRT2);
+      }
+    off.forEach((far, at) => (data[at] = THREE.DataUtils.toHalfFloat(far)));
+  }
   const map = new THREE.DataTexture(data, count, count, THREE.RedFormat, THREE.HalfFloatType);
   map.magFilter = map.minFilter = THREE.LinearFilter;
   map.needsUpdate = true;
@@ -66,14 +92,18 @@ export function createSwell(clock: FloatNode, shore: Shore) {
 }
 export type Swell = ReturnType<typeof createSwell>;
 
-/** A flat sheet round the middle, its squares even near by and wider and wider further out. */
+/** Where the sheet's lines lie, out from its middle: even near by and wider and wider further out. */
+const LINE = [0];
+while (LINE[LINE.length - 1] < WIDE) {
+  const at = LINE[LINE.length - 1];
+  LINE.push(at + (at < EVEN ? SQUARE : Math.max(SQUARE, (at - EVEN) * 0.16 + SQUARE)));
+}
+/** How far from under the eye the sea's straight edges lie (m). */
+export const SEA_EDGE = LINE[LINE.length - 1];
+
+/** A flat sheet round the middle. */
 function sheet(): THREE.BufferGeometry {
-  const line = [0];
-  while (line[line.length - 1] < WIDE) {
-    const at = line[line.length - 1];
-    line.push(at + (at < EVEN ? SQUARE : Math.max(SQUARE, (at - EVEN) * 0.16 + SQUARE)));
-  }
-  const all = [...line.slice(1).reverse().map((v) => -v), ...line];
+  const all = [...LINE.slice(1).reverse().map((v) => -v), ...LINE];
   const n = all.length;
   const points = new Float32Array(n * n * 3);
   const index = new Uint32Array((n - 1) * (n - 1) * 6);
@@ -96,7 +126,7 @@ function sheet(): THREE.BufferGeometry {
 const LOOKS = [25, 70, 150, 300, 560] as const;
 
 /** The sea: a moving swell with the sky and the islands in it, dark under the storm and green where the sun gets into it, with foam on the reefs, along the rock and on its crests. */
-export function createSea(noise: THREE.Data3DTexture, shade: Shade, sky: Sky, weather: Weather, shore: Shore, swell: Swell) {
+export function createSea(noise: THREE.Data3DTexture, shade: Shade, sky: Sky, weather: Weather, shore: Shore, swell: Swell, { atmosphere, palette, shelf }: SeaLook = OWN) {
   const { clock, sunny } = weather;
   const geometry = sheet();
   const middle = uniform(new THREE.Vector2());
@@ -154,7 +184,8 @@ export function createSea(noise: THREE.Data3DTexture, shade: Shade, sky: Sky, we
     const deep = mix(rgb(palette.deep), rgb(palette.lit), lit.mul(through.mul(1.1).add(0.38)));
     // Under the cloud there is no light to get into it: what shows the swell there is its own shade, dark in the trough.
     const shaded = deep.mul(high.mul(storm).mul(0.55).add(1));
-    const body = mix(shaded, rgb(palette.shallow).mul(lit.mul(0.75).add(0.25)), shallow.mul(0.75));
+    const pale = shelf ? max(shallow.mul(0.16), smoothstep(-shelf, -0.5, shade.at(p.x, p.z).y.add(chop.w.mul(1.2)).add(gusts.w.mul(2.5))).mul(0.95)) : shallow.mul(0.75);
+    const body = mix(shaded, rgb(palette.shallow).mul(lit.mul(0.75).add(0.25)), pale);
 
     // Foam: thrown up against the rock and drawn back off it in lace; crests that break, most under the storm; and streaks the wind draws out of them.
     const surge = sin(clock.mul(0.75).add(gusts.z.mul(6)).add(off.mul(0.16))).mul(3.2);
@@ -191,7 +222,7 @@ const BURSTS = 110;
 const PUFFS = 14;
 
 /** White water going up where the sea strikes rock: in bursts, each place at its own time, and only seen. */
-export function createSpray(solid: CollisionField, weather: Weather, noise: THREE.Data3DTexture, random: () => number) {
+export function createSpray(solid: CollisionField, weather: Weather, noise: THREE.Data3DTexture, random: () => number, { atmosphere, palette }: SeaLook = OWN) {
   const spots: number[] = [];
   const own: number[] = [];
   const out = { x: 0, y: 0, z: 0 };
